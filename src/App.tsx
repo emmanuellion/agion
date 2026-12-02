@@ -8,6 +8,10 @@ import {
   Cpu,
   FolderTree,
   Gauge,
+  ListChecks,
+  Palette,
+  Settings,
+  Plus,
   ListTree,
   Globe2,
   Loader2,
@@ -44,6 +48,7 @@ import { ToastStack } from "./components/Toast";
 import { Onboarding } from "./components/Onboarding";
 import { FileTree } from "./components/FileTree";
 import { RunTimeline } from "./components/RunTimeline";
+import { CommandPalette } from "./components/CommandPalette";
 
 type Live = { content: string; reasoning: string };
 type ActiveTool = { name: string; summary: string; needs: boolean };
@@ -72,6 +77,7 @@ export default function App() {
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const [fileTreeOpen, setFileTreeOpen] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
 
   const currentIdRef = useRef<string | null>(null);
@@ -80,6 +86,17 @@ export default function App() {
   useEffect(() => {
     currentIdRef.current = currentId;
   }, [currentId]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((value) => !value);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // Apply the persisted theme before/after the config loads.
   useEffect(() => {
@@ -898,6 +915,67 @@ export default function App() {
           onComplete={completeOnboarding}
           onRefreshModels={refreshModels}
           onDismiss={() => setOnboardingDismissed(true)}
+          onUseApi={() => {
+            setOnboardingDismissed(true);
+            setSettingsOpen(true);
+          }}
+        />
+      )}
+
+      {paletteOpen && config && (
+        <CommandPalette
+          onClose={() => setPaletteOpen(false)}
+          actions={[
+            {
+              id: "new-chat",
+              label: "Nouvelle conversation",
+              hint: "Démarrer un chat vierge",
+              icon: <Plus size={14} />,
+              run: () => void newChat(),
+            },
+            {
+              id: "settings",
+              label: "Ouvrir les réglages",
+              hint: "Modèle, agent, skills, apparence",
+              icon: <Settings size={14} />,
+              run: () => setSettingsOpen(true),
+            },
+            {
+              id: "files",
+              label: fileTreeOpen ? "Fermer l'explorateur" : "Ouvrir l'explorateur",
+              hint: "Arborescence du workspace",
+              icon: <FolderTree size={14} />,
+              run: () => setFileTreeOpen((value) => !value),
+            },
+            {
+              id: "timeline",
+              label: timelineOpen ? "Fermer la timeline" : "Ouvrir la timeline",
+              hint: "Événements du run",
+              icon: <ListTree size={14} />,
+              run: () => setTimelineOpen((value) => !value),
+            },
+            {
+              id: "plan",
+              label: config.agent.plan_mode ? "Désactiver le mode Plan" : "Activer le mode Plan",
+              hint: "Lecture seule, proposition de plan",
+              icon: <ListChecks size={14} />,
+              run: () => void changePlanMode(!config.agent.plan_mode),
+            },
+            {
+              id: "theme",
+              label: "Changer de thème",
+              hint: "Sombre / clair",
+              icon: <Palette size={14} />,
+              run: () => void changeTheme(config.ui.theme === "dark" ? "light" : "dark"),
+            },
+            {
+              id: "workspace",
+              label: "Ouvrir le dossier de travail",
+              hint: config.agent.workspace,
+              icon: <FolderOpen size={14} />,
+              run: () => void openLocalPath(config.agent.workspace),
+            },
+          ]}
         />
       )}
 

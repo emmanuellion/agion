@@ -19,6 +19,8 @@
   --danger-soft: rgba(255, 93, 108, 0.12);
   --radius: 14px;
   --shadow: 0 22px 60px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 28px 80px rgba(0, 0, 0, 0.55);
+  --scrim: rgba(3, 5, 9, 0.62);
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
   --mono: "SFMono-Regular", ui-monospace, "Cascadia Code", Menlo, monospace;
 
@@ -77,6 +79,8 @@
   --hover: rgba(20, 24, 32, 0.045);
   --scrollbar: #c9cfd9;
   --shadow: 0 22px 60px rgba(20, 24, 32, 0.14);
+  --shadow-lg: 0 28px 80px rgba(20, 24, 32, 0.2);
+  --scrim: rgba(18, 22, 30, 0.32);
   color-scheme: light;
 }
 
@@ -4091,4 +4095,224 @@ select {
 .model-switch svg {
   flex: 0 0 auto;
   color: var(--muted-2);
+}
+
+.skills-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.skill-list {
+  display: grid;
+  gap: 8px;
+}
+
+.skill-card {
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: var(--surface-1);
+}
+
+.skill-card.is-active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.skill-card__head,
+.skill-card__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.skill-card__head strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.skill-card p {
+  margin: 6px 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.skill-card__actions {
+  justify-content: flex-end;
+}
+
+.badge {
+  margin-left: 7px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted-2);
+  font-size: 9px;
+  font-weight: 500;
+}
+
+.skill-editor {
+  margin-bottom: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.switch {
+  position: relative;
+  width: 32px;
+  height: 18px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--border);
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--surface-1);
+  transition: transform 140ms ease;
+}
+
+.switch.is-on {
+  background: var(--accent);
+}
+
+.switch.is-on::after {
+  transform: translateX(14px);
+}
+
+.link-button.danger {
+  color: var(--danger);
+}
+
+.settings__content.is-simple .server-grid > *:nth-child(n + 3) {
+  display: none;
+}
+
+.settings__content.is-simple .advanced-toggles {
+  display: none;
+}
+
+.palette-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  justify-content: center;
+  padding-top: 14vh;
+  background: var(--scrim);
+  backdrop-filter: blur(3px);
+}
+
+.palette {
+  width: min(560px, calc(100vw - 32px));
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-1);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+
+.palette__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--muted-2);
+}
+
+.palette__search input {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+
+.palette__list {
+  overflow: auto;
+  padding: 6px;
+}
+
+.palette__empty {
+  padding: 14px;
+  color: var(--muted-2);
+  font-size: 11.5px;
+}
+
+.palette__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.palette__item.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-2);
+}
+
+.palette__icon {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.palette__item.is-active .palette__icon {
+  background: var(--accent-border);
+  color: var(--accent-2);
+}
+
+.palette__text {
+  display: grid;
+  gap: 2px;
+}
+
+.palette__text strong {
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.palette__text span {
+  color: var(--muted-2);
+  font-size: 10.5px;
+}
+
+.palette__foot {
+  display: flex;
+  gap: 14px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--border-soft);
+  color: var(--muted-2);
+  font-size: 9.5px;
 }

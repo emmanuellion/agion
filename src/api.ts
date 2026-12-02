@@ -9,6 +9,7 @@ import type {
   ServerStatus,
   Session,
   SessionSummary,
+  Skill,
   WorkspaceTreeEntry,
 } from "./types";
 
@@ -27,6 +28,9 @@ export const api = {
     invoke<WorkspaceTreeEntry[]>("workspace_tree", { path, depth }),
   testApiConnection: (baseUrl: string, apiKey: string) =>
     invoke<ApiProbe>("test_api_connection", { baseUrl, apiKey }),
+  listSkills: () => invoke<Skill[]>("list_skills"),
+  saveSkill: (skill: Skill) => invoke<Skill>("save_skill", { skill }),
+  deleteSkill: (id: string) => invoke<void>("delete_skill", { id }),
   importModel: (path: string) => invoke<Config>("import_model", { path }),
 
   serverStatus: () => invoke<ServerStatus>("server_status"),

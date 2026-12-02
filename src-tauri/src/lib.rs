@@ -15,6 +15,7 @@ pub mod sandbox;
 pub mod security;
 pub mod server;
 pub mod sessions;
+pub mod skills;
 pub mod state;
 pub mod tools;
 
@@ -115,6 +116,9 @@ pub fn run() {
             commands::undo_last,
             commands::workspace_tree,
             commands::test_api_connection,
+            commands::list_skills,
+            commands::save_skill,
+            commands::delete_skill,
             commands::export_session
         ])
         .build(tauri::generate_context!())

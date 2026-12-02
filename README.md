@@ -61,6 +61,11 @@ structurels ainsi qu'un aperçu directement dans le chat :
 - **Office structuré** — `office_create` crée des documents Word, classeurs
   Excel et présentations PowerPoint depuis une structure JSON.
 - **Mode plan** — l'agent propose un plan en lecture seule, sans modification.
+- **Skills** — compétences réutilisables (rédaction, revue de code, analyse,
+  recherche, pédagogie), activables et éditables depuis les réglages.
+- **Mode simple / expert** — les réglages techniques sont masqués par défaut
+  et disponibles pour les utilisateurs avancés.
+- **Palette de commandes** — `⌘K` / `Ctrl+K` pour les actions rapides.
 - **Aperçus dans le chat** — contrôles en vert/rouge et rendu paginé, avec
   ouverture du fichier dans l'application par défaut.
 - **Chemins cliquables** — les chemins de fichiers et dossiers sont soulignés ;

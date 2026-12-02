@@ -23,6 +23,8 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 - Profils API multiples (OpenAI, Ollama, LM Studio, llama.cpp, vLLM), test de
   connexion, découverte `/v1/models` et sélecteur de modèle dans la topbar.
 - Allowlist de chemins supplémentaires.
+- Skills éditables, mode simple/expert, palette de commandes et lien API dans
+  l'onboarding.
 - Mode optionnel GBNF/envelope JSON pour les modèles locaux.
 - Diff dans la modale d'approbation, recherche de sessions.
 - Expurgation des secrets dans l'audit.

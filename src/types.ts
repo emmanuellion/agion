@@ -34,6 +34,7 @@ export interface AgentConfig {
   python_enabled: boolean;
   allow_outside_workspace: boolean;
   extra_allowed_paths: string[];
+  enabled_skills: string[];
   preserve_reasoning: boolean;
   max_tool_output_chars: number;
 }
@@ -51,6 +52,7 @@ export interface ToolsConfig {
 
 export interface UiConfig {
   theme: Theme;
+  expert_mode: boolean;
 }
 
 export type ModelProvider = "local" | "api";
@@ -252,11 +254,25 @@ export interface Toast {
   message: string;
 }
 
-export type SettingsTab = "model" | "agent" | "appearance" | "web" | "about";
+export type SettingsTab =
+  | "model"
+  | "agent"
+  | "skills"
+  | "appearance"
+  | "web"
+  | "about";
 
 export interface WorkspaceTreeEntry {
   name: string;
   path: string;
   is_dir: boolean;
   children: WorkspaceTreeEntry[];
+}
+
+export interface Skill {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  builtin: boolean;
 }

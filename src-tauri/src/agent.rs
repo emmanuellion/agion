@@ -799,6 +799,12 @@ Exemple 4 — lecture puis modification :
         },
     );
 
+    let skills = crate::skills::prompt(data_dir, &cfg.agent.enabled_skills);
+    if !skills.is_empty() {
+        prompt.push_str(&format!(
+            "\n# SKILLS ACTIVES\nApplique ces compétences quand elles sont pertinentes. Elles précisent ton style et ta méthode, sans remplacer les consignes de sécurité :\n{skills}"
+        ));
+    }
     if cfg.agent.plan_mode {
         prompt.push_str(
             "\n# MODE PLAN ACTIF\nTu es en lecture seule. Ne modifie aucun fichier, n'exécute aucune commande shell et ne lance pas Python. Tu peux lire, chercher et consulter. Produis un plan numéroté, concret, avec les fichiers concernés et les vérifications prévues. Termine par une demande explicite à l'utilisateur pour passer à l'exécution.",

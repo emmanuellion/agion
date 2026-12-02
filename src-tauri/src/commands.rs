@@ -192,6 +192,24 @@ pub async fn test_api_connection(
 }
 
 #[tauri::command]
+pub async fn list_skills(state: State<'_, AppState>) -> Result<Vec<crate::skills::Skill>, String> {
+    Ok(crate::skills::list(&state.paths.data_dir))
+}
+
+#[tauri::command]
+pub async fn save_skill(
+    state: State<'_, AppState>,
+    skill: crate::skills::Skill,
+) -> Result<crate::skills::Skill, String> {
+    crate::skills::save(&state.paths.data_dir, skill)
+}
+
+#[tauri::command]
+pub async fn delete_skill(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::skills::delete(&state.paths.data_dir, &id)
+}
+
+#[tauri::command]
 pub async fn save_config(
     _app: AppHandle,
     state: State<'_, AppState>,

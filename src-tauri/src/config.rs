@@ -159,6 +159,8 @@ pub struct AgentConfig {
     pub allow_outside_workspace: bool,
     /// Additional roots explicitly allowed outside the workspace.
     pub extra_allowed_paths: Vec<String>,
+    /// Skill ids injected into the system prompt.
+    pub enabled_skills: Vec<String>,
     /// Sends the assistant's previous reasoning traces back to the model.
     pub preserve_reasoning: bool,
     /// Hard cap on a single tool output returned to the model.
@@ -185,6 +187,7 @@ impl Default for AgentConfig {
             python_enabled: true,
             allow_outside_workspace: false,
             extra_allowed_paths: Vec::new(),
+            enabled_skills: Vec::new(),
             preserve_reasoning: false,
             max_tool_output_chars: 24_000,
         }
@@ -211,12 +214,15 @@ pub struct ToolsConfig {
 pub struct UiConfig {
     /// dark | light
     pub theme: String,
+    /// Shows advanced model, server and agent controls.
+    pub expert_mode: bool,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
             theme: "dark".to_string(),
+            expert_mode: false,
         }
     }
 }

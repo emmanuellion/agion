@@ -21,6 +21,7 @@ interface Props {
   onComplete: (modelPath: string, workspace: string) => Promise<void>;
   onRefreshModels: () => Promise<void>;
   onDismiss: () => void;
+  onUseApi: () => void;
 }
 
 export function Onboarding({
@@ -29,6 +30,7 @@ export function Onboarding({
   onComplete,
   onRefreshModels,
   onDismiss,
+  onUseApi,
 }: Props) {
   const [modelPath, setModelPath] = useState(config.model_path ?? "");
   const [workspace, setWorkspace] = useState(config.agent.workspace);
@@ -155,6 +157,9 @@ export function Onboarding({
             Agion importe automatiquement un .gguf trouvé dans Téléchargements,
             Bureau ou Documents. Garde le dossier extrait jusqu'au premier lancement.
           </p>
+          <button type="button" className="link-button" onClick={onUseApi}>
+            J'utilise déjà une API compatible OpenAI →
+          </button>
           <div className="model-list__head">
             <span>
               Détectés ({models.length})

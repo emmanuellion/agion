@@ -9,10 +9,12 @@ import {
   Info,
   Loader2,
   Palette,
+  Pencil,
   PlugZap,
   Plus,
   Server,
   Shield,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -27,6 +29,7 @@ import type {
   ServerConfig,
   ServerStatus,
   SettingsTab,
+  Skill,
   ToolsConfig,
 } from "../types";
 import { api, errorMessage } from "../api";
@@ -47,6 +50,7 @@ interface Props {
 const TABS: Array<{ id: SettingsTab; label: string; icon: typeof Cpu }> = [
   { id: "model", label: "Modèle & serveur", icon: Cpu },
   { id: "agent", label: "Agent & sécurité", icon: Shield },
+  { id: "skills", label: "Skills", icon: Sparkles },
   { id: "appearance", label: "Apparence", icon: Palette },
   { id: "web", label: "Recherche web", icon: Globe },
   { id: "about", label: "À propos", icon: Info },
@@ -72,6 +76,10 @@ export function SettingsModal({
   const [probing, setProbing] = useState(false);
   const [probe, setProbe] = useState<ApiProbe | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
+  const [skills, setSkills] = useState<Skill[]>([]);
+  const [skillDraft, setSkillDraft] = useState<Skill | null>(null);
+  const [skillError, setSkillError] = useState<string | null>(null);
+  const [skillBusy, setSkillBusy] = useState(false);
 
   useEffect(() => {
     if (!visible) return;
@@ -87,6 +95,14 @@ export function SettingsModal({
       .getAuditTail(80)
       .then(setAudit)
       .catch(() => setAudit(""));
+  }, [visible, tab]);
+
+  useEffect(() => {
+    if (!visible || tab !== "skills") return;
+    void api
+      .listSkills()
+      .then(setSkills)
+      .catch((cause) => setSkillError(errorMessage(cause)));
   }, [visible, tab]);
 
   if (!visible) return null;
@@ -212,6 +228,50 @@ export function SettingsModal({
   };
   const setTheme = (theme: "dark" | "light") =>
     setDraft((value) => ({ ...value, ui: { ...value.ui, theme } }));
+  const setExpertMode = (expert_mode: boolean) =>
+    setDraft((value) => ({ ...value, ui: { ...value.ui, expert_mode } }));
+  const toggleSkill = (id: string) => {
+    const enabled = draft.agent.enabled_skills;
+    setAgent({
+      enabled_skills: enabled.includes(id)
+        ? enabled.filter((item) => item !== id)
+        : [...enabled, id],
+    });
+  };
+  const newSkill = () =>
+    setSkillDraft({
+      id: `skill-${Date.now().toString(36)}`,
+      name: "",
+      description: "",
+      instructions: "",
+      builtin: false,
+    });
+  const persistSkill = async () => {
+    if (!skillDraft) return;
+    setSkillBusy(true);
+    setSkillError(null);
+    try {
+      await api.saveSkill(skillDraft);
+      setSkills(await api.listSkills());
+      setSkillDraft(null);
+    } catch (cause) {
+      setSkillError(errorMessage(cause));
+    } finally {
+      setSkillBusy(false);
+    }
+  };
+  const removeSkill = async (skill: Skill) => {
+    setSkillError(null);
+    try {
+      await api.deleteSkill(skill.id);
+      setSkills(await api.listSkills());
+      setAgent({
+        enabled_skills: draft.agent.enabled_skills.filter((id) => id !== skill.id),
+      });
+    } catch (cause) {
+      setSkillError(errorMessage(cause));
+    }
+  };
 
   const pickModel = async () => {
     const picked = await open({
@@ -293,7 +353,7 @@ export function SettingsModal({
             })}
           </nav>
 
-          <div className="settings__content">
+          <div className={cn("settings__content", !draft.ui.expert_mode && "is-simple")}>
             {tab === "model" && (
               <>
                 <Section
@@ -424,6 +484,8 @@ export function SettingsModal({
                   )}
                 </Section>
 
+                {draft.model.provider === "local" && (
+                <>
                 <Section
                   title="Modèle Olala"
                   description="Le fichier GGUF chargé par llama-server. Sur Apple Silicon, utilise le bf16 ; sur CPU, une quantification q5_k_m ou q6_k."
@@ -493,7 +555,7 @@ export function SettingsModal({
                   title="Serveur llama.cpp"
                   description="Réglages passés au binaire llama-server au démarrage."
                 >
-                  <div className="grid-2">
+                  <div className="grid-2 server-grid">
                     <Field label="Port local" hint="Un port libre voisin est choisi si occupé.">
                       <input
                         type="number"
@@ -581,7 +643,7 @@ export function SettingsModal({
                     </Field>
                   </div>
 
-                  <div className="toggle-list">
+                  <div className="toggle-list advanced-toggles">
                     <Toggle
                       checked={draft.server.flash_attn}
                       onChange={(flash_attn) => setServer({ flash_attn })}
@@ -629,6 +691,8 @@ export function SettingsModal({
                     redémarrage du serveur.
                   </p>
                 </Section>
+                </>
+                )}
               </>
             )}
 
@@ -822,6 +886,7 @@ export function SettingsModal({
             )}
 
             {tab === "appearance" && (
+              <>
               <Section
                 title="Thème"
                 description="Choisis l'apparence de l'interface. Le changement est enregistré et s'applique dès l'enregistrement."
@@ -856,6 +921,114 @@ export function SettingsModal({
                     </button>
                   ))}
                 </div>
+              </Section>
+              <Section
+                title="Niveau de l'interface"
+                description="Le mode simple masque les réglages techniques. Le mode expert les affiche."
+              >
+                <div className="toggle-list">
+                  <Toggle
+                    checked={draft.ui.expert_mode}
+                    onChange={setExpertMode}
+                    label="Mode expert"
+                    description="Serveur, GPU, cache KV, arguments avancés et détails des outils."
+                  />
+                </div>
+              </Section>
+              </>
+            )}
+
+            {tab === "skills" && (
+              <Section
+                title="Skills"
+                description="Des compétences réutilisables injectées dans le prompt : style, méthode, vérifications. Active celles qui correspondent à ta tâche."
+              >
+                <div className="skills-toolbar">
+                  <span className="muted">
+                    {draft.agent.enabled_skills.length} active(s) sur {skills.length}
+                  </span>
+                  <button type="button" className="button" onClick={newSkill}>
+                    <Plus size={14} /> Nouveau skill
+                  </button>
+                </div>
+                {skillDraft && (
+                  <div className="skill-editor">
+                    <div className="grid-2">
+                      <Field label="Nom">
+                        <input
+                          value={skillDraft.name}
+                          placeholder="Ex. Rédaction formelle"
+                          onChange={(event) =>
+                            setSkillDraft({ ...skillDraft, name: event.target.value })
+                          }
+                        />
+                      </Field>
+                      <Field label="Description">
+                        <input
+                          value={skillDraft.description}
+                          placeholder="Quand l'utiliser"
+                          onChange={(event) =>
+                            setSkillDraft({ ...skillDraft, description: event.target.value })
+                          }
+                        />
+                      </Field>
+                    </div>
+                    <Field label="Instructions" hint="Ce texte est ajouté au prompt quand le skill est actif." wide>
+                      <textarea
+                        rows={7}
+                        value={skillDraft.instructions}
+                        placeholder="Méthode, ton, format attendu, vérifications…"
+                        onChange={(event) =>
+                          setSkillDraft({ ...skillDraft, instructions: event.target.value })
+                        }
+                      />
+                    </Field>
+                    {skillError && <p className="form-error">{skillError}</p>}
+                    <div className="inline-actions">
+                      <button type="button" className="button primary" onClick={() => void persistSkill()} disabled={skillBusy}>
+                        {skillBusy ? <Loader2 size={14} className="spin" /> : <Check size={14} />}
+                        Enregistrer
+                      </button>
+                      <button type="button" className="button ghost" onClick={() => setSkillDraft(null)}>
+                        Annuler
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <div className="skill-list">
+                  {skills.map((skill) => {
+                    const enabled = draft.agent.enabled_skills.includes(skill.id);
+                    return (
+                      <article className={cn("skill-card", enabled && "is-active")} key={skill.id}>
+                        <div className="skill-card__head">
+                          <div>
+                            <strong>{skill.name}</strong>
+                            {skill.builtin && <span className="badge">intégré</span>}
+                          </div>
+                          <button
+                            type="button"
+                            className={cn("switch", enabled && "is-on")}
+                            onClick={() => toggleSkill(skill.id)}
+                            aria-label={enabled ? "Désactiver" : "Activer"}
+                            aria-pressed={enabled}
+                          />
+                        </div>
+                        <p>{skill.description}</p>
+                        <div className="skill-card__actions">
+                          <button type="button" className="link-button" onClick={() => setSkillDraft({ ...skill })}>
+                            <Pencil size={12} /> Modifier
+                          </button>
+                          {!skill.builtin && (
+                            <button type="button" className="link-button danger" onClick={() => void removeSkill(skill)}>
+                              <Trash2 size={12} /> Supprimer
+                            </button>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+                {!skillDraft && skillError && <p className="form-error">{skillError}</p>}
               </Section>
             )}
 
