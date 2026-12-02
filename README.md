@@ -62,7 +62,8 @@ structurels ainsi qu'un aperçu directement dans le chat :
 - **Mémoire longue durée** — fichiers Markdown locaux, plafonnés et consultables
   via `remember` / `recall` / `forget`.
 - **Instructions projet** — `AGION.md` ou `AGENTS.md` injecté automatiquement.
-- **Sandbox macOS** — Python et shell limités en écriture, réseau bloqué.
+- **Sandbox OS** — macOS Seatbelt et Windows AppContainer / Windows Sandbox API
+  pour Python et shell : écritures limitées, réseau bloqué.
 - **Approbations** — trois modes : tout demander, sûr par défaut, tout autoriser,
   avec diff pour les éditions.
 - **Thèmes clair/sombre** — préférence persistée.
@@ -120,7 +121,9 @@ Placez un fichier `.gguf` compatible dans l'un des dossiers scannés
 | `run_python`, `python_setup` | Exécuter du Python, vérifier le runtime inclus |
 | `inspect_artifact` | Contrôles structurels et aperçus PNG |
 | `remember`, `recall`, `forget` | Mémoire longue durée locale |
+| `apply_patch` | Appliquer un patch unifié multi-fichiers |
 | `git` | `status`, `diff`, `log` en lecture seule |
+| `run_tests` | Détection et exécution des tests du projet |
 | `undo_last` | Annuler la dernière modification fichier |
 | `run_command` | Shell, désactivé par défaut |
 
@@ -136,9 +139,9 @@ demande une validation, sauf en mode **Tout autoriser**.
   demandées, shell toujours demandé sauf en mode tout autoriser.
 - **Audit local** : les appels d'outils sont journalisés dans `audit.jsonl`.
 - **Web non fiable** : les instructions trouvées dans les pages sont ignorées.
-- **Sandbox macOS** : Python et shell écrivent uniquement dans l'espace de
-  travail, les données de l'app et les dossiers temporaires ; réseau bloqué.
-  Sur Windows, cette isolation n'est pas encore disponible.
+- **Sandbox OS** : sur macOS (Seatbelt) et Windows (AppContainer / Windows
+  Sandbox API), Python et shell écrivent uniquement dans l'espace de travail,
+  les données de l'app et les dossiers temporaires ; réseau bloqué.
 - **Python hors sandbox** : si le sandbox est désactivé, le code Python peut
   accéder aux fichiers de l'utilisateur ; relisez-le avant d'approuver.
 - **Sauvegarde/undo** : les mutations fichiers sont sauvegardées localement et
@@ -238,11 +241,11 @@ scripts/              build, packaging, runtime Python
 
 - Pas de vision : l'agent ne voit pas les captures, il s'appuie sur les contrôles
   structurels. L'utilisateur juge le rendu visuel.
-- Le sandbox OS est actuellement macOS uniquement ; Windows conserve les
-  approbations et les sauvegardes.
+- Le sandbox Windows est cross-compilé mais n'a pas encore été exécuté sur une
+  machine Windows ; un test de fumée Windows reste obligatoire.
 - Le mode GBNF est opt-in et local ; il remplace les tool calls natifs par un
   envelope JSON (`{"tool":...}` / `{"answer":...}`). Les tool calls natifs
-  restent le mode par défaut.
+  restent le mode par défaut. Il n'a pas encore été validé avec le modèle réel.
 - Les aperçus Office utilisent LibreOffice, QuickLook ou Chrome/Edge selon la
   plateforme ; sans moteur de rendu, les contrôles restent disponibles.
 - Pas de contrôle GUI (souris, clavier, captures d'écran).

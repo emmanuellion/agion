@@ -279,6 +279,11 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     }
     let timeout_secs = u64_or(args, "timeout_secs", 120).clamp(1, 300);
 
+    // Python can modify many files; snapshot the workspace for undo.
+    if !ctx.data_dir.starts_with(&ctx.workspace) {
+        ctx.backup(&ctx.workspace, "exécution Python");
+    }
+
     let (program, prefix, environment) = interpreter(ctx).await?;
 
     let runs_dir = ctx.data_dir.join("python-runs");
@@ -287,6 +292,58 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let script = runs_dir.join(format!("run-{}.py", uuid::Uuid::new_v4()));
     std::fs::write(&script, code.as_bytes())
         .map_err(|e| format!("écriture du script impossible : {e}"))?;
+
+    #[cfg(windows)]
+    if ctx.sandbox_enabled && crate::sandbox::available() {
+        let mut args = prefix.clone();
+        args.push("-u".to_string());
+        args.push(script.to_string_lossy().to_string());
+        let cwd_path = cwd.path.clone();
+        let workspace = ctx.workspace.clone();
+        let data_dir = ctx.data_dir.clone();
+        let pretty_cwd = ctx.guard.pretty(&cwd.path);
+        let program_for_sandbox = program.clone();
+        let envs = vec![
+            (
+                "AGION_WORKSPACE".to_string(),
+                workspace.to_string_lossy().to_string(),
+            ),
+            ("PYTHONUNBUFFERED".to_string(), "1".to_string()),
+            ("PYTHONIOENCODING".to_string(), "utf-8".to_string()),
+            ("PYTHONUTF8".to_string(), "1".to_string()),
+            ("MPLBACKEND".to_string(), "Agg".to_string()),
+        ];
+        let result = tokio::task::spawn_blocking(move || {
+            crate::sandbox::run_windows(
+                &program_for_sandbox,
+                &args,
+                &cwd_path,
+                &workspace,
+                &data_dir,
+                timeout_secs,
+                &envs,
+            )
+        })
+        .await
+        .map_err(|error| format!("tâche sandbox interrompue : {error}"))?;
+        let _ = std::fs::remove_file(&script);
+        let output = result?;
+        let (stdout, cut_out) = truncate_chars(&String::from_utf8_lossy(&output.stdout), 20_000);
+        let (stderr, cut_err) = truncate_chars(&String::from_utf8_lossy(&output.stderr), 20_000);
+        return Ok(json!({
+            "purpose": purpose,
+            "cwd": pretty_cwd,
+            "environment": environment,
+            "python": program.to_string_lossy(),
+            "exit_code": output.status.code(),
+            "success": output.status.success(),
+            "stdout": stdout,
+            "stderr": stderr,
+            "truncated": cut_out || cut_err,
+            "duration_ms": output.duration_ms,
+            "sandbox": output.backend
+        }));
+    }
 
     let mut command = crate::sandbox::python_command(
         &program,

@@ -24,6 +24,7 @@ export function ApprovalModal({ request, onDecision }: Props) {
   const oldString = typeof args.old_string === "string" ? args.old_string : null;
   const newString = typeof args.new_string === "string" ? args.new_string : null;
   const isEdit = request.name === "edit_file" && oldString !== null && newString !== null;
+  const patch = request.name === "apply_patch" ? String(args.patch ?? "") : null;
 
   return (
     <div className="overlay overlay--top" role="dialog" aria-modal="true">
@@ -43,7 +44,9 @@ export function ApprovalModal({ request, onDecision }: Props) {
 
           <div className="approval__tool">
             <span className="approval__tool-name">{request.name}</span>
-            {isEdit ? (
+            {patch !== null ? (
+              <pre className="approval__patch">{patch}</pre>
+            ) : isEdit ? (
               <div className="approval__diff" aria-label="Diff de la modification">
                 {oldString.split("\n").map((line, index) => (
                   <div className="approval__diff-line is-removed" key={`old-${index}`}>

@@ -7,9 +7,11 @@ use crate::security::PathGuard;
 pub mod artifact;
 pub mod files;
 pub mod git;
+pub mod patch;
 pub mod python;
 pub mod schema;
 pub mod shell;
+pub mod test_runner;
 pub mod web;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -247,6 +249,18 @@ impl ToolRegistry {
                 json!({"type": "object", "properties": {}}),
             ),
             tool(
+                "apply_patch",
+                "Applique un patch unifié (plusieurs fichiers possibles) avec git apply après vérification. Crée une sauvegarde du workspace pour undo. À utiliser pour des modifications structurées après lecture des fichiers.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "patch": {"type": "string", "description": "Patch unifié (---/+++/@@)"},
+                        "cwd": {"type": "string", "description": "Dossier racine du patch, défaut '.'"}
+                    },
+                    "required": ["patch"]
+                }),
+            ),
+            tool(
                 "git",
                 "Inspecte un dépôt Git local : status, diff ou log. Lecture seule, sans commande shell. À utiliser pour comprendre les modifications en cours avant d'éditer du code.",
                 json!({
@@ -330,6 +344,18 @@ impl ToolRegistry {
         }
         if ctx.shell_enabled {
             defs.push(tool(
+                "run_tests",
+                "Exécute la suite de tests du projet (npm, cargo ou pytest) ou une commande de test fournie. Utilise l'espace de travail et le sandbox. À utiliser après une modification de code.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "cwd": {"type": "string", "description": "Dossier du projet, défaut '.'"},
+                        "command": {"type": "string", "description": "Commande explicite (sinon détection automatique)"},
+                        "timeout_secs": {"type": "integer", "description": "Délai maximum (1-300, défaut 300)", "minimum": 1, "maximum": 300}
+                    }
+                }),
+            ));
+            defs.push(tool(
                 "run_command",
                 "Exécute une commande shell dans le dossier de travail. Désactivé par défaut. À utiliser seulement si aucun outil fichier ne suffit ; jamais pour lire ou écrire un fichier. Explique la commande et évite les actions destructrices.",
                 json!({
@@ -354,8 +380,8 @@ impl ToolRegistry {
             "inspect_artifact" => Risk::Read,
             "write_file" | "edit_file" | "make_dir" | "move_path" => Risk::Write,
             "delete_path" | "forget" => Risk::Destructive,
-            "remember" | "undo_last" => Risk::Write,
-            "run_command" | "run_python" | "python_setup" => Risk::Shell,
+            "remember" | "undo_last" | "apply_patch" => Risk::Write,
+            "run_command" | "run_python" | "python_setup" | "run_tests" => Risk::Shell,
             _ => Risk::Shell,
         };
 
@@ -377,6 +403,7 @@ impl ToolRegistry {
                 str_or(args, "purpose", "script Python")
             ),
             "python_setup" => "Préparer l'environnement Python (Word/Excel/PPT)".to_string(),
+            "run_tests" => format!("Lancer les tests dans « {} »", str_or(args, "cwd", ".")),
             "remember" => format!(
                 "Mémoriser « {} »",
                 str_arg(args, "name").unwrap_or_default()
@@ -384,6 +411,7 @@ impl ToolRegistry {
             "recall" => format!("Consulter la mémoire « {} »", str_or(args, "query", "")),
             "forget" => format!("Oublier « {} »", str_arg(args, "name").unwrap_or_default()),
             "undo_last" => "Annuler la dernière modification".to_string(),
+            "apply_patch" => "Appliquer un patch".to_string(),
             "git" => format!(
                 "Git {} dans « {} »",
                 str_or(args, "action", "status"),
@@ -398,7 +426,7 @@ impl ToolRegistry {
 
         let path_fields: &[(&str, &str)] = match name {
             "move_path" => &[("source", "source"), ("destination", "destination")],
-            "run_command" | "run_python" | "git" => &[("cwd", "dossier")],
+            "run_command" | "run_python" | "run_tests" | "git" => &[("cwd", "dossier")],
             "find_files" | "search_text" => &[("path", "dossier")],
             _ => &[("path", "chemin")],
         };
@@ -431,7 +459,7 @@ impl ToolRegistry {
                         "find_files" | "search_text" => {
                             summary = format!("Chercher dans « {pretty} »")
                         }
-                        "run_command" | "run_python" | "git" => {
+                        "run_command" | "run_python" | "run_tests" | "git" => {
                             summary = format!("{summary} (dans « {pretty} »)")
                         }
                         _ => {}
@@ -560,6 +588,8 @@ impl ToolRegistry {
             "python_setup" => python::setup(ctx).await,
             "inspect_artifact" => artifact::inspect(ctx, args).await,
             "git" => git::run(ctx, args).await,
+            "apply_patch" => patch::run(ctx, args).await,
+            "run_tests" => test_runner::run(ctx, args).await,
             other => Err(format!("outil inconnu : {other}")),
         };
 

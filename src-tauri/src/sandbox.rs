@@ -6,7 +6,11 @@ pub fn available() -> bool {
     {
         Path::new("/usr/bin/sandbox-exec").exists()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        true
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         false
     }
@@ -150,4 +154,67 @@ mod tests {
         assert!(text.contains("(deny network*)"));
         assert!(text.contains("(deny file-write*)"));
     }
+}
+
+#[cfg(target_os = "windows")]
+pub struct WindowsOutput {
+    pub status: std::process::ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub backend: String,
+    pub duration_ms: u64,
+}
+
+/// AppContainer / Windows Sandbox execution. The crate fails closed when no
+/// backend is available; the caller receives an explicit error instead of
+/// silently running unsandboxed.
+#[cfg(target_os = "windows")]
+pub fn run_windows(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    workspace: &Path,
+    data_dir: &Path,
+    timeout_secs: u64,
+    envs: &[(String, String)],
+) -> Result<WindowsOutput, String> {
+    use sandboxrs_windows::{Sandbox, Stdio};
+    use std::time::Duration;
+
+    let mut builder = Sandbox::builder(workspace)
+        .read_write(workspace)
+        .read_write(data_dir)
+        .read_write(cwd)
+        .read_write(std::env::temp_dir())
+        .read_only(program.parent().unwrap_or(workspace))
+        .timeout(Duration::from_secs(timeout_secs.clamp(1, 300)))
+        .max_memory(2 * 1024 * 1024 * 1024)
+        .max_processes(32)
+        .identity("agion");
+    if let Some(resource_dir) = program.parent().and_then(|path| path.parent()) {
+        builder = builder.read_only(resource_dir);
+    }
+    let sandbox = builder.build().map_err(|error| {
+        format!("sandbox Windows indisponible ({error}). Désactive le sandbox ou utilise un système compatible.")
+    })?;
+    let mut command = sandbox.command(program);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    let output = command
+        .output()
+        .map_err(|error| format!("exécution sandbox Windows impossible : {error}"))?;
+    Ok(WindowsOutput {
+        status: output.status,
+        stdout: output.stdout,
+        stderr: output.stderr,
+        backend: output.backend.label().to_string(),
+        duration_ms: output.duration.as_millis() as u64,
+    })
 }

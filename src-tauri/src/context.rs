@@ -137,17 +137,25 @@ pub async fn prepare(
         trimmed = trimmed_history.messages;
     }
 
-    let mut messages =
-        crate::sessions::build_request_messages(system, &trimmed, cfg.agent.preserve_reasoning);
-    if let Some(summary) = &session.compacted_summary {
-        messages.insert(
-            1,
-            json!({
-                "role": "system",
-                "content": format!("Résumé compact des échanges précédents :\n{summary}")
-            }),
-        );
-    }
+    let system_with_summary = match &session.compacted_summary {
+        Some(summary) => {
+            format!("{system}\n\n# RÉSUMÉ COMPACT DES ÉCHANGES PRÉCÉDENTS\n{summary}")
+        }
+        None => system.to_string(),
+    };
+    let messages = if structured {
+        crate::sessions::build_structured_messages(
+            &system_with_summary,
+            &trimmed,
+            cfg.agent.preserve_reasoning,
+        )
+    } else {
+        crate::sessions::build_request_messages(
+            &system_with_summary,
+            &trimmed,
+            cfg.agent.preserve_reasoning,
+        )
+    };
     tokens = count_tokens(client, system, tools, session).await;
 
     PreparedContext {

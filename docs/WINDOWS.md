@@ -60,6 +60,10 @@ npm run app:build
   python-pptx, Pillow, PyMuPDF et mammoth. Aucune installation Python séparée
   n'est nécessaire. Le runtime est copié dans `$INSTDIR\python` et correspond
   au `resource_dir()` de Tauri sous Windows.
+- Le sandbox Python/shell utilise **AppContainer / Windows Sandbox API** via
+  `sandboxrs-windows` ; il est compilé mais n'a pas encore été exécuté sur une
+  machine Windows. En cas d'indisponibilité, l'outil échoue explicitement : le
+  sandbox peut être désactivé dans les réglages.
 - L'installateur et l'application ne sont **pas signés**. SmartScreen peut
   afficher un avertissement.
 - L'installateur a été compilé et son contenu vérifié (app + serveur + WebView2),

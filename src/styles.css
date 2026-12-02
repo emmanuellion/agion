@@ -3820,3 +3820,17 @@ select {
   color: #1b6b43;
   background: rgba(30, 150, 90, 0.08);
 }
+
+.approval__patch {
+  max-height: 280px;
+  overflow: auto;
+  margin: 0;
+  padding: 10px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  white-space: pre-wrap;
+  background: var(--surface-2);
+  border-radius: 7px;
+}

@@ -43,6 +43,8 @@ const TOOL_META: Record<string, { label: string; icon: typeof FileText }> = {
   forget: { label: "Mémoire supprimée", icon: Trash2 },
   undo_last: { label: "Modification annulée", icon: Undo2 },
   git: { label: "Dépôt Git inspecté", icon: FileText },
+  run_tests: { label: "Tests exécutés", icon: Terminal },
+  apply_patch: { label: "Patch appliqué", icon: FileText },
 };
 
 type PreviewItem = { path: string; label?: string };

@@ -14,6 +14,8 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 - Sauvegarde et `undo_last` pour les mutations fichiers.
 - Sandbox macOS Seatbelt pour Python et shell.
 - Outil `git` en lecture seule (status, diff, log).
+- Outils `apply_patch` et `run_tests`.
+- Sandbox Windows AppContainer / Windows Sandbox API.
 - Mode optionnel GBNF/envelope JSON pour les modèles locaux.
 - Diff dans la modale d'approbation, recherche de sessions.
 - Expurgation des secrets dans l'audit.

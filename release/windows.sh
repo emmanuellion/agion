@@ -92,6 +92,20 @@ if [ ! -f /opt/webview2/MicrosoftEdgeWebview2Setup.exe ]; then
     "https://go.microsoft.com/fwlink/p/?LinkId=2124703" || true
 fi
 
+# sandboxrs-windows emits some import libraries with capitalized names
+# (Userenv.lib, Advapi32.lib) while the Linux cross SDK ships lowercase files.
+# lld-link is case-sensitive on Linux, so provide both spellings.
+SDK_LIB_DIR="$(find /cache/xwin -path '*/sdk/lib/um/x86_64/userenv.lib' -printf '%h\n' 2>/dev/null | head -1)"
+if [ -n "$SDK_LIB_DIR" ]; then
+  for pair in userenv:Userenv advapi32:Advapi32; do
+    lower=${pair%%:*}
+    upper=${pair##*:}
+    if [ -f "$SDK_LIB_DIR/$lower.lib" ] && [ ! -e "$SDK_LIB_DIR/$upper.lib" ]; then
+      ln -s "$lower.lib" "$SDK_LIB_DIR/$upper.lib" || true
+    fi
+  done
+fi
+
 echo "==> Tauri Windows build (cargo-xwin, no bundle)"
 # The Linux Tauri CLI does not expose NSIS; we build the installer ourselves.
 tauri build \

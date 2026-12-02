@@ -563,8 +563,8 @@ export function SettingsModal({
                     <Toggle
                       checked={draft.agent.sandbox_enabled}
                       onChange={(sandbox_enabled) => setAgent({ sandbox_enabled })}
-                      label="Sandbox macOS du code"
-                      description="Python et shell écrivent uniquement dans l'espace de travail, les données de l'app et les dossiers temporaires ; réseau bloqué. Sans effet hors macOS."
+                      label="Sandbox OS du code"
+                      description="macOS Seatbelt ou Windows AppContainer : Python et shell écrivent uniquement dans l'espace de travail, les données de l'app et les dossiers temporaires ; réseau bloqué."
                     />
                     <Toggle
                       checked={draft.agent.structured_tools}

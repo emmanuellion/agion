@@ -19,6 +19,52 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     }
     let timeout_secs = u64_or(args, "timeout_secs", 60).clamp(1, 300);
 
+    // A shell command can modify many files; snapshot the workspace so the
+    // global undo can restore the whole operation (bounded by backup limits).
+    if !ctx.data_dir.starts_with(&ctx.workspace) {
+        ctx.backup(&ctx.workspace, "exécution shell");
+    }
+
+    #[cfg(windows)]
+    if ctx.sandbox_enabled && crate::sandbox::available() {
+        let command_for_sandbox = command.clone();
+        let cwd_path = cwd.path.clone();
+        let workspace = ctx.workspace.clone();
+        let data_dir = ctx.data_dir.clone();
+        let pretty_cwd = ctx.guard.pretty(&cwd.path);
+        let output = tokio::task::spawn_blocking(move || {
+            crate::sandbox::run_windows(
+                std::path::Path::new("cmd.exe"),
+                &["/C".to_string(), command_for_sandbox],
+                &cwd_path,
+                &workspace,
+                &data_dir,
+                timeout_secs,
+                &[(
+                    "AGION_WORKSPACE".to_string(),
+                    workspace.to_string_lossy().to_string(),
+                )],
+            )
+        })
+        .await
+        .map_err(|error| format!("tâche sandbox interrompue : {error}"))??;
+        let (stdout, cut_out) =
+            super::truncate_chars(&String::from_utf8_lossy(&output.stdout), 20_000);
+        let (stderr, cut_err) =
+            super::truncate_chars(&String::from_utf8_lossy(&output.stderr), 20_000);
+        return Ok(json!({
+            "command": command,
+            "cwd": pretty_cwd,
+            "exit_code": output.status.code(),
+            "success": output.status.success(),
+            "stdout": stdout,
+            "stderr": stderr,
+            "truncated": cut_out || cut_err,
+            "duration_ms": output.duration_ms,
+            "sandbox": output.backend
+        }));
+    }
+
     let mut cmd =
         crate::sandbox::shell_command(&command, &cwd.path, &ctx.data_dir, ctx.sandbox_enabled);
 
