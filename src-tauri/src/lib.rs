@@ -1,0 +1,128 @@
+pub mod agent;
+pub mod audit;
+pub mod commands;
+pub mod config;
+pub mod events;
+pub mod llm;
+pub mod local_path;
+pub mod security;
+pub mod server;
+pub mod sessions;
+pub mod state;
+pub mod tools;
+
+use tauri::{Emitter, Manager};
+
+use crate::events::ServerStatus;
+use crate::state::AppState;
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let state = AppState::new(&handle);
+            app.manage(state);
+
+            // Graceful shutdown for SIGTERM / Ctrl+C (force-quit is handled by
+            // the stale-server cleanup on the next launch).
+            let signal_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                #[cfg(unix)]
+                {
+                    let mut terminate =
+                        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                            .expect("signal handler");
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => {},
+                        _ = terminate.recv() => {},
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = tokio::signal::ctrl_c().await;
+                }
+                let state = signal_handle.state::<AppState>().inner().clone();
+                state.shutdown().await;
+                signal_handle.exit(0);
+            });
+
+            let auto_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = auto_handle.state::<AppState>().inner().clone();
+                let cfg = state.config.read().await.clone();
+                if cfg.server.auto_start && cfg.model_path.is_some() {
+                    if let Err(error) = commands::start_server(&auto_handle, &state).await {
+                        let _ = auto_handle.emit(
+                            "agion://server",
+                            ServerStatus {
+                                state: "error".into(),
+                                error: Some(error),
+                                ..ServerStatus::default()
+                            },
+                        );
+                    }
+                }
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                let app = window.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    app.state::<AppState>().shutdown().await;
+                });
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_config,
+            commands::save_config,
+            commands::get_app_info,
+            commands::list_models,
+            commands::model_info,
+            commands::import_model,
+            commands::server_status,
+            commands::server_logs,
+            commands::server_start,
+            commands::server_stop,
+            commands::server_restart,
+            commands::list_sessions,
+            commands::create_session,
+            commands::get_session,
+            commands::delete_session,
+            commands::rename_session,
+            commands::send_message,
+            commands::cancel_run,
+            commands::resolve_approval,
+            commands::get_audit_tail,
+            commands::local_path_info,
+            commands::open_local_path,
+            commands::read_preview,
+            commands::export_session
+        ])
+        .build(tauri::generate_context!())
+        .expect("erreur au démarrage d'Agion")
+        .run(|app, event| match event {
+            tauri::RunEvent::Exit => {
+                let state = app.state::<AppState>().inner().clone();
+                tauri::async_runtime::block_on(async move {
+                    state.shutdown().await;
+                });
+            }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+            _ => {}
+        });
+}

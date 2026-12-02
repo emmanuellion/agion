@@ -1,0 +1,105 @@
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::sessions::{Message, Usage};
+use crate::tools::Risk;
+
+/// Events sent to the webview over `agion://agent`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentEvent {
+    RunStarted {
+        session_id: String,
+    },
+    Step {
+        session_id: String,
+        step: u32,
+        max_steps: u32,
+    },
+    Delta {
+        session_id: String,
+        kind: String,
+        text: String,
+    },
+    Message {
+        session_id: String,
+        message: Message,
+    },
+    ToolStarted {
+        session_id: String,
+        call_id: String,
+        name: String,
+        args: Value,
+        risk: Risk,
+        summary: String,
+        needs_approval: bool,
+    },
+    ApprovalRequest {
+        session_id: String,
+        call_id: String,
+        name: String,
+        args: Value,
+        risk: Risk,
+        summary: String,
+        reason: String,
+    },
+    ApprovalResolved {
+        session_id: String,
+        call_id: String,
+        allowed: bool,
+    },
+    ToolFinished {
+        session_id: String,
+        call_id: String,
+        name: String,
+        ok: bool,
+        duration_ms: u64,
+        output: String,
+        summary: String,
+    },
+    ContextTrimmed {
+        session_id: String,
+        dropped: usize,
+        estimated_tokens: usize,
+        budget: usize,
+    },
+    RunFinished {
+        session_id: String,
+        usage: Usage,
+        steps: u32,
+    },
+    Error {
+        session_id: String,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerStatus {
+    /// stopped | starting | running | error
+    pub state: String,
+    pub port: u16,
+    pub model: Option<String>,
+    pub pid: Option<u32>,
+    pub error: Option<String>,
+    pub started_at: Option<i64>,
+    pub ctx: u32,
+    pub binary: Option<String>,
+    pub log_path: Option<String>,
+}
+
+impl Default for ServerStatus {
+    fn default() -> Self {
+        Self {
+            state: "stopped".into(),
+            port: 0,
+            model: None,
+            pid: None,
+            error: None,
+            started_at: None,
+            ctx: 0,
+            binary: None,
+            log_path: None,
+        }
+    }
+}

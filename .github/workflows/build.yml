@@ -1,0 +1,85 @@
+name: Build installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            label: macOS Apple Silicon
+            artifact: agion-macos-arm64
+          - os: windows-latest
+            label: Windows x64
+            artifact: agion-windows-x64
+
+    steps:
+      - name: Checkout Agion
+        uses: actions/checkout@v4
+
+      - name: Checkout Olala llama.cpp
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.LLAMA_REPO || 'OVHai-LLM/llama.cpp' }}
+          ref: ${{ vars.LLAMA_REF || 'main' }}
+          path: llama.cpp-olala
+          token: ${{ secrets.LLAMA_REPO_TOKEN || github.token }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Build static llama-server (macOS)
+        if: runner.os == 'macOS'
+        run: LLAMA_REPO="$GITHUB_WORKSPACE/llama.cpp-olala" bash scripts/build-llama.sh
+
+      - name: Build static llama-server (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/build-llama.ps1 -LlamaRepo "$env:GITHUB_WORKSPACE\llama.cpp-olala"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Frontend check
+        run: npm run build
+
+      - name: Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri app
+        run: npm run app:build
+        env:
+          CI: true
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            src-tauri/target/release/bundle/dmg/*.dmg
+            src-tauri/target/release/bundle/macos/*.app
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: warn

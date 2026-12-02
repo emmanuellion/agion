@@ -1,0 +1,212 @@
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import type { Plugin } from "unified";
+import { openUrl } from "@tauri-apps/plugin-opener";
+
+type HastNode = {
+  type: string;
+  tagName?: string;
+  value?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+};
+
+type WalkContext = { pre: boolean; link: boolean; code: boolean };
+
+const EXTENSIONS =
+  "md|markdown|txt|docx?|xlsx?|pptx?|pdf|html?|css|jsx?|tsx?|json|ya?ml|csv|py|rs|go|java|sh|png|jpe?g|webp|svg|gif|mp4|mov|zip";
+const EXT_RE = new RegExp(`\\.(?:${EXTENSIONS})$`, "i");
+const ABSOLUTE_RE =
+  /(?<![\w.:/])(?:~\/|\/)[^\s<>"'`]+|(?<![\w])(?:[A-Za-z]:\\[^\s<>"'`]+)|(?<![\w])(?:\\\\[^\s<>"'`]+)/g;
+const EXTENSION_PATH_RE = new RegExp(
+  `(?<![\\w./])([\\w@+-][\\w.@+-]*\\.(?:${EXTENSIONS}))(?![A-Za-z0-9])`,
+  "gi",
+);
+const RELATIVE_DIRECTORY_RE = /(?<![\w./])((?:[\w.@+-]+\/)+[\w.@+-]+)/g;
+
+function trimTrailingPunctuation(value: string): string {
+  return value.replace(/[.,;:!?]+$/, "").replace(/[)\]}>]+$/, "");
+}
+
+function looksLikePath(value: string, inCode: boolean): boolean {
+  const trimmed = trimTrailingPunctuation(value.trim());
+  if (!trimmed || /^https?:\/\//i.test(trimmed)) return false;
+  if (/^(?:~\/|\/|[A-Za-z]:\\|\\\\)/.test(trimmed)) return true;
+  if (EXT_RE.test(trimmed)) return true;
+  if (inCode && /^[\w.@+-]+(?:\/[\w.@+-]+)+$/.test(trimmed)) return true;
+  return false;
+}
+
+function findPaths(text: string, inCode: boolean): Array<{ start: number; end: number; path: string }> {
+  // In inline code, the whole content may be a path with spaces.
+  if (inCode) {
+    const trimmed = text.trim();
+    if (looksLikePath(trimmed, true)) {
+      const start = text.indexOf(trimmed);
+      return [{ start, end: start + trimmed.length, path: trimmed }];
+    }
+  }
+
+  const found: Array<{ start: number; end: number; path: string }> = [];
+  const patterns = [ABSOLUTE_RE, EXTENSION_PATH_RE];
+  if (inCode) patterns.push(RELATIVE_DIRECTORY_RE);
+
+  for (const pattern of patterns) {
+    for (const match of text.matchAll(pattern)) {
+      const raw = trimTrailingPunctuation(match[0]);
+      if (!raw) continue;
+      const start = match.index ?? 0;
+      const end = start + raw.length;
+      if (found.some((item) => start < item.end && end > item.start)) continue;
+      if (!looksLikePath(raw, inCode)) continue;
+      found.push({ start, end, path: raw });
+    }
+  }
+
+  return found.sort((a, b) => a.start - b.start);
+}
+
+function localLink(path: string): HastNode {
+  return {
+    type: "element",
+    tagName: "a",
+    properties: {
+      href: `#agion-path=${encodeURIComponent(path)}`,
+      className: ["local-path"],
+      title: "Ouvrir ce chemin",
+    },
+    children: [{ type: "text", value: path }],
+  };
+}
+
+function replaceText(parent: HastNode, index: number, text: string, inCode: boolean) {
+  const paths = findPaths(text, inCode);
+  if (paths.length === 0) return;
+
+  const children: HastNode[] = [];
+  let cursor = 0;
+  for (const path of paths) {
+    if (path.start > cursor) {
+      children.push({ type: "text", value: text.slice(cursor, path.start) });
+    }
+    children.push(localLink(path.path));
+    cursor = path.end;
+  }
+  if (cursor < text.length) {
+    children.push({ type: "text", value: text.slice(cursor) });
+  }
+  parent.children?.splice(index, 1, ...children);
+}
+
+function walk(node: HastNode, context: WalkContext) {
+  if (!node.children) return;
+  const tag = node.tagName;
+  if (tag === "a" || tag === "pre" || tag === "script" || tag === "style") return;
+
+  const next: WalkContext = {
+    pre: context.pre,
+    link: context.link,
+    code: context.code || tag === "code",
+  };
+
+  for (let index = 0; index < node.children.length; index += 1) {
+    const child = node.children[index];
+    if (child.type === "text" && child.value) {
+      replaceText(node, index, child.value, next.code);
+    } else {
+      walk(child, next);
+    }
+  }
+}
+
+const rehypeLocalPaths: Plugin = () => {
+  return (tree) => {
+    walk(tree as unknown as HastNode, { pre: false, link: false, code: false });
+  };
+};
+
+export function Markdown({
+  children,
+  onOpenPath,
+}: {
+  children: string;
+  onOpenPath?: (path: string) => void;
+}) {
+  return (
+    <div className="markdown">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        rehypePlugins={[rehypeLocalPaths]}
+        components={{
+          a({ href, children: linkChildren }) {
+            const localPrefix = "#agion-path=";
+            if (href?.startsWith(localPrefix)) {
+              let path = href.slice(localPrefix.length);
+              try {
+                path = decodeURIComponent(path);
+              } catch {
+                /* keep the encoded value */
+              }
+              return (
+                <a
+                  href={href}
+                  className="local-path"
+                  title="Ouvrir ce chemin"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    onOpenPath?.(path);
+                  }}
+                >
+                  {linkChildren}
+                </a>
+              );
+            }
+
+            const external = href?.startsWith("http") ?? false;
+            return (
+              <a
+                href={href}
+                target="_blank"
+                rel="noreferrer noopener"
+                onClick={(event) => {
+                  event.preventDefault();
+                  if (external && href) void openUrl(href);
+                }}
+              >
+                {linkChildren}
+              </a>
+            );
+          },
+          code({ className, children: codeChildren }) {
+            return <code className={className}>{codeChildren}</code>;
+          },
+          pre({ children: preChildren }) {
+            return <pre className="code-block">{preChildren}</pre>;
+          },
+          img({ src, alt }) {
+            const href = typeof src === "string" ? src : undefined;
+            const label = alt?.trim() || "Image";
+            return (
+              <a
+                href={href}
+                className="md-image"
+                target="_blank"
+                rel="noreferrer noopener"
+                onClick={(event) => {
+                  event.preventDefault();
+                  if (href?.startsWith("http")) {
+                    void openUrl(href);
+                  }
+                }}
+              >
+                {label} (image non chargée)
+              </a>
+            );
+          },
+        }}
+      >
+        {children}
+      </ReactMarkdown>
+    </div>
+  );
+}

@@ -1,0 +1,699 @@
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use super::{bool_or, str_arg, str_or, u64_or, ToolContext};
+
+const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_WRITE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_LIST_ENTRIES: usize = 500;
+
+fn modified_ms(meta: &fs::Metadata) -> Option<u64> {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+}
+
+fn kind_of(meta: &fs::Metadata) -> &'static str {
+    if meta.is_dir() {
+        "dir"
+    } else if meta.is_file() {
+        "file"
+    } else if meta.file_type().is_symlink() {
+        "symlink"
+    } else {
+        "other"
+    }
+}
+
+fn display_path(ctx: &ToolContext, path: &Path) -> String {
+    ctx.guard.pretty(path)
+}
+
+pub fn list_dir(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let raw = str_or(args, "path", ".");
+    let depth = u64_or(args, "depth", 1).clamp(1, 3) as usize;
+    let include_hidden = bool_or(args, "include_hidden", false);
+    let resolved = ctx.guard.resolve(&raw)?;
+    if !resolved.path.is_dir() {
+        return Err(format!(
+            "« {} » n'est pas un dossier",
+            display_path(ctx, &resolved.path)
+        ));
+    }
+
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    walk_dir(
+        ctx,
+        &resolved.path,
+        depth,
+        include_hidden,
+        &mut entries,
+        &mut truncated,
+    );
+
+    Ok(json!({
+        "path": display_path(ctx, &resolved.path),
+        "entries": entries,
+        "count": entries.len(),
+        "truncated": truncated
+    }))
+}
+
+fn walk_dir(
+    ctx: &ToolContext,
+    dir: &Path,
+    depth_left: usize,
+    include_hidden: bool,
+    out: &mut Vec<Value>,
+    truncated: &mut bool,
+) {
+    let Ok(read) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = read.flatten().map(|e| e.path()).collect();
+    children.sort_by(|a, b| {
+        let ad = a.is_dir();
+        let bd = b.is_dir();
+        bd.cmp(&ad).then_with(|| a.file_name().cmp(&b.file_name()))
+    });
+
+    for path in children {
+        if out.len() >= MAX_LIST_ENTRIES {
+            *truncated = true;
+            return;
+        }
+        let Some(name) = path.file_name().map(|s| s.to_string_lossy().to_string()) else {
+            continue;
+        };
+        if !include_hidden && name.starts_with('.') {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let kind = kind_of(&meta);
+        out.push(json!({
+            "name": name,
+            "path": display_path(ctx, &path),
+            "kind": kind,
+            "size": if meta.is_file() { meta.len() } else { 0 },
+            "modified_ms": modified_ms(&meta),
+        }));
+        if meta.is_dir() && depth_left > 1 {
+            walk_dir(ctx, &path, depth_left - 1, include_hidden, out, truncated);
+        }
+    }
+}
+
+pub fn read_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let raw = str_arg(args, "path")?;
+    let resolved = ctx.guard.resolve(&raw)?;
+    let meta = fs::metadata(&resolved.path).map_err(|e| {
+        format!(
+            "impossible de lire « {} » : {e}",
+            display_path(ctx, &resolved.path)
+        )
+    })?;
+    if meta.is_dir() {
+        return Err("c'est un dossier ; utilise list_dir".into());
+    }
+    if meta.len() > MAX_READ_BYTES {
+        return Err(format!(
+            "fichier trop volumineux ({} octets, limite {}). Utilise un outil externe ou augmente la limite.",
+            meta.len(),
+            MAX_READ_BYTES
+        ));
+    }
+    let bytes = fs::read(&resolved.path).map_err(|e| format!("lecture impossible : {e}"))?;
+    if bytes.iter().take(8192).any(|b| *b == 0) {
+        return Err("fichier binaire : lecture texte impossible".into());
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let total = lines.len();
+    let offset = u64_or(args, "offset", 1).max(1) as usize;
+    let limit = u64_or(args, "limit", 2000).clamp(1, 5000) as usize;
+    let start = (offset - 1).min(total);
+    let end = (start + limit).min(total);
+    let content = lines[start..end].join("\n");
+
+    Ok(json!({
+        "path": display_path(ctx, &resolved.path),
+        "content": content,
+        "total_lines": total,
+        "start_line": if total == 0 { 0 } else { start + 1 },
+        "end_line": end,
+        "truncated": end < total || start > 0,
+        "size": meta.len()
+    }))
+}
+
+pub fn write_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let raw = str_arg(args, "path")?;
+    let content = str_arg(args, "content")?;
+    if content.len() > MAX_WRITE_BYTES {
+        return Err(format!(
+            "contenu trop volumineux ({} octets, limite {})",
+            content.len(),
+            MAX_WRITE_BYTES
+        ));
+    }
+    let create_parents = bool_or(args, "create_parents", true);
+    let overwrite = bool_or(args, "overwrite", true);
+    let resolved = ctx.guard.resolve(&raw)?;
+    let path = &resolved.path;
+    let existed = path.exists();
+    if path.exists() {
+        if path.is_dir() {
+            return Err("la destination est un dossier".into());
+        }
+        if !overwrite {
+            return Err("le fichier existe déjà (overwrite=false)".into());
+        }
+    }
+    if create_parents {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("création du dossier impossible : {e}"))?;
+        }
+    }
+    write_atomic(path, content.as_bytes())?;
+    Ok(json!({
+        "path": display_path(ctx, path),
+        "bytes": content.len(),
+        "created": !existed
+    }))
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "destination sans dossier parent".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("dossier parent : {e}"))?;
+    let tmp = parent.join(format!(".agion-tmp-{}", uuid::Uuid::new_v4()));
+    {
+        let mut file =
+            fs::File::create(&tmp).map_err(|e| format!("création du fichier temporaire : {e}"))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("écriture : {e}"))?;
+        file.sync_all().ok();
+    }
+    #[cfg(windows)]
+    if path.exists() {
+        fs::remove_file(path).map_err(|e| format!("remplacement : {e}"))?;
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("enregistrement impossible : {e}")
+    })
+}
+
+pub fn edit_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let raw = str_arg(args, "path")?;
+    let old = str_arg(args, "old_string")?;
+    let new = str_arg(args, "new_string")?;
+    let replace_all = bool_or(args, "replace_all", false);
+    if old.is_empty() {
+        return Err("old_string ne peut pas être vide".into());
+    }
+    let resolved = ctx.guard.resolve(&raw)?;
+    let meta = fs::metadata(&resolved.path).map_err(|e| format!("fichier introuvable : {e}"))?;
+    if meta.len() > MAX_READ_BYTES {
+        return Err("fichier trop volumineux pour une édition ciblée".into());
+    }
+    let text = fs::read_to_string(&resolved.path)
+        .map_err(|e| format!("le fichier n'est pas du texte UTF-8 : {e}"))?;
+    let count = text.matches(&old).count();
+    if count == 0 {
+        return Err(
+            "old_string introuvable. Vérifie les espaces, les retours à la ligne et la casse ; relis le fichier."
+                .into(),
+        );
+    }
+    if count > 1 && !replace_all {
+        return Err(format!(
+            "old_string apparaît {count} fois. Ajoute du contexte pour le rendre unique, ou passe replace_all=true."
+        ));
+    }
+    let updated = if replace_all {
+        text.replace(&old, &new)
+    } else {
+        text.replacen(&old, &new, 1)
+    };
+    write_atomic(&resolved.path, updated.as_bytes())?;
+    Ok(json!({
+        "path": display_path(ctx, &resolved.path),
+        "replacements": if replace_all { count } else { 1 },
+        "bytes": updated.len()
+    }))
+}
+
+pub fn delete_path(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let raw = str_arg(args, "path")?;
+    let permanent = bool_or(args, "permanent", false);
+    let resolved = ctx.guard.resolve(&raw)?;
+    // Delete the link itself when the requested path is a symlink, not its target.
+    let path = &resolved.requested;
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("introuvable : {e}"))?;
+    ctx.guard.assert_deletable(path)?;
+    let kind = if meta.file_type().is_symlink() {
+        "symlink"
+    } else {
+        kind_of(&meta)
+    };
+
+    if permanent {
+        if meta.is_dir() {
+            fs::remove_dir_all(path).map_err(|e| format!("suppression du dossier : {e}"))?;
+        } else {
+            fs::remove_file(path).map_err(|e| format!("suppression du fichier : {e}"))?;
+        }
+        Ok(json!({
+            "path": display_path(ctx, path),
+            "kind": kind,
+            "permanent": true
+        }))
+    } else {
+        trash::delete(path).map_err(|e| {
+            format!("mise à la corbeille impossible ({e}). Utilise permanent=true pour supprimer définitivement.")
+        })?;
+        Ok(json!({
+            "path": display_path(ctx, path),
+            "kind": kind,
+            "permanent": false,
+            "note": "Élément placé dans la corbeille."
+        }))
+    }
+}
+
+pub fn move_path(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let src_raw = str_arg(args, "source")?;
+    let dst_raw = str_arg(args, "destination")?;
+    let copy = bool_or(args, "copy", false);
+    let overwrite = bool_or(args, "overwrite", false);
+    let src = ctx.guard.resolve(&src_raw)?;
+    let dst = ctx.guard.resolve(&dst_raw)?;
+    if !src.path.exists() {
+        return Err("la source n'existe pas".into());
+    }
+    if src.path == ctx.workspace {
+        return Err("refus de déplacer la racine de l'espace de travail".into());
+    }
+    if src.path == dst.path {
+        return Err("source et destination sont identiques".into());
+    }
+    if dst.path.exists() {
+        if !overwrite {
+            return Err("la destination existe déjà (overwrite=false)".into());
+        }
+        if dst.path.is_dir() {
+            fs::remove_dir_all(&dst.path).map_err(|e| format!("destination : {e}"))?;
+        } else {
+            fs::remove_file(&dst.path).map_err(|e| format!("destination : {e}"))?;
+        }
+    }
+    if let Some(parent) = dst.path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("dossier de destination : {e}"))?;
+    }
+
+    if copy {
+        copy_recursive(&src.path, &dst.path).map_err(|e| format!("copie : {e}"))?;
+    } else if fs::rename(&src.path, &dst.path).is_err() {
+        // Cross-device move: copy then delete.
+        copy_recursive(&src.path, &dst.path).map_err(|e| format!("déplacement : {e}"))?;
+        if src.path.is_dir() {
+            fs::remove_dir_all(&src.path).map_err(|e| format!("nettoyage source : {e}"))?;
+        } else {
+            fs::remove_file(&src.path).map_err(|e| format!("nettoyage source : {e}"))?;
+        }
+    }
+    Ok(json!({
+        "source": display_path(ctx, &src.path),
+        "destination": display_path(ctx, &dst.path),
+        "copied": copy
+    }))
+}
+
+fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if src.is_dir() {
+        fs::create_dir_all(dst)?;
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            copy_recursive(&entry.path(), &dst.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        fs::copy(src, dst).map(|_| ())
+    }
+}
+
+pub fn make_dir(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let raw = str_arg(args, "path")?;
+    let recursive = bool_or(args, "recursive", true);
+    let resolved = ctx.guard.resolve(&raw)?;
+    let path = &resolved.path;
+    if path.exists() {
+        if path.is_dir() {
+            return Ok(json!({"path": display_path(ctx, path), "already_exists": true}));
+        }
+        return Err("un fichier porte déjà ce nom".into());
+    }
+    if recursive {
+        fs::create_dir_all(path).map_err(|e| format!("création : {e}"))?;
+    } else {
+        fs::create_dir(path).map_err(|e| format!("création : {e}"))?;
+    }
+    Ok(json!({"path": display_path(ctx, path), "created": true}))
+}
+
+pub fn find_files(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let pattern = str_arg(args, "pattern")?;
+    let base_raw = str_or(args, "path", ".");
+    let max = u64_or(args, "max_results", 100).clamp(1, 500) as usize;
+    let kind_filter = str_or(args, "kind", "any").to_ascii_lowercase();
+    if !matches!(kind_filter.as_str(), "any" | "file" | "dir") {
+        return Err("kind doit être any, file ou dir".into());
+    }
+    if Path::new(&pattern).is_absolute() || pattern.split(['/', '\\']).any(|p| p == "..") {
+        return Err("le motif doit rester relatif à l'espace de travail".into());
+    }
+    let base = ctx.guard.resolve(&base_raw)?;
+    if !base.path.is_dir() {
+        return Err("le chemin de départ n'est pas un dossier".into());
+    }
+    let glob_pattern = base
+        .path
+        .join(&pattern)
+        .to_string_lossy()
+        .replace('\\', "/");
+
+    let mut matches = Vec::new();
+    let mut errors = 0usize;
+    match glob::glob(&glob_pattern) {
+        Ok(paths) => {
+            for entry in paths {
+                let Ok(path) = entry else {
+                    errors += 1;
+                    continue;
+                };
+                if matches.len() >= max {
+                    break;
+                }
+                let Ok(resolved) = ctx.guard.resolve(&path.to_string_lossy()) else {
+                    continue;
+                };
+                let Ok(meta) = fs::symlink_metadata(&resolved.path) else {
+                    continue;
+                };
+                if kind_filter == "file" && !meta.is_file() {
+                    continue;
+                }
+                if kind_filter == "dir" && !meta.is_dir() {
+                    continue;
+                }
+                matches.push(json!({
+                    "path": display_path(ctx, &resolved.path),
+                    "parent": resolved.path.parent().map(|p| display_path(ctx, p)),
+                    "name": resolved.path.file_name().map(|s| s.to_string_lossy().to_string()),
+                    "kind": kind_of(&meta),
+                    "size": meta.len(),
+                    "modified_ms": modified_ms(&meta)
+                }));
+            }
+        }
+        Err(e) => return Err(format!("motif glob invalide : {e}")),
+    }
+
+    Ok(json!({
+        "pattern": pattern,
+        "matches": matches,
+        "count": matches.len(),
+        "truncated": matches.len() >= max,
+        "errors": errors
+    }))
+}
+
+const IGNORED_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".next",
+    ".cache",
+    ".idea",
+    ".vscode",
+];
+
+pub fn search_text(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let query = str_arg(args, "query")?;
+    if query.trim().is_empty() {
+        return Err("requête vide".into());
+    }
+    let path_raw = str_or(args, "path", ".");
+    let glob_filter = str_or(args, "glob", "*");
+    let case_sensitive = bool_or(args, "case_sensitive", false);
+    let max = u64_or(args, "max_results", 100).clamp(1, 200) as usize;
+    let base = ctx.guard.resolve(&path_raw)?;
+
+    let (regex, literal_fallback) = match regex::RegexBuilder::new(&query)
+        .case_insensitive(!case_sensitive)
+        .build()
+    {
+        Ok(re) => (re, false),
+        Err(_) => {
+            let escaped = regex::escape(&query);
+            let re = regex::RegexBuilder::new(&escaped)
+                .case_insensitive(!case_sensitive)
+                .build()
+                .map_err(|e| format!("expression invalide : {e}"))?;
+            (re, true)
+        }
+    };
+    let glob_pattern =
+        glob::Pattern::new(&glob_filter).map_err(|e| format!("filtre glob invalide : {e}"))?;
+
+    let mut matches = Vec::new();
+    let mut scanned = 0usize;
+    let mut skipped_binary = 0usize;
+    let mut truncated = false;
+
+    let mut visit = |path: &Path| -> bool {
+        if matches.len() >= max {
+            truncated = true;
+            return false;
+        }
+        let relative = path.strip_prefix(&base.path).unwrap_or(path);
+        let relative_str = relative.to_string_lossy().replace('\\', "/");
+        let name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let filter_target = if glob_filter.contains('/') || glob_filter.contains('\\') {
+            relative_str.as_str()
+        } else {
+            name.as_str()
+        };
+        if !glob_pattern.matches(filter_target) {
+            return true;
+        }
+        let Ok(meta) = fs::metadata(path) else {
+            return true;
+        };
+        if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+            return true;
+        }
+        scanned += 1;
+        let Ok(file) = fs::File::open(path) else {
+            return true;
+        };
+        let mut reader = BufReader::new(file);
+        let mut probe = [0u8; 4096];
+        let n = reader.read(&mut probe).unwrap_or(0);
+        if probe[..n].contains(&0) {
+            skipped_binary += 1;
+            return true;
+        }
+        let Ok(file) = fs::File::open(path) else {
+            return true;
+        };
+        for (idx, line) in BufReader::new(file).lines().enumerate() {
+            let Ok(line) = line else { break };
+            if regex.is_match(&line) {
+                let (text, _) = super::truncate_chars(line.trim_end(), 400);
+                matches.push(json!({
+                    "path": display_path(ctx, path),
+                    "line": idx + 1,
+                    "text": text
+                }));
+                if matches.len() >= max {
+                    truncated = true;
+                    return false;
+                }
+            }
+        }
+        true
+    };
+
+    if base.path.is_file() {
+        visit(&base.path);
+    } else if base.path.is_dir() {
+        let walker = walkdir::WalkDir::new(&base.path)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| {
+                if e.depth() == 0 {
+                    return true;
+                }
+                if e.file_type().is_dir() {
+                    let name = e.file_name().to_string_lossy();
+                    !IGNORED_DIRS.contains(&name.as_ref())
+                } else {
+                    true
+                }
+            });
+        for entry in walker.flatten() {
+            if entry.file_type().is_file() && !visit(entry.path()) {
+                break;
+            }
+        }
+    } else {
+        return Err("chemin introuvable".into());
+    }
+
+    Ok(json!({
+        "query": query,
+        "literal_fallback": literal_fallback,
+        "matches": matches,
+        "count": matches.len(),
+        "scanned_files": scanned,
+        "skipped_binary": skipped_binary,
+        "truncated": truncated
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ToolsConfig;
+    use crate::security::PathGuard;
+
+    fn setup() -> (PathBuf, ToolContext) {
+        let dir = std::env::temp_dir().join(format!("agion-files-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let ctx = ToolContext {
+            guard: PathGuard::new(&dir, false),
+            workspace: dir.clone(),
+            data_dir: dir.clone(),
+            resource_dir: dir.clone(),
+            tools: ToolsConfig::default(),
+            shell_enabled: false,
+            python_enabled: false,
+            http: reqwest::Client::new(),
+        };
+        (dir, ctx)
+    }
+
+    #[test]
+    fn writes_reads_and_edits() {
+        let (dir, ctx) = setup();
+        write_file(&ctx, &json!({"path": "notes/a.txt", "content": "bonjour"})).unwrap();
+        let read = read_file(&ctx, &json!({"path": "notes/a.txt"})).unwrap();
+        assert_eq!(read["content"], "bonjour");
+        edit_file(
+            &ctx,
+            &json!({"path": "notes/a.txt", "old_string": "jour", "new_string": "soir"}),
+        )
+        .unwrap();
+        let read = read_file(&ctx, &json!({"path": "notes/a.txt"})).unwrap();
+        assert_eq!(read["content"], "bonsoir");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn edit_rejects_ambiguous_match() {
+        let (_dir, ctx) = setup();
+        write_file(&ctx, &json!({"path": "a.txt", "content": "x x"})).unwrap();
+        let err = edit_file(
+            &ctx,
+            &json!({"path": "a.txt", "old_string": "x", "new_string": "y"}),
+        )
+        .unwrap_err();
+        assert!(err.contains("2 fois"));
+    }
+
+    #[test]
+    fn search_finds_lines() {
+        let (dir, ctx) = setup();
+        write_file(
+            &ctx,
+            &json!({"path": "a.md", "content": "ligne un\nligne deux\n"}),
+        )
+        .unwrap();
+        let found = search_text(&ctx, &json!({"query": "deux"})).unwrap();
+        assert_eq!(found["count"], 1);
+        assert_eq!(found["matches"][0]["line"], 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lists_entries() {
+        let (dir, ctx) = setup();
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        write_file(&ctx, &json!({"path": "sub/a.txt", "content": "a"})).unwrap();
+        let listed = list_dir(&ctx, &json!({"path": ".", "depth": 2})).unwrap();
+        assert!(listed["entries"].as_array().unwrap().len() >= 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deletes_symlink_without_touching_target() {
+        let (dir, ctx) = setup();
+        write_file(&ctx, &json!({"path": "a.txt", "content": "cible"})).unwrap();
+        std::os::unix::fs::symlink(dir.join("a.txt"), dir.join("lien.txt")).unwrap();
+        delete_path(&ctx, &json!({"path": "lien.txt", "permanent": true})).unwrap();
+        assert!(dir.join("a.txt").exists());
+        assert!(std::fs::symlink_metadata(dir.join("lien.txt")).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn find_files_filters_by_kind() {
+        let (dir, ctx) = setup();
+        fs::create_dir_all(dir.join("projet")).unwrap();
+        write_file(&ctx, &json!({"path": "projet/notes.md", "content": "x"})).unwrap();
+        let dirs = find_files(&ctx, &json!({"pattern": "*", "kind": "dir"})).unwrap();
+        assert!(dirs["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"] == "projet"));
+        assert!(!dirs["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"] == "notes.md"));
+        let files = find_files(&ctx, &json!({"pattern": "**/*.md", "kind": "file"})).unwrap();
+        assert!(files["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"] == "notes.md"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_escape() {
+        let (_dir, ctx) = setup();
+        assert!(read_file(&ctx, &json!({"path": "../../etc/passwd"})).is_err());
+    }
+}

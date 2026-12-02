@@ -1,0 +1,218 @@
+export type Risk = "read" | "network" | "write" | "destructive" | "shell";
+export type ApprovalMode = "always_ask" | "auto_safe" | "auto_all";
+export type ReasoningEffort = "none" | "low" | "medium" | "high";
+export type WebProvider = "duckduckgo" | "brave" | "tavily" | "searxng";
+export type Theme = "dark" | "light";
+
+export interface ServerConfig {
+  port: number;
+  ctx: number;
+  gpu_layers: number;
+  threads: number;
+  parallel: number;
+  flash_attn: boolean;
+  no_repack: boolean;
+  lazy_mode: boolean;
+  kv_cache_type: string;
+  auto_start: boolean;
+  extra_args: string[];
+  startup_timeout_secs: number;
+}
+
+export interface AgentConfig {
+  workspace: string;
+  approval_mode: ApprovalMode;
+  max_steps: number;
+  temperature: number;
+  top_p: number;
+  max_tokens: number;
+  reasoning_effort: ReasoningEffort;
+  shell_enabled: boolean;
+  python_enabled: boolean;
+  allow_outside_workspace: boolean;
+  preserve_reasoning: boolean;
+  max_tool_output_chars: number;
+}
+
+export interface ToolsConfig {
+  web_provider: WebProvider;
+  brave_api_key: string;
+  tavily_api_key: string;
+  searxng_url: string;
+  max_results: number;
+  search_enabled: boolean;
+  fetch_enabled: boolean;
+}
+
+export interface UiConfig {
+  theme: Theme;
+}
+
+export interface Config {
+  model_path: string | null;
+  server: ServerConfig;
+  agent: AgentConfig;
+  tools: ToolsConfig;
+  ui: UiConfig;
+}
+
+export interface Usage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
+export interface ToolCall {
+  id: string;
+  type?: string;
+  function: { name: string; arguments: string };
+}
+
+export interface MessageMeta {
+  tool?: string;
+  risk?: Risk;
+  summary?: string;
+  args?: unknown;
+  duration_ms?: number;
+  is_error?: boolean;
+}
+
+export interface Message {
+  id: string;
+  role: "system" | "user" | "assistant" | "tool";
+  content: string | null;
+  reasoning_content?: string | null;
+  tool_calls?: ToolCall[] | null;
+  tool_call_id?: string | null;
+  name?: string | null;
+  created_at: number;
+  meta?: MessageMeta | null;
+}
+
+export interface Session {
+  id: string;
+  title: string;
+  created_at: number;
+  updated_at: number;
+  model?: string | null;
+  messages: Message[];
+  usage: Usage;
+}
+
+export interface SessionSummary {
+  id: string;
+  title: string;
+  created_at: number;
+  updated_at: number;
+  message_count: number;
+  preview: string;
+}
+
+export interface ServerStatus {
+  state: "stopped" | "starting" | "running" | "error" | string;
+  port: number;
+  model: string | null;
+  pid: number | null;
+  error: string | null;
+  started_at: number | null;
+  ctx: number;
+  binary: string | null;
+  log_path: string | null;
+}
+
+export interface ModelCandidate {
+  path: string;
+  name: string;
+  size: number;
+  source: string;
+}
+
+export interface PathInfo {
+  path: string;
+  resolved: string;
+  name: string;
+  is_dir: boolean;
+  dangerous: boolean;
+}
+
+export interface ModelInfo {
+  path: string;
+  exists: boolean;
+  size: number;
+  name: string;
+  error: string | null;
+}
+
+export interface AppInfo {
+  version: string;
+  os: string;
+  arch: string;
+  data_dir: string;
+  workspace: string;
+  settings_file: string;
+  sessions_dir: string;
+  logs_dir: string;
+  models_dir: string;
+  audit_log: string;
+  model_path: string | null;
+  model: ModelInfo | null;
+  server_binary: string | null;
+  session_count: number;
+  server: ServerStatus;
+}
+
+export interface ApprovalRequest {
+  session_id: string;
+  call_id: string;
+  name: string;
+  args: unknown;
+  risk: Risk;
+  summary: string;
+  reason: string;
+}
+
+type BaseEvent = { session_id: string };
+
+export type AgentEvent =
+  | ({ type: "run_started" } & BaseEvent)
+  | ({ type: "step"; step: number; max_steps: number } & BaseEvent)
+  | ({ type: "delta"; kind: "content" | "reasoning"; text: string } & BaseEvent)
+  | ({ type: "message"; message: Message } & BaseEvent)
+  | ({
+      type: "tool_started";
+      call_id: string;
+      name: string;
+      args: unknown;
+      risk: Risk;
+      summary: string;
+      needs_approval: boolean;
+    } & BaseEvent)
+  | ({ type: "approval_request" } & ApprovalRequest)
+  | ({ type: "approval_resolved"; call_id: string; allowed: boolean } & BaseEvent)
+  | ({
+      type: "tool_finished";
+      call_id: string;
+      name: string;
+      ok: boolean;
+      duration_ms: number;
+      output: string;
+      summary: string;
+    } & BaseEvent)
+  | ({
+      type: "context_trimmed";
+      dropped: number;
+      estimated_tokens: number;
+      budget: number;
+    } & BaseEvent)
+  | ({ type: "run_finished"; usage: Usage; steps: number } & BaseEvent)
+  | ({ type: "error"; message: string } & BaseEvent);
+
+export type ToastKind = "info" | "success" | "error" | "warning";
+
+export interface Toast {
+  id: string;
+  kind: ToastKind;
+  message: string;
+}
+
+export type SettingsTab = "model" | "agent" | "appearance" | "web" | "about";
