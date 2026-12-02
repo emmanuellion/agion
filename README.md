@@ -227,4 +227,5 @@ scripts/              build, packaging, runtime Python
 
 ## Licence
 
-[MIT](LICENSE). Olala et llama.cpp conservent leurs licences respectives.
+[MIT](LICENSE). Les composants tiers et les poids Olala conservent leurs
+licences respectives ; voir [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
