@@ -57,6 +57,17 @@ pub enum AgentEvent {
         output: String,
         summary: String,
     },
+    Context {
+        session_id: String,
+        tokens: usize,
+        budget: usize,
+    },
+    ContextCompacted {
+        session_id: String,
+        summarized_messages: usize,
+        tokens: usize,
+        budget: usize,
+    },
     ContextTrimmed {
         session_id: String,
         dropped: usize,

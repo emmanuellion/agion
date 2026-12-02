@@ -182,6 +182,7 @@ pub fn write_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
                 .map_err(|e| format!("création du dossier impossible : {e}"))?;
         }
     }
+    ctx.backup(path, "écriture de fichier");
     write_atomic(path, content.as_bytes())?;
     Ok(json!({
         "path": display_path(ctx, path),
@@ -245,6 +246,7 @@ pub fn edit_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     } else {
         text.replacen(&old, &new, 1)
     };
+    ctx.backup(&resolved.path, "modification de fichier");
     write_atomic(&resolved.path, updated.as_bytes())?;
     Ok(json!({
         "path": display_path(ctx, &resolved.path),
@@ -267,6 +269,7 @@ pub fn delete_path(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         kind_of(&meta)
     };
 
+    ctx.backup(path, "suppression");
     if permanent {
         if meta.is_dir() {
             fs::remove_dir_all(path).map_err(|e| format!("suppression du dossier : {e}"))?;
@@ -307,6 +310,8 @@ pub fn move_path(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     if src.path == dst.path {
         return Err("source et destination sont identiques".into());
     }
+    ctx.backup(&src.path, "déplacement (source)");
+    ctx.backup(&dst.path, "déplacement (destination)");
     if dst.path.exists() {
         if !overwrite {
             return Err("la destination existe déjà (overwrite=false)".into());
@@ -363,6 +368,7 @@ pub fn make_dir(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         }
         return Err("un fichier porte déjà ce nom".into());
     }
+    ctx.backup(path, "création de dossier");
     if recursive {
         fs::create_dir_all(path).map_err(|e| format!("création : {e}"))?;
     } else {
@@ -597,6 +603,7 @@ mod tests {
             tools: ToolsConfig::default(),
             shell_enabled: false,
             python_enabled: false,
+            sandbox_enabled: false,
             http: reqwest::Client::new(),
         };
         (dir, ctx)
@@ -663,6 +670,37 @@ mod tests {
         delete_path(&ctx, &json!({"path": "lien.txt", "permanent": true})).unwrap();
         assert!(dir.join("a.txt").exists());
         assert!(std::fs::symlink_metadata(dir.join("lien.txt")).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn undo_restores_previous_file_contents() {
+        let (dir, ctx) = setup();
+        write_file(&ctx, &json!({"path": "notes.txt", "content": "version 1"})).unwrap();
+        write_file(&ctx, &json!({"path": "notes.txt", "content": "version 2"})).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("notes.txt")).unwrap(),
+            "version 2"
+        );
+        crate::backup::undo_last(&ctx.data_dir).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("notes.txt")).unwrap(),
+            "version 1"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn undo_restores_deleted_file() {
+        let (dir, ctx) = setup();
+        write_file(&ctx, &json!({"path": "notes.txt", "content": "important"})).unwrap();
+        delete_path(&ctx, &json!({"path": "notes.txt", "permanent": true})).unwrap();
+        assert!(!dir.join("notes.txt").exists());
+        crate::backup::undo_last(&ctx.data_dir).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("notes.txt")).unwrap(),
+            "important"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

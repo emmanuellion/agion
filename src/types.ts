@@ -28,6 +28,7 @@ export interface AgentConfig {
   max_tokens: number;
   reasoning_effort: ReasoningEffort;
   shell_enabled: boolean;
+  sandbox_enabled: boolean;
   python_enabled: boolean;
   allow_outside_workspace: boolean;
   preserve_reasoning: boolean;
@@ -48,8 +49,18 @@ export interface UiConfig {
   theme: Theme;
 }
 
+export type ModelProvider = "local" | "api";
+
+export interface ModelConfig {
+  provider: ModelProvider;
+  api_base_url: string;
+  api_key: string;
+  api_model: string;
+}
+
 export interface Config {
   model_path: string | null;
+  model: ModelConfig;
   server: ServerConfig;
   agent: AgentConfig;
   tools: ToolsConfig;
@@ -176,6 +187,13 @@ type BaseEvent = { session_id: string };
 export type AgentEvent =
   | ({ type: "run_started" } & BaseEvent)
   | ({ type: "step"; step: number; max_steps: number } & BaseEvent)
+  | ({ type: "context"; tokens: number; budget: number } & BaseEvent)
+  | ({
+      type: "context_compacted";
+      summarized_messages: number;
+      tokens: number;
+      budget: number;
+    } & BaseEvent)
   | ({ type: "delta"; kind: "content" | "reasoning"; text: string } & BaseEvent)
   | ({ type: "message"; message: Message } & BaseEvent)
   | ({

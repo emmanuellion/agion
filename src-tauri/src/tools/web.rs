@@ -632,6 +632,7 @@ mod tests {
             tools: crate::config::ToolsConfig::default(),
             shell_enabled: false,
             python_enabled: false,
+            sandbox_enabled: false,
             http: reqwest::Client::new(),
         };
         let results = search(

@@ -2,6 +2,21 @@
 
 Toutes les évolutions notables d'Agion sont documentées ici.
 
+## [Unreleased]
+
+### Ajouté
+
+- Backend de modèle interchangeable : llama.cpp local ou API compatible OpenAI.
+- Validation JSON Schema des arguments d'outils, réparation JSON et retry.
+- Comptage de tokens, compaction par résumés et indicateur de contexte.
+- Mémoire longue durée locale (`remember`, `recall`, `forget`) avec plafonds.
+- Instructions projet via `AGION.md` / `AGENTS.md`.
+- Sauvegarde et `undo_last` pour les mutations fichiers.
+- Sandbox macOS Seatbelt pour Python et shell.
+- Outil `git` en lecture seule (status, diff, log).
+- Diff dans la modale d'approbation, recherche de sessions.
+- Expurgation des secrets dans l'audit.
+
 ## [0.1.0] - 2026-12-02
 
 ### Ajouté

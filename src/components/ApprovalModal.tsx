@@ -18,6 +18,12 @@ export function ApprovalModal({ request, onDecision }: Props) {
   }, [onDecision]);
 
   const dangerous = request.risk === "destructive" || request.risk === "shell";
+  const args = (request.args && typeof request.args === "object"
+    ? request.args
+    : {}) as Record<string, unknown>;
+  const oldString = typeof args.old_string === "string" ? args.old_string : null;
+  const newString = typeof args.new_string === "string" ? args.new_string : null;
+  const isEdit = request.name === "edit_file" && oldString !== null && newString !== null;
 
   return (
     <div className="overlay overlay--top" role="dialog" aria-modal="true">
@@ -37,7 +43,24 @@ export function ApprovalModal({ request, onDecision }: Props) {
 
           <div className="approval__tool">
             <span className="approval__tool-name">{request.name}</span>
-            <pre>{prettyJson(request.args)}</pre>
+            {isEdit ? (
+              <div className="approval__diff" aria-label="Diff de la modification">
+                {oldString.split("\n").map((line, index) => (
+                  <div className="approval__diff-line is-removed" key={`old-${index}`}>
+                    <span>-</span>
+                    <code>{line}</code>
+                  </div>
+                ))}
+                {newString.split("\n").map((line, index) => (
+                  <div className="approval__diff-line is-added" key={`new-${index}`}>
+                    <span>+</span>
+                    <code>{line}</code>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <pre>{prettyJson(request.args)}</pre>
+            )}
           </div>
 
           {dangerous && (

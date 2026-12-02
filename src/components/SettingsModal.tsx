@@ -18,6 +18,7 @@ import type {
   AppInfo,
   Config,
   ModelCandidate,
+  ModelConfig,
   ServerConfig,
   ServerStatus,
   SettingsTab,
@@ -86,6 +87,8 @@ export function SettingsModal({
     setDraft((value) => ({ ...value, agent: { ...value.agent, ...patch } }));
   const setTools = (patch: Partial<ToolsConfig>) =>
     setDraft((value) => ({ ...value, tools: { ...value.tools, ...patch } }));
+  const setModel = (patch: Partial<ModelConfig>) =>
+    setDraft((value) => ({ ...value, model: { ...value.model, ...patch } }));
   const setTheme = (theme: "dark" | "light") =>
     setDraft((value) => ({ ...value, ui: { ...value.ui, theme } }));
 
@@ -172,6 +175,54 @@ export function SettingsModal({
           <div className="settings__content">
             {tab === "model" && (
               <>
+                <Section
+                  title="Fournisseur du modèle"
+                  description="Utilise Olala en local via llama.cpp, ou une API compatible OpenAI. Les clés restent dans la configuration locale de l'app."
+                >
+                  <div className="grid-2">
+                    <Field label="Backend">
+                      <select
+                        value={draft.model.provider}
+                        onChange={(event) =>
+                          setModel({ provider: event.target.value as ModelConfig["provider"] })
+                        }
+                      >
+                        <option value="local">Local (llama.cpp)</option>
+                        <option value="api">API compatible OpenAI</option>
+                      </select>
+                    </Field>
+                    {draft.model.provider === "api" && (
+                      <Field label="Modèle API" hint="Nom exact attendu par l'API.">
+                        <input
+                          value={draft.model.api_model}
+                          placeholder="gpt-4.1-mini"
+                          onChange={(event) => setModel({ api_model: event.target.value })}
+                        />
+                      </Field>
+                    )}
+                  </div>
+                  {draft.model.provider === "api" && (
+                    <>
+                      <Field label="URL de base" hint="Sans /chat/completions.">
+                        <input
+                          value={draft.model.api_base_url}
+                          placeholder="https://api.openai.com/v1"
+                          onChange={(event) => setModel({ api_base_url: event.target.value })}
+                        />
+                      </Field>
+                      <Field label="Clé API" hint="Stockée en clair dans config.json ; utilise une clé dédiée.">
+                        <input
+                          type="password"
+                          value={draft.model.api_key}
+                          placeholder="sk-…"
+                          autoComplete="off"
+                          onChange={(event) => setModel({ api_key: event.target.value })}
+                        />
+                      </Field>
+                    </>
+                  )}
+                </Section>
+
                 <Section
                   title="Modèle Olala"
                   description="Le fichier GGUF chargé par llama-server. Sur Apple Silicon, utilise le bf16 ; sur CPU, une quantification q5_k_m ou q6_k."
@@ -453,7 +504,7 @@ export function SettingsModal({
                         type="number"
                         value={draft.agent.max_steps}
                         min={1}
-                        max={40}
+                        max={60}
                         onChange={(event) => setAgent({ max_steps: Number(event.target.value) })}
                       />
                     </Field>
@@ -509,6 +560,12 @@ export function SettingsModal({
                   </div>
 
                   <div className="toggle-list">
+                    <Toggle
+                      checked={draft.agent.sandbox_enabled}
+                      onChange={(sandbox_enabled) => setAgent({ sandbox_enabled })}
+                      label="Sandbox macOS du code"
+                      description="Python et shell écrivent uniquement dans l'espace de travail, les données de l'app et les dossiers temporaires ; réseau bloqué. Sans effet hors macOS."
+                    />
                     <Toggle
                       checked={draft.agent.python_enabled}
                       onChange={(python_enabled) => setAgent({ python_enabled })}

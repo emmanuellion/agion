@@ -1,6 +1,8 @@
+import { useState } from "react";
 import {
   MessageSquarePlus,
   Moon,
+  Search,
   Server,
   Settings,
   Sun,
@@ -15,6 +17,8 @@ interface Props {
   running: boolean;
   server: ServerStatus | null;
   modelName: string;
+  apiActive: boolean;
+  apiModel: string;
   theme: Theme;
   onNew: () => void;
   onSelect: (id: string) => void;
@@ -43,6 +47,8 @@ export function Sidebar({
   running,
   server,
   modelName,
+  apiActive,
+  apiModel,
   onNew,
   onSelect,
   onDelete,
@@ -51,6 +57,16 @@ export function Sidebar({
   theme,
   onToggleTheme,
 }: Props) {
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+  const visibleSessions = needle
+    ? sessions.filter(
+        (session) =>
+          session.title.toLowerCase().includes(needle) ||
+          session.preview.toLowerCase().includes(needle),
+      )
+    : sessions;
+
   return (
     <aside className="sidebar">
       <div className="sidebar__brand">
@@ -76,11 +92,20 @@ export function Sidebar({
       </button>
 
       <div className="sidebar__section-title">Conversations</div>
+      <div className="session-search">
+        <Search size={13} />
+        <input
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Rechercher…"
+          aria-label="Rechercher une conversation"
+        />
+      </div>
       <div className="session-list">
-        {sessions.length === 0 && (
+        {visibleSessions.length === 0 && (
           <div className="session-empty">Aucune conversation.</div>
         )}
-        {sessions.map((session) => (
+        {visibleSessions.map((session) => (
           <div
             className={cn(
               "session-row",
@@ -116,10 +141,14 @@ export function Sidebar({
 
       <div className="sidebar__footer">
         <button type="button" className="server-card" onClick={onOpenServer}>
-          <span className={cn("status-dot", `is-${server?.state ?? "stopped"}`)} />
+          <span className={cn("status-dot", `is-${apiActive ? "running" : (server?.state ?? "stopped")}`)} />
           <span className="server-card__text">
-            <span className="server-card__state">{serverText(server)}</span>
-            <span className="server-card__model">{modelDisplayName(modelName)}</span>
+            <span className="server-card__state">
+              {apiActive ? "API configurée" : serverText(server)}
+            </span>
+            <span className="server-card__model">
+              {apiActive ? apiModel : modelDisplayName(modelName)}
+            </span>
           </span>
           <Server size={15} className="server-card__icon" />
         </button>

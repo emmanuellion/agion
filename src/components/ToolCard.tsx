@@ -14,6 +14,7 @@ import {
   ScanSearch,
   Terminal,
   Trash2,
+  Undo2,
   Wrench,
   X,
 } from "lucide-react";
@@ -37,6 +38,11 @@ const TOOL_META: Record<string, { label: string; icon: typeof FileText }> = {
   run_python: { label: "Script Python exécuté", icon: Terminal },
   python_setup: { label: "Environnement Python prêt", icon: Wrench },
   inspect_artifact: { label: "Livrable inspecté", icon: ScanSearch },
+  remember: { label: "Mémoire enregistrée", icon: Wrench },
+  recall: { label: "Mémoire consultée", icon: Search },
+  forget: { label: "Mémoire supprimée", icon: Trash2 },
+  undo_last: { label: "Modification annulée", icon: Undo2 },
+  git: { label: "Dépôt Git inspecté", icon: FileText },
 };
 
 type PreviewItem = { path: string; label?: string };

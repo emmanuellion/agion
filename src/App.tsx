@@ -5,10 +5,12 @@ import {
   ArrowRight,
   FilePlus2,
   FolderOpen,
+  Gauge,
   Globe2,
   Loader2,
   PanelLeft,
   Sparkles,
+  Undo2,
   Wrench,
   X,
 } from "lucide-react";
@@ -51,6 +53,7 @@ export default function App() {
   const [live, setLive] = useState<Live | null>(null);
   const [running, setRunning] = useState(false);
   const [step, setStep] = useState<{ step: number; max_steps: number } | null>(null);
+  const [contextUsage, setContextUsage] = useState<{ tokens: number; budget: number } | null>(null);
   const [activeTool, setActiveTool] = useState<ActiveTool | null>(null);
   const [server, setServer] = useState<ServerStatus | null>(null);
   const [models, setModels] = useState<ModelCandidate[]>([]);
@@ -109,6 +112,15 @@ export default function App() {
     [pushToast],
   );
 
+  const undoLast = useCallback(async () => {
+    try {
+      const message = await api.undoLast();
+      pushToast("success", message);
+    } catch (cause) {
+      pushToast("error", errorMessage(cause));
+    }
+  }, [pushToast]);
+
   const loadSession = useCallback(async (id: string) => {
     const session = await api.getSession(id);
     setCurrentId(id);
@@ -118,6 +130,7 @@ export default function App() {
     setActiveTool(null);
     setApproval(null);
     setErrorBanner(null);
+    setContextUsage(null);
     setAtBottom(true);
   }, []);
 
@@ -189,6 +202,17 @@ export default function App() {
         case "run_started":
           setRunning(true);
           setLive(null);
+          setContextUsage(null);
+          break;
+        case "context":
+          setContextUsage({ tokens: payload.tokens, budget: payload.budget });
+          break;
+        case "context_compacted":
+          setContextUsage({ tokens: payload.tokens, budget: payload.budget });
+          pushToast(
+            "info",
+            `Contexte compacté : ${payload.summarized_messages} messages résumés.`,
+          );
           break;
         case "step":
           setStep({ step: payload.step, max_steps: payload.max_steps });
@@ -525,14 +549,22 @@ export default function App() {
     );
   }
 
-  const missingModel = !config.model_path || appInfo?.model?.exists === false;
-  const serverReady = server?.state === "running";
-  const canChat = serverReady && !missingModel;
-  const showOnboarding = !onboardingDismissed && missingModel;
+  const apiConfigured = Boolean(
+    config.model.api_base_url.trim() && config.model.api_model.trim(),
+  );
+  const apiActive = config.model.provider === "api" && apiConfigured;
+  const missingModel =
+    config.model.provider === "api"
+      ? !apiConfigured
+      : !config.model_path || appInfo?.model?.exists === false;
+  const serverReady = apiActive || server?.state === "running";
+  const canChat = apiActive || (serverReady && !missingModel);
+  const showOnboarding =
+    !onboardingDismissed && missingModel && config.model.provider === "local";
   const banner =
     errorBanner ??
-    (server?.state === "error" ? server.error : null) ??
-    (!missingModel && server?.state === "stopped"
+    (server?.state === "error" && !apiActive ? server.error : null) ??
+    (!missingModel && !apiActive && server?.state === "stopped"
       ? "Le serveur llama est arrêté."
       : null);
 
@@ -550,6 +582,8 @@ export default function App() {
         running={running}
         server={server}
         modelName={config.model_path ?? ""}
+        apiActive={apiActive}
+        apiModel={config.model.api_model}
         theme={config.ui?.theme ?? "dark"}
         onToggleTheme={() => void changeTheme(config.ui?.theme === "light" ? "dark" : "light")}
         onNew={() => void newChat()}
@@ -574,7 +608,9 @@ export default function App() {
               <h1>{currentSession?.title ?? "Agion"}</h1>
               <p>
                 {messages.length} message{messages.length > 1 ? "s" : ""} ·{" "}
-                {modelDisplayName(config.model_path)}
+                {apiActive
+                  ? config.model.api_model
+                  : modelDisplayName(config.model_path)}
                 {currentSession && currentSession.usage.total_tokens > 0 && (
                   <> · {formatNumber(currentSession.usage.total_tokens)} tokens</>
                 )}
@@ -582,6 +618,24 @@ export default function App() {
             </div>
           </div>
           <div className="topbar__right">
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => void undoLast()}
+              disabled={running}
+              title="Annuler la dernière modification"
+            >
+              <Undo2 size={16} />
+            </button>
+            {contextUsage && contextUsage.budget > 0 && (
+              <span
+                className="pill pill--context"
+                title={`${formatNumber(contextUsage.tokens)} / ${formatNumber(contextUsage.budget)} tokens`}
+              >
+                <Gauge size={13} />
+                {Math.min(100, Math.round((contextUsage.tokens / contextUsage.budget) * 100))}%
+              </span>
+            )}
             {running && step && (
               <span className="pill pill--step">
                 <Sparkles size={13} />
@@ -596,7 +650,9 @@ export default function App() {
             <AlertTriangle size={16} className="banner__icon" />
             <span className="banner__text">
               {missingModel
-                ? "Aucun modèle Olala configuré. Choisis un fichier .gguf pour commencer."
+                ? config.model.provider === "api"
+                  ? "API incomplète : renseigne l'URL et le modèle dans les réglages."
+                  : "Aucun modèle Olala configuré. Choisis un fichier .gguf pour commencer."
                 : banner}
             </span>
             {missingModel ? (
@@ -605,11 +661,11 @@ export default function App() {
                 className="button small"
                 onClick={() => setSettingsOpen(true)}
               >
-                Choisir un modèle
+                Ouvrir les réglages
               </button>
             ) : (
               <>
-                {server?.state === "stopped" && (
+                {!apiActive && server?.state === "stopped" && (
                   <button type="button" className="button small" onClick={() => void startServer()}>
                     Démarrer
                   </button>

@@ -20,6 +20,7 @@ export const api = {
   openLocalPath: (path: string, force = false) =>
     invoke<void>("open_local_path", { path, force }),
   readPreview: (path: string) => invoke<string>("read_preview", { path }),
+  undoLast: () => invoke<string>("undo_last"),
   importModel: (path: string) => invoke<Config>("import_model", { path }),
 
   serverStatus: () => invoke<ServerStatus>("server_status"),

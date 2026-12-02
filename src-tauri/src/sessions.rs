@@ -185,6 +185,12 @@ pub struct Session {
     pub messages: Vec<Message>,
     #[serde(default)]
     pub usage: Usage,
+    /// Compact summary of messages before `summary_through`.
+    #[serde(default)]
+    pub compacted_summary: Option<String>,
+    /// Number of messages represented by `compacted_summary`.
+    #[serde(default)]
+    pub summary_through: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -208,6 +214,8 @@ impl Session {
             model,
             messages: Vec::new(),
             usage: Usage::default(),
+            compacted_summary: None,
+            summary_through: 0,
         }
     }
 

@@ -100,6 +100,7 @@ mod tests {
             tools: ToolsConfig::default(),
             shell_enabled: false,
             python_enabled: true,
+            sandbox_enabled: false,
             http: reqwest::Client::new(),
         }
     }

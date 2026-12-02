@@ -1,10 +1,15 @@
 pub mod agent;
 pub mod audit;
+pub mod backup;
 pub mod commands;
 pub mod config;
+pub mod context;
 pub mod events;
 pub mod llm;
 pub mod local_path;
+pub mod memory;
+pub mod redact;
+pub mod sandbox;
 pub mod security;
 pub mod server;
 pub mod sessions;
@@ -105,6 +110,7 @@ pub fn run() {
             commands::local_path_info,
             commands::open_local_path,
             commands::read_preview,
+            commands::undo_last,
             commands::export_session
         ])
         .build(tauri::generate_context!())

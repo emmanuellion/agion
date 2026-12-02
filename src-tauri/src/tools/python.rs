@@ -288,9 +288,14 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     std::fs::write(&script, code.as_bytes())
         .map_err(|e| format!("écriture du script impossible : {e}"))?;
 
-    let mut command = tokio::process::Command::new(&program);
+    let mut command = crate::sandbox::python_command(
+        &program,
+        &prefix,
+        &cwd.path,
+        &ctx.data_dir,
+        ctx.sandbox_enabled,
+    );
     command
-        .args(&prefix)
         .arg("-u")
         .arg(&script)
         .current_dir(&cwd.path)
@@ -336,6 +341,7 @@ mod tests {
             tools: ToolsConfig::default(),
             shell_enabled: false,
             python_enabled: true,
+            sandbox_enabled: false,
             http: reqwest::Client::new(),
         }
     }
@@ -417,6 +423,25 @@ print("office-ok")
         .unwrap();
         assert_eq!(out["exit_code"], 0, "{}", out["stderr"]);
         assert_eq!(out["stdout"].as_str().unwrap().trim(), "bundled-ok");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn runs_python_inside_the_macos_sandbox() {
+        if base_python().await.is_err() || !crate::sandbox::available() {
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("agion-python-sandbox-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = ctx(&dir);
+        c.sandbox_enabled = true;
+        let out = run(&c, &json!({"code": "print('sandbox-ok')"}))
+            .await
+            .unwrap();
+        assert_eq!(out["exit_code"], 0, "{}", out["stderr"]);
+        assert_eq!(out["stdout"].as_str().unwrap().trim(), "sandbox-ok");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

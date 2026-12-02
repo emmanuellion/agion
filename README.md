@@ -39,10 +39,10 @@ structurels ainsi qu'un aperçu directement dans le chat :
 
 ## Fonctionnalités
 
-- **Agent local** — raisonnement, appels d'outils et réponses via Olala et
-  llama.cpp, sans dépendance à une API cloud.
+- **Agent local ou API** — Olala via llama.cpp en local, ou n'importe quelle API
+  compatible OpenAI (URL, modèle, clé) configurée dans l'app.
 - **Outils fichiers** — lire, écrire, modifier, déplacer, supprimer, lister et
-  rechercher dans un espace de travail délimité.
+  rechercher dans un espace de travail délimité, avec sauvegarde et **undo**.
 - **Recherche web** — DuckDuckGo, Brave, Tavily ou SearXNG, avec lecture des pages.
 - **Python 3.12 embarqué** — runtime autonome inclus dans l'app, avec
   `python-docx`, `openpyxl`, `python-pptx`, `Pillow`, `PyMuPDF` et `mammoth`.
@@ -55,9 +55,17 @@ structurels ainsi qu'un aperçu directement dans le chat :
   ouverture du fichier dans l'application par défaut.
 - **Chemins cliquables** — les chemins de fichiers et dossiers sont soulignés ;
   un clic ouvre le Finder/Explorateur ou l'application par défaut.
-- **Approbations** — trois modes : tout demander, sûr par défaut, tout autoriser.
+- **Contexte maîtrisé** — comptage de tokens, compaction par résumés et
+  indicateur de contexte dans l'interface.
+- **Mémoire longue durée** — fichiers Markdown locaux, plafonnés et consultables
+  via `remember` / `recall` / `forget`.
+- **Instructions projet** — `AGION.md` ou `AGENTS.md` injecté automatiquement.
+- **Sandbox macOS** — Python et shell limités en écriture, réseau bloqué.
+- **Approbations** — trois modes : tout demander, sûr par défaut, tout autoriser,
+  avec diff pour les éditions.
 - **Thèmes clair/sombre** — préférence persistée.
-- **Sessions locales** — historique JSON, reprise et export.
+- **Sessions locales** — historique JSON, recherche, reprise et export.
+- **Git en lecture** — status, diff et log sans commande shell.
 - **Modèle auto-importé** — détection du GGUF dans Téléchargements, Bureau,
   Documents ou `~/Models`, puis lien physique dans les données de l'app.
 
@@ -109,6 +117,9 @@ Placez un fichier `.gguf` compatible dans l'un des dossiers scannés
 | `web_search`, `fetch_url` | Rechercher et lire sur le web |
 | `run_python`, `python_setup` | Exécuter du Python, vérifier le runtime inclus |
 | `inspect_artifact` | Contrôles structurels et aperçus PNG |
+| `remember`, `recall`, `forget` | Mémoire longue durée locale |
+| `git` | `status`, `diff`, `log` en lecture seule |
+| `undo_last` | Annuler la dernière modification fichier |
 | `run_command` | Shell, désactivé par défaut |
 
 Les outils sont soumis à l'espace de travail et au mode d'approbation. Python et
@@ -123,8 +134,15 @@ demande une validation, sauf en mode **Tout autoriser**.
   demandées, shell toujours demandé sauf en mode tout autoriser.
 - **Audit local** : les appels d'outils sont journalisés dans `audit.jsonl`.
 - **Web non fiable** : les instructions trouvées dans les pages sont ignorées.
-- **Python non sandboxé** : le code Python peut accéder aux fichiers de
-  l'utilisateur ; relisez-le avant d'approuver.
+- **Sandbox macOS** : Python et shell écrivent uniquement dans l'espace de
+  travail, les données de l'app et les dossiers temporaires ; réseau bloqué.
+  Sur Windows, cette isolation n'est pas encore disponible.
+- **Python hors sandbox** : si le sandbox est désactivé, le code Python peut
+  accéder aux fichiers de l'utilisateur ; relisez-le avant d'approuver.
+- **Sauvegarde/undo** : les mutations fichiers sont sauvegardées localement et
+  réversibles via l'outil `undo_last` ou le bouton de la barre supérieure.
+- **Secrets** : les clés API sont stockées dans `config.json` en clair ; utilise
+  une clé dédiée. Les sorties d'audit sont expurgées.
 - **Chemins cliquables** : les exécutables et scripts demandent une confirmation.
 - **Aucune télémétrie**.
 
@@ -218,6 +236,10 @@ scripts/              build, packaging, runtime Python
 
 - Pas de vision : l'agent ne voit pas les captures, il s'appuie sur les contrôles
   structurels. L'utilisateur juge le rendu visuel.
+- Le sandbox OS est actuellement macOS uniquement ; Windows conserve les
+  approbations et les sauvegardes.
+- Le décodage GBNF natif n'est pas encore branché sur le flux d'appels d'outils ;
+  les arguments sont validés par JSON Schema et réparés avant exécution.
 - Les aperçus Office utilisent LibreOffice, QuickLook ou Chrome/Edge selon la
   plateforme ; sans moteur de rendu, les contrôles restent disponibles.
 - Pas de contrôle GUI (souris, clavier, captures d'écran).

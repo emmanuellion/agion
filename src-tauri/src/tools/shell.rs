@@ -19,18 +19,8 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     }
     let timeout_secs = u64_or(args, "timeout_secs", 60).clamp(1, 300);
 
-    #[cfg(windows)]
-    let mut cmd = {
-        let mut c = tokio::process::Command::new("cmd");
-        c.arg("/C").arg(&command);
-        c
-    };
-    #[cfg(not(windows))]
-    let mut cmd = {
-        let mut c = tokio::process::Command::new("sh");
-        c.arg("-c").arg(&command);
-        c
-    };
+    let mut cmd =
+        crate::sandbox::shell_command(&command, &cwd.path, &ctx.data_dir, ctx.sandbox_enabled);
 
     cmd.current_dir(&cwd.path)
         .env("AGION_WORKSPACE", &ctx.workspace)
@@ -87,6 +77,7 @@ mod tests {
             tools: ToolsConfig::default(),
             shell_enabled: true,
             python_enabled: false,
+            sandbox_enabled: false,
             http: reqwest::Client::new(),
         };
         (dir, c)

@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 
 use crate::agent::{run_agent, AgentError, AgentHost};
 use crate::audit;
-use crate::config::{self, Config, ModelCandidate, ModelInfo};
+use crate::config::{self, Config, ModelCandidate, ModelInfo, ModelProvider};
 use crate::events::{AgentEvent, ServerStatus};
 use crate::llm::LlamaClient;
 use crate::local_path::PathInfo;
@@ -52,7 +52,7 @@ impl AgentHost for TauriHost {
                 "ok": ok,
                 "duration_ms": duration_ms,
                 "summary": summary,
-                "output": crate::tools::truncate_chars(output, 1500).0
+                "output": crate::redact::secrets(&crate::tools::truncate_chars(output, 1500).0)
             });
             let path = self.state.paths.audit_log.clone();
             tauri::async_runtime::spawn(async move { audit::append(&path, entry).await });
@@ -405,20 +405,42 @@ async fn prepare_and_spawn(
     };
     let cfg = state.config.read().await.clone();
 
-    let (status, api_key) = {
-        let server = state.server.lock().await;
-        (server.status(), server.api_key())
-    };
-    if status.state != "running" {
-        if status.state == "starting" {
-            return Err("Le serveur est encore en cours de démarrage…".into());
+    let client = match cfg.model.provider {
+        ModelProvider::Local => {
+            let (status, api_key) = {
+                let server = state.server.lock().await;
+                (server.status(), server.api_key())
+            };
+            if status.state != "running" {
+                if status.state == "starting" {
+                    return Err("Le serveur est encore en cours de démarrage…".into());
+                }
+                return Err("Le serveur llama n'est pas démarré. Clique sur « Démarrer ».".into());
+            }
+            let client = LlamaClient::new(status.port, state.http.clone())
+                .with_api_key(api_key)
+                .with_local(true);
+            if !client.health().await {
+                return Err(
+                    "Le serveur llama ne répond pas. Redémarre-le depuis les réglages.".into(),
+                );
+            }
+            client
         }
-        return Err("Le serveur llama n'est pas démarré. Clique sur « Démarrer ».".into());
-    }
-    let client = LlamaClient::new(status.port, state.http.clone()).with_api_key(api_key);
-    if !client.health().await {
-        return Err("Le serveur llama ne répond pas. Redémarre-le depuis les réglages.".into());
-    }
+        ModelProvider::Api => {
+            if cfg.model.api_base_url.trim().is_empty() {
+                return Err("Renseigne l'URL de l'API dans Réglages → Modèle & serveur.".into());
+            }
+            if cfg.model.api_model.trim().is_empty() {
+                return Err(
+                    "Renseigne le nom du modèle API dans Réglages → Modèle & serveur.".into(),
+                );
+            }
+            LlamaClient::from_url(cfg.model.api_base_url.clone(), state.http.clone())
+                .with_api_key(Some(cfg.model.api_key.clone()))
+                .with_model(Some(cfg.model.api_model.clone()))
+        }
+    };
 
     session.maybe_set_title(&content);
     session.messages.push(Message::user(content));
@@ -561,6 +583,11 @@ pub async fn read_preview(state: State<'_, AppState>, path: String) -> Result<St
         "data:{mime};base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
     ))
+}
+
+#[tauri::command]
+pub async fn undo_last(state: State<'_, AppState>) -> Result<String, String> {
+    crate::backup::undo_last(&state.paths.data_dir)
 }
 
 #[tauri::command]

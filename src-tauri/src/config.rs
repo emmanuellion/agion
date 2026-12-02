@@ -11,6 +11,7 @@ pub struct Config {
     pub agent: AgentConfig,
     pub tools: ToolsConfig,
     pub ui: UiConfig,
+    pub model: ModelConfig,
 }
 
 impl Default for Config {
@@ -21,6 +22,36 @@ impl Default for Config {
             agent: AgentConfig::default(),
             tools: ToolsConfig::default(),
             ui: UiConfig::default(),
+            model: ModelConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelProvider {
+    #[default]
+    Local,
+    Api,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelConfig {
+    pub provider: ModelProvider,
+    /// OpenAI-compatible base URL, without `/chat/completions`.
+    pub api_base_url: String,
+    pub api_key: String,
+    pub api_model: String,
+}
+
+impl Default for ModelConfig {
+    fn default() -> Self {
+        Self {
+            provider: ModelProvider::Local,
+            api_base_url: "https://api.openai.com/v1".to_string(),
+            api_key: String::new(),
+            api_model: String::new(),
         }
     }
 }
@@ -88,6 +119,8 @@ pub struct AgentConfig {
     pub reasoning_effort: String,
     /// Enables the `run_command` tool.
     pub shell_enabled: bool,
+    /// Runs Python and shell under a macOS Seatbelt sandbox (network denied).
+    pub sandbox_enabled: bool,
     /// Enables the `run_python` and `python_setup` tools.
     pub python_enabled: bool,
     /// Allows tools to access paths outside the workspace (still approval-gated).
@@ -103,12 +136,13 @@ impl Default for AgentConfig {
         Self {
             workspace: default_workspace().to_string_lossy().to_string(),
             approval_mode: ApprovalMode::AutoSafe,
-            max_steps: 10,
+            max_steps: 30,
             temperature: 0.6,
             top_p: 0.95,
             max_tokens: 2048,
             reasoning_effort: "low".to_string(),
             shell_enabled: false,
+            sandbox_enabled: true,
             python_enabled: true,
             allow_outside_workspace: false,
             preserve_reasoning: false,
@@ -211,7 +245,14 @@ impl Config {
             self.server.port = 18080;
         }
 
-        self.agent.max_steps = self.agent.max_steps.clamp(1, 40);
+        self.model.api_base_url = self
+            .model
+            .api_base_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        self.model.api_model = self.model.api_model.trim().to_string();
+        self.agent.max_steps = self.agent.max_steps.clamp(1, 60);
         self.agent.temperature = self.agent.temperature.clamp(0.0, 2.0);
         self.agent.top_p = self.agent.top_p.clamp(0.01, 1.0);
         self.agent.max_tokens = self.agent.max_tokens.clamp(64, 32_768);
@@ -639,6 +680,19 @@ mod tests {
         assert_eq!(cfg.agent.temperature, 2.0);
         assert_eq!(cfg.agent.reasoning_effort, "low");
         assert_eq!(cfg.tools.max_results, 10);
+    }
+
+    #[test]
+    fn defaults_to_local_and_normalizes_api() {
+        let cfg = Config::default();
+        assert_eq!(cfg.model.provider, ModelProvider::Local);
+        let mut cfg = Config::default();
+        cfg.model.provider = ModelProvider::Api;
+        cfg.model.api_base_url = " https://example.test/v1/ ".into();
+        cfg.model.api_model = " model-x ".into();
+        cfg.normalize();
+        assert_eq!(cfg.model.api_base_url, "https://example.test/v1");
+        assert_eq!(cfg.model.api_model, "model-x");
     }
 
     #[test]

@@ -50,6 +50,8 @@ pub struct LlamaClient {
     http: reqwest::Client,
     pub base_url: String,
     api_key: Option<String>,
+    model: Option<String>,
+    local: bool,
 }
 
 impl LlamaClient {
@@ -58,6 +60,8 @@ impl LlamaClient {
             http,
             base_url: format!("http://127.0.0.1:{port}"),
             api_key: None,
+            model: None,
+            local: true,
         }
     }
 
@@ -66,11 +70,23 @@ impl LlamaClient {
             http,
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key: None,
+            model: None,
+            local: false,
         }
     }
 
     pub fn with_api_key(mut self, key: Option<String>) -> Self {
         self.api_key = key;
+        self
+    }
+
+    pub fn with_model(mut self, model: Option<String>) -> Self {
+        self.model = model.filter(|value| !value.trim().is_empty());
+        self
+    }
+
+    pub fn with_local(mut self, local: bool) -> Self {
+        self.local = local;
         self
     }
 
@@ -111,6 +127,84 @@ impl LlamaClient {
             .map_err(|e| LlmError::Parse(e.to_string()))
     }
 
+    /// Exact tokenizer endpoint of llama.cpp. API providers do not expose it;
+    /// callers should fall back to a calibrated estimate when this fails.
+    pub async fn tokenize(&self, text: &str) -> Result<usize, LlmError> {
+        if !self.local {
+            return Err(LlmError::Parse(
+                "tokenizer indisponible pour une API".into(),
+            ));
+        }
+        let resp = self
+            .auth(
+                self.http
+                    .post(format!("{}/tokenize", self.base_url))
+                    .json(&json!({"content": text, "add_bos": false})),
+            )
+            .send()
+            .await
+            .map_err(|e| LlmError::Http(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(LlmError::Api {
+                status: resp.status().as_u16(),
+                body: String::new(),
+            });
+        }
+        let value: Value = resp
+            .json()
+            .await
+            .map_err(|e| LlmError::Parse(e.to_string()))?;
+        value["tokens"]
+            .as_array()
+            .map(|tokens| tokens.len())
+            .ok_or_else(|| LlmError::Parse("réponse /tokenize sans tokens".into()))
+    }
+
+    /// Non-streaming completion used for context compaction and summaries.
+    pub async fn complete(
+        &self,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+    ) -> Result<String, LlmError> {
+        let mut body = json!({
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user}
+            ],
+            "stream": false,
+            "temperature": 0.2,
+            "max_tokens": max_tokens
+        });
+        if let Some(model) = &self.model {
+            body["model"] = Value::String(model.clone());
+        }
+        let resp = self
+            .auth(
+                self.http
+                    .post(format!("{}/v1/chat/completions", self.base_url))
+                    .json(&body),
+            )
+            .send()
+            .await
+            .map_err(|e| LlmError::Http(e.to_string()))?;
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            let (body, _) = crate::tools::truncate_chars(body.trim(), 1200);
+            return Err(LlmError::Api { status, body });
+        }
+        let value: Value = resp
+            .json()
+            .await
+            .map_err(|e| LlmError::Parse(e.to_string()))?;
+        value["choices"][0]["message"]["content"]
+            .as_str()
+            .map(|content| content.trim().to_string())
+            .filter(|content| !content.is_empty())
+            .ok_or_else(|| LlmError::Parse("réponse de résumé vide".into()))
+    }
+
     pub async fn stream_chat(
         &self,
         messages: &[Value],
@@ -129,9 +223,16 @@ impl LlamaClient {
             "stream_options": {"include_usage": true},
             "temperature": params.temperature,
             "top_p": params.top_p,
-            "max_tokens": params.max_tokens,
-            "reasoning_effort": params.reasoning_effort
+            "max_tokens": params.max_tokens
         });
+        if let Some(model) = &self.model {
+            body["model"] = Value::String(model.clone());
+        }
+        // Local llama.cpp understands Olala's reasoning_effort extension;
+        // generic OpenAI-compatible providers may reject it.
+        if self.local {
+            body["reasoning_effort"] = Value::String(params.reasoning_effort.clone());
+        }
         if !tools.is_empty() {
             body["tools"] = Value::Array(tools.to_vec());
             body["tool_choice"] = Value::String("auto".into());
