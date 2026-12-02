@@ -9,12 +9,17 @@ import {
   Info,
   Loader2,
   Palette,
+  PlugZap,
+  Plus,
   Server,
   Shield,
+  Trash2,
   X,
 } from "lucide-react";
 import type {
   AgentConfig,
+  ApiProfile,
+  ApiProbe,
   AppInfo,
   Config,
   ModelCandidate,
@@ -64,11 +69,16 @@ export function SettingsModal({
   const [error, setError] = useState<string | null>(null);
   const [audit, setAudit] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const [probing, setProbing] = useState(false);
+  const [probe, setProbe] = useState<ApiProbe | null>(null);
+  const [probeError, setProbeError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!visible) return;
     setDraft(structuredClone(config));
     setError(null);
+    setProbe(null);
+    setProbeError(null);
   }, [visible, config]);
 
   useEffect(() => {
@@ -89,6 +99,117 @@ export function SettingsModal({
     setDraft((value) => ({ ...value, tools: { ...value.tools, ...patch } }));
   const setModel = (patch: Partial<ModelConfig>) =>
     setDraft((value) => ({ ...value, model: { ...value.model, ...patch } }));
+  const activeProfile =
+    draft.model.profiles.find((profile) => profile.id === draft.model.active_profile) ??
+    draft.model.profiles[0];
+  const updateProfile = (patch: Partial<ApiProfile>) =>
+    setDraft((value) => {
+      let profiles = value.model.profiles;
+      let active = value.model.active_profile;
+      if (profiles.length === 0) {
+        profiles = [
+          {
+            id: "default",
+            name: "API par défaut",
+            base_url: value.model.api_base_url,
+            api_key: value.model.api_key,
+            model: value.model.api_model,
+          },
+        ];
+        active = "default";
+      }
+      if (!profiles.some((profile) => profile.id === active)) active = profiles[0].id;
+      const next = profiles.map((profile) =>
+        profile.id === active ? { ...profile, ...patch } : profile,
+      );
+      const selected = next.find((profile) => profile.id === active)!;
+      return {
+        ...value,
+        model: {
+          ...value.model,
+          profiles: next,
+          active_profile: active,
+          api_base_url: selected.base_url,
+          api_key: selected.api_key,
+          api_model: selected.model,
+        },
+      };
+    });
+  const addProfile = () =>
+    setDraft((value) => {
+      const id = `api-${Date.now()}`;
+      const profile: ApiProfile = {
+        id,
+        name: "Nouveau profil",
+        base_url: value.model.profiles[0]?.base_url ?? "https://api.openai.com/v1",
+        api_key: "",
+        model: "",
+      };
+      return {
+        ...value,
+        model: {
+          ...value.model,
+          provider: "api",
+          profiles: [...value.model.profiles, profile],
+          active_profile: id,
+          api_base_url: profile.base_url,
+          api_key: "",
+          api_model: "",
+        },
+      };
+    });
+  const selectProfile = (id: string) =>
+    setDraft((value) => {
+      const profile = value.model.profiles.find((item) => item.id === id);
+      if (!profile) return value;
+      return {
+        ...value,
+        model: {
+          ...value.model,
+          provider: "api",
+          active_profile: id,
+          api_base_url: profile.base_url,
+          api_key: profile.api_key,
+          api_model: profile.model,
+        },
+      };
+    });
+  const removeProfile = () =>
+    setDraft((value) => {
+      const remaining = value.model.profiles.filter(
+        (profile) => profile.id !== value.model.active_profile,
+      );
+      const selected = remaining[0];
+      return {
+        ...value,
+        model: {
+          ...value.model,
+          profiles: remaining,
+          active_profile: selected?.id ?? "",
+          api_base_url: selected?.base_url ?? "",
+          api_key: selected?.api_key ?? "",
+          api_model: selected?.model ?? "",
+        },
+      };
+    });
+  const testApi = async () => {
+    const base = activeProfile?.base_url ?? draft.model.api_base_url;
+    const key = activeProfile?.api_key ?? draft.model.api_key;
+    setProbing(true);
+    setProbeError(null);
+    setProbe(null);
+    try {
+      const result = await api.testApiConnection(base, key);
+      setProbe(result);
+      if (!activeProfile?.model && result.models[0]) {
+        updateProfile({ model: result.models[0], base_url: base, api_key: key });
+      }
+    } catch (cause) {
+      setProbeError(errorMessage(cause));
+    } finally {
+      setProbing(false);
+    }
+  };
   const setTheme = (theme: "dark" | "light") =>
     setDraft((value) => ({ ...value, ui: { ...value.ui, theme } }));
 
@@ -176,8 +297,8 @@ export function SettingsModal({
             {tab === "model" && (
               <>
                 <Section
-                  title="Fournisseur du modèle"
-                  description="Utilise Olala en local via llama.cpp, ou une API compatible OpenAI. Les clés restent dans la configuration locale de l'app."
+                  title="Connexion au modèle"
+                  description="Un modèle local llama.cpp, ou plusieurs profils API compatibles OpenAI — chacun avec son URL, son modèle et son token."
                 >
                   <div className="grid-2">
                     <Field label="Backend">
@@ -192,33 +313,113 @@ export function SettingsModal({
                       </select>
                     </Field>
                     {draft.model.provider === "api" && (
-                      <Field label="Modèle API" hint="Nom exact attendu par l'API.">
-                        <input
-                          value={draft.model.api_model}
-                          placeholder="gpt-4.1-mini"
-                          onChange={(event) => setModel({ api_model: event.target.value })}
-                        />
+                      <Field label="Profil API">
+                        <div className="inline-input">
+                          <select
+                            value={draft.model.active_profile}
+                            onChange={(event) => selectProfile(event.target.value)}
+                          >
+                            {draft.model.profiles.length === 0 && (
+                              <option value="">Aucun profil</option>
+                            )}
+                            {draft.model.profiles.map((profile) => (
+                              <option key={profile.id} value={profile.id}>
+                                {profile.name || profile.model || "Sans nom"}
+                              </option>
+                            ))}
+                          </select>
+                          <button type="button" className="icon-button" onClick={addProfile} title="Ajouter un profil">
+                            <Plus size={15} />
+                          </button>
+                          {activeProfile && (
+                            <button type="button" className="icon-button" onClick={removeProfile} title="Supprimer ce profil">
+                              <Trash2 size={15} />
+                            </button>
+                          )}
+                        </div>
                       </Field>
                     )}
                   </div>
                   {draft.model.provider === "api" && (
                     <>
-                      <Field label="URL de base" hint="Sans /chat/completions.">
-                        <input
-                          value={draft.model.api_base_url}
-                          placeholder="https://api.openai.com/v1"
-                          onChange={(event) => setModel({ api_base_url: event.target.value })}
-                        />
-                      </Field>
-                      <Field label="Clé API" hint="Stockée en clair dans config.json, ou laisse vide et utilise AGION_API_KEY.">
-                        <input
-                          type="password"
-                          value={draft.model.api_key}
-                          placeholder="sk-…"
-                          autoComplete="off"
-                          onChange={(event) => setModel({ api_key: event.target.value })}
-                        />
-                      </Field>
+                      <div className="provider-presets">
+                        {[
+                          ["OpenAI", "https://api.openai.com/v1", "gpt-4.1"],
+                          ["Ollama", "http://127.0.0.1:11434/v1", "llama3.1"],
+                          ["LM Studio", "http://127.0.0.1:1234/v1", "local-model"],
+                          ["llama.cpp", "http://127.0.0.1:8080/v1", "local-model"],
+                          ["vLLM", "http://127.0.0.1:8000/v1", "local-model"],
+                        ].map(([name, base, model]) => (
+                          <button
+                            type="button"
+                            key={name}
+                            className="preset-chip"
+                            onClick={() =>
+                              updateProfile({
+                                name,
+                                base_url: base,
+                                model: activeProfile?.model || model,
+                              })
+                            }
+                          >
+                            {name}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="grid-2">
+                        <Field label="Nom du profil">
+                          <input
+                            value={activeProfile?.name ?? ""}
+                            placeholder="Mon serveur local"
+                            onChange={(event) => updateProfile({ name: event.target.value })}
+                          />
+                        </Field>
+                        <Field label="Modèle" hint="Découvert via /v1/models ou saisi à la main.">
+                          <input
+                            list="api-model-options"
+                            value={activeProfile?.model ?? draft.model.api_model}
+                            placeholder="gpt-4.1-mini"
+                            onChange={(event) => updateProfile({ model: event.target.value })}
+                          />
+                          <datalist id="api-model-options">
+                            {probe?.models.map((model) => (
+                              <option key={model} value={model} />
+                            ))}
+                          </datalist>
+                        </Field>
+                        <Field label="URL de base" hint="Sans /chat/completions." wide>
+                          <input
+                            value={activeProfile?.base_url ?? draft.model.api_base_url}
+                            placeholder="https://api.openai.com/v1"
+                            onChange={(event) => updateProfile({ base_url: event.target.value })}
+                          />
+                        </Field>
+                        <Field label="Token API" hint="Laisse vide pour utiliser AGION_API_KEY." wide>
+                          <input
+                            type="password"
+                            value={activeProfile?.api_key ?? draft.model.api_key}
+                            placeholder="sk-…"
+                            autoComplete="off"
+                            onChange={(event) => updateProfile({ api_key: event.target.value })}
+                          />
+                        </Field>
+                      </div>
+                      <div className="inline-actions">
+                        <button type="button" className="button" onClick={() => void testApi()} disabled={probing}>
+                          {probing ? <Loader2 size={14} className="spin" /> : <PlugZap size={14} />}
+                          {probing ? "Connexion…" : "Tester la connexion"}
+                        </button>
+                        {probe && (
+                          <span className="pill pill--running">
+                            <Check size={13} /> {probe.models.length} modèle(s) · {probe.latency_ms} ms
+                          </span>
+                        )}
+                      </div>
+                      {probeError && <p className="form-error">{probeError}</p>}
+                      <p className="hint">
+                        Compatible OpenAI, Ollama, LM Studio, llama.cpp, vLLM et tout endpoint
+                        <code> /v1/chat/completions</code>. Chaque profil garde son propre token.
+                      </p>
                     </>
                   )}
                 </Section>

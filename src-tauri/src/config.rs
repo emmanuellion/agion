@@ -37,12 +37,38 @@ pub enum ModelProvider {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct ApiProfile {
+    pub id: String,
+    pub name: String,
+    /// OpenAI-compatible base URL, without `/chat/completions`.
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+}
+
+impl Default for ApiProfile {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            base_url: "https://api.openai.com/v1".to_string(),
+            api_key: String::new(),
+            model: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ModelConfig {
     pub provider: ModelProvider,
     /// OpenAI-compatible base URL, without `/chat/completions`.
     pub api_base_url: String,
     pub api_key: String,
     pub api_model: String,
+    /// Multiple API endpoints, each with its own token and model.
+    pub profiles: Vec<ApiProfile>,
+    pub active_profile: String,
 }
 
 impl Default for ModelConfig {
@@ -52,6 +78,8 @@ impl Default for ModelConfig {
             api_base_url: "https://api.openai.com/v1".to_string(),
             api_key: String::new(),
             api_model: String::new(),
+            profiles: Vec::new(),
+            active_profile: String::new(),
         }
     }
 }
@@ -267,6 +295,60 @@ impl Config {
             .trim_end_matches('/')
             .to_string();
         self.model.api_model = self.model.api_model.trim().to_string();
+        let mut seen_ids = std::collections::HashSet::new();
+        for (index, profile) in self.model.profiles.iter_mut().enumerate() {
+            profile.id = profile.id.trim().to_string();
+            if profile.id.is_empty() || !seen_ids.insert(profile.id.clone()) {
+                profile.id = format!("api-{}", index + 1);
+                seen_ids.insert(profile.id.clone());
+            }
+            profile.name = profile.name.trim().to_string();
+            if profile.name.is_empty() {
+                profile.name = format!("Profil API {}", index + 1);
+            }
+            profile.base_url = profile.base_url.trim().trim_end_matches('/').to_string();
+            profile.model = profile.model.trim().to_string();
+            profile.api_key = profile.api_key.trim().to_string();
+        }
+        self.model.profiles.retain(|profile| {
+            !profile.base_url.is_empty() || !profile.model.is_empty() || !profile.api_key.is_empty()
+        });
+        if self.model.profiles.is_empty()
+            && (!self.model.api_base_url.is_empty() && !self.model.api_model.is_empty()
+                || !self.model.api_key.is_empty())
+        {
+            self.model.profiles.push(ApiProfile {
+                id: "default".to_string(),
+                name: "API par défaut".to_string(),
+                base_url: self.model.api_base_url.clone(),
+                api_key: self.model.api_key.clone(),
+                model: self.model.api_model.clone(),
+            });
+            self.model.active_profile = "default".to_string();
+        }
+        if self
+            .model
+            .profiles
+            .iter()
+            .all(|profile| profile.id != self.model.active_profile)
+        {
+            self.model.active_profile = self
+                .model
+                .profiles
+                .first()
+                .map(|profile| profile.id.clone())
+                .unwrap_or_default();
+        }
+        if let Some(profile) = self
+            .model
+            .profiles
+            .iter()
+            .find(|profile| profile.id == self.model.active_profile)
+        {
+            self.model.api_base_url = profile.base_url.clone();
+            self.model.api_key = profile.api_key.clone();
+            self.model.api_model = profile.model.clone();
+        }
         self.agent.max_steps = self.agent.max_steps.clamp(1, 60);
         self.agent.temperature = self.agent.temperature.clamp(0.0, 2.0);
         self.agent.top_p = self.agent.top_p.clamp(0.01, 1.0);
@@ -708,6 +790,33 @@ mod tests {
         cfg.normalize();
         assert_eq!(cfg.model.api_base_url, "https://example.test/v1");
         assert_eq!(cfg.model.api_model, "model-x");
+    }
+
+    #[test]
+    fn keeps_multiple_api_profiles_and_syncs_active() {
+        let mut cfg = Config::default();
+        cfg.model.profiles = vec![
+            ApiProfile {
+                id: "openai".into(),
+                name: "OpenAI".into(),
+                base_url: "https://api.openai.com/v1/".into(),
+                api_key: "sk-a".into(),
+                model: "gpt-4.1".into(),
+            },
+            ApiProfile {
+                id: "ollama".into(),
+                name: "Ollama".into(),
+                base_url: "http://127.0.0.1:11434/v1".into(),
+                api_key: String::new(),
+                model: "llama3.1".into(),
+            },
+        ];
+        cfg.model.active_profile = "ollama".into();
+        cfg.normalize();
+        assert_eq!(cfg.model.profiles.len(), 2);
+        assert_eq!(cfg.model.api_base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(cfg.model.api_model, "llama3.1");
+        assert_eq!(cfg.model.profiles[0].base_url, "https://api.openai.com/v1");
     }
 
     #[test]

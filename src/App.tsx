@@ -5,6 +5,7 @@ import {
   ArrowRight,
   FilePlus2,
   FolderOpen,
+  Cpu,
   FolderTree,
   Gauge,
   ListTree,
@@ -480,6 +481,34 @@ export default function App() {
     [config, pushToast],
   );
 
+  const switchModel = useCallback(
+    async (selection: string) => {
+      if (!config) return;
+      if (selection === "local") {
+        await saveConfig({
+          ...config,
+          model: { ...config.model, provider: "local" },
+        });
+        return;
+      }
+      const id = selection.startsWith("api:") ? selection.slice(4) : "";
+      const profile = config.model.profiles.find((item) => item.id === id);
+      if (!profile) return;
+      await saveConfig({
+        ...config,
+        model: {
+          ...config.model,
+          provider: "api",
+          active_profile: profile.id,
+          api_base_url: profile.base_url,
+          api_key: profile.api_key,
+          api_model: profile.model,
+        },
+      });
+    },
+    [config, saveConfig],
+  );
+
   const changePlanMode = useCallback(
     async (enabled: boolean) => {
       if (!config) return;
@@ -585,6 +614,10 @@ export default function App() {
     config.model.api_base_url.trim() && config.model.api_model.trim(),
   );
   const apiActive = config.model.provider === "api" && apiConfigured;
+  const activeApiProfile =
+    config.model.profiles.find((profile) => profile.id === config.model.active_profile) ??
+    config.model.profiles[0];
+  const modelSelection = apiActive ? `api:${activeApiProfile?.id ?? ""}` : "local";
   const missingModel =
     config.model.provider === "api"
       ? !apiConfigured
@@ -666,6 +699,19 @@ export default function App() {
             </div>
           </div>
           <div className="topbar__right">
+            <label className="model-switch" title="Changer de modèle ou de fournisseur">
+              <Cpu size={14} />
+              <select value={modelSelection} onChange={(event) => void switchModel(event.target.value)}>
+                <option value="local">
+                  Local · {modelDisplayName(config.model_path)}
+                </option>
+                {config.model.profiles.map((profile) => (
+                  <option key={profile.id} value={`api:${profile.id}`}>
+                    {profile.name || "API"} · {profile.model || "modèle non défini"}
+                  </option>
+                ))}
+              </select>
+            </label>
             <button
               type="button"
               className="icon-button"

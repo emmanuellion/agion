@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppInfo,
+  ApiProbe,
   Config,
   ModelCandidate,
   ModelInfo,
@@ -24,6 +25,8 @@ export const api = {
   undoLast: () => invoke<string>("undo_last"),
   workspaceTree: (path?: string, depth = 2) =>
     invoke<WorkspaceTreeEntry[]>("workspace_tree", { path, depth }),
+  testApiConnection: (baseUrl: string, apiKey: string) =>
+    invoke<ApiProbe>("test_api_connection", { baseUrl, apiKey }),
   importModel: (path: string) => invoke<Config>("import_model", { path }),
 
   serverStatus: () => invoke<ServerStatus>("server_status"),

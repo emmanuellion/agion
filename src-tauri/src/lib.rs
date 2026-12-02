@@ -114,6 +114,7 @@ pub fn run() {
             commands::read_preview,
             commands::undo_last,
             commands::workspace_tree,
+            commands::test_api_connection,
             commands::export_session
         ])
         .build(tauri::generate_context!())

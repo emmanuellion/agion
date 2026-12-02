@@ -20,6 +20,9 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 - Outils `run_tests`, `diagnostics`, `office_create`, `lsp_diagnostics`.
 - Jeu de 30 tâches d'évaluation (`evals/tasks.json`).
 - Liste d'autorisation des domaines web.
+- Profils API multiples (OpenAI, Ollama, LM Studio, llama.cpp, vLLM), test de
+  connexion, découverte `/v1/models` et sélecteur de modèle dans la topbar.
+- Allowlist de chemins supplémentaires.
 - Mode optionnel GBNF/envelope JSON pour les modèles locaux.
 - Diff dans la modale d'approbation, recherche de sessions.
 - Expurgation des secrets dans l'audit.

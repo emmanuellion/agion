@@ -124,6 +124,73 @@ pub async fn get_config(state: State<'_, AppState>) -> Result<Config, String> {
     Ok(state.config.read().await.clone())
 }
 
+#[derive(serde::Serialize)]
+pub struct ApiProbe {
+    pub models: Vec<String>,
+    pub latency_ms: u64,
+}
+
+#[tauri::command]
+pub async fn test_api_connection(
+    state: State<'_, AppState>,
+    base_url: String,
+    api_key: String,
+) -> Result<ApiProbe, String> {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("URL de base vide".into());
+    }
+    let key = if api_key.trim().is_empty() {
+        std::env::var("AGION_API_KEY").unwrap_or_default()
+    } else {
+        api_key.trim().to_string()
+    };
+    let endpoint = format!("{base}/models");
+    let started = std::time::Instant::now();
+    let mut request = state
+        .http
+        .get(&endpoint)
+        .timeout(std::time::Duration::from_secs(20))
+        .header("Accept", "application/json");
+    if !key.is_empty() {
+        request = request.bearer_auth(&key);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|error| format!("connexion impossible : {error}"))?;
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!(
+            "l'API a répondu {status} sur /models : {}",
+            body.chars().take(300).collect::<String>()
+        ));
+    }
+    let value: Value = serde_json::from_str(&body)
+        .map_err(|error| format!("réponse /models invalide : {error}"))?;
+    let mut models = Vec::new();
+    for list in ["data", "models"] {
+        if let Some(items) = value.get(list).and_then(|value| value.as_array()) {
+            for item in items {
+                let id = item
+                    .get("id")
+                    .or_else(|| item.get("name"))
+                    .and_then(|value| value.as_str());
+                if let Some(id) = id {
+                    if !models.iter().any(|existing| existing == id) {
+                        models.push(id.to_string());
+                    }
+                }
+            }
+        }
+    }
+    Ok(ApiProbe {
+        models,
+        latency_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
 #[tauri::command]
 pub async fn save_config(
     _app: AppHandle,

@@ -55,11 +55,26 @@ export interface UiConfig {
 
 export type ModelProvider = "local" | "api";
 
+export interface ApiProfile {
+  id: string;
+  name: string;
+  base_url: string;
+  api_key: string;
+  model: string;
+}
+
 export interface ModelConfig {
   provider: ModelProvider;
   api_base_url: string;
   api_key: string;
   api_model: string;
+  profiles: ApiProfile[];
+  active_profile: string;
+}
+
+export interface ApiProbe {
+  models: string[];
+  latency_ms: number;
 }
 
 export interface Config {
