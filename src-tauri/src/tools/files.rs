@@ -124,14 +124,14 @@ pub fn read_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     }
     if meta.len() > MAX_READ_BYTES {
         return Err(format!(
-            "fichier trop volumineux ({} octets, limite {}). Utilise un outil externe ou augmente la limite.",
+            "fichier trop volumineux ({} octets, limite {}). Cherche le passage utile avec search_text.",
             meta.len(),
             MAX_READ_BYTES
         ));
     }
     let bytes = fs::read(&resolved.path).map_err(|e| format!("lecture impossible : {e}"))?;
     if bytes.iter().take(8192).any(|b| *b == 0) {
-        return Err("fichier binaire : lecture texte impossible".into());
+        return Err("fichier binaire : read_file ne lit que du texte. Pour un PDF ou un fichier Office, utilise read_document.".into());
     }
     let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.lines().collect();
@@ -182,7 +182,7 @@ pub fn write_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
                 .map_err(|e| format!("création du dossier impossible : {e}"))?;
         }
     }
-    ctx.backup(path, "écriture de fichier");
+    ctx.backup(&[path], "écriture de fichier");
     write_atomic(path, content.as_bytes())?;
     Ok(json!({
         "path": display_path(ctx, path),
@@ -246,7 +246,7 @@ pub fn edit_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     } else {
         text.replacen(&old, &new, 1)
     };
-    ctx.backup(&resolved.path, "modification de fichier");
+    ctx.backup(&[&resolved.path], "modification de fichier");
     write_atomic(&resolved.path, updated.as_bytes())?;
     Ok(json!({
         "path": display_path(ctx, &resolved.path),
@@ -269,7 +269,7 @@ pub fn delete_path(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         kind_of(&meta)
     };
 
-    ctx.backup(path, "suppression");
+    ctx.backup(&[path], "suppression");
     if permanent {
         if meta.is_dir() {
             fs::remove_dir_all(path).map_err(|e| format!("suppression du dossier : {e}"))?;
@@ -310,12 +310,17 @@ pub fn move_path(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     if src.path == dst.path {
         return Err("source et destination sont identiques".into());
     }
-    ctx.backup(&src.path, "déplacement (source)");
-    ctx.backup(&dst.path, "déplacement (destination)");
+    if dst.path.exists() && !overwrite {
+        return Err("la destination existe déjà (overwrite=false)".into());
+    }
+    // Copying leaves the source untouched: only the destination changes.
+    let touched: &[&Path] = if copy {
+        &[&dst.path]
+    } else {
+        &[&src.path, &dst.path]
+    };
+    ctx.backup(touched, if copy { "copie" } else { "déplacement" });
     if dst.path.exists() {
-        if !overwrite {
-            return Err("la destination existe déjà (overwrite=false)".into());
-        }
         if dst.path.is_dir() {
             fs::remove_dir_all(&dst.path).map_err(|e| format!("destination : {e}"))?;
         } else {
@@ -368,7 +373,7 @@ pub fn make_dir(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         }
         return Err("un fichier porte déjà ce nom".into());
     }
-    ctx.backup(path, "création de dossier");
+    ctx.backup(&[path], "création de dossier");
     if recursive {
         fs::create_dir_all(path).map_err(|e| format!("création : {e}"))?;
     } else {
@@ -604,6 +609,7 @@ mod tests {
             shell_enabled: false,
             python_enabled: false,
             sandbox_enabled: false,
+            subagents: false,
             http: reqwest::Client::new(),
         };
         (dir, ctx)

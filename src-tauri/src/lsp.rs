@@ -294,6 +294,7 @@ mod tests {
             shell_enabled: false,
             python_enabled: false,
             sandbox_enabled: false,
+            subagents: false,
             http: reqwest::Client::new(),
         };
         let result = diagnostics(&ctx, &json!({"path": "bad.cpp"})).await;

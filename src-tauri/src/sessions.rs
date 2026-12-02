@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -152,24 +152,6 @@ impl Message {
             value["name"] = Value::String(name.clone());
         }
         value
-    }
-
-    fn approx_tokens(&self) -> usize {
-        let mut chars = self
-            .content
-            .as_ref()
-            .map(|c| c.chars().count())
-            .unwrap_or(0);
-        if let Some(reasoning) = &self.reasoning_content {
-            chars += reasoning.chars().count();
-        }
-        if let Some(calls) = &self.tool_calls {
-            for call in calls {
-                chars +=
-                    call.function.name.chars().count() + call.function.arguments.chars().count();
-            }
-        }
-        chars / 3 + 8
     }
 }
 
@@ -326,50 +308,73 @@ pub fn build_structured_messages(
     out
 }
 
-pub fn estimate_tokens(history: &[Message]) -> usize {
-    history.iter().map(|m| m.approx_tokens()).sum()
+/// Tokens a message costs once sent, estimated on its wire form.
+fn message_tokens(message: &Message, preserve_reasoning: bool) -> usize {
+    crate::context::estimate_text_tokens(&message.to_api(preserve_reasoning).to_string())
 }
+
+fn total_tokens(history: &[Message], preserve_reasoning: bool) -> usize {
+    history
+        .iter()
+        .map(|message| message_tokens(message, preserve_reasoning))
+        .sum()
+}
+
+/// Tool results always kept whole in the turn being worked on.
+const KEEP_RECENT_RESULTS: usize = 2;
 
 pub struct Trimmed {
     pub messages: Vec<Message>,
+    /// Messages left out, or tool results shortened, for this request.
     pub dropped: usize,
-    pub estimated_tokens: usize,
 }
 
-/// Drops the oldest complete turns until the history fits in `budget` tokens.
-/// The latest user turn is always preserved.
-pub fn trim_history(history: &[Message], budget: usize) -> Trimmed {
-    let mut groups: Vec<Vec<Message>> = Vec::new();
-    for message in history {
-        if message.role == "user" || groups.is_empty() {
-            groups.push(Vec::new());
-        }
-        if let Some(last) = groups.last_mut() {
-            last.push(message.clone());
-        }
+/// Fits the history in `budget` tokens for one request. The oldest complete
+/// turns go first. If the turn in progress is still too big, its older tool
+/// results are replaced by a short note, the latest ones are kept.
+pub fn trim_history(history: &[Message], budget: usize, preserve_reasoning: bool) -> Trimmed {
+    let turns = history
+        .iter()
+        .rposition(|message| message.role == "user")
+        .unwrap_or(0);
+    let mut start = 0;
+    let mut dropped = 0;
+    while start < turns && total_tokens(&history[start..], preserve_reasoning) > budget {
+        let next = history[start + 1..]
+            .iter()
+            .position(|message| message.role == "user")
+            .map_or(turns, |offset| start + 1 + offset);
+        dropped += next - start;
+        start = next;
     }
 
-    let mut flat: Vec<Message> = groups.iter().flatten().cloned().collect();
-    let mut dropped = 0usize;
-    while groups.len() > 1 && estimate_tokens(&flat) > budget {
-        if let Some(group) = groups.first() {
-            dropped += group.len();
+    let mut messages = history[start..].to_vec();
+    let mut tokens = total_tokens(&messages, preserve_reasoning);
+    let results: Vec<usize> = (0..messages.len())
+        .filter(|&index| messages[index].role == "tool")
+        .collect();
+    let removable = results.len().saturating_sub(KEEP_RECENT_RESULTS);
+    for &index in &results[..removable] {
+        if tokens <= budget {
+            break;
         }
-        groups.remove(0);
-        flat = groups.iter().flatten().cloned().collect();
+        let before = message_tokens(&messages[index], preserve_reasoning);
+        messages[index].content = Some(
+            r#"{"ok":true,"note":"Résultat retiré pour libérer le contexte. Relance l'outil si tu en as encore besoin."}"#
+                .to_string(),
+        );
+        tokens = tokens + message_tokens(&messages[index], preserve_reasoning) - before;
+        dropped += 1;
     }
 
-    Trimmed {
-        estimated_tokens: estimate_tokens(&flat),
-        messages: flat,
-        dropped,
-    }
+    Trimmed { messages, dropped }
 }
 
 pub async fn save(dir: &Path, session: &Session) -> std::io::Result<()> {
     tokio::fs::create_dir_all(dir).await?;
     let path = dir.join(format!("{}.json", session.id));
-    let tmp = dir.join(format!(".{}.tmp", session.id));
+    // Unique per write: two saves of one session must not share a file.
+    let tmp = dir.join(format!(".{}.{}.tmp", session.id, uuid::Uuid::new_v4()));
     let data = serde_json::to_vec_pretty(session)?;
     tokio::fs::write(&tmp, data).await?;
     #[cfg(windows)]
@@ -380,26 +385,6 @@ pub async fn save(dir: &Path, session: &Session) -> std::io::Result<()> {
     Ok(())
 }
 
-pub async fn load_all(dir: &Path) -> Vec<Session> {
-    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
-        return Vec::new();
-    };
-    let mut sessions = Vec::new();
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        if let Ok(data) = tokio::fs::read(&path).await {
-            if let Ok(session) = serde_json::from_slice::<Session>(&data) {
-                sessions.push(session);
-            }
-        }
-    }
-    sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    sessions
-}
-
 pub async fn delete(dir: &Path, id: &str) -> std::io::Result<()> {
     let path = dir.join(format!("{id}.json"));
     if path.exists() {
@@ -408,8 +393,25 @@ pub async fn delete(dir: &Path, id: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn export_path(dir: &Path, id: &str) -> PathBuf {
-    dir.join(format!("{id}.json"))
+/// Synchronous variant used during app startup.
+pub fn load_all_sync(dir: &Path) -> Vec<Session> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut sessions = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(data) = std::fs::read(&path) {
+            if let Ok(session) = serde_json::from_slice::<Session>(&data) {
+                sessions.push(session);
+            }
+        }
+    }
+    sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    sessions
 }
 
 #[cfg(test)]
@@ -473,7 +475,7 @@ mod tests {
         history.push(Message::assistant(Some("ok".into()), None, vec![]));
         history.push(Message::user("deux"));
         history.push(Message::assistant(Some("ok2".into()), None, vec![]));
-        let trimmed = trim_history(&history, 800);
+        let trimmed = trim_history(&history, 800, false);
         assert_eq!(trimmed.messages.len(), 2);
         assert_eq!(trimmed.messages[0].content.as_deref(), Some("deux"));
         assert_eq!(trimmed.dropped, 2);
@@ -482,8 +484,38 @@ mod tests {
     #[test]
     fn keeps_single_turn() {
         let history = vec![Message::user("x".repeat(10_000))];
-        let trimmed = trim_history(&history, 100);
+        let trimmed = trim_history(&history, 100, false);
         assert_eq!(trimmed.messages.len(), 1);
+    }
+
+    #[test]
+    fn shortens_old_results_of_the_turn_in_progress() {
+        let call = |id: &str| {
+            Message::assistant(
+                None,
+                None,
+                vec![ToolCall::new(id.into(), "read_file".into(), "{}".into())],
+            )
+        };
+        let mut history = vec![Message::user("compare les trois fichiers")];
+        for id in ["a", "b", "c"] {
+            history.push(call(id));
+            history.push(Message::tool(
+                id.into(),
+                "read_file".into(),
+                id.repeat(9000),
+            ));
+        }
+        let trimmed = trim_history(&history, 7000, false);
+        assert_eq!(trimmed.messages.len(), history.len());
+        assert_eq!(trimmed.dropped, 1);
+        assert!(trimmed.messages[2]
+            .content
+            .as_deref()
+            .unwrap()
+            .contains("retiré"));
+        assert_eq!(trimmed.messages[4].content, history[4].content);
+        assert_eq!(trimmed.messages[6].content, history[6].content);
     }
 
     #[test]
@@ -493,25 +525,4 @@ mod tests {
         assert!(session.title.chars().count() <= 80);
         assert_ne!(session.title, "Nouvelle conversation");
     }
-}
-
-/// Synchronous variant used during app startup.
-pub fn load_all_sync(dir: &Path) -> Vec<Session> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut sessions = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        if let Ok(data) = std::fs::read(&path) {
-            if let Ok(session) = serde_json::from_slice::<Session>(&data) {
-                sessions.push(session);
-            }
-        }
-    }
-    sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    sessions
 }

@@ -14,7 +14,7 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         return Err("le dossier du patch n'existe pas".into());
     }
     if !ctx.data_dir.starts_with(&ctx.workspace) {
-        ctx.backup(&ctx.workspace, "application de patch");
+        ctx.backup(&[&ctx.workspace], "application de patch");
     }
     let dir = ctx.data_dir.join("patches");
     std::fs::create_dir_all(&dir).map_err(|e| format!("dossier de patch impossible : {e}"))?;
@@ -80,6 +80,7 @@ mod tests {
             shell_enabled: false,
             python_enabled: false,
             sandbox_enabled: false,
+            subagents: false,
             http: reqwest::Client::new(),
         }
     }

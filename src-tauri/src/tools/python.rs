@@ -281,7 +281,7 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
 
     // Python can modify many files; snapshot the workspace for undo.
     if !ctx.data_dir.starts_with(&ctx.workspace) {
-        ctx.backup(&ctx.workspace, "exécution Python");
+        ctx.backup(&[&ctx.workspace], "exécution Python");
     }
 
     let (program, prefix, environment) = interpreter(ctx).await?;
@@ -399,6 +399,7 @@ mod tests {
             shell_enabled: false,
             python_enabled: true,
             sandbox_enabled: false,
+            subagents: false,
             http: reqwest::Client::new(),
         }
     }

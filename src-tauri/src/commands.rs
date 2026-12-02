@@ -9,14 +9,14 @@ use tokio::sync::oneshot;
 
 use crate::agent::{run_agent, AgentError, AgentHost};
 use crate::audit;
-use crate::config::{self, Config, ModelCandidate, ModelInfo, ModelProvider};
+use crate::config::{self, Config, ModelCandidate, ModelProvider};
 use crate::events::{AgentEvent, ServerStatus};
-use crate::llm::LlamaClient;
+use crate::llm::ChatClient;
 use crate::local_path::PathInfo;
 use crate::server;
 use crate::sessions::{self, Message, Session, SessionSummary};
 use crate::state::AppState;
-use crate::tools::ApprovalRequest;
+use crate::tools::{ApprovalRequest, ToolInfo, ToolRegistry};
 use base64::Engine as _;
 
 struct TauriHost {
@@ -127,6 +127,8 @@ pub async fn get_config(state: State<'_, AppState>) -> Result<Config, String> {
 #[derive(serde::Serialize)]
 pub struct ApiProbe {
     pub models: Vec<String>,
+    /// Context window per model, for the services that publish it.
+    pub context_windows: std::collections::HashMap<String, u64>,
     pub latency_ms: u64,
 }
 
@@ -170,6 +172,7 @@ pub async fn test_api_connection(
     let value: Value = serde_json::from_str(&body)
         .map_err(|error| format!("réponse /models invalide : {error}"))?;
     let mut models = Vec::new();
+    let mut context_windows = std::collections::HashMap::new();
     for list in ["data", "models"] {
         if let Some(items) = value.get(list).and_then(|value| value.as_array()) {
             for item in items {
@@ -181,14 +184,27 @@ pub async fn test_api_connection(
                     if !models.iter().any(|existing| existing == id) {
                         models.push(id.to_string());
                     }
+                    let window = ["context_window", "context_length"]
+                        .iter()
+                        .find_map(|key| item.get(*key).and_then(|value| value.as_u64()));
+                    if let Some(window) = window {
+                        context_windows.insert(id.to_string(), window);
+                    }
                 }
             }
         }
     }
     Ok(ApiProbe {
         models,
+        context_windows,
         latency_ms: started.elapsed().as_millis() as u64,
     })
+}
+
+/// Every tool the app ships, with the capability each one needs.
+#[tauri::command]
+pub async fn list_tools() -> Result<Vec<ToolInfo>, String> {
+    Ok(ToolRegistry::catalog())
 }
 
 #[tauri::command]
@@ -210,11 +226,7 @@ pub async fn delete_skill(state: State<'_, AppState>, id: String) -> Result<(), 
 }
 
 #[tauri::command]
-pub async fn save_config(
-    _app: AppHandle,
-    state: State<'_, AppState>,
-    config: Config,
-) -> Result<Config, String> {
+pub async fn save_config(state: State<'_, AppState>, config: Config) -> Result<Config, String> {
     state.update_config(config).await
 }
 
@@ -269,11 +281,6 @@ pub async fn list_models(state: State<'_, AppState>) -> Result<Vec<ModelCandidat
         }
     }
     Ok(models)
-}
-
-#[tauri::command]
-pub async fn model_info(path: String) -> Result<ModelInfo, String> {
-    Ok(config::model_info(&path))
 }
 
 #[tauri::command]
@@ -376,11 +383,14 @@ pub async fn list_sessions(state: State<'_, AppState>) -> Result<Vec<SessionSumm
 #[tauri::command]
 pub async fn create_session(state: State<'_, AppState>) -> Result<Session, String> {
     let cfg = state.config.read().await.clone();
-    let model = cfg.model_path.as_deref().and_then(|p| {
-        std::path::Path::new(p)
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-    });
+    let model = match cfg.model.provider {
+        ModelProvider::Api => cfg.model.active().map(|profile| profile.model.clone()),
+        ModelProvider::Local => cfg.model_path.as_deref().and_then(|p| {
+            std::path::Path::new(p)
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+        }),
+    };
     let session = Session::new(model);
     sessions::save(&state.paths.sessions_dir, &session)
         .await
@@ -455,7 +465,27 @@ pub async fn send_message(
     if content.chars().count() > 100_000 {
         return Err("message trop long (100 000 caractères maximum)".into());
     }
+    start_run(&app, state.inner(), session_id, Some(content)).await
+}
 
+/// Drops everything after the last user message and answers it again.
+#[tauri::command]
+pub async fn regenerate(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    start_run(&app, state.inner(), session_id, None).await
+}
+
+/// Starts a run on a session. With `content` it appends a user message,
+/// without it the last user message is answered again.
+async fn start_run(
+    app: &AppHandle,
+    state: &AppState,
+    session_id: String,
+    content: Option<String>,
+) -> Result<(), String> {
     {
         let mut running = state.running.lock().await;
         if running.is_some() {
@@ -463,14 +493,12 @@ pub async fn send_message(
         }
         *running = Some(session_id.clone());
     }
-
-    let result = prepare_and_spawn(&app, state.inner(), session_id.clone(), content).await;
-    if let Err(error) = &result {
+    let result = prepare_and_spawn(app, state, session_id.clone(), content).await;
+    if result.is_err() {
         let mut running = state.running.lock().await;
         if running.as_deref() == Some(session_id.as_str()) {
             *running = None;
         }
-        eprintln!("agion: envoi impossible : {error}");
     }
     result
 }
@@ -479,7 +507,7 @@ async fn prepare_and_spawn(
     app: &AppHandle,
     state: &AppState,
     session_id: String,
-    content: String,
+    content: Option<String>,
 ) -> Result<(), String> {
     let mut session = {
         let sessions = state.sessions.read().await;
@@ -498,42 +526,57 @@ async fn prepare_and_spawn(
             };
             if status.state != "running" {
                 if status.state == "starting" {
-                    return Err("Le serveur est encore en cours de démarrage…".into());
+                    return Err("Le modèle local est encore en train de charger.".into());
                 }
-                return Err("Le serveur llama n'est pas démarré. Clique sur « Démarrer ».".into());
+                return Err(
+                    "Le serveur local est arrêté. Démarre-le pour envoyer un message.".into(),
+                );
             }
-            let client = LlamaClient::new(status.port, state.http.clone())
+            let client = ChatClient::new(status.port, state.http.clone())
                 .with_api_key(api_key)
                 .with_local(true);
             if !client.health().await {
-                return Err(
-                    "Le serveur llama ne répond pas. Redémarre-le depuis les réglages.".into(),
-                );
+                return Err("Le serveur local ne répond pas. Redémarre-le.".into());
             }
             client
         }
         ModelProvider::Api => {
-            if cfg.model.api_base_url.trim().is_empty() {
-                return Err("Renseigne l'URL de l'API dans Réglages → Modèle & serveur.".into());
-            }
-            if cfg.model.api_model.trim().is_empty() {
-                return Err(
-                    "Renseigne le nom du modèle API dans Réglages → Modèle & serveur.".into(),
-                );
-            }
-            let api_key = if cfg.model.api_key.trim().is_empty() {
+            let profile = cfg
+                .model
+                .active()
+                .filter(|profile| !profile.base_url.is_empty() && !profile.model.is_empty())
+                .ok_or(
+                    "Le profil API est incomplet : renseigne l'URL et le modèle dans les réglages.",
+                )?;
+            let api_key = if profile.api_key.is_empty() {
                 std::env::var("AGION_API_KEY").ok()
             } else {
-                Some(cfg.model.api_key.clone())
+                Some(profile.api_key.clone())
             };
-            LlamaClient::from_url(cfg.model.api_base_url.clone(), state.http.clone())
+            ChatClient::from_url(profile.base_url.clone(), state.http.clone())
                 .with_api_key(api_key)
-                .with_model(Some(cfg.model.api_model.clone()))
+                .with_model(Some(profile.model.clone()))
         }
     };
 
-    session.maybe_set_title(&content);
-    session.messages.push(Message::user(content));
+    match content {
+        Some(content) => {
+            session.maybe_set_title(&content);
+            session.messages.push(Message::user(content));
+        }
+        None => {
+            let last_user = session
+                .messages
+                .iter()
+                .rposition(|message| message.role == "user")
+                .ok_or("aucun message à relancer")?;
+            session.messages.truncate(last_user + 1);
+            if session.summary_through > last_user {
+                session.summary_through = 0;
+                session.compacted_summary = None;
+            }
+        }
+    }
     session.touch();
     state
         .sessions
@@ -543,16 +586,13 @@ async fn prepare_and_spawn(
     sessions::save(&state.paths.sessions_dir, &session)
         .await
         .map_err(|e| format!("sauvegarde de la session : {e}"))?;
-
-    if let Some(last) = session.messages.last() {
-        let _ = app.emit(
-            "agion://agent",
-            AgentEvent::Message {
-                session_id: session_id.clone(),
-                message: last.clone(),
-            },
-        );
-    }
+    let _ = app.emit(
+        "agion://agent",
+        AgentEvent::RunStarted {
+            session_id: session_id.clone(),
+            messages: session.messages.clone(),
+        },
+    );
 
     let cancel = Arc::new(AtomicBool::new(false));
     state
@@ -768,16 +808,4 @@ pub async fn get_audit_tail(
         &state.paths.audit_log,
         limit.unwrap_or(100).clamp(1, 1000),
     ))
-}
-
-#[tauri::command]
-pub async fn export_session(state: State<'_, AppState>, id: String) -> Result<String, String> {
-    let session = state
-        .sessions
-        .read()
-        .await
-        .get(&id)
-        .cloned()
-        .ok_or_else(|| "session introuvable".to_string())?;
-    serde_json::to_string_pretty(&session).map_err(|e| e.to_string())
 }

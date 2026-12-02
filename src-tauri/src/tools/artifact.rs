@@ -101,6 +101,7 @@ mod tests {
             shell_enabled: false,
             python_enabled: true,
             sandbox_enabled: false,
+            subagents: false,
             http: reqwest::Client::new(),
         }
     }

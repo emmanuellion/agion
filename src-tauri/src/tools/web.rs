@@ -296,51 +296,56 @@ fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("client HTTP : {e}"))
 }
 
+/// GET that follows redirects by hand, so every hop goes through the egress
+/// policy and the private-address check.
+async fn get_public(
+    ctx: &ToolContext,
+    mut url: Url,
+    accept: &str,
+) -> Result<(reqwest::Response, Url), String> {
+    let client = http_client()?;
+    for _ in 0..5 {
+        check_egress(ctx, &url)?;
+        check_public_url(&url).await?;
+        let resp = client
+            .get(url.clone())
+            .header("Accept", accept)
+            .header("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.7")
+            .send()
+            .await
+            .map_err(|e| format!("requête impossible : {e}"))?;
+        if resp.status().is_redirection() {
+            let location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| "redirection sans en-tête Location valide".to_string())?;
+            url = url
+                .join(location)
+                .map_err(|e| format!("redirection invalide : {e}"))?;
+            continue;
+        }
+        if !resp.status().is_success() {
+            return Err(format!("le serveur a répondu {}", resp.status()));
+        }
+        return Ok((resp, url));
+    }
+    Err("trop de redirections".into())
+}
+
 pub async fn fetch(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     if !ctx.tools.fetch_enabled {
         return Err("la lecture de pages web est désactivée dans les réglages".into());
     }
     let raw = str_arg(args, "url")?;
     let max_chars = u64_or(args, "max_chars", 12_000).clamp(500, 50_000) as usize;
-    let mut url = Url::parse(raw.trim()).map_err(|e| format!("URL invalide : {e}"))?;
-    check_egress(ctx, &url)?;
-
-    let client = http_client()?;
-    let mut final_url = url.clone();
-    let mut response = None;
-    for _ in 0..5 {
-        check_egress(ctx, &url)?;
-        check_public_url(&url).await?;
-        let resp = client
-            .get(url.clone())
-            .header(
-                "Accept",
-                "text/html,application/xhtml+xml,application/json;q=0.9,text/plain;q=0.8",
-            )
-            .header("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.7")
-            .send()
-            .await
-            .map_err(|e| format!("requête impossible : {e}"))?;
-        if resp.status().is_redirection() {
-            let Some(location) = resp.headers().get(reqwest::header::LOCATION) else {
-                return Err("redirection sans en-tête Location".into());
-            };
-            let location = location
-                .to_str()
-                .map_err(|_| "redirection invalide".to_string())?;
-            url = url
-                .join(location)
-                .map_err(|e| format!("redirection invalide : {e}"))?;
-            final_url = url.clone();
-            continue;
-        }
-        response = Some(resp);
-        break;
-    }
-    let resp = response.ok_or_else(|| "trop de redirections".to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("le serveur a répondu {}", resp.status()));
-    }
+    let url = Url::parse(raw.trim()).map_err(|e| format!("URL invalide : {e}"))?;
+    let (resp, final_url) = get_public(
+        ctx,
+        url,
+        "text/html,application/xhtml+xml,application/json;q=0.9,text/plain;q=0.8",
+    )
+    .await?;
     let content_type = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -349,10 +354,12 @@ pub async fn fetch(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         .to_string();
     let lower = content_type.to_lowercase();
     if lower.contains("application/pdf") {
-        return Err("les PDF ne sont pas encore pris en charge ; cherche une version HTML".into());
+        return Err("cette URL est un PDF : enregistre-le avec download_file, puis lis-le avec read_document".into());
     }
     if lower.contains("image/") || lower.contains("audio/") || lower.contains("video/") {
-        return Err(format!("type de contenu non textuel : {content_type}"));
+        return Err(format!(
+            "type de contenu non textuel ({content_type}) : utilise download_file pour l'enregistrer"
+        ));
     }
 
     let mut body = Vec::new();
@@ -392,6 +399,87 @@ pub async fn fetch(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     }))
 }
 
+const MAX_DOWNLOAD_BYTES: u64 = 50 * 1024 * 1024;
+
+pub async fn download(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    if !ctx.tools.fetch_enabled {
+        return Err("le téléchargement est désactivé dans les réglages".into());
+    }
+    let url =
+        Url::parse(str_arg(args, "url")?.trim()).map_err(|e| format!("URL invalide : {e}"))?;
+    let target = ctx.guard.resolve(&str_arg(args, "path")?)?.path;
+    let shown = ctx.guard.pretty(&target);
+    if target.is_dir() {
+        return Err(format!(
+            "« {shown} » est un dossier : ajoute un nom de fichier"
+        ));
+    }
+    if target.exists() && !super::bool_or(args, "overwrite", false) {
+        return Err(format!(
+            "« {shown} » existe déjà : passe overwrite pour le remplacer"
+        ));
+    }
+
+    let (resp, final_url) = get_public(ctx, url, "*/*").await?;
+    if resp
+        .content_length()
+        .is_some_and(|length| length > MAX_DOWNLOAD_BYTES)
+    {
+        return Err("fichier trop volumineux (50 Mo maximum)".into());
+    }
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("création du dossier : {e}"))?;
+    }
+    ctx.backup(&[&target], "téléchargement");
+    // Written next to the target, then renamed: a failed download leaves no partial file.
+    let partial = target.with_extension("agion-partial");
+    let outcome = async {
+        use tokio::io::AsyncWriteExt;
+        let mut file = tokio::fs::File::create(&partial)
+            .await
+            .map_err(|e| format!("écriture impossible : {e}"))?;
+        let mut bytes = 0u64;
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| format!("téléchargement interrompu : {e}"))?;
+            bytes += chunk.len() as u64;
+            if bytes > MAX_DOWNLOAD_BYTES {
+                return Err("fichier trop volumineux (50 Mo maximum)".to_string());
+            }
+            file.write_all(&chunk)
+                .await
+                .map_err(|e| format!("écriture impossible : {e}"))?;
+        }
+        file.flush()
+            .await
+            .map_err(|e| format!("écriture impossible : {e}"))?;
+        Ok(bytes)
+    }
+    .await;
+    let bytes = match outcome {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let _ = std::fs::remove_file(&partial);
+            return Err(error);
+        }
+    };
+    std::fs::rename(&partial, &target).map_err(|e| format!("écriture impossible : {e}"))?;
+
+    Ok(json!({
+        "path": shown,
+        "url": final_url.to_string(),
+        "content_type": content_type,
+        "bytes": bytes
+    }))
+}
+
 pub fn check_egress(ctx: &ToolContext, url: &Url) -> Result<(), String> {
     if ctx.tools.allowed_domains.is_empty() {
         return Ok(());
@@ -418,7 +506,7 @@ pub fn check_egress(ctx: &ToolContext, url: &Url) -> Result<(), String> {
     }
 }
 
-async fn check_public_url(url: &Url) -> Result<(), String> {
+pub(crate) async fn check_public_url(url: &Url) -> Result<(), String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("seules les URL http(s) sont autorisées".into());
     }
@@ -661,6 +749,7 @@ mod tests {
             shell_enabled: false,
             python_enabled: false,
             sandbox_enabled: false,
+            subagents: false,
             http: reqwest::Client::new(),
         };
         let results = search(

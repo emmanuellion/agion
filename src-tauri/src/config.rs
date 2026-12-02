@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// Config persisted in the app data directory (`config.json`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// Absolute path to the .gguf file used by llama-server.
@@ -12,19 +12,6 @@ pub struct Config {
     pub tools: ToolsConfig,
     pub ui: UiConfig,
     pub model: ModelConfig,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            model_path: None,
-            server: ServerConfig::default(),
-            agent: AgentConfig::default(),
-            tools: ToolsConfig::default(),
-            ui: UiConfig::default(),
-            model: ModelConfig::default(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -44,6 +31,11 @@ pub struct ApiProfile {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+    /// Context window of the remote model, in tokens. Drives compaction.
+    pub context_window: u32,
+    /// Sends earlier reasoning back with the history. Some APIs (DeepSeek)
+    /// reject a tool conversation without it.
+    pub keep_reasoning: bool,
 }
 
 impl Default for ApiProfile {
@@ -51,36 +43,39 @@ impl Default for ApiProfile {
         Self {
             id: String::new(),
             name: String::new(),
-            base_url: "https://api.openai.com/v1".to_string(),
+            base_url: DEFAULT_API_BASE_URL.to_string(),
             api_key: String::new(),
             model: String::new(),
+            context_window: 128_000,
+            keep_reasoning: false,
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+const DEFAULT_API_BASE_URL: &str = "https://api.openai.com/v1";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModelConfig {
     pub provider: ModelProvider,
-    /// OpenAI-compatible base URL, without `/chat/completions`.
-    pub api_base_url: String,
-    pub api_key: String,
-    pub api_model: String,
-    /// Multiple API endpoints, each with its own token and model.
+    /// API endpoints, each with its own token and model.
     pub profiles: Vec<ApiProfile>,
     pub active_profile: String,
+    // Single-endpoint fields from configs written before profiles existed.
+    // Read once by `normalize`, never written back.
+    #[serde(skip_serializing)]
+    api_base_url: String,
+    #[serde(skip_serializing)]
+    api_key: String,
+    #[serde(skip_serializing)]
+    api_model: String,
 }
 
-impl Default for ModelConfig {
-    fn default() -> Self {
-        Self {
-            provider: ModelProvider::Local,
-            api_base_url: "https://api.openai.com/v1".to_string(),
-            api_key: String::new(),
-            api_model: String::new(),
-            profiles: Vec::new(),
-            active_profile: String::new(),
-        }
+impl ModelConfig {
+    pub fn active(&self) -> Option<&ApiProfile> {
+        self.profiles
+            .iter()
+            .find(|profile| profile.id == self.active_profile)
     }
 }
 
@@ -143,7 +138,7 @@ pub struct AgentConfig {
     pub temperature: f32,
     pub top_p: f32,
     pub max_tokens: u32,
-    /// Olala `reasoning_effort`: none, low, medium, high.
+    /// `reasoning_effort` sent to the model: none, low, medium, high.
     pub reasoning_effort: String,
     /// Enables the `run_command` tool.
     pub shell_enabled: bool,
@@ -159,6 +154,8 @@ pub struct AgentConfig {
     pub allow_outside_workspace: bool,
     /// Additional roots explicitly allowed outside the workspace.
     pub extra_allowed_paths: Vec<String>,
+    /// Lets the model hand read-only research to a sub-agent (`delegate`).
+    pub subagents_enabled: bool,
     /// Skill ids injected into the system prompt.
     pub enabled_skills: Vec<String>,
     /// Sends the assistant's previous reasoning traces back to the model.
@@ -172,11 +169,13 @@ impl Default for AgentConfig {
         Self {
             workspace: default_workspace().to_string_lossy().to_string(),
             approval_mode: ApprovalMode::AutoSafe,
-            max_steps: 30,
-            temperature: 0.6,
+            max_steps: 40,
+            // Tool calls need precision more than variety.
+            temperature: 0.3,
             top_p: 0.95,
-            max_tokens: 2048,
-            reasoning_effort: "low".to_string(),
+            // Room for a whole file in one write_file call.
+            max_tokens: 4096,
+            reasoning_effort: "medium".to_string(),
             shell_enabled: false,
             // macOS Seatbelt is validated. Windows AppContainer is experimental:
             // GitHub runners expose no usable backend, so do not enable it by
@@ -187,9 +186,10 @@ impl Default for AgentConfig {
             python_enabled: true,
             allow_outside_workspace: false,
             extra_allowed_paths: Vec::new(),
+            subagents_enabled: true,
             enabled_skills: Vec::new(),
             preserve_reasoning: false,
-            max_tool_output_chars: 24_000,
+            max_tool_output_chars: 16_000,
         }
     }
 }
@@ -207,12 +207,14 @@ pub struct ToolsConfig {
     pub max_results: u32,
     pub search_enabled: bool,
     pub fetch_enabled: bool,
+    /// Tool names hidden from the model, on top of the capability switches.
+    pub disabled: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
-    /// dark | light
+    /// system | dark | light
     pub theme: String,
     /// Shows advanced model, server and agent controls.
     pub expert_mode: bool,
@@ -221,7 +223,7 @@ pub struct UiConfig {
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
-            theme: "dark".to_string(),
+            theme: "system".to_string(),
             expert_mode: false,
         }
     }
@@ -238,6 +240,7 @@ impl Default for ToolsConfig {
             max_results: 6,
             search_enabled: true,
             fetch_enabled: true,
+            disabled: Vec::new(),
         }
     }
 }
@@ -280,6 +283,73 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
 }
 
 impl Config {
+    /// Tokens the active model accepts in one request.
+    pub fn context_window(&self) -> usize {
+        match self.model.provider {
+            ModelProvider::Local => self.server.ctx as usize,
+            ModelProvider::Api => self
+                .model
+                .active()
+                .map(|profile| profile.context_window as usize)
+                .unwrap_or(self.server.ctx as usize),
+        }
+    }
+
+    /// Whether earlier reasoning goes back to the model with the history.
+    pub fn preserve_reasoning(&self) -> bool {
+        self.agent.preserve_reasoning
+            || (self.model.provider == ModelProvider::Api
+                && self
+                    .model
+                    .active()
+                    .is_some_and(|profile| profile.keep_reasoning))
+    }
+
+    fn normalize_profiles(&mut self) {
+        let model = &mut self.model;
+        let legacy_model = std::mem::take(&mut model.api_model);
+        let legacy_key = std::mem::take(&mut model.api_key);
+        let legacy_url = std::mem::take(&mut model.api_base_url);
+        if model.profiles.is_empty() && !(legacy_model.is_empty() && legacy_key.is_empty()) {
+            model.profiles.push(ApiProfile {
+                id: "default".to_string(),
+                name: "API par défaut".to_string(),
+                base_url: if legacy_url.trim().is_empty() {
+                    DEFAULT_API_BASE_URL.to_string()
+                } else {
+                    legacy_url
+                },
+                api_key: legacy_key,
+                model: legacy_model,
+                ..ApiProfile::default()
+            });
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        for (index, profile) in model.profiles.iter_mut().enumerate() {
+            profile.id = profile.id.trim().to_string();
+            if profile.id.is_empty() || !seen.insert(profile.id.clone()) {
+                profile.id = format!("api-{}", index + 1);
+                seen.insert(profile.id.clone());
+            }
+            profile.name = profile.name.trim().to_string();
+            if profile.name.is_empty() {
+                profile.name = format!("Profil API {}", index + 1);
+            }
+            profile.base_url = profile.base_url.trim().trim_end_matches('/').to_string();
+            profile.model = profile.model.trim().to_string();
+            profile.api_key = profile.api_key.trim().to_string();
+            profile.context_window = profile.context_window.clamp(2_048, 2_000_000);
+        }
+        if model.active().is_none() {
+            model.active_profile = model
+                .profiles
+                .first()
+                .map(|profile| profile.id.clone())
+                .unwrap_or_default();
+        }
+    }
+
     /// Clamp user-provided values and make paths absolute.
     pub fn normalize(&mut self) {
         self.server.ctx = self.server.ctx.clamp(512, 262_144);
@@ -294,68 +364,8 @@ impl Config {
             self.server.port = 18080;
         }
 
-        self.model.api_base_url = self
-            .model
-            .api_base_url
-            .trim()
-            .trim_end_matches('/')
-            .to_string();
-        self.model.api_model = self.model.api_model.trim().to_string();
-        let mut seen_ids = std::collections::HashSet::new();
-        for (index, profile) in self.model.profiles.iter_mut().enumerate() {
-            profile.id = profile.id.trim().to_string();
-            if profile.id.is_empty() || !seen_ids.insert(profile.id.clone()) {
-                profile.id = format!("api-{}", index + 1);
-                seen_ids.insert(profile.id.clone());
-            }
-            profile.name = profile.name.trim().to_string();
-            if profile.name.is_empty() {
-                profile.name = format!("Profil API {}", index + 1);
-            }
-            profile.base_url = profile.base_url.trim().trim_end_matches('/').to_string();
-            profile.model = profile.model.trim().to_string();
-            profile.api_key = profile.api_key.trim().to_string();
-        }
-        self.model.profiles.retain(|profile| {
-            !profile.base_url.is_empty() || !profile.model.is_empty() || !profile.api_key.is_empty()
-        });
-        if self.model.profiles.is_empty()
-            && (!self.model.api_base_url.is_empty() && !self.model.api_model.is_empty()
-                || !self.model.api_key.is_empty())
-        {
-            self.model.profiles.push(ApiProfile {
-                id: "default".to_string(),
-                name: "API par défaut".to_string(),
-                base_url: self.model.api_base_url.clone(),
-                api_key: self.model.api_key.clone(),
-                model: self.model.api_model.clone(),
-            });
-            self.model.active_profile = "default".to_string();
-        }
-        if self
-            .model
-            .profiles
-            .iter()
-            .all(|profile| profile.id != self.model.active_profile)
-        {
-            self.model.active_profile = self
-                .model
-                .profiles
-                .first()
-                .map(|profile| profile.id.clone())
-                .unwrap_or_default();
-        }
-        if let Some(profile) = self
-            .model
-            .profiles
-            .iter()
-            .find(|profile| profile.id == self.model.active_profile)
-        {
-            self.model.api_base_url = profile.base_url.clone();
-            self.model.api_key = profile.api_key.clone();
-            self.model.api_model = profile.model.clone();
-        }
-        self.agent.max_steps = self.agent.max_steps.clamp(1, 60);
+        self.normalize_profiles();
+        self.agent.max_steps = self.agent.max_steps.clamp(1, 100);
         self.agent.temperature = self.agent.temperature.clamp(0.0, 2.0);
         self.agent.top_p = self.agent.top_p.clamp(0.01, 1.0);
         self.agent.max_tokens = self.agent.max_tokens.clamp(64, 32_768);
@@ -364,7 +374,7 @@ impl Config {
             self.agent.reasoning_effort.as_str(),
             "none" | "low" | "medium" | "high"
         ) {
-            self.agent.reasoning_effort = "low".to_string();
+            self.agent.reasoning_effort = "medium".to_string();
         }
         if self.agent.workspace.trim().is_empty() {
             self.agent.workspace = default_workspace().to_string_lossy().to_string();
@@ -389,8 +399,11 @@ impl Config {
         ) {
             self.tools.web_provider = "duckduckgo".to_string();
         }
-        if !matches!(self.ui.theme.as_str(), "dark" | "light") {
-            self.ui.theme = "dark".to_string();
+        self.tools.disabled.retain(|name| !name.trim().is_empty());
+        self.tools.disabled.sort();
+        self.tools.disabled.dedup();
+        if !matches!(self.ui.theme.as_str(), "system" | "dark" | "light") {
+            self.ui.theme = "system".to_string();
         }
     }
 }
@@ -763,6 +776,35 @@ pub fn auto_import_model(models_dir: &std::path::Path, cfg: &mut Config) -> Opti
     Some(imported)
 }
 
+/// Loads the configuration, falling back to defaults on error.
+pub fn load(path: &std::path::Path) -> Config {
+    let mut cfg = std::fs::read(path)
+        .ok()
+        .and_then(|data| serde_json::from_slice::<Config>(&data).ok())
+        .unwrap_or_default();
+    cfg.normalize();
+    cfg
+}
+
+/// Persists the configuration with owner-only permissions (Unix).
+pub fn save(path: &std::path::Path, cfg: &Config) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(cfg)?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(windows)]
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::rename(tmp, path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -781,48 +823,50 @@ mod tests {
         assert_eq!(cfg.server.parallel, 16);
         assert_eq!(cfg.agent.max_steps, 1);
         assert_eq!(cfg.agent.temperature, 2.0);
-        assert_eq!(cfg.agent.reasoning_effort, "low");
+        assert_eq!(cfg.agent.reasoning_effort, "medium");
         assert_eq!(cfg.tools.max_results, 10);
     }
 
     #[test]
-    fn defaults_to_local_and_normalizes_api() {
-        let cfg = Config::default();
-        assert_eq!(cfg.model.provider, ModelProvider::Local);
-        let mut cfg = Config::default();
-        cfg.model.provider = ModelProvider::Api;
-        cfg.model.api_base_url = " https://example.test/v1/ ".into();
-        cfg.model.api_model = " model-x ".into();
+    fn migrates_the_single_endpoint_config() {
+        let raw = r#"{"model":{"provider":"api","api_base_url":" https://example.test/v1/ ","api_model":" model-x ","api_key":"k"}}"#;
+        let mut cfg: Config = serde_json::from_str(raw).unwrap();
         cfg.normalize();
-        assert_eq!(cfg.model.api_base_url, "https://example.test/v1");
-        assert_eq!(cfg.model.api_model, "model-x");
+        let profile = cfg.model.active().expect("profil migré");
+        assert_eq!(profile.base_url, "https://example.test/v1");
+        assert_eq!(profile.model, "model-x");
+        assert_eq!(profile.api_key, "k");
+        let saved = serde_json::to_value(&cfg).unwrap();
+        assert!(saved["model"].get("api_key").is_none());
     }
 
     #[test]
-    fn keeps_multiple_api_profiles_and_syncs_active() {
+    fn keeps_profiles_and_falls_back_to_the_first() {
         let mut cfg = Config::default();
+        cfg.model.provider = ModelProvider::Api;
         cfg.model.profiles = vec![
             ApiProfile {
                 id: "openai".into(),
-                name: "OpenAI".into(),
                 base_url: "https://api.openai.com/v1/".into(),
-                api_key: "sk-a".into(),
                 model: "gpt-4.1".into(),
+                ..ApiProfile::default()
             },
             ApiProfile {
                 id: "ollama".into(),
-                name: "Ollama".into(),
                 base_url: "http://127.0.0.1:11434/v1".into(),
-                api_key: String::new(),
                 model: "llama3.1".into(),
+                context_window: 8_192,
+                ..ApiProfile::default()
             },
         ];
         cfg.model.active_profile = "ollama".into();
         cfg.normalize();
-        assert_eq!(cfg.model.profiles.len(), 2);
-        assert_eq!(cfg.model.api_base_url, "http://127.0.0.1:11434/v1");
-        assert_eq!(cfg.model.api_model, "llama3.1");
+        assert_eq!(cfg.model.active().unwrap().model, "llama3.1");
+        assert_eq!(cfg.context_window(), 8_192);
         assert_eq!(cfg.model.profiles[0].base_url, "https://api.openai.com/v1");
+        cfg.model.active_profile = "gone".into();
+        cfg.normalize();
+        assert_eq!(cfg.model.active_profile, "openai");
     }
 
     #[test]
@@ -891,33 +935,4 @@ mod tests {
         let home = dirs::home_dir().unwrap();
         assert_eq!(expand_tilde("~/x"), home.join("x"));
     }
-}
-
-/// Loads the configuration, falling back to defaults on error.
-pub fn load(path: &std::path::Path) -> Config {
-    let mut cfg = std::fs::read(path)
-        .ok()
-        .and_then(|data| serde_json::from_slice::<Config>(&data).ok())
-        .unwrap_or_default();
-    cfg.normalize();
-    cfg
-}
-
-/// Persists the configuration with owner-only permissions (Unix).
-pub fn save(path: &std::path::Path, cfg: &Config) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(cfg)?)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(windows)]
-    if path.exists() {
-        let _ = std::fs::remove_file(path);
-    }
-    std::fs::rename(tmp, path)
 }

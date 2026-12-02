@@ -1,7 +1,8 @@
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::sessions::{ToolCall, Usage};
@@ -12,7 +13,7 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 pub enum LlmError {
     #[error("génération annulée")]
     Cancelled,
-    #[error("serveur llama injoignable : {0}")]
+    #[error("modèle injoignable : {0}")]
     Http(String),
     #[error("le serveur a répondu {status} : {body}")]
     Api { status: u16, body: String },
@@ -22,10 +23,38 @@ pub enum LlmError {
     Stream(String),
 }
 
+impl LlmError {
+    /// Worth retrying as is: network failure, rate limit or overloaded server.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            LlmError::Http(_) => true,
+            LlmError::Api { status, .. } => matches!(status, 408 | 429 | 500 | 502 | 503 | 529),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeltaKind {
     Content,
     Reasoning,
+    /// Name of a tool whose arguments the model started writing.
+    ToolCall,
+}
+
+/// Sampling parameters some OpenAI-compatible servers refuse.
+const OPTIONAL_PARAMS: [&str; 5] = [
+    "max_tokens",
+    "reasoning_effort",
+    "temperature",
+    "top_p",
+    "stream_options",
+];
+
+fn rejected_param(error_body: &str) -> Option<&'static str> {
+    OPTIONAL_PARAMS
+        .into_iter()
+        .find(|param| error_body.contains(param))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -47,32 +76,42 @@ pub struct ChatParams {
 }
 
 #[derive(Clone)]
-pub struct LlamaClient {
+pub struct ChatClient {
     http: reqwest::Client,
     pub base_url: String,
+    /// Full URL of the chat completions endpoint.
+    chat_url: String,
     api_key: Option<String>,
     model: Option<String>,
     local: bool,
+    /// Parameters this endpoint rejected, left out of the following requests.
+    rejected: Arc<Mutex<HashSet<&'static str>>>,
 }
 
-impl LlamaClient {
+impl ChatClient {
     pub fn new(port: u16, http: reqwest::Client) -> Self {
         Self {
             http,
             base_url: format!("http://127.0.0.1:{port}"),
+            chat_url: format!("http://127.0.0.1:{port}/v1/chat/completions"),
             api_key: None,
             model: None,
             local: true,
+            rejected: Arc::default(),
         }
     }
 
     pub fn from_url(base_url: String, http: reqwest::Client) -> Self {
+        // An API base URL already carries its version prefix ("…/v1").
+        let base_url = base_url.trim_end_matches('/').to_string();
         Self {
             http,
-            base_url: base_url.trim_end_matches('/').to_string(),
+            chat_url: format!("{base_url}/chat/completions"),
+            base_url,
             api_key: None,
             model: None,
             local: false,
+            rejected: Arc::default(),
         }
     }
 
@@ -115,25 +154,8 @@ impl LlamaClient {
         }
     }
 
-    pub async fn props(&self) -> Result<Value, LlmError> {
-        let resp = self
-            .auth(self.http.get(format!("{}/props", self.base_url)))
-            .send()
-            .await
-            .map_err(|e| LlmError::Http(e.to_string()))?;
-        if !resp.status().is_success() {
-            return Err(LlmError::Api {
-                status: resp.status().as_u16(),
-                body: String::new(),
-            });
-        }
-        resp.json()
-            .await
-            .map_err(|e| LlmError::Parse(e.to_string()))
-    }
-
-    /// Exact tokenizer endpoint of llama.cpp. API providers do not expose it;
-    /// callers should fall back to a calibrated estimate when this fails.
+    /// Exact tokenizer endpoint of llama.cpp. Remote APIs do not expose one:
+    /// callers fall back to an estimate when this fails.
     pub async fn tokenize(&self, text: &str) -> Result<usize, LlmError> {
         if !self.local {
             return Err(LlmError::Parse(
@@ -185,11 +207,7 @@ impl LlamaClient {
             body["model"] = Value::String(model.clone());
         }
         let resp = self
-            .auth(
-                self.http
-                    .post(format!("{}/v1/chat/completions", self.base_url))
-                    .json(&body),
-            )
+            .auth(self.http.post(&self.chat_url).json(&body))
             .send()
             .await
             .map_err(|e| LlmError::Http(e.to_string()))?;
@@ -210,6 +228,46 @@ impl LlamaClient {
             .ok_or_else(|| LlmError::Parse("réponse de résumé vide".into()))
     }
 
+    fn chat_body(&self, messages: &[Value], tools: &[Value], params: &ChatParams) -> Value {
+        let rejected = self.rejected.lock().unwrap_or_else(|e| e.into_inner());
+        let mut body = json!({"messages": messages, "stream": true});
+        if !rejected.contains("stream_options") {
+            body["stream_options"] = json!({"include_usage": true});
+        }
+        if !rejected.contains("temperature") {
+            body["temperature"] = json!(params.temperature);
+        }
+        if !rejected.contains("top_p") {
+            body["top_p"] = json!(params.top_p);
+        }
+        // Reasoning models of the OpenAI API only take the newer name.
+        let limit = if rejected.contains("max_tokens") {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
+        body[limit] = json!(params.max_tokens);
+        if let Some(model) = &self.model {
+            body["model"] = json!(model);
+        }
+        // llama.cpp reads every effort level, "none" included. Remote APIs
+        // only know low/medium/high, and only on reasoning models.
+        let effort = params.reasoning_effort.as_str();
+        if self.local || (effort != "none" && !rejected.contains("reasoning_effort")) {
+            body["reasoning_effort"] = json!(effort);
+        }
+        if self.local {
+            if let Some(grammar) = &params.grammar {
+                body["grammar"] = json!(grammar);
+            }
+        }
+        if !tools.is_empty() {
+            body["tools"] = json!(tools);
+            body["tool_choice"] = json!("auto");
+        }
+        body
+    }
+
     pub async fn stream_chat(
         &self,
         messages: &[Value],
@@ -218,56 +276,51 @@ impl LlamaClient {
         cancel: &AtomicBool,
         on_delta: &mut (dyn FnMut(DeltaKind, &str) + Send),
     ) -> Result<AssistantTurn, LlmError> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(LlmError::Cancelled);
-        }
-
-        let mut body = json!({
-            "messages": messages,
-            "stream": true,
-            "stream_options": {"include_usage": true},
-            "temperature": params.temperature,
-            "top_p": params.top_p,
-            "max_tokens": params.max_tokens
-        });
-        if let Some(model) = &self.model {
-            body["model"] = Value::String(model.clone());
-        }
-        // Local llama.cpp understands Olala's reasoning_effort extension;
-        // generic OpenAI-compatible providers may reject it.
-        if self.local {
-            body["reasoning_effort"] = Value::String(params.reasoning_effort.clone());
-            if let Some(grammar) = &params.grammar {
-                body["grammar"] = Value::String(grammar.clone());
+        let resp = loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(LlmError::Cancelled);
             }
-        }
-        if !tools.is_empty() {
-            body["tools"] = Value::Array(tools.to_vec());
-            body["tool_choice"] = Value::String("auto".into());
-        }
-
-        let resp = self
-            .auth(
-                self.http
-                    .post(format!("{}/v1/chat/completions", self.base_url))
-                    .json(&body),
-            )
-            .send()
-            .await
-            .map_err(|e| {
-                if cancel.load(Ordering::Relaxed) {
-                    LlmError::Cancelled
-                } else {
-                    LlmError::Http(e.to_string())
-                }
-            })?;
-
-        if !resp.status().is_success() {
+            let resp = self
+                .auth(
+                    self.http
+                        .post(&self.chat_url)
+                        .json(&self.chat_body(messages, tools, params)),
+                )
+                .send()
+                .await
+                .map_err(|e| {
+                    if cancel.load(Ordering::Relaxed) {
+                        LlmError::Cancelled
+                    } else {
+                        LlmError::Http(e.to_string())
+                    }
+                })?;
+            if resp.status().is_success() {
+                break resp;
+            }
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            let (body, _) = crate::tools::truncate_chars(body.trim(), 1200);
+            // A 400 naming an optional parameter: drop it and ask again.
+            if status == 400 && !self.local {
+                if let Some(param) = rejected_param(&body) {
+                    let newly = self
+                        .rejected
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(param);
+                    if newly {
+                        continue;
+                    }
+                }
+            }
+            let (mut body, _) = crate::tools::truncate_chars(body.trim(), 1200);
+            if status == 400 && body.contains("reasoning_content") {
+                body.push_str(
+                    "\nCe modèle veut relire sa réflexion : active « Renvoyer la réflexion au modèle » dans le profil API.",
+                );
+            }
             return Err(LlmError::Api { status, body });
-        }
+        };
 
         let mut stream = resp.bytes_stream();
         let mut buffer: Vec<u8> = Vec::new();
@@ -389,6 +442,9 @@ impl SseParser {
                 }
                 if let Some(name) = call["function"]["name"].as_str() {
                     if !name.is_empty() {
+                        if entry.name.is_empty() {
+                            on_delta(DeltaKind::ToolCall, name);
+                        }
                         entry.name = name.to_string();
                     }
                 }
@@ -478,7 +534,47 @@ mod tests {
         assert_eq!(turn.tool_calls[0].function.arguments, "{\"path\": \".\"}");
         assert_eq!(turn.usage.total_tokens, 15);
         assert_eq!(turn.finish_reason.as_deref(), Some("tool_calls"));
-        assert!(deltas.is_empty());
+        assert_eq!(deltas, "list_dir");
+    }
+
+    #[test]
+    fn drops_parameters_the_endpoint_rejected() {
+        let params = ChatParams {
+            temperature: 0.3,
+            top_p: 0.9,
+            max_tokens: 100,
+            reasoning_effort: "high".into(),
+            grammar: Some("root ::= \"x\"".into()),
+        };
+        let client = ChatClient::from_url("http://x".into(), reqwest::Client::new());
+        let body = client.chat_body(&[], &[], &params);
+        assert_eq!(body["max_tokens"], 100);
+        assert_eq!(body["reasoning_effort"], "high");
+        assert!(body.get("grammar").is_none());
+
+        let error = r#"{"error":{"message":"Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens'."}}"#;
+        let param = rejected_param(error).unwrap();
+        client.rejected.lock().unwrap().insert(param);
+        client.rejected.lock().unwrap().insert("temperature");
+        let body = client.chat_body(&[], &[], &params);
+        assert!(body.get("max_tokens").is_none());
+        assert_eq!(body["max_completion_tokens"], 100);
+        assert!(body.get("temperature").is_none());
+        assert!(rejected_param("context length exceeded").is_none());
+    }
+
+    #[test]
+    fn api_urls_keep_their_own_version_prefix() {
+        let http = reqwest::Client::new();
+        let api = ChatClient::from_url("https://api.deepseek.com/".into(), http.clone());
+        assert_eq!(api.chat_url, "https://api.deepseek.com/chat/completions");
+        let openai = ChatClient::from_url("https://api.openai.com/v1".into(), http.clone());
+        assert_eq!(
+            openai.chat_url,
+            "https://api.openai.com/v1/chat/completions"
+        );
+        let local = ChatClient::new(18080, http);
+        assert_eq!(local.chat_url, "http://127.0.0.1:18080/v1/chat/completions");
     }
 
     #[test]
@@ -489,6 +585,7 @@ mod tests {
         let mut cb = |kind: DeltaKind, text: &str| match kind {
             DeltaKind::Content => content.push_str(text),
             DeltaKind::Reasoning => reasoning.push_str(text),
+            DeltaKind::ToolCall => {}
         };
         parser
             .push_line(

@@ -94,7 +94,6 @@ pub fn run() {
             commands::save_config,
             commands::get_app_info,
             commands::list_models,
-            commands::model_info,
             commands::import_model,
             commands::server_status,
             commands::server_logs,
@@ -107,6 +106,8 @@ pub fn run() {
             commands::delete_session,
             commands::rename_session,
             commands::send_message,
+            commands::regenerate,
+            commands::list_tools,
             commands::cancel_run,
             commands::resolve_approval,
             commands::get_audit_tail,
@@ -118,8 +119,7 @@ pub fn run() {
             commands::test_api_connection,
             commands::list_skills,
             commands::save_skill,
-            commands::delete_skill,
-            commands::export_session
+            commands::delete_skill
         ])
         .build(tauri::generate_context!())
         .expect("erreur au démarrage d'Agion")

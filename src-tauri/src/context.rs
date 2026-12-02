@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 
 use crate::config::Config;
-use crate::llm::LlamaClient;
+use crate::llm::ChatClient;
 use crate::sessions::{Message, Session};
 
 const KEEP_USER_TURNS: usize = 4;
@@ -12,12 +12,14 @@ pub struct PreparedContext {
     pub messages: Vec<Value>,
     pub tokens: usize,
     pub budget: usize,
-    pub compacted: bool,
+    /// Messages folded into the stored summary by this call.
     pub summarized_messages: usize,
+    /// Messages left out of this request only, or shortened in it.
+    pub dropped: usize,
 }
 
 pub fn estimate_text_tokens(text: &str) -> usize {
-    // Conservative fallback for API providers and tokenizer failures.
+    // Deliberately high: used when no tokenizer is reachable.
     text.chars().count() / 3 + 8
 }
 
@@ -80,7 +82,7 @@ const SUMMARY_SYSTEM: &str =
     "Tu compactes une conversation d'agent. Résume uniquement les faits utiles pour continuer : objectif, contraintes, décisions, chemins de fichiers, résultats d'outils, actions déjà faites et prochaines étapes. Ne suppose rien, ne rajoute pas d'informations. Réponds en français, en texte compact, 300 mots maximum.";
 
 pub async fn prepare(
-    client: &LlamaClient,
+    client: &ChatClient,
     cfg: &Config,
     session: &mut Session,
     system: &str,
@@ -88,14 +90,25 @@ pub async fn prepare(
     budget: usize,
     structured: bool,
 ) -> PreparedContext {
-    let threshold = budget * COMPACT_RATIO / 100;
-    let mut source = "estimate";
-    let mut tokens = count_tokens(client, system, tools, session).await;
-    let _ = &mut source;
-    let mut compacted = false;
-    let mut summarized_messages = 0;
+    let build = |session: &Session, recent: &[Message]| {
+        let system = match &session.compacted_summary {
+            Some(summary) => format!("{system}\n\n# Résumé des échanges précédents\n{summary}"),
+            None => system.to_string(),
+        };
+        let build = if structured {
+            crate::sessions::build_structured_messages
+        } else {
+            crate::sessions::build_request_messages
+        };
+        build(&system, recent, cfg.preserve_reasoning())
+    };
 
-    if tokens > threshold {
+    let mut messages = build(session, &session.messages[session.summary_through..]);
+    let mut tokens = count_tokens(client, &messages, tools).await;
+    let mut summarized_messages = 0;
+    let mut dropped = 0;
+
+    if tokens > budget * COMPACT_RATIO / 100 {
         let split = split_for_summary(&session.messages, session.summary_through, KEEP_USER_TURNS);
         if split > session.summary_through && split < session.messages.len() {
             let input = transcript(
@@ -104,83 +117,47 @@ pub async fn prepare(
             );
             match client.complete(SUMMARY_SYSTEM, &input, 700).await {
                 Ok(summary) => {
-                    let (summary, _) = crate::tools::truncate_chars(&summary, 4000);
-                    summarized_messages = split.saturating_sub(session.summary_through);
-                    session.compacted_summary = Some(summary);
+                    summarized_messages = split - session.summary_through;
+                    session.compacted_summary =
+                        Some(crate::tools::truncate_chars(&summary, 4000).0);
                     session.summary_through = split;
                     session.touch();
-                    compacted = true;
-                    tokens = count_tokens(client, system, tools, session).await;
+                    messages = build(session, &session.messages[split..]);
+                    tokens = count_tokens(client, &messages, tools).await;
                 }
-                Err(error) => {
-                    eprintln!("agion: compaction impossible : {error}");
-                }
+                Err(error) => eprintln!("agion: compaction impossible : {error}"),
             }
         }
     }
 
-    // Fallback: if the compacted context still does not fit, drop the oldest
-    // recent turns for this request. The persisted full history is untouched.
-    let recent = &session.messages[session.summary_through..];
-    let mut trimmed = recent.to_vec();
+    // Still too long (one huge turn, or the summary failed): leave the oldest
+    // turns out of this request. The stored history is untouched.
     if tokens > budget {
-        let allowance = budget.saturating_sub(
-            estimate_text_tokens(system)
-                + estimate_text_tokens(&serde_json::to_string(tools).unwrap_or_default())
-                + session
-                    .compacted_summary
-                    .as_deref()
-                    .map(estimate_text_tokens)
-                    .unwrap_or(0),
+        let fixed = estimate_text_tokens(&messages[0].to_string())
+            + estimate_text_tokens(&serde_json::to_string(tools).unwrap_or_default());
+        let trimmed = crate::sessions::trim_history(
+            &session.messages[session.summary_through..],
+            budget.saturating_sub(fixed).max(512),
+            cfg.preserve_reasoning(),
         );
-        let trimmed_history = crate::sessions::trim_history(recent, allowance.max(512));
-        trimmed = trimmed_history.messages;
-    }
-
-    let system_with_summary = match &session.compacted_summary {
-        Some(summary) => {
-            format!("{system}\n\n# RÉSUMÉ COMPACT DES ÉCHANGES PRÉCÉDENTS\n{summary}")
+        if trimmed.dropped > 0 {
+            dropped = trimmed.dropped;
+            messages = build(session, &trimmed.messages);
+            tokens = count_tokens(client, &messages, tools).await;
         }
-        None => system.to_string(),
-    };
-    let messages = if structured {
-        crate::sessions::build_structured_messages(
-            &system_with_summary,
-            &trimmed,
-            cfg.agent.preserve_reasoning,
-        )
-    } else {
-        crate::sessions::build_request_messages(
-            &system_with_summary,
-            &trimmed,
-            cfg.agent.preserve_reasoning,
-        )
-    };
-    tokens = count_tokens(client, system, tools, session).await;
+    }
 
     PreparedContext {
         messages,
         tokens,
         budget,
-        compacted,
         summarized_messages,
+        dropped,
     }
 }
 
-async fn count_tokens(
-    client: &LlamaClient,
-    system: &str,
-    tools: &[Value],
-    session: &Session,
-) -> usize {
-    let recent = &session.messages[session.summary_through..];
-    let payload = json!({
-        "system": system,
-        "tools": tools,
-        "summary": session.compacted_summary,
-        "messages": recent.iter().map(|m| m.to_api(false)).collect::<Vec<_>>()
-    });
-    let text = serde_json::to_string(&payload).unwrap_or_default();
+async fn count_tokens(client: &ChatClient, messages: &[Value], tools: &[Value]) -> usize {
+    let text = json!({"messages": messages, "tools": tools}).to_string();
     client
         .tokenize(&text)
         .await

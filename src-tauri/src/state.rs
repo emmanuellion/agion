@@ -10,6 +10,10 @@ use crate::config::{self, Config};
 use crate::server::ServerManager;
 use crate::sessions::{self, Session};
 
+/// Previews are shown in old conversations: keep them a month.
+const PREVIEW_DAYS: u64 = 30;
+const KEPT_LOGS: usize = 10;
+
 #[derive(Clone, Debug)]
 pub struct AppPaths {
     pub data_dir: PathBuf,
@@ -50,6 +54,40 @@ impl AppPaths {
         }
     }
 
+    /// Keeps the data folder from growing forever: previews older than
+    /// `PREVIEW_DAYS` and all but the latest `KEPT_LOGS` server logs go.
+    pub fn remove_old_files(&self) {
+        let cutoff = std::time::SystemTime::now() - Duration::from_secs(PREVIEW_DAYS * 24 * 3600);
+        if let Ok(read) = std::fs::read_dir(self.data_dir.join("previews")) {
+            for entry in read.flatten() {
+                let old = entry
+                    .metadata()
+                    .and_then(|metadata| metadata.modified())
+                    .is_ok_and(|modified| modified < cutoff);
+                if old {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
+        }
+        let Ok(read) = std::fs::read_dir(&self.logs_dir) else {
+            return;
+        };
+        // Names carry the start time, so sorting by name sorts by age.
+        let mut logs: Vec<PathBuf> = read
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("server-") && name.ends_with(".log"))
+            })
+            .collect();
+        logs.sort();
+        for path in logs.iter().rev().skip(KEPT_LOGS) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
     pub fn ensure(&self) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.data_dir)?;
         std::fs::create_dir_all(&self.sessions_dir)?;
@@ -76,6 +114,7 @@ impl AppState {
     pub fn new(app: &AppHandle) -> Self {
         let paths = AppPaths::from_app(app);
         let _ = paths.ensure();
+        paths.remove_old_files();
 
         // A previous run may have been force-quit, leaving llama-server alive.
         crate::server::cleanup_stale_server(&paths);
@@ -140,5 +179,45 @@ impl AppState {
 
     pub async fn shutdown(&self) {
         self.server.lock().await.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Setting a folder's date needs a directory handle, which Windows refuses here.
+    #[cfg(unix)]
+    #[test]
+    fn removes_old_previews_and_extra_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_data_dir(dir.path().to_path_buf());
+        paths.ensure().unwrap();
+        let previews = dir.path().join("previews");
+        for name in ["ancien", "recent"] {
+            std::fs::create_dir_all(previews.join(name)).unwrap();
+        }
+        let old = std::time::SystemTime::now() - Duration::from_secs(40 * 24 * 3600);
+        std::fs::File::open(previews.join("ancien"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        for day in 10..25 {
+            std::fs::write(
+                paths
+                    .logs_dir
+                    .join(format!("server-202612{day}-000000-1.log")),
+                "",
+            )
+            .unwrap();
+        }
+
+        paths.remove_old_files();
+
+        assert!(!previews.join("ancien").exists());
+        assert!(previews.join("recent").exists());
+        let logs = std::fs::read_dir(&paths.logs_dir).unwrap().count();
+        assert_eq!(logs, KEPT_LOGS);
+        assert!(paths.logs_dir.join("server-20261224-000000-1.log").exists());
     }
 }

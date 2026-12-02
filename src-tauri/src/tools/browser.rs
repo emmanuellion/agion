@@ -77,14 +77,16 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     if !matches!(action.as_str(), "screenshot" | "dom") {
         return Err("action navigateur inconnue (screenshot ou dom)".into());
     }
-    let chrome = find_chrome().ok_or_else(|| {
-        "Chrome/Edge/Chromium introuvable. Installe un navigateur Chromium pour utiliser browse.".to_string()
-    })?;
     let url = target_url(ctx, &raw)?;
     if url.starts_with("http://") || url.starts_with("https://") {
         let parsed = url::Url::parse(&url).map_err(|e| format!("URL invalide : {e}"))?;
         crate::tools::web::check_egress(ctx, &parsed)?;
+        // Same rule as fetch_url: no local or private network address.
+        crate::tools::web::check_public_url(&parsed).await?;
     }
+    let chrome = find_chrome().ok_or_else(|| {
+        "Chrome/Edge/Chromium introuvable. Installe un navigateur Chromium pour utiliser browse.".to_string()
+    })?;
     let width = u64_or(args, "width", 1280).clamp(320, 3840);
     let height = u64_or(args, "height", 900).clamp(240, 2160);
     let run_dir = ctx
@@ -93,11 +95,29 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         .join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(&run_dir).map_err(|e| format!("dossier aperçu impossible : {e}"))?;
     let profile = run_dir.join("profile");
-    let mut command = tokio::process::Command::new(&chrome);
+    let result = capture(
+        command_for(&chrome, &profile, width, height),
+        &run_dir,
+        &action,
+        &url,
+    )
+    .await;
+    // A Chrome profile weighs tens of megabytes and serves only this call.
+    // A DOM dump leaves nothing worth keeping in the folder.
+    let _ = std::fs::remove_dir_all(if action == "dom" { &run_dir } else { &profile });
+    result
+}
+
+fn command_for(
+    chrome: &std::path::Path,
+    profile: &std::path::Path,
+    width: u64,
+    height: u64,
+) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(chrome);
     command
         .arg("--headless")
         .arg("--disable-gpu")
-        .arg("--no-sandbox")
         .arg("--hide-scrollbars")
         .arg("--disable-extensions")
         .arg(format!("--user-data-dir={}", profile.display()))
@@ -105,10 +125,19 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         .arg("--virtual-time-budget=3000")
         .stdin(Stdio::null())
         .kill_on_drop(true);
+    command
+}
+
+async fn capture(
+    mut command: tokio::process::Command,
+    run_dir: &std::path::Path,
+    action: &str,
+    url: &str,
+) -> Result<Value, String> {
     if action == "screenshot" {
         let screenshot = run_dir.join("screenshot.png");
         command.arg(format!("--screenshot={}", screenshot.display()));
-        command.arg(&url);
+        command.arg(url);
         let output = tokio::time::timeout(Duration::from_secs(60), command.output())
             .await
             .map_err(|_| "navigateur interrompu après 60s".to_string())?
@@ -125,7 +154,7 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
             "previews": [{"path": screenshot.to_string_lossy(), "label": "Capture navigateur"}]
         }))
     } else {
-        command.arg("--dump-dom").arg(&url);
+        command.arg("--dump-dom").arg(url);
         let output = tokio::time::timeout(Duration::from_secs(60), command.output())
             .await
             .map_err(|_| "navigateur interrompu après 60s".to_string())?
@@ -144,6 +173,22 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn refuses_private_network_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::tools::test_context(dir.path());
+        for url in [
+            "http://127.0.0.1:8080/",
+            "http://192.168.1.1/admin",
+            "http://localhost/",
+        ] {
+            let error = run(&ctx, &json!({"url": url, "action": "dom"}))
+                .await
+                .unwrap_err();
+            assert!(!error.contains("introuvable"), "{url} : {error}");
+        }
+    }
+
     #[test]
     fn local_url_is_file_scheme() {
         let ctx_dir = tempfile::tempdir().unwrap();
@@ -156,6 +201,7 @@ mod tests {
             shell_enabled: false,
             python_enabled: false,
             sandbox_enabled: false,
+            subagents: false,
             http: reqwest::Client::new(),
         };
         std::fs::write(ctx_dir.path().join("page.html"), "<h1>x</h1>").unwrap();

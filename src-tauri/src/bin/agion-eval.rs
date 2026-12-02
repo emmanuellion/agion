@@ -10,7 +10,7 @@ use serde_json::Value;
 use agion_lib::agent::{run_agent, AgentHost};
 use agion_lib::config::{ApprovalMode, Config};
 use agion_lib::events::AgentEvent;
-use agion_lib::llm::LlamaClient;
+use agion_lib::llm::ChatClient;
 use agion_lib::sessions::{Message, Session};
 use agion_lib::tools::ApprovalRequest;
 
@@ -111,7 +111,7 @@ fn prepare_fixture(workspace: &Path, fixture: Option<&str>) {
 
 async fn run_task(
     task: &Value,
-    client: &LlamaClient,
+    client: &ChatClient,
     data_root: &Path,
     resource_dir: &Path,
 ) -> Result<(bool, Vec<String>, String, u64), String> {
@@ -223,7 +223,7 @@ async fn main() {
     let tasks_doc: Value = serde_json::from_str(&raw).expect("tasks JSON");
     let tasks = tasks_doc["tasks"].as_array().expect("tasks array");
     let local = base_url.contains("127.0.0.1") || base_url.contains("localhost");
-    let client = LlamaClient::from_url(base_url.clone(), reqwest::Client::new())
+    let client = ChatClient::from_url(base_url.clone(), reqwest::Client::new())
         .with_api_key(api_key)
         .with_model(model)
         .with_local(local);

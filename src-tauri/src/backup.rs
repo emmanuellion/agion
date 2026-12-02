@@ -61,20 +61,27 @@ fn copy_dir(source: &Path, destination: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn prune(data_dir: &Path) {
-    let root = backups_dir(data_dir);
-    let Ok(read) = std::fs::read_dir(&root) else {
+/// Deletes backups until the folder fits in `limit` bytes: already restored
+/// ones first, then the oldest. The newest is the one an undo needs.
+fn prune(data_dir: &Path, limit: u64) {
+    let Ok(read) = std::fs::read_dir(backups_dir(data_dir)) else {
         return;
     };
-    let mut dirs: Vec<(u64, PathBuf)> = read
+    let mut backups: Vec<(bool, i64, u64, PathBuf)> = read
         .flatten()
-        .filter(|entry| entry.path().is_dir())
-        .map(|entry| (dir_size(&entry.path()), entry.path()))
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .map(|path| {
+            let manifest = read_manifest(&path);
+            let restored = manifest.as_ref().map_or(true, |manifest| manifest.restored);
+            let created_at = manifest.map_or(0, |manifest| manifest.created_at);
+            (!restored, created_at, dir_size(&path), path)
+        })
         .collect();
-    dirs.sort_by_key(|(size, _)| *size);
-    let mut total: u64 = dirs.iter().map(|(size, _)| *size).sum();
-    for (size, path) in dirs {
-        if total <= MAX_BACKUPS_BYTES {
+    backups.sort_by_key(|(pending, created_at, _, _)| (*pending, *created_at));
+    let mut total: u64 = backups.iter().map(|(_, _, size, _)| size).sum();
+    for (_, _, size, path) in backups {
+        if total <= limit {
             break;
         }
         if std::fs::remove_dir_all(&path).is_ok() {
@@ -83,47 +90,41 @@ fn prune(data_dir: &Path) {
     }
 }
 
-/// Create a restorable snapshot of `path` before a mutation. Returns false when
-/// the path is too large to snapshot (the operation may still proceed).
-pub fn snapshot(data_dir: &Path, path: &Path, label: &str) -> std::io::Result<bool> {
-    let metadata = std::fs::symlink_metadata(path).ok();
-    if metadata
-        .as_ref()
-        .map(|_| dir_size(path) > MAX_BACKUP_BYTES)
-        .unwrap_or(false)
-    {
-        return Ok(false);
-    }
+fn read_manifest(dir: &Path) -> Option<Manifest> {
+    serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).ok()?).ok()
+}
 
+/// Records the state of `paths` before one operation, so a single undo puts
+/// them all back. Paths too large to copy are recorded without content: undo
+/// then reports the operation as not undoable instead of skipping it.
+pub fn snapshot(data_dir: &Path, paths: &[&Path], label: &str) -> std::io::Result<()> {
+    let too_large = paths.iter().map(|path| dir_size(path)).sum::<u64>() > MAX_BACKUP_BYTES;
     let id = uuid::Uuid::new_v4().to_string();
     let root = backups_dir(data_dir).join(&id);
-    let data = root.join("data");
-    std::fs::create_dir_all(&data)?;
+    std::fs::create_dir_all(&root)?;
 
     let mut entries = Vec::new();
-    let existed = metadata.is_some();
-    let is_dir = metadata.as_ref().map(|m| m.is_dir()).unwrap_or(false);
-    let backup = if let Some(metadata) = &metadata {
-        if metadata.is_dir() {
-            let target = data.join("path");
-            copy_dir(path, &target)?;
-            Some(target)
-        } else if metadata.is_file() {
-            let target = data.join("path");
-            std::fs::copy(path, &target)?;
-            Some(target)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    entries.push(Entry {
-        original: path.to_path_buf(),
-        backup,
-        existed,
-        is_dir,
-    });
+    for (index, path) in paths.iter().enumerate() {
+        let metadata = std::fs::symlink_metadata(path).ok();
+        let target = root.join(format!("data-{index}"));
+        let backup = match &metadata {
+            Some(metadata) if !too_large && metadata.is_dir() => {
+                copy_dir(path, &target)?;
+                Some(target)
+            }
+            Some(metadata) if !too_large && metadata.is_file() => {
+                std::fs::copy(path, &target)?;
+                Some(target)
+            }
+            _ => None,
+        };
+        entries.push(Entry {
+            original: path.to_path_buf(),
+            backup,
+            existed: metadata.is_some(),
+            is_dir: metadata.as_ref().is_some_and(|metadata| metadata.is_dir()),
+        });
+    }
 
     let manifest = Manifest {
         id,
@@ -136,46 +137,62 @@ pub fn snapshot(data_dir: &Path, path: &Path, label: &str) -> std::io::Result<bo
         root.join("manifest.json"),
         serde_json::to_vec_pretty(&manifest).map_err(std::io::Error::other)?,
     )?;
-    prune(data_dir);
-    Ok(true)
+    prune(data_dir, MAX_BACKUPS_BYTES);
+    Ok(())
 }
 
-/// Undo the most recent non-restored snapshot.
+/// Undo the most recent operation not undone yet.
 pub fn undo_last(data_dir: &Path) -> Result<String, String> {
     let root = backups_dir(data_dir);
     let mut manifests: Vec<Manifest> = std::fs::read_dir(&root)
         .map_err(|_| "aucune sauvegarde disponible".to_string())?
         .flatten()
-        .filter_map(|entry| {
-            let path = entry.path().join("manifest.json");
-            let data = std::fs::read(&path).ok()?;
-            serde_json::from_slice::<Manifest>(&data).ok()
-        })
+        .filter_map(|entry| read_manifest(&entry.path()))
         .filter(|manifest| !manifest.restored)
         .collect();
     manifests.sort_by_key(|manifest| manifest.created_at);
-
     let Some(mut manifest) = manifests.pop() else {
         return Err("aucune modification à annuler".into());
     };
 
+    // Consumed either way: a failed undo must not block the earlier ones.
+    manifest.restored = true;
+    std::fs::write(
+        root.join(&manifest.id).join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("marquage de la sauvegarde impossible : {e}"))?;
+
+    if manifest
+        .entries
+        .iter()
+        .any(|entry| entry.existed && entry.backup.is_none())
+    {
+        return Err(format!(
+            "« {} » touchait trop de données pour être sauvegardé : cette modification ne peut pas être annulée. Le prochain essai annulera la précédente.",
+            manifest.label
+        ));
+    }
+
     for entry in manifest.entries.iter().rev() {
-        if entry.existed {
-            let Some(backup) = &entry.backup else {
-                return Err("cette modification n'a pas de sauvegarde restaurable".into());
-            };
-            if entry.original.exists() {
-                if entry.is_dir {
+        match (&entry.backup, entry.original.exists()) {
+            // Created by the operation: remove it.
+            (None, true) if entry.is_dir || !entry.existed => {
+                let removal = if std::fs::symlink_metadata(&entry.original)
+                    .is_ok_and(|metadata| metadata.is_dir())
+                {
                     std::fs::remove_dir_all(&entry.original)
                 } else {
                     std::fs::remove_file(&entry.original)
-                }
-                .map_err(|e| format!("suppression avant restauration impossible : {e}"))?;
+                };
+                removal.map_err(|e| format!("suppression de la création impossible : {e}"))?;
             }
-            if entry.is_dir {
-                copy_dir(backup, &entry.original)
-                    .map_err(|e| format!("restauration du dossier impossible : {e}"))?;
-            } else {
+            (None, _) => {}
+            // A folder is restored over what is there now: files added since
+            // the snapshot are kept, never deleted.
+            (Some(backup), _) if entry.is_dir => copy_dir(backup, &entry.original)
+                .map_err(|e| format!("restauration du dossier impossible : {e}"))?,
+            (Some(backup), _) => {
                 if let Some(parent) = entry.original.parent() {
                     std::fs::create_dir_all(parent)
                         .map_err(|e| format!("recréation du dossier impossible : {e}"))?;
@@ -183,23 +200,8 @@ pub fn undo_last(data_dir: &Path) -> Result<String, String> {
                 std::fs::copy(backup, &entry.original)
                     .map_err(|e| format!("restauration du fichier impossible : {e}"))?;
             }
-        } else if entry.original.exists() {
-            if entry.is_dir {
-                std::fs::remove_dir_all(&entry.original)
-            } else {
-                std::fs::remove_file(&entry.original)
-            }
-            .map_err(|e| format!("suppression de la création impossible : {e}"))?;
         }
     }
-
-    manifest.restored = true;
-    let manifest_path = root.join(&manifest.id).join("manifest.json");
-    std::fs::write(
-        &manifest_path,
-        serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("marquage de la sauvegarde impossible : {e}"))?;
     Ok(format!(
         "Dernière modification annulée : {}",
         manifest.label
@@ -217,7 +219,7 @@ mod tests {
         let file = dir.path().join("notes.txt");
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(&file, "avant").unwrap();
-        snapshot(&data, &file, "modifier notes").unwrap();
+        snapshot(&data, &[&file], "modifier notes").unwrap();
         std::fs::write(&file, "après").unwrap();
         undo_last(&data).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "avant");
@@ -229,7 +231,7 @@ mod tests {
         let data = dir.path().join("data");
         let file = dir.path().join("new.txt");
         std::fs::create_dir_all(&data).unwrap();
-        snapshot(&data, &file, "créer new").unwrap();
+        snapshot(&data, &[&file], "créer new").unwrap();
         std::fs::write(&file, "nouveau").unwrap();
         undo_last(&data).unwrap();
         assert!(!file.exists());
@@ -242,12 +244,87 @@ mod tests {
         let folder = dir.path().join("projet");
         std::fs::create_dir_all(folder.join("sous")).unwrap();
         std::fs::write(folder.join("sous/file.txt"), "donnée").unwrap();
-        snapshot(&data, &folder, "supprimer projet").unwrap();
+        snapshot(&data, &[&folder], "supprimer projet").unwrap();
         std::fs::remove_dir_all(&folder).unwrap();
         undo_last(&data).unwrap();
         assert_eq!(
             std::fs::read_to_string(folder.join("sous/file.txt")).unwrap(),
             "donnée"
         );
+    }
+
+    #[test]
+    fn restoring_a_folder_keeps_files_added_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let workspace = dir.path().join("espace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("a.txt"), "avant").unwrap();
+        snapshot(&data, &[&workspace], "exécution Python").unwrap();
+        std::fs::write(workspace.join("a.txt"), "après").unwrap();
+        std::fs::write(workspace.join("mien.txt"), "à garder").unwrap();
+        undo_last(&data).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("a.txt")).unwrap(),
+            "avant"
+        );
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("mien.txt")).unwrap(),
+            "à garder"
+        );
+    }
+
+    #[test]
+    fn an_operation_too_large_to_save_is_reported_then_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let small = dir.path().join("petit.txt");
+        let large = dir.path().join("gros.bin");
+        std::fs::write(&small, "avant").unwrap();
+        snapshot(&data, &[&small], "modifier petit").unwrap();
+        std::fs::write(&small, "après").unwrap();
+        let file = std::fs::File::create(&large).unwrap();
+        file.set_len(MAX_BACKUP_BYTES + 1).unwrap();
+        snapshot(&data, &[&large], "écrire gros").unwrap();
+
+        let error = undo_last(&data).unwrap_err();
+        assert!(error.contains("écrire gros"), "{error}");
+        assert_eq!(std::fs::read_to_string(&small).unwrap(), "après");
+        undo_last(&data).unwrap();
+        assert_eq!(std::fs::read_to_string(&small).unwrap(), "avant");
+    }
+
+    #[test]
+    fn a_move_is_undone_in_one_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let source = dir.path().join("a.txt");
+        let destination = dir.path().join("b.txt");
+        std::fs::write(&source, "contenu").unwrap();
+        snapshot(&data, &[&source, &destination], "déplacement").unwrap();
+        std::fs::rename(&source, &destination).unwrap();
+        undo_last(&data).unwrap();
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "contenu");
+        assert!(!destination.exists());
+    }
+
+    #[test]
+    fn pruning_removes_restored_then_oldest_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let file = dir.path().join("f.txt");
+        for content in ["un", "deux", "trois"] {
+            std::fs::write(&file, content.repeat(1000)).unwrap();
+            snapshot(&data, &[&file], content).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        // Room for one backup only: the newest must survive.
+        prune(&data, 6000);
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(
+            undo_last(&data).unwrap(),
+            "Dernière modification annulée : trois"
+        );
+        assert!(undo_last(&data).is_err());
     }
 }

@@ -8,8 +8,10 @@ use crate::tools::Risk;
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
+    /// A run begins on this history (shorter than before after a retry).
     RunStarted {
         session_id: String,
+        messages: Vec<Message>,
     },
     Step {
         session_id: String,
@@ -71,8 +73,11 @@ pub enum AgentEvent {
     ContextTrimmed {
         session_id: String,
         dropped: usize,
-        estimated_tokens: usize,
-        budget: usize,
+    },
+    /// One-line progress note shown while the run is busy.
+    Activity {
+        session_id: String,
+        text: String,
     },
     RunFinished {
         session_id: String,

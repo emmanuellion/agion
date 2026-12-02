@@ -410,16 +410,6 @@ pub async fn monitor(
     let _ = app.emit("agion://server", &status);
 }
 
-/// Small JSON payload exposed in the UI right after a successful start.
-pub fn status_json(status: &ServerStatus) -> serde_json::Value {
-    json!({
-        "state": status.state,
-        "port": status.port,
-        "model": status.model,
-        "log_path": status.log_path
-    })
-}
-
 /// Kills a llama-server left behind by a crashed/force-quit previous run.
 pub fn cleanup_stale_server(paths: &AppPaths) {
     let pid_file = paths.data_dir.join("server.json");

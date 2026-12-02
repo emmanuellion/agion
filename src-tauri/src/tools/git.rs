@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::process::Stdio;
 use std::time::Duration;
 
-use super::{str_or, truncate_chars, u64_or, ToolContext};
+use super::{bool_or, str_or, truncate_chars, u64_or, ToolContext};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(25);
 
@@ -13,15 +13,27 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         return Err("le dossier git n'existe pas".into());
     }
     let mut command = tokio::process::Command::new("git");
-    command.arg("-C").arg(&cwd.path);
+    // A repository's own config can name programs git runs on status or diff.
+    // Reading must never execute anything.
+    command
+        .arg("-C")
+        .arg(&cwd.path)
+        .args(["-c", "core.fsmonitor=false"]);
     match action.as_str() {
         "status" => {
             command.args(["status", "--short", "--branch"]);
         }
         "diff" => {
-            command.args(["diff", "--stat", "--no-ext-diff"]);
-            let max_lines = u64_or(args, "max_lines", 200).clamp(1, 1000);
-            command.arg(format!("--unified={max_lines}"));
+            command.args([
+                "diff",
+                "--stat",
+                "--patch",
+                "--no-ext-diff",
+                "--no-textconv",
+            ]);
+            if bool_or(args, "staged", false) {
+                command.arg("--staged");
+            }
         }
         "log" => {
             command.args(["log", "--oneline", "--decorate", "-n"]);
@@ -56,8 +68,7 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         "action": action,
         "cwd": ctx.guard.pretty(&cwd.path),
         "output": stdout,
-        "truncated": cut,
-        "branch_hint": action == "status"
+        "truncated": cut
     }))
 }
 
@@ -77,6 +88,7 @@ mod tests {
             shell_enabled: false,
             python_enabled: false,
             sandbox_enabled: false,
+            subagents: false,
             http: reqwest::Client::new(),
         }
     }
@@ -97,5 +109,45 @@ mod tests {
         let out = run(&ctx(&dir), &json!({"action": "status"})).await.unwrap();
         assert!(out["output"].as_str().unwrap().contains("##"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn never_runs_programs_named_by_the_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = dir.path().join("ran");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        if !git(&["init", "-q"]) {
+            return;
+        }
+        let hook = format!("touch {}", ran.display());
+        git(&["config", "core.fsmonitor", &hook]);
+        std::fs::write(dir.path().join(".gitattributes"), "*.txt diff=evil\n").unwrap();
+        git(&["config", "diff.evil.textconv", &hook]);
+        std::fs::write(dir.path().join("a.txt"), "un").unwrap();
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "user.email=a@b.c",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-qm",
+            "x",
+        ]);
+        std::fs::write(dir.path().join("a.txt"), "deux").unwrap();
+        let _ = std::fs::remove_file(&ran);
+
+        let ctx = crate::tools::test_context(dir.path());
+        run(&ctx, &json!({"action": "status"})).await.unwrap();
+        run(&ctx, &json!({"action": "diff"})).await.unwrap();
+        assert!(!ran.exists(), "git a exécuté un programme du dépôt");
     }
 }
