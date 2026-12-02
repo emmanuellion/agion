@@ -564,7 +564,7 @@ export function SettingsModal({
                       checked={draft.agent.sandbox_enabled}
                       onChange={(sandbox_enabled) => setAgent({ sandbox_enabled })}
                       label="Sandbox OS du code"
-                      description="macOS Seatbelt ou Windows AppContainer : Python et shell écrivent uniquement dans l'espace de travail, les données de l'app et les dossiers temporaires ; réseau bloqué."
+                      description="macOS Seatbelt validé ; Windows AppContainer expérimental (peut être indisponible selon la version de Windows). Python et shell écrivent uniquement dans l'espace de travail, les données de l'app et les dossiers temporaires ; réseau bloqué."
                     />
                     <Toggle
                       checked={draft.agent.structured_tools}

@@ -146,7 +146,10 @@ impl Default for AgentConfig {
             max_tokens: 2048,
             reasoning_effort: "low".to_string(),
             shell_enabled: false,
-            sandbox_enabled: true,
+            // macOS Seatbelt is validated. Windows AppContainer is experimental:
+            // GitHub runners expose no usable backend, so do not enable it by
+            // default and break Python/shell on unsupported Windows hosts.
+            sandbox_enabled: cfg!(target_os = "macos"),
             structured_tools: false,
             plan_mode: false,
             python_enabled: true,

@@ -72,8 +72,9 @@ structurels ainsi qu'un aperçu directement dans le chat :
 - **Mémoire longue durée** — fichiers Markdown locaux, plafonnés et consultables
   via `remember` / `recall` / `forget`.
 - **Instructions projet** — `AGION.md` ou `AGENTS.md` injecté automatiquement.
-- **Sandbox OS** — macOS Seatbelt et Windows AppContainer / Windows Sandbox API
-  pour Python et shell : écritures limitées, réseau bloqué.
+- **Sandbox OS** — macOS Seatbelt validé ; Windows AppContainer / Windows
+  Sandbox API expérimental pour Python et shell : écritures limitées, réseau
+  bloqué si le backend est disponible.
 - **Approbations** — trois modes : tout demander, sûr par défaut, tout autoriser,
   avec diff pour les éditions.
 - **Thèmes clair/sombre** — préférence persistée.
@@ -257,8 +258,10 @@ scripts/              build, packaging, runtime Python
 
 - Pas de vision : l'agent ne voit pas les captures, il s'appuie sur les contrôles
   structurels. L'utilisateur juge le rendu visuel.
-- Le sandbox Windows est cross-compilé mais n'a pas encore été exécuté sur une
-  machine Windows ; un test de fumée Windows reste obligatoire.
+- Le sandbox Windows est cross-compilé mais le backend AppContainer n'est **pas
+  disponible sur le runner GitHub Actions** utilisé pour le test. Il est donc
+  désactivé par défaut sous Windows et reste expérimental : une validation sur
+  Windows 11 est obligatoire avant de le présenter comme une isolation fiable.
 - Le mode GBNF est opt-in et local ; il remplace les tool calls natifs par un
   envelope JSON (`{"tool":...}` / `{"answer":...}`). Les tool calls natifs
   restent le mode par défaut. Il n'a pas encore été validé avec le modèle réel.
