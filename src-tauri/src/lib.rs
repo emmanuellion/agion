@@ -8,6 +8,7 @@ pub mod events;
 pub mod grammar;
 pub mod llm;
 pub mod local_path;
+pub mod lsp;
 pub mod memory;
 pub mod redact;
 pub mod sandbox;
@@ -132,4 +133,24 @@ pub fn run() {
             }
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod eval_tasks {
+    #[test]
+    fn evaluation_task_set_is_complete_and_unique() {
+        let raw = include_str!("../../evals/tasks.json");
+        let value: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let tasks = value["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 30);
+        let mut ids = std::collections::HashSet::new();
+        for task in tasks {
+            let id = task["id"].as_str().unwrap();
+            assert!(ids.insert(id.to_string()), "id dupliqué: {id}");
+            assert!(task["prompt"].as_str().is_some());
+            assert!(task["expected_tools"].is_array());
+            assert!(task["must_include"].is_array());
+            assert!(task["must_not"].is_array());
+        }
+    }
 }

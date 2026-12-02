@@ -61,7 +61,6 @@ pub fn parse_envelope(content: &str) -> Option<Envelope> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn grammar_contains_tool_names() {

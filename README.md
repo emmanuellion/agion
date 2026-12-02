@@ -54,6 +54,8 @@ structurels ainsi qu'un aperçu directement dans le chat :
 - **Recherche projet BM25** — `project_search` retrouve le contexte utile dans
   le code et les documents, avec chemin et ligne.
 - **Navigateur headless** — `browse` capture une page ou retourne son DOM rendu.
+- **LSP réel** — `lsp_diagnostics` interroge rust-analyzer, typescript-language-server,
+  pyright, gopls ou clangd via JSON-RPC stdio.
 - **Diagnostics et tests** — `run_tests` et `diagnostics` détectent et exécutent
   les vérifications du projet.
 - **Office structuré** — `office_create` crée des documents Word, classeurs
@@ -134,6 +136,7 @@ Placez un fichier `.gguf` compatible dans l'un des dossiers scannés
 | `browse` | Capture/DOM d'une page via navigateur headless |
 | `office_create` | Créer un DOCX/XLSX/PPTX structuré |
 | `run_tests`, `diagnostics` | Tests et diagnostics de build |
+| `lsp_diagnostics` | Diagnostics via un vrai serveur LSP |
 | `git` | `status`, `diff`, `log` en lecture seule |
 | `run_tests` | Détection et exécution des tests du projet |
 | `undo_last` | Annuler la dernière modification fichier |
@@ -161,6 +164,7 @@ demande une validation, sauf en mode **Tout autoriser**.
 - **Secrets** : les clés API sont stockées dans `config.json` en clair ; utilise
   une clé dédiée. Les sorties d'audit sont expurgées.
 - **Chemins cliquables** : les exécutables et scripts demandent une confirmation.
+- **Egress web** : liste d'autorisation de domaines dans Réglages → Recherche web.
 - **Aucune télémétrie**.
 
 Détails : [SECURITY.md](SECURITY.md).
@@ -258,8 +262,11 @@ scripts/              build, packaging, runtime Python
 - Le mode GBNF est opt-in et local ; il remplace les tool calls natifs par un
   envelope JSON (`{"tool":...}` / `{"answer":...}`). Les tool calls natifs
   restent le mode par défaut. Il n'a pas encore été validé avec le modèle réel.
-- Le diagnostic est un diagnostic de build, pas un serveur LSP complet.
+- Le LSP nécessite le serveur de langage installé (rust-analyzer, tsls, pyright,
+  gopls, clangd) ; `diagnostics` reste le fallback de build.
 - L'index projet est lexical (BM25), pas encore un index d'embeddings.
+- Le jeu d'évaluation de 30 tâches est fourni dans `evals/tasks.json` ; son
+  runner automatisé complet reste à brancher.
 - Les aperçus Office utilisent LibreOffice, QuickLook ou Chrome/Edge selon la
   plateforme ; sans moteur de rendu, les contrôles restent disponibles.
 - Pas de contrôle GUI (souris, clavier, captures d'écran).

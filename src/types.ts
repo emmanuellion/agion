@@ -42,6 +42,7 @@ export interface ToolsConfig {
   brave_api_key: string;
   tavily_api_key: string;
   searxng_url: string;
+  allowed_domains: string[];
   max_results: number;
   search_enabled: boolean;
   fetch_enabled: boolean;

@@ -165,6 +165,8 @@ pub struct ToolsConfig {
     pub brave_api_key: String,
     pub tavily_api_key: String,
     pub searxng_url: String,
+    /// Empty = all domains. Otherwise only these hosts (and subdomains).
+    pub allowed_domains: Vec<String>,
     pub max_results: u32,
     pub search_enabled: bool,
     pub fetch_enabled: bool,
@@ -192,6 +194,7 @@ impl Default for ToolsConfig {
             brave_api_key: String::new(),
             tavily_api_key: String::new(),
             searxng_url: String::new(),
+            allowed_domains: Vec::new(),
             max_results: 6,
             search_enabled: true,
             fetch_enabled: true,

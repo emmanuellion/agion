@@ -279,6 +279,17 @@ impl ToolRegistry {
                 }),
             ),
             tool(
+                "lsp_diagnostics",
+                "Interroge un vrai serveur LSP (rust-analyzer, typescript-language-server, pyright, gopls ou clangd) pour un fichier : diagnostics, lignes, sévérités. À utiliser après une modification de code.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Fichier source à diagnostiquer"}
+                    },
+                    "required": ["path"]
+                }),
+            ),
+            tool(
                 "project_search",
                 "Recherche par pertinence (BM25) dans les fichiers texte du projet : code, docs, configuration. Retourne les extraits les plus utiles avec chemin et ligne. À utiliser pour retrouver du contexte avant de modifier du code.",
                 json!({
@@ -420,7 +431,7 @@ impl ToolRegistry {
             "list_dir" | "read_file" | "find_files" | "search_text" => Risk::Read,
             "web_search" | "fetch_url" | "browse" => Risk::Network,
             "git" => Risk::Read,
-            "inspect_artifact" | "project_search" => Risk::Read,
+            "inspect_artifact" | "project_search" | "lsp_diagnostics" => Risk::Read,
             "write_file" | "edit_file" | "make_dir" | "move_path" => Risk::Write,
             "delete_path" | "forget" => Risk::Destructive,
             "remember" | "undo_last" | "apply_patch" | "office_create" => Risk::Write,
@@ -469,6 +480,10 @@ impl ToolRegistry {
             ),
             "inspect_artifact" => format!(
                 "Inspecter « {} »",
+                str_arg(args, "path").unwrap_or_default()
+            ),
+            "lsp_diagnostics" => format!(
+                "Diagnostiquer LSP « {} »",
                 str_arg(args, "path").unwrap_or_default()
             ),
             "browse" => format!("Ouvrir « {} »", str_arg(args, "url").unwrap_or_default()),
@@ -644,6 +659,7 @@ impl ToolRegistry {
             "apply_patch" => patch::run(ctx, args).await,
             "office_create" => office::create(ctx, args).await,
             "project_search" => project::search(ctx, args).await,
+            "lsp_diagnostics" => crate::lsp::diagnostics(ctx, args).await,
             "browse" => browser::run(ctx, args).await,
             "run_tests" => test_runner::run(ctx, args).await,
             "diagnostics" => diagnostics::run(ctx, args).await,

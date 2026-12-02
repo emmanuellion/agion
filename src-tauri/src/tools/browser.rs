@@ -1,10 +1,11 @@
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
 use super::{str_arg, str_or, truncate_chars, u64_or, ToolContext};
 
+#[allow(unused_assignments)]
 fn find_chrome() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     #[cfg(target_os = "macos")]
@@ -80,6 +81,10 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         "Chrome/Edge/Chromium introuvable. Installe un navigateur Chromium pour utiliser browse.".to_string()
     })?;
     let url = target_url(ctx, &raw)?;
+    if url.starts_with("http://") || url.starts_with("https://") {
+        let parsed = url::Url::parse(&url).map_err(|e| format!("URL invalide : {e}"))?;
+        crate::tools::web::check_egress(ctx, &parsed)?;
+    }
     let width = u64_or(args, "width", 1280).clamp(320, 3840);
     let height = u64_or(args, "height", 900).clamp(240, 2160);
     let run_dir = ctx

@@ -49,6 +49,7 @@ const TOOL_META: Record<string, { label: string; icon: typeof FileText }> = {
   browse: { label: "Page ouverte", icon: Globe },
   diagnostics: { label: "Diagnostics exécutés", icon: Terminal },
   office_create: { label: "Fichier Office créé", icon: FilePlus2 },
+  lsp_diagnostics: { label: "Diagnostics LSP", icon: FileText },
 };
 
 type PreviewItem = { path: string; label?: string };

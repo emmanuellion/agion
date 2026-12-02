@@ -436,8 +436,13 @@ async fn prepare_and_spawn(
                     "Renseigne le nom du modèle API dans Réglages → Modèle & serveur.".into(),
                 );
             }
+            let api_key = if cfg.model.api_key.trim().is_empty() {
+                std::env::var("AGION_API_KEY").ok()
+            } else {
+                Some(cfg.model.api_key.clone())
+            };
             LlamaClient::from_url(cfg.model.api_base_url.clone(), state.http.clone())
-                .with_api_key(Some(cfg.model.api_key.clone()))
+                .with_api_key(api_key)
                 .with_model(Some(cfg.model.api_model.clone()))
         }
     };

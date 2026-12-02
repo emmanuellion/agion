@@ -17,7 +17,9 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 - Outils `apply_patch` et `run_tests`.
 - Sandbox Windows AppContainer / Windows Sandbox API.
 - Mode plan, recherche projet BM25, navigateur headless.
-- Outils `run_tests`, `diagnostics`, `office_create`.
+- Outils `run_tests`, `diagnostics`, `office_create`, `lsp_diagnostics`.
+- Jeu de 30 tâches d'évaluation (`evals/tasks.json`).
+- Liste d'autorisation des domaines web.
 - Mode optionnel GBNF/envelope JSON pour les modèles locaux.
 - Diff dans la modale d'approbation, recherche de sessions.
 - Expurgation des secrets dans l'audit.

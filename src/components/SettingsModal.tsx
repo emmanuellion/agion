@@ -210,7 +210,7 @@ export function SettingsModal({
                           onChange={(event) => setModel({ api_base_url: event.target.value })}
                         />
                       </Field>
-                      <Field label="Clé API" hint="Stockée en clair dans config.json ; utilise une clé dédiée.">
+                      <Field label="Clé API" hint="Stockée en clair dans config.json, ou laisse vide et utilise AGION_API_KEY.">
                         <input
                           type="password"
                           value={draft.model.api_key}
@@ -701,6 +701,25 @@ export function SettingsModal({
                     </Field>
                   )}
                 </div>
+                <Field
+                  label="Domaines autorisés"
+                  hint="Un domaine par ligne ; vide = tous. Les sous-domaines sont inclus."
+                  wide
+                >
+                  <textarea
+                    rows={3}
+                    value={draft.tools.allowed_domains.join("\n")}
+                    placeholder="exemple.org\napi.exemple.org"
+                    onChange={(event) =>
+                      setTools({
+                        allowed_domains: event.target.value
+                          .split("\n")
+                          .map((line) => line.trim())
+                          .filter(Boolean),
+                      })
+                    }
+                  />
+                </Field>
                 <div className="toggle-list">
                   <Toggle
                     checked={draft.tools.search_enabled}

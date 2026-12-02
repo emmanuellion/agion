@@ -303,11 +303,13 @@ pub async fn fetch(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let raw = str_arg(args, "url")?;
     let max_chars = u64_or(args, "max_chars", 12_000).clamp(500, 50_000) as usize;
     let mut url = Url::parse(raw.trim()).map_err(|e| format!("URL invalide : {e}"))?;
+    check_egress(ctx, &url)?;
 
     let client = http_client()?;
     let mut final_url = url.clone();
     let mut response = None;
     for _ in 0..5 {
+        check_egress(ctx, &url)?;
         check_public_url(&url).await?;
         let resp = client
             .get(url.clone())
@@ -388,6 +390,32 @@ pub async fn fetch(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         "bytes": body.len(),
         "truncated": truncated || cut
     }))
+}
+
+pub fn check_egress(ctx: &ToolContext, url: &Url) -> Result<(), String> {
+    if ctx.tools.allowed_domains.is_empty() {
+        return Ok(());
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| "URL sans nom d'hôte".to_string())?
+        .to_ascii_lowercase();
+    let allowed = ctx.tools.allowed_domains.iter().any(|domain| {
+        let domain = domain
+            .trim()
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        !domain.is_empty() && (host == domain || host.ends_with(&format!(".{domain}")))
+    });
+    if allowed {
+        Ok(())
+    } else {
+        Err(format!(
+            "domaine « {host} » non autorisé par la politique réseau (Réglages → Recherche web)"
+        ))
+    }
 }
 
 async fn check_public_url(url: &Url) -> Result<(), String> {
