@@ -33,6 +33,7 @@ export interface AgentConfig {
   plan_mode: boolean;
   python_enabled: boolean;
   allow_outside_workspace: boolean;
+  extra_allowed_paths: string[];
   preserve_reasoning: boolean;
   max_tool_output_chars: number;
 }

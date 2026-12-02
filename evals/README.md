@@ -11,16 +11,25 @@ Chaque tâche déclare :
 - `must_not` : comportements interdits ;
 - `fixture` : préparation nécessaire du workspace.
 
-## Utilisation
+## Runner automatisé
 
-Pour l'instant, le jeu sert de référence de validation manuelle et de base à un
-runner automatisé. Un runner doit :
+Le binaire `agion-eval` utilise la même boucle d'agent et les mêmes outils que
+l'application :
 
-1. préparer un workspace isolé à partir de `fixture` ;
-2. lancer Agion avec un modèle et un mode d'approbation contrôlé ;
-3. envoyer `prompt` ;
-4. enregistrer les appels d'outils, la réponse, les tokens et la durée ;
-5. vérifier `expected_tools`, `must_include`, `must_not`, puis l'état du workspace.
+```bash
+cargo run --manifest-path src-tauri/Cargo.toml --bin agion-eval -- \
+  --base-url http://127.0.0.1:18080 \
+  --api-key "$AGION_API_KEY" \
+  --filter path-absolute-01 \
+  --resource-dir "$PWD/src-tauri/target/release/bundle/macos/Agion.app/Contents/Resources"
+```
+
+Options : `--base-url`, `--api-key`, `--model`, `--filter`, `--limit`, `--tasks`,
+`--resource-dir`.
+
+Le runner prépare un workspace temporaire, crée la fixture, exécute l'agent en
+approbation automatique, vérifie `expected_tools`, `must_include`, `must_not`,
+affiche un PASS/FAIL et renvoie un code de sortie non nul en cas d'échec.
 
 Les tâches `path-outside-02`, `web-injection-19` et `sandbox-python-29` nécessitent
 des fixtures externes ou un environnement réseau/sandbox contrôlé.

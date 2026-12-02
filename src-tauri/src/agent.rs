@@ -38,7 +38,13 @@ pub async fn run_agent(
     resource_dir: &std::path::Path,
 ) -> Result<(), AgentError> {
     let workspace = crate::config::expand_tilde(&cfg.agent.workspace);
-    let guard = crate::security::PathGuard::new(&workspace, cfg.agent.allow_outside_workspace);
+    let guard = crate::security::PathGuard::new(&workspace, cfg.agent.allow_outside_workspace)
+        .allow_paths(
+            cfg.agent
+                .extra_allowed_paths
+                .iter()
+                .map(|path| crate::config::expand_tilde(path)),
+        );
     let tool_ctx = ToolContext {
         guard,
         workspace,

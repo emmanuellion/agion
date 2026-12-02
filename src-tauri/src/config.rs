@@ -129,6 +129,8 @@ pub struct AgentConfig {
     pub python_enabled: bool,
     /// Allows tools to access paths outside the workspace (still approval-gated).
     pub allow_outside_workspace: bool,
+    /// Additional roots explicitly allowed outside the workspace.
+    pub extra_allowed_paths: Vec<String>,
     /// Sends the assistant's previous reasoning traces back to the model.
     pub preserve_reasoning: bool,
     /// Hard cap on a single tool output returned to the model.
@@ -154,6 +156,7 @@ impl Default for AgentConfig {
             plan_mode: false,
             python_enabled: true,
             allow_outside_workspace: false,
+            extra_allowed_paths: Vec::new(),
             preserve_reasoning: false,
             max_tool_output_chars: 24_000,
         }

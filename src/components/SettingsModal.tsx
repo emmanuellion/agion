@@ -584,6 +584,25 @@ export function SettingsModal({
                       label="Autoriser les commandes shell"
                       description="Ajoute l'outil run_command. Chaque commande demande une validation (sauf en mode Tout autoriser)."
                     />
+                    <Field
+                      label="Chemins supplémentaires autorisés"
+                      hint="Un chemin absolu par ligne. Ils restent soumis aux approbations."
+                      wide
+                    >
+                      <textarea
+                        rows={2}
+                        value={draft.agent.extra_allowed_paths.join("\n")}
+                        placeholder="/Users/moi/Documents/git"
+                        onChange={(event) =>
+                          setAgent({
+                            extra_allowed_paths: event.target.value
+                              .split("\n")
+                              .map((line) => line.trim())
+                              .filter(Boolean),
+                          })
+                        }
+                      />
+                    </Field>
                     <Toggle
                       checked={draft.agent.allow_outside_workspace}
                       onChange={(allow_outside_workspace) => setAgent({ allow_outside_workspace })}

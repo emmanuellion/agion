@@ -8,6 +8,7 @@ use crate::config::expand_tilde;
 pub struct PathGuard {
     pub workspace: PathBuf,
     pub allow_outside: bool,
+    extra_allowed: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -27,7 +28,16 @@ impl PathGuard {
         Self {
             workspace,
             allow_outside,
+            extra_allowed: Vec::new(),
         }
+    }
+
+    pub fn allow_paths(mut self, paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.extra_allowed = paths
+            .into_iter()
+            .filter_map(|path| std::fs::canonicalize(path).ok())
+            .collect();
+        self
     }
 
     pub fn resolve(&self, raw: &str) -> Result<ResolvedPath, String> {
@@ -76,7 +86,11 @@ impl PathGuard {
             }
         }
 
-        let outside = !is_within(&self.workspace, &resolved);
+        let in_extra = self
+            .extra_allowed
+            .iter()
+            .any(|root| is_within(root, &resolved));
+        let outside = !is_within(&self.workspace, &resolved) && !in_extra;
         if outside && !self.allow_outside {
             return Err(format!(
                 "accès refusé : {} est hors de l'espace de travail ({}). Demande à l'utilisateur de changer l'espace de travail dans Réglages → Agent & sécurité → Espace de travail, ou d'activer l'accès hors workspace.",
@@ -185,5 +199,18 @@ mod tests {
         assert!(guard.resolve("escape/secret.txt").is_err());
         std::fs::remove_dir_all(&tmp).unwrap();
         std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn explicit_extra_root_is_allowed() {
+        let workspace = tempfile::tempdir().unwrap();
+        let extra = tempfile::tempdir().unwrap();
+        std::fs::write(extra.path().join("ok.txt"), "x").unwrap();
+        let guard =
+            PathGuard::new(workspace.path(), false).allow_paths([extra.path().to_path_buf()]);
+        let resolved = guard
+            .resolve(&extra.path().join("ok.txt").to_string_lossy())
+            .unwrap();
+        assert!(!resolved.outside);
     }
 }
