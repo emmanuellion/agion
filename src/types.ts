@@ -237,3 +237,10 @@ export interface Toast {
 }
 
 export type SettingsTab = "model" | "agent" | "appearance" | "web" | "about";
+
+export interface WorkspaceTreeEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  children: WorkspaceTreeEntry[];
+}

@@ -113,6 +113,7 @@ pub fn run() {
             commands::open_local_path,
             commands::read_preview,
             commands::undo_last,
+            commands::workspace_tree,
             commands::export_session
         ])
         .build(tauri::generate_context!())

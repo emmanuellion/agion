@@ -590,6 +590,85 @@ pub async fn read_preview(state: State<'_, AppState>, path: String) -> Result<St
     ))
 }
 
+#[derive(serde::Serialize)]
+pub struct TreeEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub children: Vec<TreeEntry>,
+}
+
+fn build_tree(
+    guard: &crate::security::PathGuard,
+    path: &std::path::Path,
+    depth: u32,
+    remaining: &mut usize,
+) -> Vec<TreeEntry> {
+    if depth == 0 || *remaining == 0 {
+        return Vec::new();
+    }
+    let Ok(read) = std::fs::read_dir(path) else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    for entry in read.flatten() {
+        if *remaining == 0 {
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.')
+            || matches!(
+                name.as_str(),
+                "node_modules" | "target" | "release" | "vendor" | "dist"
+            )
+        {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        *remaining -= 1;
+        let child_path = entry.path();
+        entries.push(TreeEntry {
+            name,
+            path: guard.pretty(&child_path),
+            is_dir: metadata.is_dir(),
+            children: if metadata.is_dir() {
+                build_tree(guard, &child_path, depth - 1, remaining)
+            } else {
+                Vec::new()
+            },
+        });
+    }
+    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
+    entries
+}
+
+#[tauri::command]
+pub async fn workspace_tree(
+    state: State<'_, AppState>,
+    path: Option<String>,
+    depth: Option<u32>,
+) -> Result<Vec<TreeEntry>, String> {
+    let cfg = state.config.read().await.clone();
+    let workspace = crate::config::expand_tilde(&cfg.agent.workspace);
+    let guard = crate::security::PathGuard::new(&workspace, cfg.agent.allow_outside_workspace);
+    let root = match path {
+        Some(path) if !path.trim().is_empty() => guard.resolve(&path)?.path,
+        _ => workspace,
+    };
+    if !root.is_dir() {
+        return Err("le dossier demandé n'existe pas".into());
+    }
+    let mut remaining = 500usize;
+    Ok(build_tree(
+        &guard,
+        &root,
+        depth.unwrap_or(2).clamp(1, 4),
+        &mut remaining,
+    ))
+}
+
 #[tauri::command]
 pub async fn undo_last(state: State<'_, AppState>) -> Result<String, String> {
     crate::backup::undo_last(&state.paths.data_dir)

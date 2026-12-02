@@ -8,6 +8,7 @@ import type {
   ServerStatus,
   Session,
   SessionSummary,
+  WorkspaceTreeEntry,
 } from "./types";
 
 export const api = {
@@ -21,6 +22,8 @@ export const api = {
     invoke<void>("open_local_path", { path, force }),
   readPreview: (path: string) => invoke<string>("read_preview", { path }),
   undoLast: () => invoke<string>("undo_last"),
+  workspaceTree: (path?: string, depth = 2) =>
+    invoke<WorkspaceTreeEntry[]>("workspace_tree", { path, depth }),
   importModel: (path: string) => invoke<Config>("import_model", { path }),
 
   serverStatus: () => invoke<ServerStatus>("server_status"),

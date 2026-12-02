@@ -5,7 +5,9 @@ import {
   ArrowRight,
   FilePlus2,
   FolderOpen,
+  FolderTree,
   Gauge,
+  ListTree,
   Globe2,
   Loader2,
   PanelLeft,
@@ -39,6 +41,8 @@ import { ServerPanel } from "./components/ServerPanel";
 import { ApprovalModal } from "./components/ApprovalModal";
 import { ToastStack } from "./components/Toast";
 import { Onboarding } from "./components/Onboarding";
+import { FileTree } from "./components/FileTree";
+import { RunTimeline } from "./components/RunTimeline";
 
 type Live = { content: string; reasoning: string };
 type ActiveTool = { name: string; summary: string; needs: boolean };
@@ -65,6 +69,8 @@ export default function App() {
   const [fatal, setFatal] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [sidebarHidden, setSidebarHidden] = useState(false);
+  const [fileTreeOpen, setFileTreeOpen] = useState(false);
+  const [timelineOpen, setTimelineOpen] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
 
   const currentIdRef = useRef<string | null>(null);
@@ -630,6 +636,22 @@ export default function App() {
             >
               <PanelLeft size={17} />
             </button>
+            <button
+              type="button"
+              className={cn("icon-button", fileTreeOpen && "is-active")}
+              onClick={() => setFileTreeOpen((value) => !value)}
+              title="Explorateur de fichiers"
+            >
+              <FolderTree size={17} />
+            </button>
+            <button
+              type="button"
+              className={cn("icon-button", timelineOpen && "is-active")}
+              onClick={() => setTimelineOpen((value) => !value)}
+              title="Timeline du run"
+            >
+              <ListTree size={17} />
+            </button>
             <div className="topbar__title">
               <h1>{currentSession?.title ?? "Agion"}</h1>
               <p>
@@ -779,6 +801,17 @@ export default function App() {
           onPlanModeChange={(enabled) => void changePlanMode(enabled)}
         />
       </main>
+
+      {fileTreeOpen && (
+        <FileTree
+          onClose={() => setFileTreeOpen(false)}
+          onOpenPath={(path) => void openLocalPath(path)}
+        />
+      )}
+
+      {timelineOpen && (
+        <RunTimeline messages={messages} onClose={() => setTimelineOpen(false)} />
+      )}
 
       <SettingsModal
         visible={settingsOpen}
