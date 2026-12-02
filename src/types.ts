@@ -29,6 +29,7 @@ export interface AgentConfig {
   reasoning_effort: ReasoningEffort;
   shell_enabled: boolean;
   sandbox_enabled: boolean;
+  structured_tools: boolean;
   python_enabled: boolean;
   allow_outside_workspace: boolean;
   preserve_reasoning: boolean;

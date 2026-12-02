@@ -5,6 +5,7 @@ pub mod commands;
 pub mod config;
 pub mod context;
 pub mod events;
+pub mod grammar;
 pub mod llm;
 pub mod local_path;
 pub mod memory;

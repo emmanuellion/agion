@@ -121,6 +121,8 @@ pub struct AgentConfig {
     pub shell_enabled: bool,
     /// Runs Python and shell under a macOS Seatbelt sandbox (network denied).
     pub sandbox_enabled: bool,
+    /// Uses a JSON envelope + GBNF grammar instead of native tool calls (local only).
+    pub structured_tools: bool,
     /// Enables the `run_python` and `python_setup` tools.
     pub python_enabled: bool,
     /// Allows tools to access paths outside the workspace (still approval-gated).
@@ -143,6 +145,7 @@ impl Default for AgentConfig {
             reasoning_effort: "low".to_string(),
             shell_enabled: false,
             sandbox_enabled: true,
+            structured_tools: false,
             python_enabled: true,
             allow_outside_workspace: false,
             preserve_reasoning: false,

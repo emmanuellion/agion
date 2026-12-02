@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use crate::config::{ApprovalMode, Config};
 use crate::events::AgentEvent;
 use crate::llm::{AssistantTurn, ChatParams, DeltaKind, LlamaClient, LlmError};
-use crate::sessions::{Message, Session, Usage};
+use crate::sessions::{Message, Session, ToolCall, Usage};
 use crate::tools::{ApprovalRequest, Risk, ToolContext, ToolRegistry, ToolResult};
 
 const TOOL_TIMEOUT: Duration = Duration::from_secs(310);
@@ -105,6 +105,7 @@ pub async fn run_agent(
         } else {
             definitions.clone()
         };
+        let structured = cfg.agent.structured_tools && client.is_local() && !tools_disabled;
         let prepared = crate::context::prepare(
             &client,
             cfg,
@@ -112,6 +113,7 @@ pub async fn run_agent(
             &system_for_turn,
             &definitions_for_turn,
             budget,
+            structured,
         )
         .await;
         if prepared.compacted {
@@ -130,11 +132,23 @@ pub async fn run_agent(
         });
         let messages = prepared.messages;
 
+        let grammar = if structured {
+            let names: Vec<String> = definitions_for_turn
+                .iter()
+                .filter_map(|definition| {
+                    definition["function"]["name"].as_str().map(str::to_string)
+                })
+                .collect();
+            Some(crate::grammar::tool_envelope(&names))
+        } else {
+            None
+        };
         let params = ChatParams {
             temperature: cfg.agent.temperature,
             top_p: cfg.agent.top_p,
             max_tokens: cfg.agent.max_tokens,
             reasoning_effort: cfg.agent.reasoning_effort.clone(),
+            grammar,
         };
         let cancel = host.cancel_token();
 
@@ -150,14 +164,13 @@ pub async fn run_agent(
             });
         };
 
+        let wire_tools: &[Value] = if structured {
+            &[]
+        } else {
+            &definitions_for_turn
+        };
         let turn = match client
-            .stream_chat(
-                &messages,
-                &definitions_for_turn,
-                &params,
-                &cancel,
-                &mut on_delta,
-            )
+            .stream_chat(&messages, wire_tools, &params, &cancel, &mut on_delta)
             .await
         {
             Ok(turn) => turn,
@@ -168,15 +181,35 @@ pub async fn run_agent(
         total_usage.add(turn.usage);
         session.usage.add(turn.usage);
         let AssistantTurn {
-            content,
+            mut content,
             reasoning,
-            tool_calls,
+            mut tool_calls,
             ..
         } = turn;
 
+        if structured && tool_calls.is_empty() {
+            match content.as_deref().and_then(crate::grammar::parse_envelope) {
+                Some(crate::grammar::Envelope::Tool { name, arguments }) => {
+                    tool_calls = vec![ToolCall::new(
+                        format!("s{step}_json_0"),
+                        name,
+                        arguments.to_string(),
+                    )];
+                    content = None;
+                }
+                Some(crate::grammar::Envelope::Answer(answer)) => {
+                    content = Some(answer);
+                }
+                None => {
+                    return Err(AgentError::Llm(LlmError::Parse(
+                        "réponse hors du protocole JSON contraint".into(),
+                    )))
+                }
+            }
+        }
+
         // Olala reuses ids like call_0 at every turn. Make them unique across
         // the conversation so tool results cannot be matched with the wrong call.
-        let mut tool_calls = tool_calls;
         for (index, call) in tool_calls.iter_mut().enumerate() {
             call.id = format!("s{step}_{index}_{}", call.id);
         }
@@ -561,7 +594,7 @@ fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &std::path::Path) -> S
         crate::config::ApprovalMode::AutoSafe => "sûr (écritures et suppressions demandées)",
         crate::config::ApprovalMode::AutoAll => "tout autoriser",
     };
-    format!(
+    let mut prompt = format!(
         r#"Tu es Agion, un agent local exécuté sur l'ordinateur de l'utilisateur.
 Tu agis avec des outils, tu observes les résultats, puis tu rends compte.
 
@@ -727,7 +760,24 @@ Exemple 4 — lecture puis modification :
         } else {
             project
         },
-    )
+    );
+
+    if cfg.agent.structured_tools && cfg.model.provider == crate::config::ModelProvider::Local {
+        let mut tool_lines = String::new();
+        for definition in tools {
+            let function = &definition["function"];
+            let name = function["name"].as_str().unwrap_or("");
+            let description = function["description"].as_str().unwrap_or("");
+            let parameters = serde_json::to_string(&function["parameters"]).unwrap_or_default();
+            tool_lines.push_str(&format!(
+                "- {name} : {description}\n  arguments JSON Schema : {parameters}\n"
+            ));
+        }
+        prompt.push_str(&format!(
+            "\n# PROTOCOLE OUTILS JSON (LOCAL)\nTu ne disposes pas du format natif de tool calls. Réponds exclusivement par un objet JSON valide, sans markdown :\n{{\"tool\":\"nom\",\"arguments\":{{...}}}}\nou\n{{\"answer\":\"ta réponse finale\"}}\n\nOutils disponibles :\n{tool_lines}\nLes arguments sont validés par JSON Schema. Un seul outil par réponse."
+        ));
+    }
+    prompt
 }
 
 #[cfg(test)]

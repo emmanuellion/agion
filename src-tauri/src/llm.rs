@@ -43,6 +43,7 @@ pub struct ChatParams {
     pub top_p: f32,
     pub max_tokens: u32,
     pub reasoning_effort: String,
+    pub grammar: Option<String>,
 }
 
 #[derive(Clone)]
@@ -88,6 +89,10 @@ impl LlamaClient {
     pub fn with_local(mut self, local: bool) -> Self {
         self.local = local;
         self
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.local
     }
 
     fn auth(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -232,6 +237,9 @@ impl LlamaClient {
         // generic OpenAI-compatible providers may reject it.
         if self.local {
             body["reasoning_effort"] = Value::String(params.reasoning_effort.clone());
+            if let Some(grammar) = &params.grammar {
+                body["grammar"] = Value::String(grammar.clone());
+            }
         }
         if !tools.is_empty() {
             body["tools"] = Value::Array(tools.to_vec());

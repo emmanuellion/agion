@@ -57,6 +57,8 @@ structurels ainsi qu'un aperçu directement dans le chat :
   un clic ouvre le Finder/Explorateur ou l'application par défaut.
 - **Contexte maîtrisé** — comptage de tokens, compaction par résumés et
   indicateur de contexte dans l'interface.
+- **Outils contraints** — validation JSON Schema et mode optionnel à grammaire
+  GBNF avec envelope JSON pour les modèles locaux.
 - **Mémoire longue durée** — fichiers Markdown locaux, plafonnés et consultables
   via `remember` / `recall` / `forget`.
 - **Instructions projet** — `AGION.md` ou `AGENTS.md` injecté automatiquement.
@@ -238,8 +240,9 @@ scripts/              build, packaging, runtime Python
   structurels. L'utilisateur juge le rendu visuel.
 - Le sandbox OS est actuellement macOS uniquement ; Windows conserve les
   approbations et les sauvegardes.
-- Le décodage GBNF natif n'est pas encore branché sur le flux d'appels d'outils ;
-  les arguments sont validés par JSON Schema et réparés avant exécution.
+- Le mode GBNF est opt-in et local ; il remplace les tool calls natifs par un
+  envelope JSON (`{"tool":...}` / `{"answer":...}`). Les tool calls natifs
+  restent le mode par défaut.
 - Les aperçus Office utilisent LibreOffice, QuickLook ou Chrome/Edge selon la
   plateforme ; sans moteur de rendu, les contrôles restent disponibles.
 - Pas de contrôle GUI (souris, clavier, captures d'écran).

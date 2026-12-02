@@ -272,6 +272,60 @@ pub fn build_request_messages(
     out
 }
 
+/// Request format for the optional JSON envelope protocol. Native tool calls
+/// are not sent; tool results become user messages containing data.
+pub fn build_structured_messages(
+    system_prompt: &str,
+    history: &[Message],
+    preserve_reasoning: bool,
+) -> Vec<Value> {
+    let mut out = Vec::with_capacity(history.len() + 1);
+    out.push(json!({"role": "system", "content": system_prompt}));
+    for message in history {
+        match message.role.as_str() {
+            "assistant"
+                if message
+                    .tool_calls
+                    .as_ref()
+                    .is_some_and(|calls| !calls.is_empty()) =>
+            {
+                let calls = message
+                    .tool_calls
+                    .as_ref()
+                    .map(|calls| {
+                        calls
+                            .iter()
+                            .map(|call| {
+                                json!({
+                                    "tool": call.function.name,
+                                    "arguments": serde_json::from_str::<Value>(&call.function.arguments)
+                                        .unwrap_or_else(|_| json!({}))
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                if let Some(first) = calls.first() {
+                    out.push(json!({"role": "assistant", "content": first.to_string()}));
+                }
+            }
+            "tool" => {
+                out.push(json!({
+                    "role": "user",
+                    "content": json!({
+                        "tool_result": {
+                            "tool": message.name.clone().unwrap_or_default(),
+                            "content": message.content.clone().unwrap_or_default()
+                        }
+                    }).to_string()
+                }));
+            }
+            _ => out.push(message.to_api(preserve_reasoning)),
+        }
+    }
+    out
+}
+
 pub fn estimate_tokens(history: &[Message]) -> usize {
     history.iter().map(|m| m.approx_tokens()).sum()
 }
@@ -369,6 +423,32 @@ mod tests {
         assert!(api.get("reasoning_content").is_none());
         let api = msg.to_api(true);
         assert_eq!(api["reasoning_content"], "réflexion");
+    }
+
+    #[test]
+    fn structured_messages_use_json_envelopes() {
+        let call = ToolCall::new(
+            "call_1".into(),
+            "read_file".into(),
+            r#"{"path":"notes.txt"}"#.into(),
+        );
+        let history = vec![
+            Message::user("lis notes.txt"),
+            Message::assistant(None, None, vec![call]),
+            Message::tool("call_1".into(), "read_file".into(), "bonjour".into()),
+        ];
+        let messages = build_structured_messages("system", &history, false);
+        assert_eq!(messages[0]["role"], "system");
+        assert!(messages[2]["content"]
+            .as_str()
+            .unwrap()
+            .contains("\"tool\""));
+        assert_eq!(messages[3]["role"], "user");
+        assert!(messages[3]["content"]
+            .as_str()
+            .unwrap()
+            .contains("tool_result"));
+        assert!(messages[3].get("tool_calls").is_none());
     }
 
     #[test]

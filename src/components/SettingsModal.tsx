@@ -567,6 +567,12 @@ export function SettingsModal({
                       description="Python et shell écrivent uniquement dans l'espace de travail, les données de l'app et les dossiers temporaires ; réseau bloqué. Sans effet hors macOS."
                     />
                     <Toggle
+                      checked={draft.agent.structured_tools}
+                      onChange={(structured_tools) => setAgent({ structured_tools })}
+                      label="Mode outils JSON contraint (local)"
+                      description="Utilise une grammaire GBNF et un envelope JSON au lieu des tool calls natifs. Expérimental, utile avec les petits modèles locaux."
+                    />
+                    <Toggle
                       checked={draft.agent.python_enabled}
                       onChange={(python_enabled) => setAgent({ python_enabled })}
                       label="Exécution Python"

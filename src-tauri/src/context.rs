@@ -86,6 +86,7 @@ pub async fn prepare(
     system: &str,
     tools: &[Value],
     budget: usize,
+    structured: bool,
 ) -> PreparedContext {
     let threshold = budget * COMPACT_RATIO / 100;
     let mut source = "estimate";
