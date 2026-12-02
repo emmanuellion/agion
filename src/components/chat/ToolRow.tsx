@@ -1,0 +1,210 @@
+import { useEffect, useMemo, useState } from "react";
+import { Check, ChevronRight, FileSearch, Globe, Pencil, Terminal, Trash2, X } from "lucide-react";
+import type { Message, Risk } from "../../lib/types";
+import { api } from "../../lib/api";
+import { cn, formatDuration, prettyJson } from "../../lib/format";
+
+const RISK_ICONS: Record<Risk, typeof Globe> = {
+  read: FileSearch,
+  network: Globe,
+  write: Pencil,
+  destructive: Trash2,
+  shell: Terminal,
+};
+
+interface Preview {
+  path: string;
+  label?: string;
+}
+
+interface CheckResult {
+  label: string;
+  ok: boolean;
+  detail?: string;
+}
+
+function parseJson(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+function resultOf(output: unknown): Record<string, unknown> | null {
+  if (!output || typeof output !== "object") return null;
+  const result = (output as { result?: unknown }).result;
+  return result && typeof result === "object" ? (result as Record<string, unknown>) : null;
+}
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count > 1 ? "s" : ""}`;
+}
+
+/** Short count shown next to the summary, when the result has one. */
+function outcome(result: Record<string, unknown> | null): string | null {
+  if (!result) return null;
+  if (Array.isArray(result.entries)) return plural(result.entries.length, "élément");
+  if (Array.isArray(result.matches)) return plural(result.matches.length, "résultat");
+  if (Array.isArray(result.results)) return plural(result.results.length, "résultat");
+  if (Array.isArray(result.checks)) {
+    const passed = result.checks.filter((check) => (check as CheckResult)?.ok).length;
+    return `${passed} sur ${plural(result.checks.length, "contrôle")}`;
+  }
+  if (typeof result.total_lines === "number") return plural(result.total_lines, "ligne");
+  if (typeof result.exit_code === "number" && result.exit_code !== 0) {
+    return `code ${result.exit_code}`;
+  }
+  return null;
+}
+
+function errorOf(output: unknown): string {
+  if (output && typeof output === "object" && "error" in output) {
+    return String((output as { error: unknown }).error);
+  }
+  return typeof output === "string" ? output : "Erreur inconnue";
+}
+
+export function ToolRow({
+  message,
+  onOpenPath,
+}: {
+  message: Message;
+  onOpenPath: (path: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const meta = message.meta ?? {};
+  const failed = Boolean(meta.is_error);
+  const output = useMemo(() => parseJson(message.content ?? ""), [message.content]);
+  const result = resultOf(output);
+  const Icon = RISK_ICONS[meta.risk ?? "read"] ?? FileSearch;
+  const summary = meta.summary ?? meta.tool ?? message.name ?? "Outil";
+  const count = failed ? null : outcome(result);
+
+  return (
+    <div className={cn("tool", failed && "is-failed")}>
+      <button
+        type="button"
+        className="tool__head"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+      >
+        <Icon size={14} className={cn("tool__icon", `risk-${meta.risk ?? "read"}`)} aria-hidden />
+        <span className="tool__summary" title={summary}>
+          {summary}
+        </span>
+        {count && <span className="tool__count">{count}</span>}
+        {failed && <span className="tool__failed">Échec</span>}
+        {Boolean(meta.duration_ms) && (
+          <span className="tool__duration">{formatDuration(meta.duration_ms ?? 0)}</span>
+        )}
+        <ChevronRight size={14} className={cn("tool__chevron", open && "is-open")} aria-hidden />
+      </button>
+
+      {failed && !open && <p className="tool__error">{errorOf(output)}</p>}
+
+      <Artifact result={result} onOpenPath={onOpenPath} />
+
+      {open && (
+        <div className="tool__body">
+          <div className="tool__label">Arguments de {meta.tool ?? message.name}</div>
+          <pre>{prettyJson(parseJson(meta.args ?? {}))}</pre>
+          <div className="tool__label">Résultat</div>
+          <pre>{prettyJson(output)}</pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Checks and page previews returned by inspect_artifact and browse. */
+function Artifact({
+  result,
+  onOpenPath,
+}: {
+  result: Record<string, unknown> | null;
+  onOpenPath: (path: string) => void;
+}) {
+  const previews = useMemo<Preview[]>(
+    () =>
+      Array.isArray(result?.previews)
+        ? (result.previews as Preview[]).filter((item) => typeof item?.path === "string")
+        : [],
+    [result],
+  );
+  const checks = Array.isArray(result?.checks)
+    ? (result.checks as CheckResult[]).filter((item) => typeof item?.label === "string")
+    : [];
+  const [images, setImages] = useState<Record<string, string | null>>({});
+  const signature = previews.map((item) => item.path).join("|");
+
+  useEffect(() => {
+    let cancelled = false;
+    setImages({});
+    for (const item of previews) {
+      api
+        .readPreview(item.path)
+        .catch(() => null)
+        .then((data) => {
+          if (!cancelled) setImages((previous) => ({ ...previous, [item.path]: data }));
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+    // The path list is the identity of the previews.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signature]);
+
+  if (previews.length === 0 && checks.length === 0) return null;
+  const file = typeof result?.path === "string" ? result.path : null;
+
+  return (
+    <div className="artifact">
+      {checks.length > 0 && (
+        <ul className="artifact__checks">
+          {checks.map((check, index) => (
+            <li key={`${check.label}-${index}`} className={check.ok ? "is-ok" : "is-failed"}>
+              {check.ok ? <Check size={13} aria-hidden /> : <X size={13} aria-hidden />}
+              <span>{check.label}</span>
+              {check.detail && <span className="artifact__detail">{check.detail}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {previews.length > 0 && (
+        <div className="artifact__previews">
+          {previews.map((item) => {
+            const image = images[item.path];
+            return (
+              <figure key={item.path}>
+                {image ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenPath(item.path)}
+                    title="Ouvrir l'aperçu en grand"
+                  >
+                    <img src={image} alt={item.label ?? "Aperçu du fichier"} />
+                  </button>
+                ) : (
+                  <div className="artifact__placeholder">
+                    {image === null ? "Aperçu indisponible" : "Chargement de l'aperçu"}
+                  </div>
+                )}
+                {item.label && <figcaption>{item.label}</figcaption>}
+              </figure>
+            );
+          })}
+        </div>
+      )}
+
+      {file && (
+        <button type="button" className="link" onClick={() => onOpenPath(file)}>
+          Ouvrir le fichier
+        </button>
+      )}
+    </div>
+  );
+}

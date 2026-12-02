@@ -4,12 +4,12 @@ import type {
   ApiProbe,
   Config,
   ModelCandidate,
-  ModelInfo,
   PathInfo,
   ServerStatus,
   Session,
   SessionSummary,
   Skill,
+  ToolInfo,
   WorkspaceTreeEntry,
 } from "./types";
 
@@ -18,7 +18,6 @@ export const api = {
   saveConfig: (config: Config) => invoke<Config>("save_config", { config }),
   getAppInfo: () => invoke<AppInfo>("get_app_info"),
   listModels: () => invoke<ModelCandidate[]>("list_models"),
-  modelInfo: (path: string) => invoke<ModelInfo>("model_info", { path }),
   localPathInfo: (path: string) => invoke<PathInfo>("local_path_info", { path }),
   openLocalPath: (path: string, force = false) =>
     invoke<void>("open_local_path", { path, force }),
@@ -28,6 +27,7 @@ export const api = {
     invoke<WorkspaceTreeEntry[]>("workspace_tree", { path, depth }),
   testApiConnection: (baseUrl: string, apiKey: string) =>
     invoke<ApiProbe>("test_api_connection", { baseUrl, apiKey }),
+  listTools: () => invoke<ToolInfo[]>("list_tools"),
   listSkills: () => invoke<Skill[]>("list_skills"),
   saveSkill: (skill: Skill) => invoke<Skill>("save_skill", { skill }),
   deleteSkill: (id: string) => invoke<void>("delete_skill", { id }),
@@ -48,12 +48,12 @@ export const api = {
 
   sendMessage: (sessionId: string, content: string) =>
     invoke<void>("send_message", { sessionId, content }),
+  regenerate: (sessionId: string) => invoke<void>("regenerate", { sessionId }),
   cancelRun: (sessionId: string) => invoke<void>("cancel_run", { sessionId }),
   resolveApproval: (callId: string, allow: boolean) =>
     invoke<void>("resolve_approval", { callId, allow }),
 
   getAuditTail: (limit = 100) => invoke<string>("get_audit_tail", { limit }),
-  exportSession: (id: string) => invoke<string>("export_session", { id }),
 };
 
 export function errorMessage(error: unknown): string {

@@ -5,7 +5,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import type { Toast } from "../types";
+import type { Toast } from "../../lib/types";
 
 export function ToastStack({
   toasts,

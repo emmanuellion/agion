@@ -1,0 +1,411 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: var(--text-s) / 1.45 var(--font);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+ul,
+ol,
+dl,
+dd,
+figure,
+pre {
+  margin: 0;
+}
+
+ul,
+ol {
+  padding: 0;
+  list-style: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+code,
+pre {
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border: 3px solid transparent;
+  border-radius: 10px;
+  background-clip: padding-box;
+}
+
+/* ----- Buttons */
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  height: 32px;
+  padding: 0 var(--s3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bg);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background var(--dur-fast),
+    transform var(--dur-instant);
+}
+
+.button:hover:not(:disabled) {
+  background: var(--surface);
+}
+
+.button:active:not(:disabled) {
+  transform: scale(calc(1 - 0.03 * var(--motion)));
+}
+
+.button:disabled {
+  opacity: 0.45;
+}
+
+.button--small {
+  height: 26px;
+  padding: 0 var(--s2);
+  font-size: var(--text-xs);
+}
+
+.button--primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.button--primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text));
+}
+
+.button--danger {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: var(--bg);
+}
+
+.button--danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 88%, var(--text));
+}
+
+.button--quiet-danger {
+  border-color: transparent;
+  color: var(--danger);
+}
+
+.button--quiet-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+}
+
+.icon-button {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-2);
+  transition:
+    background var(--dur-fast),
+    color var(--dur-fast);
+}
+
+/* The target is larger than the drawing. */
+.icon-button::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+
+.icon-button:hover:not(:disabled) {
+  background: var(--surface-strong);
+  color: var(--text);
+}
+
+.icon-button.is-on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.icon-button:disabled {
+  opacity: 0.4;
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--blue);
+  text-align: left;
+  text-underline-offset: 3px;
+}
+
+.link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 var(--s2);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.ghost:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+/* ----- Form controls */
+
+input:not([type="checkbox"]),
+select,
+textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bg);
+  transition: border-color var(--dur-fast);
+}
+
+input:not([type="checkbox"]),
+select {
+  height: 32px;
+}
+
+textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline-offset: -1px;
+  border-color: var(--accent);
+}
+
+::placeholder {
+  color: var(--text-3);
+}
+
+.hint {
+  display: block;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+
+.form-error {
+  color: var(--danger);
+  font-size: var(--text-xs);
+}
+
+.field-row {
+  display: flex;
+  gap: var(--s2);
+}
+
+/* ----- Shared pieces */
+
+/* What a tool does: reading is blue, writing amber, deleting red, commands violet. */
+.risk-read,
+.risk-network {
+  color: var(--blue);
+}
+
+.risk-write {
+  color: var(--warn);
+}
+
+.risk-destructive {
+  color: var(--danger);
+}
+
+.risk-shell {
+  color: var(--violet);
+}
+
+.spinner {
+  display: inline-block;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--line-strong);
+  border-top-color: var(--text-2);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.dot.is-running {
+  background: var(--ok);
+}
+
+.dot.is-starting {
+  background: var(--warn);
+  animation: breathe 1.2s var(--ease-in-out) infinite alternate;
+}
+
+.dot.is-error {
+  background: var(--danger);
+}
+
+@keyframes breathe {
+  to {
+    opacity: 0.35;
+  }
+}
+
+.notice {
+  padding: var(--s3) var(--s4);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.notice--error {
+  background: var(--danger-soft);
+}
+
+.notice--error pre {
+  margin-top: var(--s2);
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.notice--bar {
+  background: var(--accent-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s3);
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.facts {
+  display: grid;
+  gap: var(--s2);
+}
+
+.facts > div {
+  display: flex;
+  gap: var(--s4);
+  justify-content: space-between;
+}
+
+.facts dt {
+  flex: none;
+  color: var(--text-2);
+}
+
+.facts dd {
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.facts--paths dd .link {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  font: var(--text-xs) var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.splash {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--s2);
+  height: 100%;
+  padding: var(--s5);
+  color: var(--text-2);
+  text-align: center;
+}
+
+.splash strong {
+  color: var(--text);
+  font-size: var(--text-m);
+}

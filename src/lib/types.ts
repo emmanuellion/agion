@@ -2,7 +2,7 @@ export type Risk = "read" | "network" | "write" | "destructive" | "shell";
 export type ApprovalMode = "always_ask" | "auto_safe" | "auto_all";
 export type ReasoningEffort = "none" | "low" | "medium" | "high";
 export type WebProvider = "duckduckgo" | "brave" | "tavily" | "searxng";
-export type Theme = "dark" | "light";
+export type Theme = "system" | "dark" | "light";
 
 export interface ServerConfig {
   port: number;
@@ -34,6 +34,7 @@ export interface AgentConfig {
   python_enabled: boolean;
   allow_outside_workspace: boolean;
   extra_allowed_paths: string[];
+  subagents_enabled: boolean;
   enabled_skills: string[];
   preserve_reasoning: boolean;
   max_tool_output_chars: number;
@@ -48,6 +49,7 @@ export interface ToolsConfig {
   max_results: number;
   search_enabled: boolean;
   fetch_enabled: boolean;
+  disabled: string[];
 }
 
 export interface UiConfig {
@@ -63,19 +65,19 @@ export interface ApiProfile {
   base_url: string;
   api_key: string;
   model: string;
+  context_window: number;
+  keep_reasoning: boolean;
 }
 
 export interface ModelConfig {
   provider: ModelProvider;
-  api_base_url: string;
-  api_key: string;
-  api_model: string;
   profiles: ApiProfile[];
   active_profile: string;
 }
 
 export interface ApiProbe {
   models: string[];
+  context_windows: Record<string, number>;
   latency_ms: number;
 }
 
@@ -159,6 +161,29 @@ export interface ModelCandidate {
   source: string;
 }
 
+export type ToolGroup =
+  | "files"
+  | "search"
+  | "web"
+  | "code"
+  | "documents"
+  | "memory"
+  | "agent";
+
+export interface ToolInfo {
+  name: string;
+  group: ToolGroup;
+  risk: Risk;
+  title: string;
+  description: string;
+  requires: "nothing" | "web_search" | "web_fetch" | "python" | "shell" | "subagents";
+}
+
+export interface PlanItem {
+  text: string;
+  status: "pending" | "in_progress" | "done";
+}
+
 export interface PathInfo {
   path: string;
   resolved: string;
@@ -206,7 +231,8 @@ export interface ApprovalRequest {
 type BaseEvent = { session_id: string };
 
 export type AgentEvent =
-  | ({ type: "run_started" } & BaseEvent)
+  | ({ type: "run_started"; messages: Message[] } & BaseEvent)
+  | ({ type: "activity"; text: string } & BaseEvent)
   | ({ type: "step"; step: number; max_steps: number } & BaseEvent)
   | ({ type: "context"; tokens: number; budget: number } & BaseEvent)
   | ({
@@ -215,7 +241,11 @@ export type AgentEvent =
       tokens: number;
       budget: number;
     } & BaseEvent)
-  | ({ type: "delta"; kind: "content" | "reasoning"; text: string } & BaseEvent)
+  | ({
+      type: "delta";
+      kind: "content" | "reasoning" | "tool_call";
+      text: string;
+    } & BaseEvent)
   | ({ type: "message"; message: Message } & BaseEvent)
   | ({
       type: "tool_started";
@@ -237,12 +267,7 @@ export type AgentEvent =
       output: string;
       summary: string;
     } & BaseEvent)
-  | ({
-      type: "context_trimmed";
-      dropped: number;
-      estimated_tokens: number;
-      budget: number;
-    } & BaseEvent)
+  | ({ type: "context_trimmed"; dropped: number } & BaseEvent)
   | ({ type: "run_finished"; usage: Usage; steps: number } & BaseEvent)
   | ({ type: "error"; message: string } & BaseEvent);
 
@@ -254,13 +279,7 @@ export interface Toast {
   message: string;
 }
 
-export type SettingsTab =
-  | "model"
-  | "agent"
-  | "skills"
-  | "appearance"
-  | "web"
-  | "about";
+export type SettingsTab = "models" | "agent" | "tools" | "web" | "skills" | "general";
 
 export interface WorkspaceTreeEntry {
   name: string;

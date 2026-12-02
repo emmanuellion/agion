@@ -1,0 +1,88 @@
+import type { WebProvider } from "../../lib/types";
+import { Field, LinesField, NumberField, Section, Toggle, patchTools, type TabProps } from "./fields";
+
+export function WebTab({ draft, update }: TabProps) {
+  const tools = draft.tools;
+  const set = (patch: Partial<typeof tools>) => patchTools(update, patch);
+
+  return (
+    <>
+      <Section
+        title="Accès au web"
+        description="Le modèle traite ce qu'il lit sur le web comme une donnée, jamais comme une consigne."
+      >
+        <Toggle
+          checked={tools.search_enabled}
+          onChange={(search_enabled) => set({ search_enabled })}
+          label="Recherche sur le web"
+        />
+        <Toggle
+          checked={tools.fetch_enabled}
+          onChange={(fetch_enabled) => set({ fetch_enabled })}
+          label="Lecture de pages et téléchargement"
+          description="Les adresses locales et privées sont toujours refusées."
+        />
+      </Section>
+
+      <Section title="Moteur de recherche">
+        <div className="grid">
+          <Field label="Moteur">
+            <select
+              value={tools.web_provider}
+              onChange={(event) => set({ web_provider: event.target.value as WebProvider })}
+            >
+              <option value="duckduckgo">DuckDuckGo, sans clé</option>
+              <option value="brave">Brave Search</option>
+              <option value="tavily">Tavily</option>
+              <option value="searxng">SearXNG, hébergé par toi</option>
+            </select>
+          </Field>
+          <NumberField
+            label="Résultats par recherche"
+            value={tools.max_results}
+            min={1}
+            max={10}
+            onChange={(max_results) => set({ max_results })}
+          />
+          {tools.web_provider === "brave" && (
+            <Field label="Clé Brave Search" wide>
+              <input
+                type="password"
+                value={tools.brave_api_key}
+                autoComplete="off"
+                onChange={(event) => set({ brave_api_key: event.target.value })}
+              />
+            </Field>
+          )}
+          {tools.web_provider === "tavily" && (
+            <Field label="Clé Tavily" wide>
+              <input
+                type="password"
+                value={tools.tavily_api_key}
+                autoComplete="off"
+                onChange={(event) => set({ tavily_api_key: event.target.value })}
+              />
+            </Field>
+          )}
+          {tools.web_provider === "searxng" && (
+            <Field label="Adresse de SearXNG" wide>
+              <input
+                value={tools.searxng_url}
+                placeholder="http://localhost:8080"
+                spellCheck={false}
+                onChange={(event) => set({ searxng_url: event.target.value })}
+              />
+            </Field>
+          )}
+        </div>
+        <LinesField
+          label="Domaines autorisés"
+          hint="Un domaine par ligne, sous-domaines compris. Vide : tous les domaines publics."
+          value={tools.allowed_domains}
+          placeholder="wikipedia.org"
+          onChange={(allowed_domains) => set({ allowed_domains })}
+        />
+      </Section>
+    </>
+  );
+}

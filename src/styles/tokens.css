@@ -1,0 +1,107 @@
+/* Light is the base. The dark values replace it under [data-theme="dark"]. */
+:root {
+  --bg: #ffffff;
+  --bg-side: #f7f6f3;
+  --surface: #f2f1ed;
+  --surface-strong: #e7e5df;
+  --line: #e4e2dc;
+  --line-strong: #cbc8c0;
+  --text: #1d1c1a;
+  --text-2: #5d5a54;
+  --text-3: #8a877f;
+
+  /* One accent: the primary action and the current selection. */
+  --accent: #c2410c;
+  --accent-text: #ffffff;
+  --accent-soft: #fbeee6;
+
+  /* Links, and the kind of action a tool performs. */
+  --blue: #2563a8;
+  --blue-soft: #e8f0f9;
+  --violet: #6d4bb5;
+
+  /* States. */
+  --ok: #2c7a4b;
+  --warn: #9a5b00;
+  --danger: #b3261e;
+  --danger-soft: #fbeceb;
+
+  --added: #e7f4ea;
+  --removed: #fbeceb;
+  --scrim: rgb(20 19 17 / 0.32);
+  --shadow: 0 12px 32px rgb(20 19 17 / 0.14), 0 1px 3px rgb(20 19 17 / 0.08);
+
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  /* Type scale. */
+  --text-xs: 12px;
+  --text-s: 13px;
+  --text-m: 15px;
+  --text-l: 17px;
+  --text-xl: 21px;
+
+  /* Spacing scale. */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+
+  --radius: 6px;
+  --radius-l: 10px;
+  --column: 736px;
+
+  --dur-instant: 80ms;
+  --dur-fast: 140ms;
+  --dur-base: 200ms;
+  --dur-slow: 280ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  /* Multiplies every travel distance. Zero when the user asks for less motion. */
+  --motion: 1;
+
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg: #1c1b19;
+  --bg-side: #161513;
+  --surface: #272623;
+  --surface-strong: #33312d;
+  --line: #312f2b;
+  --line-strong: #4a4742;
+  --text: #edebe6;
+  --text-2: #aba79f;
+  --text-3: #7f7b73;
+
+  --accent: #ee8246;
+  --accent-text: #1c1b19;
+  --accent-soft: #3a2a20;
+
+  --blue: #7fb4ec;
+  --blue-soft: #1f2c3b;
+  --violet: #b59cec;
+
+  --ok: #6bbf8f;
+  --warn: #dba64a;
+  --danger: #f1786b;
+  --danger-soft: #3b2422;
+
+  --added: #20362a;
+  --removed: #3b2422;
+  --scrim: rgb(0 0 0 / 0.5);
+  --shadow: 0 12px 32px rgb(0 0 0 / 0.45), 0 1px 3px rgb(0 0 0 / 0.3);
+
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion: 0;
+    --dur-base: 120ms;
+    --dur-slow: 120ms;
+  }
+}

@@ -1,0 +1,124 @@
+import { useEffect, useState } from "react";
+import type { Config, ToolGroup, ToolInfo } from "../../lib/types";
+import { api, errorMessage } from "../../lib/api";
+import { riskLabel } from "../../lib/format";
+import { Section, Toggle, patchAgent, patchTools, type TabProps } from "./fields";
+
+const GROUPS: Array<[ToolGroup, string]> = [
+  ["files", "Fichiers"],
+  ["search", "Recherche dans les fichiers"],
+  ["web", "Web"],
+  ["code", "Code et commandes"],
+  ["documents", "Documents"],
+  ["memory", "Mémoire"],
+  ["agent", "Organisation du travail"],
+];
+
+/** Whether the capability a tool needs is on in the settings being edited. */
+function provided(tool: ToolInfo, draft: Config): boolean {
+  switch (tool.requires) {
+    case "web_search":
+      return draft.tools.search_enabled;
+    case "web_fetch":
+      return draft.tools.fetch_enabled;
+    case "python":
+      return draft.agent.python_enabled;
+    case "shell":
+      return draft.agent.shell_enabled;
+    case "subagents":
+      return draft.agent.subagents_enabled;
+    default:
+      return true;
+  }
+}
+
+export function ToolsTab({ draft, update }: TabProps) {
+  const [tools, setTools] = useState<ToolInfo[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const agent = draft.agent;
+  const disabled = draft.tools.disabled;
+
+  useEffect(() => {
+    api
+      .listTools()
+      .then(setTools)
+      .catch((cause) => setError(errorMessage(cause)));
+  }, []);
+
+  const toggle = (name: string, enabled: boolean) =>
+    patchTools(update, {
+      disabled: enabled ? disabled.filter((item) => item !== name) : [...disabled, name],
+    });
+  const offered = tools.filter(
+    (tool) => provided(tool, draft) && !disabled.includes(tool.name),
+  ).length;
+
+  return (
+    <>
+      <Section
+        title="Capacités"
+        description="Ces interrupteurs ouvrent ou ferment des familles entières d'outils."
+      >
+        <Toggle
+          checked={agent.python_enabled}
+          onChange={(python_enabled) => patchAgent(update, { python_enabled })}
+          label="Python"
+          description="Exécution de scripts, lecture et création de fichiers Word, Excel, PowerPoint et PDF."
+        />
+        <Toggle
+          checked={agent.shell_enabled}
+          onChange={(shell_enabled) => patchAgent(update, { shell_enabled })}
+          label="Commandes shell"
+          description="Commandes libres, tests et compilation du projet. Chaque commande demande ton accord, sauf sans validation."
+        />
+        <Toggle
+          checked={agent.sandbox_enabled}
+          onChange={(sandbox_enabled) => patchAgent(update, { sandbox_enabled })}
+          label="Bac à sable pour Python et le shell"
+          description="Écriture limitée à l'espace de travail et réseau coupé. Fiable sur macOS, expérimental sur Windows."
+        />
+        <Toggle
+          checked={agent.subagents_enabled}
+          onChange={(subagents_enabled) => patchAgent(update, { subagents_enabled })}
+          label="Sous-agents"
+          description="L'agent peut confier une recherche à un second agent en lecture seule. Proposé à partir de 32 000 tokens de contexte."
+        />
+      </Section>
+
+      <Section
+        title="Outils proposés au modèle"
+        description={`${offered} outils sur ${tools.length}. Moins il y en a, plus un petit modèle choisit juste, et plus il reste de contexte.`}
+      >
+        {error && <p className="form-error">{error}</p>}
+        {GROUPS.map(([group, title]) => {
+          const members = tools.filter((tool) => tool.group === group);
+          if (members.length === 0) return null;
+          return (
+            <div className="tool-group" key={group}>
+              <h4>{title}</h4>
+              {members.map((tool) => (
+                <Toggle
+                  key={tool.name}
+                  checked={provided(tool, draft) && !disabled.includes(tool.name)}
+                  disabled={!provided(tool, draft)}
+                  onChange={(enabled) => toggle(tool.name, enabled)}
+                  label={
+                    <>
+                      {tool.name}
+                      <span className={`tool-risk risk-${tool.risk}`}>{riskLabel(tool.risk)}</span>
+                    </>
+                  }
+                  description={
+                    provided(tool, draft)
+                      ? tool.description
+                      : "Indisponible : la capacité correspondante est désactivée."
+                  }
+                />
+              ))}
+            </div>
+          );
+        })}
+      </Section>
+    </>
+  );
+}

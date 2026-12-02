@@ -1,11 +1,13 @@
-/* Apply the last used theme before React boots, to avoid a dark flash. */
+/* Applies the saved theme before React starts, to avoid a flash. */
 (function () {
+  var theme = "system";
   try {
-    var theme = localStorage.getItem("agion-theme");
-    if (theme === "light" || theme === "dark") {
-      document.documentElement.setAttribute("data-theme", theme);
-    }
+    theme = localStorage.getItem("agion-theme") || "system";
   } catch (error) {
-    /* localStorage can be unavailable */
+    /* storage can be unavailable */
   }
+  var dark =
+    theme === "dark" ||
+    (theme !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
 })();
