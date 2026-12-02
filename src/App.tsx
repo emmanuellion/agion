@@ -474,6 +474,32 @@ export default function App() {
     [config, pushToast],
   );
 
+  const changePlanMode = useCallback(
+    async (enabled: boolean) => {
+      if (!config) return;
+      const previous = config;
+      const next: Config = {
+        ...config,
+        agent: { ...config.agent, plan_mode: enabled },
+      };
+      setConfig(next);
+      try {
+        const saved = await api.saveConfig(next);
+        setConfig(saved);
+        pushToast(
+          "success",
+          enabled
+            ? "Mode plan activé : lecture seule, aucun fichier modifié."
+            : "Mode plan désactivé.",
+        );
+      } catch (cause) {
+        setConfig(previous);
+        pushToast("error", errorMessage(cause));
+      }
+    },
+    [config, pushToast],
+  );
+
   const completeOnboarding = useCallback(
     async (modelPath: string, workspace: string) => {
       if (!config) return;
@@ -749,6 +775,8 @@ export default function App() {
           disabled={!canChat || running}
           approvalMode={config.agent.approval_mode}
           onApprovalModeChange={(mode) => void changeApprovalMode(mode)}
+          planMode={config.agent.plan_mode}
+          onPlanModeChange={(enabled) => void changePlanMode(enabled)}
         />
       </main>
 

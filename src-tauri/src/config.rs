@@ -123,6 +123,8 @@ pub struct AgentConfig {
     pub sandbox_enabled: bool,
     /// Uses a JSON envelope + GBNF grammar instead of native tool calls (local only).
     pub structured_tools: bool,
+    /// Read-only planning mode: mutating tools are refused.
+    pub plan_mode: bool,
     /// Enables the `run_python` and `python_setup` tools.
     pub python_enabled: bool,
     /// Allows tools to access paths outside the workspace (still approval-gated).
@@ -146,6 +148,7 @@ impl Default for AgentConfig {
             shell_enabled: false,
             sandbox_enabled: true,
             structured_tools: false,
+            plan_mode: false,
             python_enabled: true,
             allow_outside_workspace: false,
             preserve_reasoning: false,

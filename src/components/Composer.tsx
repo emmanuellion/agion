@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, Square } from "lucide-react";
+import { ArrowUp, ListChecks, Square } from "lucide-react";
 import type { ApprovalMode } from "../types";
+import { cn } from "../helpers";
 import { PermissionPicker } from "./PermissionPicker";
 
 interface Props {
@@ -11,6 +12,8 @@ interface Props {
   placeholder?: string;
   approvalMode: ApprovalMode;
   onApprovalModeChange: (mode: ApprovalMode) => void;
+  planMode: boolean;
+  onPlanModeChange: (enabled: boolean) => void;
 }
 
 export function Composer({
@@ -21,6 +24,8 @@ export function Composer({
   placeholder,
   approvalMode,
   onApprovalModeChange,
+  planMode,
+  onPlanModeChange,
 }: Props) {
   const [value, setValue] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -94,6 +99,15 @@ export function Composer({
         </div>
       </div>
       <div className="composer__hint">
+        <button
+          type="button"
+          className={cn("plan-toggle", planMode && "is-active")}
+          onClick={() => onPlanModeChange(!planMode)}
+          title="Mode plan : lecture seule, l'agent propose un plan sans modifier les fichiers"
+        >
+          <ListChecks size={12} />
+          Plan
+        </button>
         <PermissionPicker
           mode={approvalMode}
           onChange={onApprovalModeChange}

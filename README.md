@@ -51,6 +51,14 @@ structurels ainsi qu'un aperçu directement dans le chat :
   `.docx`, `.xlsx` et `.pptx` via Python.
 - **Contrôles sans vision** — `inspect_artifact` vérifie la structure, les
   formules, les liens, les images et les pages, puis génère des aperçus PNG.
+- **Recherche projet BM25** — `project_search` retrouve le contexte utile dans
+  le code et les documents, avec chemin et ligne.
+- **Navigateur headless** — `browse` capture une page ou retourne son DOM rendu.
+- **Diagnostics et tests** — `run_tests` et `diagnostics` détectent et exécutent
+  les vérifications du projet.
+- **Office structuré** — `office_create` crée des documents Word, classeurs
+  Excel et présentations PowerPoint depuis une structure JSON.
+- **Mode plan** — l'agent propose un plan en lecture seule, sans modification.
 - **Aperçus dans le chat** — contrôles en vert/rouge et rendu paginé, avec
   ouverture du fichier dans l'application par défaut.
 - **Chemins cliquables** — les chemins de fichiers et dossiers sont soulignés ;
@@ -122,6 +130,10 @@ Placez un fichier `.gguf` compatible dans l'un des dossiers scannés
 | `inspect_artifact` | Contrôles structurels et aperçus PNG |
 | `remember`, `recall`, `forget` | Mémoire longue durée locale |
 | `apply_patch` | Appliquer un patch unifié multi-fichiers |
+| `project_search` | Recherche BM25 dans le projet |
+| `browse` | Capture/DOM d'une page via navigateur headless |
+| `office_create` | Créer un DOCX/XLSX/PPTX structuré |
+| `run_tests`, `diagnostics` | Tests et diagnostics de build |
 | `git` | `status`, `diff`, `log` en lecture seule |
 | `run_tests` | Détection et exécution des tests du projet |
 | `undo_last` | Annuler la dernière modification fichier |
@@ -246,6 +258,8 @@ scripts/              build, packaging, runtime Python
 - Le mode GBNF est opt-in et local ; il remplace les tool calls natifs par un
   envelope JSON (`{"tool":...}` / `{"answer":...}`). Les tool calls natifs
   restent le mode par défaut. Il n'a pas encore été validé avec le modèle réel.
+- Le diagnostic est un diagnostic de build, pas un serveur LSP complet.
+- L'index projet est lexical (BM25), pas encore un index d'embeddings.
 - Les aperçus Office utilisent LibreOffice, QuickLook ou Chrome/Edge selon la
   plateforme ; sans moteur de rendu, les contrôles restent disponibles.
 - Pas de contrôle GUI (souris, clavier, captures d'écran).

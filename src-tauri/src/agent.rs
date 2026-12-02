@@ -323,6 +323,34 @@ pub async fn run_agent(
             }
 
             let assessment = ToolRegistry::assess(&tool_ctx, &name, &args);
+            if cfg.agent.plan_mode
+                && matches!(
+                    assessment.risk,
+                    Risk::Write | Risk::Destructive | Risk::Shell
+                )
+            {
+                let result = ToolResult {
+                    content: json!({
+                        "ok": false,
+                        "error": "Mode plan actif : cette action modifierait l'ordinateur. Propose un plan sans l'exécuter, ou désactive le mode plan."
+                    })
+                    .to_string(),
+                    is_error: true,
+                };
+                finish_tool_call(
+                    host,
+                    session,
+                    &call.id,
+                    &name,
+                    args,
+                    &result,
+                    Risk::Read,
+                    "action bloquée par le mode plan",
+                    0,
+                )
+                .await;
+                continue;
+            }
             let invalid = assessment.invalid.clone();
             let signature = format!(
                 "{}|{}",
@@ -642,11 +670,14 @@ Tu agis avec des outils, tu observes les résultats, puis tu rends compte.
 - Dossier connu → list_dir.
 - Chercher un fichier ou un dossier → find_files.
 - Chercher du texte → search_text.
+- Chercher du contexte dans le projet → project_search.
 - Lire → read_file.
-- Modifier → read_file puis edit_file.
+- Modifier → read_file puis edit_file ; patch multi-fichiers → apply_patch.
 - Créer/réécrire → write_file ; créer un dossier → make_dir.
 - Déplacer/copier → move_path ; supprimer → delete_path.
-- Web → web_search puis fetch_url.
+- Web → web_search puis fetch_url ; page rendue → browse.
+- Tests → run_tests ; diagnostic de build → diagnostics.
+- Document Word/Excel/PowerPoint structuré → office_create.
 - Word/Excel/PowerPoint, données ou automatisation → run_python.
 - Installer les bibliothèques Python → python_setup.
 - Vérifier un livrable généré → inspect_artifact (contrôles + aperçus).
@@ -762,6 +793,11 @@ Exemple 4 — lecture puis modification :
         },
     );
 
+    if cfg.agent.plan_mode {
+        prompt.push_str(
+            "\n# MODE PLAN ACTIF\nTu es en lecture seule. Ne modifie aucun fichier, n'exécute aucune commande shell et ne lance pas Python. Tu peux lire, chercher et consulter. Produis un plan numéroté, concret, avec les fichiers concernés et les vérifications prévues. Termine par une demande explicite à l'utilisateur pour passer à l'exécution.",
+        );
+    }
     if cfg.agent.structured_tools && cfg.model.provider == crate::config::ModelProvider::Local {
         let mut tool_lines = String::new();
         for definition in tools {

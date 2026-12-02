@@ -5,9 +5,13 @@ use std::path::PathBuf;
 use crate::security::PathGuard;
 
 pub mod artifact;
+pub mod browser;
+pub mod diagnostics;
 pub mod files;
 pub mod git;
+pub mod office;
 pub mod patch;
+pub mod project;
 pub mod python;
 pub mod schema;
 pub mod shell;
@@ -261,6 +265,33 @@ impl ToolRegistry {
                 }),
             ),
             tool(
+                "browse",
+                "Ouvre une URL ou un fichier HTML dans un navigateur Chromium headless. action=screenshot retourne une capture affichée dans le chat ; action=dom retourne le DOM rendu. À utiliser pour vérifier une page web générée.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string", "description": "URL http(s) ou chemin local"},
+                        "action": {"type": "string", "enum": ["screenshot", "dom"], "description": "screenshot (défaut) ou dom"},
+                        "width": {"type": "integer", "description": "Largeur (320-3840, défaut 1280)", "minimum": 320, "maximum": 3840},
+                        "height": {"type": "integer", "description": "Hauteur (240-2160, défaut 900)", "minimum": 240, "maximum": 2160}
+                    },
+                    "required": ["url"]
+                }),
+            ),
+            tool(
+                "project_search",
+                "Recherche par pertinence (BM25) dans les fichiers texte du projet : code, docs, configuration. Retourne les extraits les plus utiles avec chemin et ligne. À utiliser pour retrouver du contexte avant de modifier du code.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Termes à rechercher"},
+                        "path": {"type": "string", "description": "Dossier de départ, défaut '.'"},
+                        "limit": {"type": "integer", "description": "Nombre de résultats (1-20, défaut 8)", "minimum": 1, "maximum": 20}
+                    },
+                    "required": ["query"]
+                }),
+            ),
+            tool(
                 "git",
                 "Inspecte un dépôt Git local : status, diff ou log. Lecture seule, sans commande shell. À utiliser pour comprendre les modifications en cours avant d'éditer du code.",
                 json!({
@@ -356,6 +387,18 @@ impl ToolRegistry {
                 }),
             ));
             defs.push(tool(
+                "diagnostics",
+                "Lance un diagnostic de build/lint du projet (cargo check, tsc --noEmit, compileall ou npm build) et renvoie les erreurs. Ce n'est pas un serveur LSP. À utiliser après une modification de code.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "cwd": {"type": "string", "description": "Dossier du projet, défaut '.'"},
+                        "command": {"type": "string", "description": "Commande explicite (sinon détection automatique)"},
+                        "timeout_secs": {"type": "integer", "description": "Délai maximum (1-300, défaut 300)", "minimum": 1, "maximum": 300}
+                    }
+                }),
+            ));
+            defs.push(tool(
                 "run_command",
                 "Exécute une commande shell dans le dossier de travail. Désactivé par défaut. À utiliser seulement si aucun outil fichier ne suffit ; jamais pour lire ou écrire un fichier. Explique la commande et évite les actions destructrices.",
                 json!({
@@ -375,13 +418,15 @@ impl ToolRegistry {
     pub fn assess(ctx: &ToolContext, name: &str, args: &Value) -> Assessment {
         let base = match name {
             "list_dir" | "read_file" | "find_files" | "search_text" => Risk::Read,
-            "web_search" | "fetch_url" => Risk::Network,
+            "web_search" | "fetch_url" | "browse" => Risk::Network,
             "git" => Risk::Read,
-            "inspect_artifact" => Risk::Read,
+            "inspect_artifact" | "project_search" => Risk::Read,
             "write_file" | "edit_file" | "make_dir" | "move_path" => Risk::Write,
             "delete_path" | "forget" => Risk::Destructive,
-            "remember" | "undo_last" | "apply_patch" => Risk::Write,
-            "run_command" | "run_python" | "python_setup" | "run_tests" => Risk::Shell,
+            "remember" | "undo_last" | "apply_patch" | "office_create" => Risk::Write,
+            "run_command" | "run_python" | "python_setup" | "run_tests" | "diagnostics" => {
+                Risk::Shell
+            }
             _ => Risk::Shell,
         };
 
@@ -412,6 +457,11 @@ impl ToolRegistry {
             "forget" => format!("Oublier « {} »", str_arg(args, "name").unwrap_or_default()),
             "undo_last" => "Annuler la dernière modification".to_string(),
             "apply_patch" => "Appliquer un patch".to_string(),
+            "office_create" => format!("Créer un fichier {}", str_or(args, "format", "Office")),
+            "project_search" => format!(
+                "Chercher dans le projet « {} »",
+                str_arg(args, "query").unwrap_or_default()
+            ),
             "git" => format!(
                 "Git {} dans « {} »",
                 str_or(args, "action", "status"),
@@ -421,12 +471,15 @@ impl ToolRegistry {
                 "Inspecter « {} »",
                 str_arg(args, "path").unwrap_or_default()
             ),
+            "browse" => format!("Ouvrir « {} »", str_arg(args, "url").unwrap_or_default()),
             _ => name.to_string(),
         };
 
         let path_fields: &[(&str, &str)] = match name {
             "move_path" => &[("source", "source"), ("destination", "destination")],
-            "run_command" | "run_python" | "run_tests" | "git" => &[("cwd", "dossier")],
+            "run_command" | "run_python" | "run_tests" | "diagnostics" | "git" => {
+                &[("cwd", "dossier")]
+            }
             "find_files" | "search_text" => &[("path", "dossier")],
             _ => &[("path", "chemin")],
         };
@@ -459,7 +512,7 @@ impl ToolRegistry {
                         "find_files" | "search_text" => {
                             summary = format!("Chercher dans « {pretty} »")
                         }
-                        "run_command" | "run_python" | "run_tests" | "git" => {
+                        "run_command" | "run_python" | "run_tests" | "diagnostics" | "git" => {
                             summary = format!("{summary} (dans « {pretty} »)")
                         }
                         _ => {}
@@ -589,7 +642,11 @@ impl ToolRegistry {
             "inspect_artifact" => artifact::inspect(ctx, args).await,
             "git" => git::run(ctx, args).await,
             "apply_patch" => patch::run(ctx, args).await,
+            "office_create" => office::create(ctx, args).await,
+            "project_search" => project::search(ctx, args).await,
+            "browse" => browser::run(ctx, args).await,
             "run_tests" => test_runner::run(ctx, args).await,
+            "diagnostics" => diagnostics::run(ctx, args).await,
             other => Err(format!("outil inconnu : {other}")),
         };
 

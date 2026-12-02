@@ -30,6 +30,7 @@ export interface AgentConfig {
   shell_enabled: boolean;
   sandbox_enabled: boolean;
   structured_tools: boolean;
+  plan_mode: boolean;
   python_enabled: boolean;
   allow_outside_workspace: boolean;
   preserve_reasoning: boolean;
