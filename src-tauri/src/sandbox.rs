@@ -199,23 +199,46 @@ pub fn run_windows(
     use sandboxrs_windows::{Sandbox, Stdio};
     use std::time::Duration;
 
+    // Resolve bare command names (cmd.exe, python.exe) to absolute paths; the
+    // AppContainer policy builder rejects empty parent paths.
+    let program = if program.is_absolute() {
+        program.to_path_buf()
+    } else {
+        std::env::var_os("PATH")
+            .and_then(|paths| {
+                std::env::split_paths(&paths)
+                    .flat_map(|dir| {
+                        let direct = dir.join(program);
+                        let exe = dir.join(format!("{}.exe", program.to_string_lossy()));
+                        [direct, exe]
+                    })
+                    .find(|candidate| candidate.is_file())
+            })
+            .ok_or_else(|| format!("programme introuvable dans PATH : {}", program.display()))?
+    };
+    let program_root = program
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(workspace);
     let mut builder = Sandbox::builder(workspace)
         .read_write(workspace)
         .read_write(data_dir)
         .read_write(cwd)
         .read_write(std::env::temp_dir())
-        .read_only(program.parent().unwrap_or(workspace))
+        .read_only(program_root)
         .timeout(Duration::from_secs(timeout_secs.clamp(1, 300)))
         .max_memory(2 * 1024 * 1024 * 1024)
         .max_processes(32)
         .identity("agion");
     if let Some(resource_dir) = program.parent().and_then(|path| path.parent()) {
-        builder = builder.read_only(resource_dir);
+        if !resource_dir.as_os_str().is_empty() {
+            builder = builder.read_only(resource_dir);
+        }
     }
     let sandbox = builder.build().map_err(|error| {
         format!("sandbox Windows indisponible ({error}). Désactive le sandbox ou utilise un système compatible.")
     })?;
-    let mut command = sandbox.command(program);
+    let mut command = sandbox.command(&program);
     command
         .args(args)
         .current_dir(cwd)
