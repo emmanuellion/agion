@@ -4,7 +4,52 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ## [Unreleased]
 
+### Modifié
+
+- Interface réécrite : fil de discussion sans cartes, appels d'outils en lignes
+  repliables, sélecteurs de modèle, de réflexion et de validation sous la zone
+  de saisie, réglages réorganisés, thème du système.
+- Outils déclarés dans un catalogue unique (`tools/catalog.rs`).
+- Prompt système raccourci et assemblé selon les outils disponibles.
+- Défauts : température 0,3, 4096 tokens de réponse, 40 étapes, réflexion
+  moyenne, résultats d'outils plafonnés à 16 000 caractères.
+- La fenêtre de contexte d'un profil API lui est propre.
+
+### Corrigé
+
+- Une tâche qui lit plusieurs fichiers ne dépasse plus le contexte du modèle
+  local : les anciens résultats d'outils du tour en cours sont raccourcis.
+- Annuler une action Python, shell ou patch ne supprime plus les fichiers
+  ajoutés depuis. Une action trop volumineuse pour être sauvegardée est
+  signalée au lieu d'annuler une modification plus ancienne.
+- Le ménage des sauvegardes supprime les plus anciennes, plus les plus petites.
+- Un déplacement s'annule en une seule fois.
+- `browse` refuse les adresses locales et privées, et Chrome garde son bac à
+  sable. Son profil temporaire est supprimé après chaque appel.
+- L'outil `git` n'exécute plus les programmes déclarés par un dépôt
+  (`core.fsmonitor`, `textconv`).
+- Renommer une conversation est désactivé pendant une tâche, et deux
+  enregistrements d'une même session n'utilisent plus le même fichier temporaire.
+- Les aperçus de plus de 30 jours et les anciens journaux du serveur sont
+  supprimés au démarrage.
+- La liste des outils des réglages suit les interrupteurs avant enregistrement.
+
+- L'adresse d'une API était suivie de `/v1/chat/completions` même quand elle
+  contenait déjà `/v1`.
+
+- Une relecture après modification renvoyait le contenu en cache.
+- `office_create` n'était jamais proposé au modèle.
+- `recall` demandait une approbation comme une commande shell.
+- `git diff` ne renvoyait que les statistiques.
+
 ### Ajouté
+
+- Outils `update_plan`, `delegate`, `read_document`, `download_file`.
+- Activation outil par outil dans les réglages.
+- Nouveaux essais automatiques quand le modèle ne répond pas, et repli quand
+  une API refuse un paramètre (`max_tokens`, `reasoning_effort`, `temperature`).
+- Refaire une réponse, renommer une conversation.
+- Préréglage DeepSeek et option par profil pour renvoyer la réflexion au modèle.
 
 - Backend de modèle interchangeable : llama.cpp local ou API compatible OpenAI.
 - Validation JSON Schema des arguments d'outils, réparation JSON et retry.

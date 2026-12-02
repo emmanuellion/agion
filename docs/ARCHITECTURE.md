@@ -49,25 +49,25 @@ peut être supprimé (le lien physique conserve les données).
 ### Un message
 
 ```
-send_message(session_id, content)
-  ├─ vérifie qu'aucune génération n'est en cours
-  ├─ ajoute le message utilisateur, persiste
-  ├─ crée un AtomicBool d'annulation
-  └─ spawn run_agent(...)
+send_message(session_id, content)      regenerate(session_id)
+  └─ start_run
+       ├─ refuse si une génération est déjà en cours
+       ├─ ajoute le message utilisateur (ou tronque après le dernier)
+       ├─ émet run_started avec l'historique
+       └─ spawn run_agent(...)
 
-run_agent
-  loop
-    ├─ trim_history(messages, budget)
-    ├─ POST /v1/chat/completions (stream=true, tools)
-    ├─ émet les deltas (contenu / raisonnement)
-    ├─ reçoit tool_calls
-    ├─ pour chaque appel :
-    │    ├─ assess(risque, résumé)
-    │    ├─ approbation éventuelle (oneshot + événement)
-    │    ├─ exécute l'outil dans spawn_blocking ou en async
-    │    ├─ ajoute un message `tool` et persiste
-    │    └─ émet ToolFinished + Message
-    └─ répète tant qu'il reste des tool_calls et des étapes
+Run::drive
+  pour chaque étape (la dernière est réservée à la réponse)
+    ├─ context::prepare : compte, résume ou écarte les anciens tours
+    ├─ ChatClient::stream_chat (jusqu'à 2 nouveaux essais sur erreur transitoire)
+    ├─ émet les deltas (contenu, raisonnement, nom de l'outil en préparation)
+    └─ pour chaque appel d'outil :
+         ├─ validation JSON Schema des arguments
+         ├─ ToolRegistry::assess : chemins résolus, risque, résumé
+         ├─ refus si lecture seule (mode plan, sous-agent)
+         ├─ approbation éventuelle
+         ├─ exécution (ou sous-agent pour `delegate`)
+         └─ message `tool` persisté, événement tool_finished
 ```
 
 ### Annulation
@@ -82,10 +82,14 @@ run_agent
 | `state.rs` | `AppState`, chemins, chargement config/sessions |
 | `config.rs` | schéma des préférences, normalisation, découverte GGUF |
 | `commands.rs` | commandes IPC, `TauriHost` (émission, approbations, audit) |
-| `agent.rs` | boucle agent, prompt système, garde-fous, hôte abstrait |
-| `llm.rs` | client HTTP SSE, accumulation des `tool_calls` |
+| `agent/mod.rs` | boucle agent, garde-fous, sous-agents, hôte abstrait |
+| `agent/prompt.rs` | prompt système, assemblé selon les outils offerts |
+| `context.rs` | comptage de tokens, compaction, écartement des vieux tours |
+| `llm.rs` | client HTTP SSE, repli sur les paramètres refusés par une API |
 | `sessions.rs` | messages, budget de contexte, persistance atomique |
-| `tools/` | registre, schémas JSON, implémentations |
+| `tools/mod.rs` | types `ToolSpec`, `ToolRegistry`, plafonnement des sorties |
+| `tools/catalog.rs` | la table des outils : une entrée par outil |
+| `tools/*.rs` | implémentations |
 | `security.rs` | `PathGuard` et confinement |
 | `server.rs` | `ServerManager`, arguments, health-check, logs |
 | `events.rs` | types d'événements et statut serveur |
@@ -100,16 +104,17 @@ run_agent
 |---|---|---|
 | `get_config` / `save_config` | — / `config` | `Config` |
 | `get_app_info` | — | version, chemins, binaire, statut |
-| `list_models` / `model_info` | — / `path` | candidats / info |
+| `list_models` | — | candidats |
 | `server_start` / `server_stop` / `server_restart` | — | `ServerStatus` |
 | `server_status` / `server_logs` | — / `limit` | statut / texte |
 | `list_sessions` / `create_session` / `get_session` | — / — / `id` | sessions |
 | `delete_session` / `rename_session` | `id` / `id,title` | — / session |
 | `send_message` | `sessionId`, `content` | — |
+| `regenerate` | `sessionId` | — |
+| `list_tools` | — | catalogue des outils |
 | `cancel_run` | `sessionId` | — |
 | `resolve_approval` | `callId`, `allow` | — |
 | `get_audit_tail` | `limit` | texte |
-| `export_session` | `id` | JSON |
 
 Les arguments Rust `snake_case` sont exposés en `camelCase` côté JavaScript par Tauri.
 
@@ -117,7 +122,7 @@ Les arguments Rust `snake_case` sont exposés en `camelCase` côté JavaScript p
 
 `AgentEvent` est une union étiquetée `type` :
 
-`run_started`, `step`, `delta`, `message`, `tool_started`, `approval_request`, `approval_resolved`, `tool_finished`, `context_trimmed`, `run_finished`, `error`.
+`run_started`, `step`, `delta`, `message`, `activity`, `tool_started`, `approval_request`, `approval_resolved`, `tool_finished`, `context`, `context_compacted`, `context_trimmed`, `run_finished`, `error`.
 
 `ServerStatus` : `stopped | starting | running | error`, port, modèle, PID, contexte, binaire, journal.
 
@@ -131,41 +136,51 @@ Le modèle Olala 7A1B est petit et peut :
 
 Garde-fous :
 
-1. **Cache d'appels** — signature `nom + JSON(arguments)`. Un appel identique réutilise le résultat et renvoie `already_done: true`.
-2. **Deux appels identiques** → outils désactivés pour le tour suivant.
-3. **Réponse répétée** — si le contenu normalisé est identique au précédent, la réponse est considérée finale : les `tool_calls` sont ignorés et retirés de l'historique.
-4. **Dernière étape** — au nombre maximum d'étapes, les outils sont désactivés et le prompt demande une réponse finale. Si le modèle répond quand même par un appel, le contenu est conservé et la boucle s'arrête.
-5. **Historique cohérent** — les messages `assistant.tool_calls` finalisés sans exécution sont nettoyés pour ne pas laisser d'appel sans résultat.
+1. **Cache des lectures** : un appel en lecture identique à un précédent reçoit le même résultat, avec une note. Toute écriture vide ce cache, pour qu'une relecture après modification voie le nouveau contenu.
+2. **Écritures répétées** : un appel modifiant identique est refusé à la troisième fois.
+3. **Deux répétitions** : les outils sont retirés et le modèle doit répondre.
+4. **Réponse répétée** : un contenu identique au précédent est traité comme final.
+5. **Dernière étape** : elle se fait sans outils, avec la consigne de conclure.
+6. **Historique cohérent** : un appel ignoré n'est jamais stocké sans son résultat.
+7. **Réponse coupée** : si la limite de tokens tronque les arguments d'un appel, le modèle est invité à écrire en plusieurs fois.
 
 ## Contexte
 
-Le contexte est un budget en tokens approximé (`chars / 3 + 8` par message). Avant chaque requête :
+La fenêtre vient du serveur local (`server.ctx`) ou du profil API actif
+(`context_window`). Le budget du prompt vaut `fenêtre - réponse - 512`, où la
+réponse réservée est plafonnée au quart de la fenêtre. Avant chaque requête :
 
-- le budget vaut `ctx serveur - max_tokens - 512` ;
-- les **tours complets** les plus anciens ne sont plus envoyés au modèle, jamais un demi-tour ;
-- le dernier tour utilisateur est toujours conservé ;
-- l'historique complet reste stocké et affiché ; un événement `context_trimmed` prévient l'interface.
+- au-delà de 72 % du budget, les anciens tours sont résumés et le résumé est
+  stocké dans la session (`context_compacted`) ;
+- si cela ne suffit pas, les tours complets les plus anciens ne sont pas
+  envoyés pour cette requête (`context_trimmed`). L'historique stocké et
+  affiché reste entier ;
+- un résultat d'outil est plafonné à environ un tiers du budget.
 
-Olala est récurrent : il ne peut pas décaler son contexte. Un prompt plus long que `-c` échoue donc côté serveur ; l'application affiche l'erreur.
+Le comptage utilise `/tokenize` de llama.cpp, et une estimation prudente
+(`caractères / 3 + 8`) pour les API.
 
 ## Outils
 
-Chaque outil déclare :
+Un outil est une entrée `ToolSpec` dans `tools/catalog.rs` :
 
-- un schéma JSON (`tools/mod.rs`) ;
-- un niveau de risque (`Read`, `Network`, `Write`, `Destructive`, `Shell`) ;
-- une évaluation (`assess`) qui résout les chemins *avant* l'approbation et produit un résumé lisible ;
-- une exécution qui renvoie un JSON `{ok:true,result}` ou `{ok:false,error}`.
+- son nom, sa description et son schéma JSON, tels que le modèle les voit ;
+- son risque (`Read`, `Network`, `Write`, `Destructive`, `Shell`) ;
+- la capacité dont il dépend (`Requires` : Python, shell, web, sous-agents) ;
+- le titre et les arguments qui forment le résumé affiché (« Lire « notes.md » ») ;
+- les arguments qui sont des chemins, résolus par `PathGuard` avant toute approbation ;
+- son exécuteur (`Blocking`, `Async`, ou `Agent` pour `delegate`).
 
-Les sorties sont plafonnées (`max_tool_output_chars`, 24 000 par défaut) : au-delà, un objet `truncated/preview` valide est renvoyé.
+`ToolRegistry` en dérive les définitions envoyées au modèle, l'évaluation
+avant approbation, l'exécution et la liste affichée dans les réglages.
+L'interface n'a aucune table par outil : elle affiche le résumé et le risque
+reçus du backend.
 
 ### Ajouter un outil
 
-1. Ajouter le schéma dans `ToolRegistry::definitions`.
-2. Ajouter le risque et le résumé dans `assess`.
-3. Ajouter la branche d'exécution et l'implémentation.
-4. Mettre à jour `TOOL_META` dans `src/components/ToolCard.tsx`.
-5. Ajouter un test de chemin et un test d'exécution.
+1. Écrire la fonction `fn(&ToolContext, &Value) -> Result<Value, String>`.
+2. Ajouter son entrée dans `catalog::TOOLS`.
+3. Ajouter un test d'exécution. `catalog_is_consistent` vérifie le reste.
 
 ## Serveur llama.cpp
 

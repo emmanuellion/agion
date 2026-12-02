@@ -32,10 +32,14 @@ les approbations et l'historique restent sur la machine.
 |---|---|
 | ![Chat sombre](docs/screenshots/chat-dark.png) | ![Chat clair](docs/screenshots/chat-light.png) |
 
-Après une génération, l'agent peut inspecter le fichier et afficher les contrôles
-structurels ainsi qu'un aperçu directement dans le chat :
+Avant d'écrire, de supprimer ou de lancer une commande, l'agent montre ce qu'il
+va faire et attend un accord :
 
-![Contrôles et aperçu](docs/screenshots/artifact-dark.png)
+![Demande d'autorisation](docs/screenshots/approval-dark.png)
+
+Chaque outil se coupe individuellement dans les réglages :
+
+![Liste des outils](docs/screenshots/tools-light.png)
 
 ## Fonctionnalités
 
@@ -63,8 +67,17 @@ structurels ainsi qu'un aperçu directement dans le chat :
 - **Mode plan** — l'agent propose un plan en lecture seule, sans modification.
 - **Skills** — compétences réutilisables (rédaction, revue de code, analyse,
   recherche, pédagogie), activables et éditables depuis les réglages.
-- **Mode simple / expert** — les réglages techniques sont masqués par défaut
-  et disponibles pour les utilisateurs avancés.
+- **Réglages avancés** — les paramètres techniques sont masqués par défaut.
+- **Modèle, réflexion et validation sous la zone de saisie** — on change de
+  modèle, d'effort de raisonnement ou de mode d'approbation sans ouvrir les
+  réglages.
+- **Plan de tâche** — l'agent tient une liste d'étapes (`update_plan`) affichée
+  pendant le travail.
+- **Sous-agents** — `delegate` confie une exploration à un agent en lecture
+  seule, pour garder le contexte principal court (à partir de 32 000 tokens).
+- **Documents** — `read_document` lit les PDF et fichiers Office,
+  `download_file` enregistre un fichier public dans l'espace de travail.
+- **Refaire une réponse** — relance le dernier message sans le retaper.
 - **Palette de commandes** — `⌘K` / `Ctrl+K` pour les actions rapides.
 - **Aperçus dans le chat** — contrôles en vert/rouge et rendu paginé, avec
   ouverture du fichier dans l'application par défaut.
@@ -82,7 +95,7 @@ structurels ainsi qu'un aperçu directement dans le chat :
   bloqué si le backend est disponible.
 - **Approbations** — trois modes : tout demander, sûr par défaut, tout autoriser,
   avec diff pour les éditions.
-- **Thèmes clair/sombre** — préférence persistée.
+- **Thème clair, sombre ou celui du système**.
 - **Sessions locales** — historique JSON, recherche, reprise et export.
 - **Git en lecture** — status, diff et log sans commande shell.
 - **Modèle auto-importé** — détection du GGUF dans Téléchargements, Bureau,
@@ -106,7 +119,7 @@ télécharge pas ces poids à votre place.
 
 Placez un fichier `.gguf` compatible dans l'un des dossiers scannés
 (Téléchargements, Bureau, Documents, `~/Models`) ou choisissez-le dans
-**Réglages → Modèle & serveur**. L'app l'importe et démarre le serveur.
+**Réglages, Modèles**. L'app l'importe et démarre le serveur.
 
 ### Installation
 
@@ -130,23 +143,22 @@ Placez un fichier `.gguf` compatible dans l'un des dossiers scannés
 
 | Outil | Rôle |
 |---|---|
-| `list_dir`, `read_file`, `write_file`, `edit_file` | Explorer et manipuler les fichiers |
-| `move_path`, `delete_path`, `make_dir` | Déplacer, supprimer, créer |
-| `find_files`, `search_text` | Rechercher fichiers et contenu |
-| `web_search`, `fetch_url` | Rechercher et lire sur le web |
-| `run_python`, `python_setup` | Exécuter du Python, vérifier le runtime inclus |
-| `inspect_artifact` | Contrôles structurels et aperçus PNG |
-| `remember`, `recall`, `forget` | Mémoire longue durée locale |
-| `apply_patch` | Appliquer un patch unifié multi-fichiers |
-| `project_search` | Recherche BM25 dans le projet |
-| `browse` | Capture/DOM d'une page via navigateur headless |
-| `office_create` | Créer un DOCX/XLSX/PPTX structuré |
-| `run_tests`, `diagnostics` | Tests et diagnostics de build |
-| `lsp_diagnostics` | Diagnostics via un vrai serveur LSP |
-| `git` | `status`, `diff`, `log` en lecture seule |
-| `run_tests` | Détection et exécution des tests du projet |
-| `undo_last` | Annuler la dernière modification fichier |
-| `run_command` | Shell, désactivé par défaut |
+| `list_dir`, `read_file`, `write_file`, `edit_file`, `apply_patch` | Explorer, lire et modifier les fichiers |
+| `make_dir`, `move_path`, `delete_path`, `undo_last` | Créer, déplacer, supprimer, annuler |
+| `find_files`, `search_text`, `project_search` | Chercher par nom, par texte ou par pertinence (BM25) |
+| `web_search`, `fetch_url`, `download_file`, `browse` | Chercher, lire, télécharger, rendre une page |
+| `read_document` | Extraire le texte d'un PDF, DOCX, XLSX ou PPTX |
+| `office_create`, `inspect_artifact` | Créer un document Office, contrôler un fichier produit |
+| `run_python`, `python_setup` | Exécuter du Python, réparer le runtime inclus |
+| `git`, `lsp_diagnostics` | Lire un dépôt, interroger un serveur de langage |
+| `run_tests`, `diagnostics`, `run_command` | Tests, compilation, shell (désactivés par défaut) |
+| `remember`, `recall`, `forget` | Mémoire entre les conversations |
+| `update_plan` | Plan de la tâche, affiché au-dessus de la zone de saisie |
+| `delegate` | Sous-agent en lecture seule, dans un contexte séparé |
+
+Chaque outil est déclaré une seule fois dans
+[`src-tauri/src/tools/catalog.rs`](src-tauri/src/tools/catalog.rs) et se
+désactive dans **Réglages, Outils**.
 
 Les outils sont soumis à l'espace de travail et au mode d'approbation. Python et
 le shell peuvent exécuter du code arbitraire : chaque appel est affiché et
@@ -166,7 +178,7 @@ demande une validation, sauf en mode **Tout autoriser**.
 - **Python hors sandbox** : si le sandbox est désactivé, le code Python peut
   accéder aux fichiers de l'utilisateur ; relisez-le avant d'approuver.
 - **Sauvegarde/undo** : les mutations fichiers sont sauvegardées localement et
-  réversibles via l'outil `undo_last` ou le bouton de la barre supérieure.
+  réversibles via l'outil `undo_last`, le panneau Fichiers ou la palette de commandes.
 - **Secrets** : les clés API sont stockées dans `config.json` en clair ; utilise
   une clé dédiée. Les sorties d'audit sont expurgées.
 - **Chemins cliquables** : les exécutables et scripts demandent une confirmation.
@@ -243,9 +255,12 @@ npm run build
 ## Structure du dépôt
 
 ```text
-src/                  interface React
-src-tauri/            backend Rust, outils, agent, serveur llama.cpp
-src-tauri/src/tools/  fichiers, web, Python, inspection de livrables
+src/components/       interface React (chat, layout, settings, overlays, ui)
+src/hooks/            état du run, thème, notifications
+src/styles/           jetons de design et feuilles par zone
+src-tauri/src/agent/  boucle agent et prompt système
+src-tauri/src/tools/  catalogue des outils et leurs implémentations
+src-tauri/src/        config, client LLM, contexte, sessions, serveur llama.cpp
 docs/                 architecture, Python/Office, Windows, captures
 release/              scripts Docker/NSIS et packaging
 scripts/              build, packaging, runtime Python
