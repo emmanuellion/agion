@@ -142,6 +142,24 @@ mod tests {
         assert!(!available());
     }
 
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn real_windows_sandbox_runs_echo() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = run_windows(
+            Path::new("cmd.exe"),
+            &["/C".to_string(), "echo sandbox-ok".to_string()],
+            dir.path(),
+            dir.path(),
+            dir.path(),
+            30,
+            &[],
+        )
+        .expect("sandbox Windows");
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("sandbox-ok"));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn profile_allows_workspace_and_denies_network() {
