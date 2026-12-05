@@ -66,6 +66,9 @@ jobs:
       - name: Frontend check
         run: npm run build
 
+      - name: Frontend tests
+        run: npm test
+
       - name: Stage Python runtime
         run: npm run prepare:python
 
