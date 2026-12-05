@@ -64,31 +64,38 @@ fn parse_unified(patch: &str) -> Result<Vec<FilePatch>, String> {
             let file = files.last_mut().ok_or("ligne +++ sans ligne --- avant")?;
             file.new = patch_path(rest);
         } else if line.starts_with("@@") {
-            // "@@ -12,3 +12,4 @@": 12 only breaks ties between equal contexts.
-            let start = line
-                .strip_prefix("@@ -")
-                .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
-                .and_then(|digits| digits.parse().ok());
-            files.last_mut().ok_or("bloc @@ sans fichier")?.hunks.push((start, Vec::new()));
+            files.last_mut().ok_or("bloc @@ sans fichier")?.hunks.push((hunk_old_start(line), Vec::new()));
         } else if let Some(file) = files.last_mut().filter(|f| !f.hunks.is_empty()) {
-            let hunk = &mut file.hunks.last_mut().unwrap().1;
-            match line.chars().next() {
-                Some(kind @ (' ' | '-' | '+')) => hunk.push((kind, line[1..].to_string())),
-                None => hunk.push((' ', String::new())),
-                // "\ No newline at end of file" is about the side of the line before it.
-                Some('\\') => match hunk.last().map(|(kind, _)| *kind) {
-                    Some('-') => file.eol = file.eol.or(Some(true)),
-                    Some(_) => file.eol = Some(false),
-                    None => {}
-                },
-                _ => {} // "diff --git", "index"
-            }
+            push_hunk_line(file, line);
         }
     }
-    if files.is_empty() || files.iter().all(|f| f.hunks.is_empty()) {
+    if files.iter().all(|f| f.hunks.is_empty()) {
         return Err("aucun bloc reconnu (lignes ---, +++ puis @@)".into());
     }
     Ok(files)
+}
+
+/// "@@ -12,3 +12,4 @@": 12 only breaks ties between equal contexts.
+fn hunk_old_start(line: &str) -> Option<usize> {
+    line.strip_prefix("@@ -")
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|digits| digits.parse().ok())
+}
+
+/// Adds one line to the last hunk of `file`, which has one.
+fn push_hunk_line(file: &mut FilePatch, line: &str) {
+    let Some((_, hunk)) = file.hunks.last_mut() else { return };
+    match line.chars().next() {
+        Some(kind @ (' ' | '-' | '+')) => hunk.push((kind, line[1..].to_string())),
+        None => hunk.push((' ', String::new())),
+        // "\ No newline at end of file" is about the side of the line before it.
+        Some('\\') => match hunk.last().map(|(kind, _)| *kind) {
+            Some('-') => file.eol = file.eol.or(Some(true)),
+            Some(_) => file.eol = Some(false),
+            None => {}
+        },
+        _ => {} // "diff --git", "index"
+    }
 }
 
 /// Finds `needle` in `lines`; a second pass ignores trailing spaces. When it
@@ -144,8 +151,7 @@ fn claim(seen: &mut Vec<PathBuf>, path: &Path, name: &str) -> Result<(), String>
 /// returns its writes: the new text, then the old name of a rename.
 fn plan_file(ctx: &ToolContext, root: &Path, file: &FilePatch, seen: &mut Vec<PathBuf>) -> Result<Vec<Write>, String> {
     let target = file.new.clone().or(file.old.clone()).ok_or("chemin de fichier absent")?;
-    let resolve = |name: &str| ctx.guard.resolve(&root.join(name).to_string_lossy());
-    let resolved = resolve(&target)?;
+    let resolved = ctx.guard.resolve(&root.join(&target).to_string_lossy())?;
     let path = resolved.path;
     claim(seen, &path, &target)?;
     if file.new.is_none() {
@@ -153,25 +159,7 @@ fn plan_file(ctx: &ToolContext, root: &Path, file: &FilePatch, seen: &mut Vec<Pa
         // The link itself, not its target, as delete_path does.
         return Ok(vec![(resolved.requested, None)]);
     }
-    let mut renamed_from = None;
-    let (mut lines, crlf, trailing) = if let Some(old) = &file.old {
-        // A rename reads the old name, writes the new one, removes the old.
-        let source = resolve(old)?;
-        let text = std::fs::read_to_string(&source.path).map_err(|e| format!("{old} : {e}"))?;
-        if source.path != path {
-            claim(seen, &source.path, old)?;
-            if path.exists() {
-                return Err(format!("{target} existe déjà : le patch y renomme {old}"));
-            }
-            renamed_from = Some(source.requested);
-        }
-        split_text(&text)
-    } else {
-        if path.exists() {
-            return Err(format!("{target} existe déjà : le patch le crée"));
-        }
-        (Vec::new(), false, true)
-    };
+    let ((mut lines, crlf, trailing), renamed_from) = read_source(ctx, root, file.old.as_deref(), &path, &target, seen)?;
     let ending = if crlf { "\r" } else { "" };
     place_hunks(&mut lines, &file.hunks, ending).map_err(|e| format!("{target}, {e}"))?;
     // git writes "x\n" for a new file unless the marker says otherwise.
@@ -179,6 +167,31 @@ fn plan_file(ctx: &ToolContext, root: &Path, file: &FilePatch, seen: &mut Vec<Pa
     let mut writes = vec![(path, Some(text))];
     writes.extend(renamed_from.map(|source| (source, None)));
     Ok(writes)
+}
+
+/// The text a section edits, split by `split_text` (none when it creates
+/// `path`), and the old name to remove when it renames `old` to `path`.
+type Source = ((Vec<String>, bool, bool), Option<PathBuf>);
+
+fn read_source(ctx: &ToolContext, root: &Path, old: Option<&str>, path: &Path, target: &str, seen: &mut Vec<PathBuf>) -> Result<Source, String> {
+    let Some(old) = old else {
+        if path.exists() {
+            return Err(format!("{target} existe déjà : le patch le crée"));
+        }
+        return Ok(((Vec::new(), false, true), None));
+    };
+    // A rename reads the old name, writes the new one, removes the old.
+    let source = ctx.guard.resolve(&root.join(old).to_string_lossy())?;
+    let text = std::fs::read_to_string(&source.path).map_err(|e| format!("{old} : {e}"))?;
+    let mut renamed_from = None;
+    if source.path != path {
+        claim(seen, &source.path, old)?;
+        if path.exists() {
+            return Err(format!("{target} existe déjà : le patch y renomme {old}"));
+        }
+        renamed_from = Some(source.requested);
+    }
+    Ok((split_text(&text), renamed_from))
 }
 
 /// Deletion: only of a file holding exactly the lines it removes.
@@ -386,6 +399,9 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.path().join("b.txt")).unwrap(), "un\ntrois\n");
         // Creating a file that exists is refused.
         assert!(run(&ctx(dir.path()), &json!({"patch": "--- /dev/null\n+++ b/b.txt\n@@\n+x\n"})).await.is_err());
+        // So is renaming onto a file that exists.
+        let onto = "--- a/new.txt\n+++ b/b.txt\n@@\n-salut\n+x\n";
+        assert!(run(&ctx(dir.path()), &json!({"patch": onto})).await.unwrap_err().contains("y renomme new.txt"));
     }
 
     #[tokio::test]
@@ -448,6 +464,33 @@ mod tests {
         let bare = "--- /dev/null\n+++ b/bare.txt\n@@ -0,0 +1 @@\n+x\n\\ No newline at end of file\n";
         run(&ctx(dir.path()), &json!({"patch": bare})).await.unwrap();
         assert_eq!(read("bare.txt"), "x");
+    }
+
+    #[test]
+    fn parse_unified_reads_headers_hunks_and_markers() {
+        let patch = "diff --git a/x b/x\r\nindex 1..2\n--- a/x\n+++ b/y\t2024\n@@ -12,3 +12,4 @@ fn\n a\n\n-b\n\\ No newline at end of file\n--- c\n+++ d\n\
+--- /dev/null\n+++ b/n\n@@\n+n\n\\ No newline\n@@ -x\n \n\\ marker\n";
+        let files = parse_unified(patch).unwrap();
+        assert_eq!(files.len(), 2);
+        let first = &files[0];
+        assert_eq!((first.old.as_deref(), first.new.as_deref(), first.eol), (Some("x"), Some("y"), Some(true)));
+        let lines = |h: &Hunk| h.1.iter().map(|(k, l)| format!("{k}{l}")).collect::<Vec<_>>();
+        assert_eq!(first.hunks.len(), 1);
+        assert_eq!(first.hunks[0].0, Some(12));
+        assert_eq!(lines(&first.hunks[0]), [" a", " ", "-b", "--- c", "+++ d"]);
+        let second = &files[1];
+        assert_eq!((second.old.as_deref(), second.new.as_deref(), second.eol), (None, Some("n"), Some(false)));
+        assert_eq!(second.hunks.iter().map(|h| h.0).collect::<Vec<_>>(), [None, None]);
+        assert_eq!(lines(&second.hunks[0]), ["+n"]);
+        assert_eq!(lines(&second.hunks[1]), [" "]);
+        // A "\" marker after a removed line does not override an earlier one.
+        let kept = parse_unified("--- a\n+++ b\n@@\n+x\n\\ m\n-y\n\\ m\n").unwrap();
+        assert_eq!(kept[0].eol, Some(false));
+        let first_marker = parse_unified("--- a\n+++ b\n@@\n\\ m\n").unwrap();
+        assert_eq!(first_marker[0].eol, None);
+        assert_eq!(parse_unified("@@\n+x\n").err().unwrap(), "bloc @@ sans fichier");
+        assert_eq!(parse_unified("texte\n").err().unwrap(), "aucun bloc reconnu (lignes ---, +++ puis @@)");
+        assert_eq!(parse_unified("--- a\n+++ b\n@@ -1 @@\n--- a\n+++ b\n@@\n").unwrap().len(), 2);
     }
 
     fn hunk(start: Option<usize>, lines: &[&str]) -> Hunk {
