@@ -30,7 +30,8 @@ futures-util = "0.3"
 async-trait = "0.1"
 anyhow = "1"
 thiserror = "2"
-chrono = { version = "0.4", features = ["serde"] }
+# Local dates (prompt, log names): chrono is no longer maintained.
+jiff = "0.2"
 dirs = "6"
 uuid = { version = "1", features = ["v4", "serde"] }
 glob = "0.3"

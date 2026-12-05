@@ -59,7 +59,7 @@ pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode)
 - Si un outil échoue, lis le message et corrige une fois. Si l'erreur revient, explique ce qui bloque.
 - Si l'utilisateur refuse une action, n'insiste pas : propose autre chose.
 ",
-        date = chrono::Local::now().format("%Y-%m-%d %H:%M"),
+        date = jiff::Zoned::now().strftime("%Y-%m-%d %H:%M"),
         os = std::env::consts::OS,
         workspace = workspace.display(),
     );
