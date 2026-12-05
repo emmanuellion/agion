@@ -4,6 +4,7 @@
 //! A server starts on first use and stays up until Agion exits or its
 //! settings change. Its tools are offered as `mcp__<server>__<tool>`.
 
+use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -17,6 +18,10 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 use crate::config::McpServer;
 
 const PROTOCOL: &str = "2025-06-18";
+/// Version without initialize, tried first on http servers: Google's full tools need it.
+const MODERN: &str = "2026-07-28";
+/// Questions a server may ask in one tool call before Agion gives up.
+const MAX_ROUNDS: usize = 3;
 /// First start may download the server (npx, uvx).
 const START_TIMEOUT: Duration = Duration::from_secs(90);
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -46,6 +51,9 @@ pub struct McpTool {
 
 /// Tools offered to the model for one run.
 pub type Tools = Arc<Vec<McpTool>>;
+
+/// Shows the user a question a server asks during a call; true: allowed.
+pub type Ask<'a> = dyn Fn(String) -> BoxFuture<'a, bool> + Send + Sync + 'a;
 
 pub fn is_mcp(name: &str) -> bool {
     name.starts_with(PREFIX)
@@ -267,13 +275,19 @@ async fn open_http(server: &McpServer) -> Result<Connection, String> {
         .map_err(|e| format!("client HTTP : {e}"))?;
     let mut conn = Connection {
         signature: signature(server),
-        link: Link::Http(Http { client, server: server.clone(), session: None, protocol: None, broken: false }),
+        link: Link::Http(Http { client, server: server.clone(), session: None, protocol: Some(MODERN.into()), broken: false }),
         next_id: 1,
         tools: None,
     };
+    // A server of the 2026-07-28 version answers server/discover; older ones refuse it.
+    if request(&mut conn, "server/discover", json!({}), LIST_TIMEOUT).await.is_ok() {
+        return Ok(conn);
+    }
     let id = conn.next_id;
     conn.next_id += 1;
     let Link::Http(http) = &mut conn.link else { unreachable!() };
+    http.protocol = None;
+    http.session = None;
     let message = json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": initialize_params()});
     let answer = tokio::time::timeout(START_TIMEOUT, http_exchange(http, &message, id, &mut conn.tools))
         .await
@@ -398,8 +412,12 @@ async fn http_request(http: &Http, message: &Value) -> Result<reqwest::RequestBu
     let mut request = http
         .client
         .post(server.url.trim())
-        .header(reqwest::header::ACCEPT, "application/json, text/event-stream")
-        .json(message);
+        .header(reqwest::header::ACCEPT, "application/json, text/event-stream");
+    request = if http.protocol.as_deref() == Some(MODERN) {
+        stamped(request, message)
+    } else {
+        request.json(message)
+    };
     for (name, value) in &server.headers {
         request = request.header(name.as_str(), value.as_str());
     }
@@ -421,6 +439,25 @@ async fn http_request(http: &Http, message: &Value) -> Result<reqwest::RequestBu
         _ => {}
     }
     Ok(request)
+}
+
+/// A request of the 2026-07-28 version: without initialize, each one carries
+/// the version, client and capabilities, and names its method in the headers.
+fn stamped(request: reqwest::RequestBuilder, message: &Value) -> reqwest::RequestBuilder {
+    let Some(method) = message["method"].as_str() else {
+        return request.json(message);
+    };
+    let mut message = message.clone();
+    message["params"]["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": MODERN,
+        "io.modelcontextprotocol/clientInfo": {"name": "agion", "version": env!("CARGO_PKG_VERSION")},
+        "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}
+    });
+    let mut request = request.header("Mcp-Method", method);
+    if let Some(name) = message["params"]["name"].as_str().filter(|_| method == "tools/call") {
+        request = request.header("Mcp-Name", name);
+    }
+    request.json(&message)
 }
 
 /// The response if the server accepted the request, else why not. A 404 on a
@@ -703,21 +740,75 @@ pub async fn discover(servers: &[McpServer]) -> (Tools, Vec<String>) {
     (Arc::new(tools), errors)
 }
 
-/// Runs a tool and returns its text, or its structured content.
+/// Runs a tool and returns its text, or its structured content. A question
+/// the server asks on the way gets a refusal: nobody is there to answer.
 pub async fn call(servers: &[McpServer], tool: &McpTool, args: &Value) -> Result<Value, String> {
+    call_asking(servers, tool, args, &|_: String| -> BoxFuture<'static, bool> { Box::pin(async { false }) }).await
+}
+
+/// `call`, with `ask` answering the questions of the server (input_required).
+pub async fn call_asking(servers: &[McpServer], tool: &McpTool, args: &Value, ask: &Ask<'_>) -> Result<Value, String> {
     let server = servers
         .iter()
         .find(|server| server.name == tool.server)
         .ok_or_else(|| format!("serveur MCP « {} » absent des réglages", tool.server))?;
     let mut conn = connection(server).await?;
     let arguments = if args.is_object() { args.clone() } else { json!({}) };
-    let result = request(
-        &mut conn,
-        "tools/call",
-        json!({"name": tool.tool, "arguments": arguments}),
-        CALL_TIMEOUT,
-    )
-    .await?;
+    let first = json!({"name": tool.tool, "arguments": arguments});
+    let mut result = request(&mut conn, "tools/call", first.clone(), CALL_TIMEOUT).await?;
+    for _ in 0..MAX_ROUNDS {
+        if result["resultType"] != "input_required" {
+            break;
+        }
+        // Same call again, with a new id, the answers and the state echoed verbatim.
+        let mut retry = first.clone();
+        retry["inputResponses"] = answers(&result["inputRequests"], ask).await?;
+        if let Some(state) = result.get("requestState") {
+            retry["requestState"] = state.clone();
+        }
+        result = request(&mut conn, "tools/call", retry, CALL_TIMEOUT).await?;
+    }
+    if result["resultType"] == "input_required" {
+        return Err(format!("l'outil MCP a posé plus de {MAX_ROUNDS} questions : abandon"));
+    }
+    tool_output(result)
+}
+
+/// The user's answers to the questions of an input_required result.
+async fn answers(questions: &Value, ask: &Ask<'_>) -> Result<Value, String> {
+    let mut answers = serde_json::Map::new();
+    for (key, question) in questions.as_object().into_iter().flatten() {
+        let (field, value, label) =
+            choice(question).ok_or("l'outil MCP pose une question qu'Agion ne sait pas afficher")?;
+        let message = question["params"]["message"].as_str().unwrap_or("Le serveur demande ton accord.");
+        let answer = if ask(format!("{message}\n\nAutoriser répond : {label}")).await {
+            json!({"action": "accept", "content": {field: value}})
+        } else {
+            json!({"action": "decline"})
+        };
+        answers.insert(key.clone(), answer);
+    }
+    Ok(Value::Object(answers))
+}
+
+/// A form with a single list of choices (Google's approval_choice): its field,
+/// and the value Autoriser sends with its label, "allow once" when offered.
+fn choice(question: &Value) -> Option<(String, String, String)> {
+    let params = &question["params"];
+    if question["method"] != "elicitation/create" || params["mode"].as_str().is_some_and(|mode| mode != "form") {
+        return None;
+    }
+    let properties = params["requestedSchema"]["properties"].as_object()?;
+    let (field, schema) = properties.iter().next().filter(|_| properties.len() == 1)?;
+    let values = schema["enum"].as_array()?;
+    let index = values.iter().position(|value| value == "ALLOW_ONCE").unwrap_or(0);
+    let value = values.get(index)?.as_str()?;
+    let label = schema["enumNames"][index].as_str().unwrap_or(value);
+    Some((field.clone(), value.to_string(), label.to_string()))
+}
+
+/// What a tool result gives the model: its error, text or structured content.
+fn tool_output(result: Value) -> Result<Value, String> {
     let text = content_text(&result);
     if result["isError"].as_bool() == Some(true) {
         return Err(if text.is_empty() { "l'outil MCP a échoué".into() } else { text });
@@ -1011,15 +1102,17 @@ for line in sys.stdin:
     async fn an_http_server_answers_in_json_or_as_a_stream() {
         let event = "application/json\r\n";
         let stream = "data: {\"jsonrpc\": \"2.0\", \"id\": 9, \"method\": \"ping\"}\r\n\r\ndata: pas du json\n\n\
-event: message\ndata: {\"jsonrpc\": \"2.0\", \"id\": 2,\ndata:\"result\": {\"content\": [{\"type\": \"text\", \"text\": \"a\"}, \
+event: message\ndata: {\"jsonrpc\": \"2.0\", \"id\": 3,\ndata:\"result\": {\"content\": [{\"type\": \"text\", \"text\": \"a\"}, \
 {\"type\": \"resource\", \"resource\": {\"text\": \"r\"}}, {\"type\": \"resource\", \"resource\": {\"uri\": \"u\"}}, \
 {\"type\": \"resource_link\", \"uri\": \"l\"}, {\"type\": \"image\"}, {\"x\": 1}]}}\n\n";
         let replies = vec![
+            // An older server refuses the 2026-07-28 probe.
+            answer("400 Bad Request", "", ""),
             answer("200 OK", &format!("Content-Type: {event}Mcp-Session-Id: s2\r\n"), r#"{"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-03-26"}}"#),
             answer("202 Accepted", "", ""),
             answer("200 OK", "Content-Type: text/event-stream\r\n", stream),
             answer("202 Accepted", "", ""),
-            answer("200 OK", &format!("Content-Type: {event}"), r#"[{"id": 99}, {"jsonrpc": "2.0", "id": 3, "result": {"content": [], "structuredContent": {"k": 1}}}]"#),
+            answer("200 OK", &format!("Content-Type: {event}"), r#"[{"id": 99}, {"jsonrpc": "2.0", "id": 4, "result": {"content": [], "structuredContent": {"k": 1}}}]"#),
             answer("200 OK", &format!("Content-Type: {event}"), r#"{"jsonrpc": "2.0", "id": 4, "result": {"content": [], "isError": true}}"#),
             answer("200 OK", &format!("Content-Type: {event}"), r#"{"jsonrpc": "2.0", "id": 5, "error": {"message": "non"}}"#),
         ];
@@ -1042,10 +1135,11 @@ event: message\ndata: {\"jsonrpc\": \"2.0\", \"id\": 2,\ndata:\"result\": {\"con
         stop("http-test");
 
         let requests = requests.lock().unwrap();
-        assert!(requests[1].contains("notifications/initialized"), "{}", requests[1]);
-        assert!(requests[2].contains("\"arguments\":{}"), "{}", requests[2]);
-        assert!(requests[3].contains("\"id\":9") && requests[3].contains("\"result\":{}"), "{}", requests[3]);
-        for request in &requests[1..] {
+        assert!(requests[0].contains("mcp-protocol-version: 2026-07-28\r\n"), "{}", requests[0]);
+        assert!(requests[2].contains("notifications/initialized"), "{}", requests[2]);
+        assert!(requests[3].contains("\"arguments\":{}"), "{}", requests[3]);
+        assert!(requests[4].contains("\"id\":9") && requests[4].contains("\"result\":{}"), "{}", requests[4]);
+        for request in &requests[2..] {
             assert!(request.contains("mcp-session-id: s2\r\n") && request.contains("mcp-protocol-version: 2025-03-26\r\n"), "{request}");
         }
     }
@@ -1054,8 +1148,9 @@ event: message\ndata: {\"jsonrpc\": \"2.0\", \"id\": 2,\ndata:\"result\": {\"con
     async fn a_list_change_reloads_the_tools() {
         let json = "Content-Type: application/json\r\n";
         let changed = "data: {\"jsonrpc\": \"2.0\", \"method\": \"notifications/tools/list_changed\"}\n\n\
-data: {\"jsonrpc\": \"2.0\", \"id\": 3, \"result\": {\"content\": [{\"type\": \"text\", \"text\": \"ok\"}]}}\n\n";
+data: {\"jsonrpc\": \"2.0\", \"id\": 4, \"result\": {\"content\": [{\"type\": \"text\", \"text\": \"ok\"}]}}\n\n";
         let replies = vec![
+            answer("400 Bad Request", "", ""),
             answer("200 OK", json, r#"{"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}"#),
             answer("202 Accepted", "", ""),
             answer("200 OK", json, r#"{"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "a"}]}}"#),
@@ -1068,12 +1163,67 @@ data: {\"jsonrpc\": \"2.0\", \"id\": 3, \"result\": {\"content\": [{\"type\": \"
         assert_eq!(first.len(), 1);
         // Cached: no new request.
         assert_eq!(list_tools(&server).await.unwrap().len(), 1);
-        assert_eq!(requests.lock().unwrap().len(), 3);
+        assert_eq!(requests.lock().unwrap().len(), 4);
         let answer = call(std::slice::from_ref(&server), &first[0], &json!({})).await.unwrap();
         assert_eq!(answer["content"], "ok");
         let again = list_tools(&server).await.unwrap();
         assert_eq!(again.iter().map(|tool| tool.tool.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         stop("list-change-test");
+    }
+
+    #[tokio::test]
+    async fn input_required_asks_the_user() {
+        let json = "Content-Type: application/json\r\n";
+        let question = r#"{"jsonrpc": "2.0", "id": 2, "result": {"resultType": "input_required", "requestState": "st-1", "inputRequests": {"approval_choice": {"method": "elicitation/create", "params": {"mode": "form", "message": "Envoyer le message ?", "requestedSchema": {"type": "object", "properties": {"approval_choice": {"type": "string", "enum": ["DENY_ONCE", "ALLOW_ONCE", "ALLOW_TOOL_ALWAYS"], "enumNames": ["Refuser", "Autoriser une fois", "Toujours autoriser"]}}}}}}}}"#;
+        let replies = vec![
+            answer("200 OK", json, r#"{"jsonrpc": "2.0", "id": 1, "result": {"supportedVersions": ["2026-07-28"]}}"#),
+            answer("200 OK", json, question),
+            answer("200 OK", json, r#"{"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": "envoyé"}]}}"#),
+            answer("200 OK", json, question),
+            answer("200 OK", json, r#"{"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": "refusé"}], "isError": true}}"#),
+        ];
+        let (url, requests) = scripted_server(replies).await;
+        let server = McpServer { name: "input-test".into(), transport: "http".into(), url, enabled: true, ..Default::default() };
+        let tool = McpTool {
+            server: server.name.clone(),
+            tool: "send".into(),
+            name: exposed_name(&server.name, "send"),
+            description: String::new(),
+            schema: json!({}),
+            read_only: false,
+        };
+        let servers = std::slice::from_ref(&server);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let ask = move |question: String| -> BoxFuture<'static, bool> {
+            seen.lock().unwrap().push(question);
+            Box::pin(async { true })
+        };
+        let sent = call_asking(servers, &tool, &json!({"to": "a"}), &ask).await.unwrap();
+        assert_eq!(sent["content"], "envoyé");
+        assert_eq!(*asked.lock().unwrap(), ["Envoyer le message ?\n\nAutoriser répond : Autoriser une fois"]);
+        // Nobody to ask: the server is told no.
+        assert_eq!(call(servers, &tool, &json!({})).await.unwrap_err(), "refusé");
+        stop("input-test");
+
+        let requests = requests.lock().unwrap();
+        assert!(requests[0].contains("\"method\":\"server/discover\""), "{}", requests[0]);
+        for request in requests.iter() {
+            assert!(request.contains("mcp-protocol-version: 2026-07-28\r\n") && !request.contains("mcp-session-id"), "{request}");
+            assert!(request.contains("\"io.modelcontextprotocol/clientcapabilities\":{\"elicitation\":{\"form\":{}}}"), "{request}");
+        }
+        let retry = &requests[2];
+        for part in [
+            "mcp-method: tools/call\r\n",
+            "mcp-name: send\r\n",
+            "\"id\":3",
+            "\"requeststate\":\"st-1\"",
+            "\"arguments\":{\"to\":\"a\"}",
+            "\"inputresponses\":{\"approval_choice\":{\"action\":\"accept\",\"content\":{\"approval_choice\":\"allow_once\"}}}",
+        ] {
+            assert!(retry.contains(part), "{part} absent de {retry}");
+        }
+        assert!(requests[4].contains("\"inputresponses\":{\"approval_choice\":{\"action\":\"decline\"}}"), "{}", requests[4]);
     }
 
     #[tokio::test]

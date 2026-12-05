@@ -55,8 +55,8 @@ export const MCP_PRESETS: McpPreset[] = [
     label: "Gmail",
     description: "Lire, chercher, rédiger des brouillons, classer",
     name: "gmail",
-    // v1self: the version for clients without in-app confirmations.
-    server: google("https://gmailmcp.googleapis.com/mcp/v1self", [
+    // v1: the full version. Its confirmations (MCP 2026-07-28 input_required) open the approval dialog.
+    server: google("https://gmailmcp.googleapis.com/mcp/v1", [
       "gmail.readonly",
       "gmail.compose",
       "gmail.modify",
@@ -69,7 +69,7 @@ export const MCP_PRESETS: McpPreset[] = [
     label: "Google Drive",
     description: "Chercher, lire et créer des fichiers",
     name: "drive",
-    server: google("https://drivemcp.googleapis.com/mcp/v1self", ["drive.readonly", "drive.file"]),
+    server: google("https://drivemcp.googleapis.com/mcp/v1", ["drive.readonly", "drive.file"]),
     help: GOOGLE_HELP,
     link: GOOGLE_LINK,
   },
@@ -78,7 +78,7 @@ export const MCP_PRESETS: McpPreset[] = [
     label: "Google Agenda",
     description: "Événements, disponibilités, invitations",
     name: "agenda",
-    server: google("https://calendarmcp.googleapis.com/mcp/v1self", [
+    server: google("https://calendarmcp.googleapis.com/mcp/v1", [
       "calendar.calendarlist.readonly",
       "calendar.events.readonly",
       "calendar.events.freebusy",

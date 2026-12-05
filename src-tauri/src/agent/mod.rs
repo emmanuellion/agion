@@ -3,6 +3,7 @@
 
 use async_trait::async_trait;
 use futures_util::future::BoxFuture;
+use futures_util::FutureExt;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
@@ -684,6 +685,12 @@ impl<'a> Run<'a> {
         ) {
             let outcome = self.delegate(session, args).await;
             ToolRegistry::wrap(outcome, self.output_cap)
+        } else if let Some(tool) = self.tools.mcp_tool(name) {
+            // No TOOL_TIMEOUT here: the user may take a while to answer the server.
+            let session_id = session.id.as_str();
+            let ask = |question| self.ask_mcp(session_id, name, assessment, question).boxed();
+            let outcome = crate::mcp::call_asking(&self.tools.tools.mcp_servers, tool, args, &ask).await;
+            ToolRegistry::wrap(outcome, self.output_cap)
         } else {
             let run = ToolRegistry::execute(&self.tools, name, args, self.output_cap);
             match tokio::time::timeout(TOOL_TIMEOUT, run).await {
@@ -714,7 +721,7 @@ impl<'a> Run<'a> {
         args: &Value,
         assessment: &crate::tools::Assessment,
     ) -> bool {
-        let request = ApprovalRequest {
+        self.ask(ApprovalRequest {
             session_id: session.id.clone(),
             // Unique across sessions: the host keys pending approvals on it.
             call_id: uuid::Uuid::new_v4().to_string(),
@@ -727,7 +734,37 @@ impl<'a> Run<'a> {
                 call.function.name,
                 assessment.risk.label()
             ),
-        };
+        })
+        .await
+    }
+
+    /// Asks the user a question an MCP server sends during a call, in the
+    /// approval dialog. A sub-agent has nobody to ask.
+    async fn ask_mcp(
+        &self,
+        session_id: &str,
+        name: &str,
+        assessment: &crate::tools::Assessment,
+        question: String,
+    ) -> bool {
+        if self.mode == Mode::SubAgent {
+            return false;
+        }
+        self.ask(ApprovalRequest {
+            session_id: session_id.to_string(),
+            call_id: uuid::Uuid::new_v4().to_string(),
+            name: name.to_string(),
+            // The dialog shows a "content" argument as text.
+            args: json!({ "content": question }),
+            risk: assessment.risk,
+            summary: assessment.summary.clone(),
+            reason: format!("Le serveur de l'outil {name} demande ton accord."),
+        })
+        .await
+    }
+
+    /// Shows `request` to the user and waits for the answer.
+    async fn ask(&self, request: ApprovalRequest) -> bool {
         self.host.emit(AgentEvent::ApprovalRequest {
             session_id: request.session_id.clone(),
             call_id: request.call_id.clone(),
@@ -737,10 +774,10 @@ impl<'a> Run<'a> {
             summary: request.summary.clone(),
             reason: request.reason.clone(),
         });
-        let call_id = request.call_id.clone();
+        let (session_id, call_id) = (request.session_id.clone(), request.call_id.clone());
         let allowed = self.host.approve(request).await;
         self.host.emit(AgentEvent::ApprovalResolved {
-            session_id: session.id.clone(),
+            session_id,
             call_id,
             allowed,
         });
