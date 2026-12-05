@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use serde_json::{json, Value};
 
 use super::{str_arg, str_or, ToolContext};
@@ -29,7 +31,7 @@ struct FilePatch {
     old: Option<String>,
     new: Option<String>,
     /// Each hunk: the old start line of its @@ header, if any, and its lines.
-    hunks: Vec<(Option<usize>, Vec<(char, String)>)>,
+    hunks: Vec<Hunk>,
     /// Whether the new side ends with a newline, when a
     /// "\ No newline at end of file" marker says so.
     eol: Option<bool>,
@@ -112,126 +114,178 @@ fn locate(lines: &[String], needle: &[String], hint: Option<usize>) -> Result<us
     Err("contexte introuvable dans le fichier".into())
 }
 
+/// One hunk: the old start line of its @@ header, if any, and its lines.
+type Hunk = (Option<usize>, Vec<(char, String)>);
+/// A path to write with its new text, or to remove (None).
+type Write = (PathBuf, Option<String>);
+
 /// Applies every hunk by matching its context lines, ignoring the numbers in
 /// the @@ header. Nothing is written unless every hunk of every file fits.
-fn apply_by_context(ctx: &ToolContext, root: &std::path::Path, patch: &str) -> Result<Vec<String>, String> {
-    let mut writes: Vec<(std::path::PathBuf, Option<String>)> = Vec::new();
+fn apply_by_context(ctx: &ToolContext, root: &Path, patch: &str) -> Result<Vec<String>, String> {
+    let mut writes: Vec<Write> = Vec::new();
     // A second section on a file would reread the disk and its write would
     // silently drop the first one's changes.
-    let mut seen: Vec<std::path::PathBuf> = Vec::new();
-    let mut claim = |path: &std::path::Path, name: &str| -> Result<(), String> {
-        if seen.iter().any(|p| p == path) {
-            return Err(format!("{name} est touché par plusieurs sections du patch : regroupe ses blocs dans une seule"));
-        }
-        seen.push(path.to_path_buf());
-        Ok(())
-    };
+    let mut seen: Vec<PathBuf> = Vec::new();
     for file in parse_unified(patch)? {
-        let target = file.new.clone().or(file.old.clone()).ok_or("chemin de fichier absent")?;
-        let resolve = |name: &str| ctx.guard.resolve(&root.join(name).to_string_lossy());
-        let resolved = resolve(&target)?;
-        let path = resolved.path;
-        claim(&path, &target)?;
-        if file.new.is_none() {
-            // Deletion: only of a file holding exactly the lines it removes.
-            let text = std::fs::read_to_string(&path).map_err(|e| format!("{target} : {e}"))?;
-            let removed: Vec<&str> = file.hunks.iter().flat_map(|(_, h)| h).filter(|(k, _)| *k != '+').map(|(_, l)| l.as_str()).collect();
-            if !text.lines().map(|l| l.trim_end_matches('\r')).eq(removed) {
-                return Err(format!("{target} : son contenu ne correspond pas aux lignes que le patch supprime"));
-            }
-            // The link itself, not its target, as delete_path does.
-            writes.push((resolved.requested, None));
-            continue;
-        }
-        let mut renamed_from = None;
-        let (mut lines, crlf, trailing) = if let Some(old) = &file.old {
-            // A rename reads the old name, writes the new one, removes the old.
-            let source = resolve(old)?;
-            let text = std::fs::read_to_string(&source.path).map_err(|e| format!("{old} : {e}"))?;
-            if source.path != path {
-                claim(&source.path, old)?;
-                if path.exists() {
-                    return Err(format!("{target} existe déjà : le patch y renomme {old}"));
-                }
-                renamed_from = Some(source.requested);
-            }
-            // Each line keeps its own ending; added lines take the most common one.
-            let crlf = text.matches("\r\n").count() * 2 > text.matches('\n').count();
-            let mut lines: Vec<String> =
-                text.split_inclusive('\n').map(|l| l.strip_suffix('\n').unwrap_or(l).to_string()).collect();
-            if crlf && !text.ends_with('\n') {
-                // Removed again below if it stays the last line.
-                lines.last_mut().into_iter().for_each(|last| last.push('\r'));
-            }
-            (lines, crlf, text.is_empty() || text.ends_with('\n'))
-        } else {
-            if path.exists() {
-                return Err(format!("{target} existe déjà : le patch le crée"));
-            }
-            (Vec::new(), false, true)
-        };
-        let ending = if crlf { "\r" } else { "" };
-        let original_len = lines.len();
-        let mut previous: Option<usize> = None;
-        // Lines added minus lines removed by the hunks already applied.
-        let mut shift: isize = 0;
-        for (n, (start, hunk)) in file.hunks.iter().enumerate() {
-            let old: Vec<String> = hunk.iter().filter(|(k, _)| *k != '+').map(|(_, l)| l.clone()).collect();
-            // The shift of earlier hunks only fits hunks given in file order.
-            if let (Some(start), Some(before)) = (*start, previous) {
-                if start < before {
-                    return Err(format!("{target}, bloc {} : @@ -{start} vient après @@ -{before} ; donne les blocs dans l'ordre du fichier", n + 1));
-                }
-            }
-            previous = start.or(previous);
-            if let Some(start) = start.filter(|&s| old.is_empty() && original_len > 0 && s > original_len) {
-                return Err(format!("{target}, bloc {} : la ligne {start} dépasse la fin du fichier ({original_len} lignes)", n + 1));
-            }
-            // "-12,3" starts at line 12; "-12,0" (pure addition) inserts after it.
-            let hint = start.map(|line| {
-                let line = if old.is_empty() { line } else { line.saturating_sub(1) };
-                line.saturating_add_signed(shift).min(lines.len())
-            });
-            let at = if old.is_empty() {
-                match hint {
-                    Some(at) => at,
-                    None if lines.is_empty() => 0,
-                    None => return Err(format!("{target}, bloc {} : aucune ligne de contexte pour le placer", n + 1)),
-                }
-            } else {
-                locate(&lines, &old, hint).map_err(|e| format!("{target}, bloc {} : {e}", n + 1))?
-            };
-            // Context lines keep the file's own text and ending.
-            let mut end = at;
-            let mut new = Vec::new();
-            for (kind, line) in hunk {
-                match kind {
-                    '+' => new.push(format!("{line}{ending}")),
-                    ' ' => {
-                        new.push(lines[end].clone());
-                        end += 1;
-                    }
-                    _ => end += 1,
-                }
-            }
-            shift += new.len() as isize - old.len() as isize;
-            lines.splice(at..end, new);
-        }
-        // git writes "x\n" for a new file unless the marker says otherwise.
-        let trailing = file.eol.unwrap_or(trailing);
-        let mut text = lines.join("\n");
-        if trailing && !lines.is_empty() {
-            text.push('\n');
-        } else if text.ends_with('\r') {
-            text.pop(); // the last line's ending, with nothing after it
-        }
-        writes.push((path, Some(text)));
-        writes.extend(renamed_from.map(|source| (source, None)));
+        writes.extend(plan_file(ctx, root, &file, &mut seen)?);
     }
-    let paths: Vec<&std::path::Path> = writes.iter().map(|(p, _)| p.as_path()).collect();
+    write_all(ctx, &writes)
+}
+
+fn claim(seen: &mut Vec<PathBuf>, path: &Path, name: &str) -> Result<(), String> {
+    if seen.iter().any(|p| p == path) {
+        return Err(format!("{name} est touché par plusieurs sections du patch : regroupe ses blocs dans une seule"));
+    }
+    seen.push(path.to_path_buf());
+    Ok(())
+}
+
+/// Checks one file section against the disk, without writing anything, and
+/// returns its writes: the new text, then the old name of a rename.
+fn plan_file(ctx: &ToolContext, root: &Path, file: &FilePatch, seen: &mut Vec<PathBuf>) -> Result<Vec<Write>, String> {
+    let target = file.new.clone().or(file.old.clone()).ok_or("chemin de fichier absent")?;
+    let resolve = |name: &str| ctx.guard.resolve(&root.join(name).to_string_lossy());
+    let resolved = resolve(&target)?;
+    let path = resolved.path;
+    claim(seen, &path, &target)?;
+    if file.new.is_none() {
+        check_deletion(&path, &target, &file.hunks)?;
+        // The link itself, not its target, as delete_path does.
+        return Ok(vec![(resolved.requested, None)]);
+    }
+    let mut renamed_from = None;
+    let (mut lines, crlf, trailing) = if let Some(old) = &file.old {
+        // A rename reads the old name, writes the new one, removes the old.
+        let source = resolve(old)?;
+        let text = std::fs::read_to_string(&source.path).map_err(|e| format!("{old} : {e}"))?;
+        if source.path != path {
+            claim(seen, &source.path, old)?;
+            if path.exists() {
+                return Err(format!("{target} existe déjà : le patch y renomme {old}"));
+            }
+            renamed_from = Some(source.requested);
+        }
+        split_text(&text)
+    } else {
+        if path.exists() {
+            return Err(format!("{target} existe déjà : le patch le crée"));
+        }
+        (Vec::new(), false, true)
+    };
+    let ending = if crlf { "\r" } else { "" };
+    place_hunks(&mut lines, &file.hunks, ending).map_err(|e| format!("{target}, {e}"))?;
+    // git writes "x\n" for a new file unless the marker says otherwise.
+    let text = join_text(&lines, file.eol.unwrap_or(trailing));
+    let mut writes = vec![(path, Some(text))];
+    writes.extend(renamed_from.map(|source| (source, None)));
+    Ok(writes)
+}
+
+/// Deletion: only of a file holding exactly the lines it removes.
+fn check_deletion(path: &Path, target: &str, hunks: &[Hunk]) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{target} : {e}"))?;
+    let removed: Vec<&str> = hunks.iter().flat_map(|(_, h)| h).filter(|(k, _)| *k != '+').map(|(_, l)| l.as_str()).collect();
+    if !text.lines().map(|l| l.trim_end_matches('\r')).eq(removed) {
+        return Err(format!("{target} : son contenu ne correspond pas aux lignes que le patch supprime"));
+    }
+    Ok(())
+}
+
+/// A file's lines, whether CRLF is its most common ending, and whether it
+/// ends with a newline (an empty file counts as one).
+fn split_text(text: &str) -> (Vec<String>, bool, bool) {
+    // Each line keeps its own ending; added lines take the most common one.
+    let crlf = text.matches("\r\n").count() * 2 > text.matches('\n').count();
+    let mut lines: Vec<String> =
+        text.split_inclusive('\n').map(|l| l.strip_suffix('\n').unwrap_or(l).to_string()).collect();
+    if crlf && !text.ends_with('\n') {
+        // Removed again in join_text if it stays the last line.
+        lines.last_mut().into_iter().for_each(|last| last.push('\r'));
+    }
+    (lines, crlf, text.is_empty() || text.ends_with('\n'))
+}
+
+/// The text of `lines`, ending with a newline when `trailing` says so.
+fn join_text(lines: &[String], trailing: bool) -> String {
+    let mut text = lines.join("\n");
+    if trailing && !lines.is_empty() {
+        text.push('\n');
+    } else if text.ends_with('\r') {
+        text.pop(); // the last line's ending, with nothing after it
+    }
+    text
+}
+
+/// Places each hunk in `lines` by its context and applies it; `ending` is
+/// appended to added lines. Works on lines only: no file is read or written.
+/// Errors start with "bloc N : ".
+fn place_hunks(lines: &mut Vec<String>, hunks: &[Hunk], ending: &str) -> Result<(), String> {
+    let original_len = lines.len();
+    let mut previous: Option<usize> = None;
+    // Lines added minus lines removed by the hunks already applied.
+    let mut shift: isize = 0;
+    for (n, (start, hunk)) in hunks.iter().enumerate() {
+        let old: Vec<String> = hunk.iter().filter(|(k, _)| *k != '+').map(|(_, l)| l.clone()).collect();
+        // The shift of earlier hunks only fits hunks given in file order.
+        if let (Some(start), Some(before)) = (*start, previous) {
+            if start < before {
+                return Err(format!("bloc {} : @@ -{start} vient après @@ -{before} ; donne les blocs dans l'ordre du fichier", n + 1));
+            }
+        }
+        previous = start.or(previous);
+        if let Some(start) = start.filter(|&s| old.is_empty() && original_len > 0 && s > original_len) {
+            return Err(format!("bloc {} : la ligne {start} dépasse la fin du fichier ({original_len} lignes)", n + 1));
+        }
+        // "-12,3" starts at line 12; "-12,0" (pure addition) inserts after it.
+        let hint = start.map(|line| {
+            let line = if old.is_empty() { line } else { line.saturating_sub(1) };
+            line.saturating_add_signed(shift).min(lines.len())
+        });
+        let at = hunk_start(lines, &old, hint).map_err(|e| format!("bloc {} : {e}", n + 1))?;
+        shift += splice_hunk(lines, at, hunk, ending);
+    }
+    Ok(())
+}
+
+/// Where a hunk whose old side is `old` starts in `lines`.
+fn hunk_start(lines: &[String], old: &[String], hint: Option<usize>) -> Result<usize, String> {
+    if !old.is_empty() {
+        return locate(lines, old, hint);
+    }
+    match hint {
+        Some(at) => Ok(at),
+        None if lines.is_empty() => Ok(0),
+        None => Err("aucune ligne de contexte pour le placer".into()),
+    }
+}
+
+/// Replaces the hunk's old side at `at` by its new side; returns the change
+/// in line count.
+fn splice_hunk(lines: &mut Vec<String>, at: usize, hunk: &[(char, String)], ending: &str) -> isize {
+    // Context lines keep the file's own text and ending.
+    let mut end = at;
+    let mut new = Vec::new();
+    for (kind, line) in hunk {
+        match kind {
+            '+' => new.push(format!("{line}{ending}")),
+            ' ' => {
+                new.push(lines[end].clone());
+                end += 1;
+            }
+            _ => end += 1,
+        }
+    }
+    let shift = new.len() as isize - (end - at) as isize;
+    lines.splice(at..end, new);
+    shift
+}
+
+/// Backs up, then writes or removes every path, in order.
+fn write_all(ctx: &ToolContext, writes: &[Write]) -> Result<Vec<String>, String> {
+    let paths: Vec<&Path> = writes.iter().map(|(p, _)| p.as_path()).collect();
     ctx.backup(&paths, "application de patch");
     let mut done = Vec::new();
-    for (path, text) in &writes {
+    for (path, text) in writes {
         match text {
             Some(text) => super::files::write_atomic(path, text.as_bytes())?,
             None => std::fs::remove_file(path).map_err(|e| format!("suppression : {e}"))?,
@@ -394,5 +448,36 @@ mod tests {
         let bare = "--- /dev/null\n+++ b/bare.txt\n@@ -0,0 +1 @@\n+x\n\\ No newline at end of file\n";
         run(&ctx(dir.path()), &json!({"patch": bare})).await.unwrap();
         assert_eq!(read("bare.txt"), "x");
+    }
+
+    fn hunk(start: Option<usize>, lines: &[&str]) -> Hunk {
+        (start, lines.iter().map(|l| (l.chars().next().unwrap(), l[1..].to_string())).collect())
+    }
+
+    fn placed(text: &str, hunks: &[Hunk]) -> Result<String, String> {
+        let (mut lines, crlf, trailing) = split_text(text);
+        place_hunks(&mut lines, hunks, if crlf { "\r" } else { "" })?;
+        Ok(join_text(&lines, trailing))
+    }
+
+    #[test]
+    fn place_hunks_works_on_lines_alone() {
+        // By context, with the dominant CRLF ending on the added line.
+        let swap = [hunk(None, &["-b", "+B", " c"])];
+        assert_eq!(placed("a\r\nb\r\nc\r\n", &swap).unwrap(), "a\r\nB\r\nc\r\n");
+        // Later hunks follow the shift of earlier ones.
+        let two = [hunk(Some(1), &["+0"]), hunk(Some(2), &["-b", "+B"])];
+        assert_eq!(placed("a\nb\nc\n", &two).unwrap(), "a\n0\nB\nc\n");
+        // An empty file takes a pure addition without line number.
+        assert_eq!(placed("", &[hunk(None, &["+x"])]).unwrap(), "x\n");
+        // Errors name the hunk, without any file name.
+        let none = [hunk(None, &["+x"])];
+        assert_eq!(placed("a\n", &none).unwrap_err(), "bloc 1 : aucune ligne de contexte pour le placer");
+        let missing = [hunk(None, &["-a", "+b"]), hunk(None, &["-z", "+y"])];
+        assert_eq!(placed("a\n", &missing).unwrap_err(), "bloc 2 : contexte introuvable dans le fichier");
+        let reversed = [hunk(Some(2), &["-b"]), hunk(Some(1), &["-a"])];
+        assert!(placed("a\nb\n", &reversed).unwrap_err().starts_with("bloc 2 : @@ -1 vient après @@ -2"));
+        let past_end = [hunk(Some(9), &["+z"])];
+        assert_eq!(placed("a\n", &past_end).unwrap_err(), "bloc 1 : la ligne 9 dépasse la fin du fichier (1 lignes)");
     }
 }
