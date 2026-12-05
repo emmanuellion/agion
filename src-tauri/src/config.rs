@@ -219,16 +219,48 @@ pub struct ToolsConfig {
     pub mcp_servers: Vec<McpServer>,
 }
 
-/// An MCP server started by Agion (stdio transport).
+/// An MCP server: a command Agion starts (stdio) or a web address (http).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct McpServer {
     /// Short name, used in the tool names (mcp__<name>__<tool>).
     pub name: String,
+    /// "stdio" (empty counts as stdio) or "http" (Streamable HTTP).
+    pub transport: String,
     pub command: String,
     pub args: Vec<String>,
     pub env: std::collections::BTreeMap<String, String>,
+    /// Address of an http server.
+    pub url: String,
+    /// Extra headers sent to an http server (X-MCP-Toolsets...).
+    pub headers: std::collections::BTreeMap<String, String>,
+    pub auth: McpAuth,
+    /// Ready-made entry it was created from (github, gmail...), for the form.
+    pub preset: String,
     pub enabled: bool,
+}
+
+impl McpServer {
+    pub fn is_http(&self) -> bool {
+        self.transport == "http"
+    }
+}
+
+/// How Agion proves who it is to an http server. Tokens obtained by OAuth
+/// are kept apart, in mcp-tokens.json.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpAuth {
+    /// "none" (or empty), "bearer" (a fixed token) or "oauth".
+    pub kind: String,
+    /// The fixed token of "bearer".
+    pub token: String,
+    /// OAuth client. Empty: registered automatically when the server allows it.
+    pub client_id: String,
+    pub client_secret: String,
+    pub scopes: Vec<String>,
+    /// Authorization server. Empty: found from the server's metadata.
+    pub issuer: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,0 +1,608 @@
+//! OAuth sign-in for http MCP servers: authorization code with PKCE and a
+//! loopback redirect (RFC 8252). The authorization server is given in the
+//! settings or found from the server's metadata (RFC 9728, RFC 8414); without
+//! a client id, Agion registers itself (RFC 7591). Tokens are kept in
+//! mcp-tokens.json, apart from the settings, and refreshed when they expire.
+
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use url::Url;
+
+use crate::config::McpServer;
+
+const FILE: &str = "mcp-tokens.json";
+/// How long the browser has to come back.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tokens {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    /// Unix time, in seconds.
+    pub expires_at: Option<i64>,
+    pub scope: Option<String>,
+    pub token_endpoint: String,
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    /// Resource indicator (RFC 8707) sent at sign-in, sent again on refresh.
+    pub resource: Option<String>,
+    /// Server address the tokens were given for.
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Status {
+    pub connected: bool,
+    pub expires_at: Option<i64>,
+    /// Can renew itself without a new sign-in.
+    pub renewable: bool,
+    pub scope: Option<String>,
+}
+
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Where the tokens live: the app data folder, set once at start-up.
+pub fn init(data_dir: &Path) {
+    let _ = DATA_DIR.set(data_dir.to_path_buf());
+}
+
+fn store() -> Result<PathBuf, String> {
+    DATA_DIR
+        .get()
+        .map(|dir| dir.join(FILE))
+        .ok_or_else(|| "dossier de l'application inconnu".into())
+}
+
+/// Serializes the read-modify-write of the token file.
+fn file_lock() -> &'static Mutex<()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    &LOCK
+}
+
+fn load() -> HashMap<String, Tokens> {
+    store()
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn update(change: impl FnOnce(&mut HashMap<String, Tokens>)) -> Result<(), String> {
+    let _guard = file_lock().lock().unwrap();
+    let path = store()?;
+    let mut all = load();
+    change(&mut all);
+    let data = serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    std::fs::write(&tmp, data).map_err(|e| format!("enregistrement des jetons : {e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("enregistrement des jetons : {e}")
+    })
+}
+
+/// Tokens of a server, if they were given for its current address.
+pub fn tokens(server: &McpServer) -> Option<Tokens> {
+    load()
+        .remove(&server.name)
+        .filter(|tokens| tokens.url == server.url.trim() && !tokens.access_token.is_empty())
+}
+
+pub fn status(server: &McpServer) -> Status {
+    match tokens(server) {
+        Some(tokens) => Status {
+            connected: true,
+            expires_at: tokens.expires_at,
+            renewable: tokens.refresh_token.is_some(),
+            scope: tokens.scope,
+        },
+        None => Status { connected: false, expires_at: None, renewable: false, scope: None },
+    }
+}
+
+pub fn disconnect(name: &str) -> Result<(), String> {
+    update(|all| {
+        all.remove(name);
+    })
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Access token for a request, renewed when it expires within a minute.
+/// None: never signed in, the server decides whether it needs one.
+pub async fn access_token(server: &McpServer, http: &reqwest::Client) -> Result<Option<String>, String> {
+    let Some(mut tokens) = tokens(server) else {
+        return Ok(None);
+    };
+    let fresh = tokens.expires_at.is_none_or(|at| at > now() + 60);
+    let Some(refresh) = tokens.refresh_token.clone().filter(|_| !fresh) else {
+        // Expired with nothing to renew it: the server will ask to sign in again.
+        return Ok(Some(tokens.access_token));
+    };
+    let mut form = vec![
+        ("grant_type", "refresh_token".to_string()),
+        ("refresh_token", refresh),
+        ("client_id", tokens.client_id.clone()),
+    ];
+    form.extend(tokens.client_secret.clone().map(|secret| ("client_secret", secret)));
+    form.extend(tokens.resource.clone().map(|resource| ("resource", resource)));
+    let answer = post_form(http, &tokens.token_endpoint, &form)
+        .await
+        .map_err(|e| format!("renouvellement de la connexion à {} impossible ({e}) : reconnecte-toi", server.name))?;
+    apply(&mut tokens, &answer)?;
+    let saved = tokens.clone();
+    update(|all| {
+        all.insert(server.name.clone(), saved);
+    })?;
+    Ok(Some(tokens.access_token))
+}
+
+fn apply(tokens: &mut Tokens, answer: &Value) -> Result<(), String> {
+    tokens.access_token = answer["access_token"]
+        .as_str()
+        .ok_or("réponse sans access_token")?
+        .to_string();
+    // Servers that rotate refresh tokens send a new one; others keep the old one.
+    if let Some(refresh) = answer["refresh_token"].as_str() {
+        tokens.refresh_token = Some(refresh.to_string());
+    }
+    tokens.expires_at = answer["expires_in"].as_i64().map(|secs| now() + secs);
+    if let Some(scope) = answer["scope"].as_str() {
+        tokens.scope = Some(scope.to_string());
+    }
+    Ok(())
+}
+
+async fn post_form(http: &reqwest::Client, endpoint: &str, form: &[(&str, String)]) -> Result<Value, String> {
+    let response = http
+        .post(endpoint)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .form(form)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|e| format!("serveur d'autorisation injoignable : {e}"))?;
+    let status = response.status();
+    let body: Value = response.json().await.unwrap_or(Value::Null);
+    if let Some(error) = body["error"].as_str() {
+        let detail = body["error_description"].as_str().unwrap_or("");
+        return Err(format!("{error} {detail}").trim().to_string());
+    }
+    if !status.is_success() {
+        return Err(format!("le serveur d'autorisation a répondu {status}"));
+    }
+    Ok(body)
+}
+
+async fn get_json(http: &reqwest::Client, url: &str) -> Result<Value, String> {
+    let response = http
+        .get(url)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        return Err(response.status().to_string());
+    }
+    response.json().await.map_err(|e| e.to_string())
+}
+
+/// Metadata addresses of `base`: the well-known segment goes before the
+/// path (RFC 8414, RFC 9728), then at the root.
+fn well_known(base: &Url, suffix: &str) -> Vec<String> {
+    let origin = base.origin().ascii_serialization();
+    let path = base.path().trim_end_matches('/');
+    let mut urls = Vec::new();
+    if !path.is_empty() {
+        urls.push(format!("{origin}/.well-known/{suffix}{path}"));
+    }
+    urls.push(format!("{origin}/.well-known/{suffix}"));
+    if suffix == "openid-configuration" && !path.is_empty() {
+        urls.push(format!("{origin}{path}/.well-known/{suffix}"));
+    }
+    urls
+}
+
+#[derive(Debug)]
+struct AuthServer {
+    authorization_endpoint: String,
+    token_endpoint: String,
+    registration_endpoint: Option<String>,
+}
+
+/// The authorization server of `server`, and the resource to ask a token for.
+async fn find_auth_server(http: &reqwest::Client, server: &McpServer) -> Result<(AuthServer, Option<String>), String> {
+    let (issuer, resource) = if !server.auth.issuer.trim().is_empty() {
+        (server.auth.issuer.trim().to_string(), None)
+    } else {
+        let url = Url::parse(server.url.trim()).map_err(|e| format!("adresse invalide : {e}"))?;
+        let mut found = None;
+        for candidate in well_known(&url, "oauth-protected-resource") {
+            if let Ok(meta) = get_json(http, &candidate).await {
+                if let Some(issuer) = meta["authorization_servers"][0].as_str() {
+                    let resource = meta["resource"].as_str().unwrap_or(server.url.trim()).to_string();
+                    found = Some((issuer.to_string(), Some(resource)));
+                    break;
+                }
+            }
+        }
+        // Servers of the 2025-03 specification: the server is its own issuer.
+        found.unwrap_or_else(|| (url.origin().ascii_serialization(), None))
+    };
+    let issuer_url = Url::parse(&issuer).map_err(|e| format!("serveur d'autorisation invalide : {e}"))?;
+    let candidates = well_known(&issuer_url, "oauth-authorization-server")
+        .into_iter()
+        .chain(well_known(&issuer_url, "openid-configuration"));
+    for candidate in candidates {
+        let Ok(meta) = get_json(http, &candidate).await else {
+            continue;
+        };
+        if let (Some(authorize), Some(token)) = (
+            meta["authorization_endpoint"].as_str(),
+            meta["token_endpoint"].as_str(),
+        ) {
+            return Ok((
+                AuthServer {
+                    authorization_endpoint: authorize.to_string(),
+                    token_endpoint: token.to_string(),
+                    registration_endpoint: meta["registration_endpoint"].as_str().map(str::to_string),
+                },
+                resource,
+            ));
+        }
+    }
+    Err(format!("aucune configuration OAuth trouvée pour {issuer}"))
+}
+
+/// Registers Agion with the authorization server (RFC 7591).
+async fn register(http: &reqwest::Client, endpoint: &str, redirect: &str) -> Result<(String, Option<String>), String> {
+    let response = http
+        .post(endpoint)
+        .json(&json!({
+            "client_name": "Agion",
+            "redirect_uris": [redirect],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none"
+        }))
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|e| format!("enregistrement du client impossible : {e}"))?;
+    let body: Value = response.json().await.unwrap_or(Value::Null);
+    let id = body["client_id"]
+        .as_str()
+        .ok_or_else(|| format!("enregistrement du client refusé : {}", body["error"].as_str().unwrap_or("réponse invalide")))?;
+    Ok((id.to_string(), body["client_secret"].as_str().map(str::to_string)))
+}
+
+fn random() -> String {
+    format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+}
+
+fn challenge(verifier: &str) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+async fn answer_browser(socket: &mut tokio::net::TcpStream, text: &str) {
+    let body = format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>Agion</title><p style=\"font:16px system-ui;margin:3em\">{}</p>",
+        escape_html(text)
+    );
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = socket.write_all(reply.as_bytes()).await;
+}
+
+/// Waits for the browser to come back to the loopback address with the code.
+async fn wait_for_code(listener: &tokio::net::TcpListener, state: &str) -> Result<String, String> {
+    loop {
+        let (mut socket, _) = listener.accept().await.map_err(|e| e.to_string())?;
+        let mut buffer = vec![0u8; 8192];
+        let n = socket.read(&mut buffer).await.unwrap_or(0);
+        let request = String::from_utf8_lossy(&buffer[..n]).to_string();
+        let target = request.lines().next().and_then(|line| line.split_whitespace().nth(1)).unwrap_or("/");
+        let params: HashMap<String, String> = Url::parse(&format!("http://127.0.0.1{target}"))
+            .map(|url| url.query_pairs().into_owned().collect())
+            .unwrap_or_default();
+        // The browser also asks for /favicon.ico.
+        if !params.contains_key("code") && !params.contains_key("error") {
+            let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            continue;
+        }
+        if params.get("state").map(String::as_str) != Some(state) {
+            answer_browser(&mut socket, "Réponse de connexion invalide. Recommence depuis Agion.").await;
+            return Err("réponse de connexion invalide (state)".into());
+        }
+        if let Some(error) = params.get("error") {
+            let detail = params.get("error_description").cloned().unwrap_or_default();
+            answer_browser(&mut socket, &format!("Connexion refusée : {error} {detail}")).await;
+            return Err(format!("connexion refusée par le service : {error} {detail}").trim().to_string());
+        }
+        answer_browser(&mut socket, "Connexion réussie. Tu peux fermer cet onglet et revenir dans Agion.").await;
+        return Ok(params["code"].clone());
+    }
+}
+
+/// Signs in to `server`: opens the browser with `open_browser` and waits for
+/// the code, then keeps the tokens.
+pub async fn connect(
+    server: &McpServer,
+    http: &reqwest::Client,
+    open_browser: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<Status, String> {
+    if !server.is_http() || server.auth.kind != "oauth" {
+        return Err("ce serveur n'utilise pas de connexion OAuth".into());
+    }
+    let (auth_server, resource) = find_auth_server(http, server).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("port local indisponible : {e}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let redirect = format!("http://127.0.0.1:{port}");
+    let (client_id, client_secret) = if server.auth.client_id.trim().is_empty() {
+        let endpoint = auth_server.registration_endpoint.as_deref().ok_or(
+            "ce service n'attribue pas d'identifiant automatiquement : renseigne l'ID client OAuth (et son secret)",
+        )?;
+        register(http, endpoint, &redirect).await?
+    } else {
+        let secret = server.auth.client_secret.trim();
+        (server.auth.client_id.trim().to_string(), (!secret.is_empty()).then(|| secret.to_string()))
+    };
+    let verifier = random();
+    let state = random();
+    let mut url = Url::parse(&auth_server.authorization_endpoint).map_err(|e| format!("adresse d'autorisation invalide : {e}"))?;
+    {
+        let mut query = url.query_pairs_mut();
+        query
+            .append_pair("response_type", "code")
+            .append_pair("client_id", &client_id)
+            .append_pair("redirect_uri", &redirect)
+            .append_pair("state", &state)
+            .append_pair("code_challenge", &challenge(&verifier))
+            .append_pair("code_challenge_method", "S256");
+        let scopes: Vec<&str> = server.auth.scopes.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        if !scopes.is_empty() {
+            query.append_pair("scope", &scopes.join(" "));
+        }
+        if let Some(resource) = &resource {
+            query.append_pair("resource", resource);
+        }
+        // Google gives a refresh token only for offline access, and again only with consent.
+        if url_host(&auth_server.authorization_endpoint) == "accounts.google.com" {
+            query.append_pair("access_type", "offline").append_pair("prompt", "consent");
+        }
+    }
+    open_browser(url.as_str())?;
+    let code = tokio::time::timeout(SIGN_IN_TIMEOUT, wait_for_code(&listener, &state))
+        .await
+        .map_err(|_| "connexion abandonnée : le navigateur n'est pas revenu en 5 minutes".to_string())??;
+    let mut form = vec![
+        ("grant_type", "authorization_code".to_string()),
+        ("code", code),
+        ("redirect_uri", redirect),
+        ("client_id", client_id.clone()),
+        ("code_verifier", verifier),
+    ];
+    form.extend(client_secret.clone().map(|secret| ("client_secret", secret)));
+    form.extend(resource.clone().map(|resource| ("resource", resource)));
+    let answer = post_form(http, &auth_server.token_endpoint, &form)
+        .await
+        .map_err(|e| format!("échange du code refusé : {e}"))?;
+    let mut tokens = Tokens {
+        token_endpoint: auth_server.token_endpoint,
+        client_id,
+        client_secret,
+        resource,
+        url: server.url.trim().to_string(),
+        ..Default::default()
+    };
+    apply(&mut tokens, &answer)?;
+    update(|all| {
+        all.insert(server.name.clone(), tokens);
+    })?;
+    // The open connection still carries the old credentials.
+    crate::mcp::stop(&server.name);
+    Ok(status(server))
+}
+
+fn url_host(url: &str) -> String {
+    Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::McpAuth;
+
+    #[test]
+    fn metadata_addresses_follow_the_rfcs() {
+        let url = Url::parse("https://mcp.example.com/v2/mcp").unwrap();
+        assert_eq!(
+            well_known(&url, "oauth-protected-resource"),
+            [
+                "https://mcp.example.com/.well-known/oauth-protected-resource/v2/mcp",
+                "https://mcp.example.com/.well-known/oauth-protected-resource"
+            ]
+        );
+        let google = Url::parse("https://accounts.google.com").unwrap();
+        assert_eq!(
+            well_known(&google, "openid-configuration"),
+            ["https://accounts.google.com/.well-known/openid-configuration"]
+        );
+        // RFC 7636, appendix B.
+        assert_eq!(
+            challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    /// A small authorization server and MCP server in one: metadata,
+    /// registration, an authorize page that redirects at once, a token
+    /// endpoint, and tools that need the token.
+    async fn fake_service() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let origin = base.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let origin = origin.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buffer = [0u8; 8192];
+                    loop {
+                        let n = socket.read(&mut buffer).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buffer[..n]);
+                        let text = String::from_utf8_lossy(&raw).to_string();
+                        if let Some(end) = text.find("\r\n\r\n") {
+                            let length = text[..end]
+                                .lines()
+                                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                                .unwrap_or(0);
+                            if raw.len() >= end + 4 + length {
+                                break;
+                            }
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+                    let target = head.lines().next().unwrap().split_whitespace().nth(1).unwrap().to_string();
+                    let authorized = head.lines().any(|l| l.eq_ignore_ascii_case("authorization: Bearer jeton-1"));
+                    let (status, kind, reply, location) = match target.split('?').next().unwrap() {
+                        "/.well-known/oauth-protected-resource/mcp" => (
+                            "200 OK", "application/json",
+                            json!({"resource": format!("{origin}/mcp"), "authorization_servers": [origin]}).to_string(), None,
+                        ),
+                        "/.well-known/oauth-authorization-server" => (
+                            "200 OK", "application/json",
+                            json!({
+                                "authorization_endpoint": format!("{origin}/authorize"),
+                                "token_endpoint": format!("{origin}/token"),
+                                "registration_endpoint": format!("{origin}/register")
+                            }).to_string(), None,
+                        ),
+                        "/register" => ("201 Created", "application/json", json!({"client_id": "agion-1"}).to_string(), None),
+                        "/authorize" => {
+                            let query: HashMap<String, String> = Url::parse(&format!("{origin}{target}")).unwrap().query_pairs().into_owned().collect();
+                            assert_eq!(query["code_challenge_method"], "S256");
+                            assert_eq!(query["resource"], format!("{origin}/mcp"));
+                            let back = format!("{}/?code=code-1&state={}", query["redirect_uri"], query["state"]);
+                            ("302 Found", "text/plain", String::new(), Some(back))
+                        }
+                        "/token" => {
+                            assert!(body.contains("code_verifier="), "{body}");
+                            assert!(body.contains("client_id=agion-1"), "{body}");
+                            ("200 OK", "application/json", json!({"access_token": "jeton-1", "refresh_token": "r-1", "expires_in": 3600}).to_string(), None)
+                        }
+                        "/mcp" if !authorized => ("401 Unauthorized", "text/plain", String::new(), None),
+                        "/mcp" => {
+                            let message: Value = serde_json::from_str(body).unwrap();
+                            let result = match message["method"].as_str().unwrap() {
+                                "initialize" => json!({"protocolVersion": "2025-06-18", "capabilities": {}}),
+                                "tools/list" => json!({"tools": [{"name": "whoami", "inputSchema": {"type": "object"}}]}),
+                                "tools/call" => json!({"content": [{"type": "text", "text": "connecté"}]}),
+                                _ => {
+                                    let _ = socket.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n").await;
+                                    return;
+                                }
+                            };
+                            // As a stream of events, the way many servers answer.
+                            let event = format!("event: message\ndata: {}\n\n", json!({"jsonrpc": "2.0", "id": message["id"], "result": result}));
+                            ("200 OK", "text/event-stream", event, None)
+                        }
+                        _ => ("404 Not Found", "text/plain", String::new(), None),
+                    };
+                    let location = location.map(|l| format!("Location: {l}\r\n")).unwrap_or_default();
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        (base, task)
+    }
+
+    #[tokio::test]
+    async fn signs_in_then_calls_a_tool_that_needs_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path());
+        let (base, service) = fake_service().await;
+        let server = McpServer {
+            name: "oauth-test".into(),
+            transport: "http".into(),
+            url: format!("{base}/mcp"),
+            auth: McpAuth { kind: "oauth".into(), ..Default::default() },
+            enabled: true,
+            ..Default::default()
+        };
+        // Before signing in, the server refuses and says what to do.
+        let refused = crate::mcp::list_tools(&server).await.unwrap_err();
+        assert!(refused.contains("Se connecter"), "{refused}");
+        // ...and a run does not offer its tools.
+        let (tools, errors) = crate::mcp::discover(std::slice::from_ref(&server)).await;
+        assert!(tools.is_empty() && errors[0].contains("connexion requise"), "{errors:?}");
+
+        let http = reqwest::Client::new();
+        // The "browser" follows the authorize redirect back to Agion.
+        let signed_in = connect(&server, &http, |url| {
+            let url = url.to_string();
+            tokio::spawn(async move {
+                let _ = reqwest::get(url).await;
+            });
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(signed_in.connected && signed_in.renewable);
+
+        let (tools, errors) = crate::mcp::discover(std::slice::from_ref(&server)).await;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(tools[0].name, "mcp__oauth-test__whoami");
+        let answer = crate::mcp::call(std::slice::from_ref(&server), &tools[0], &json!({})).await.unwrap();
+        assert_eq!(answer["content"], "connecté");
+
+        disconnect("oauth-test").unwrap();
+        assert!(!status(&server).connected);
+        crate::mcp::stop("oauth-test");
+        service.abort();
+    }
+
+    #[test]
+    fn a_fixed_token_and_an_expired_one_are_told_apart() {
+        let mut tokens = Tokens::default();
+        apply(&mut tokens, &json!({"access_token": "a", "expires_in": 10})).unwrap();
+        assert!(tokens.expires_at.unwrap() <= now() + 10);
+        assert!(apply(&mut tokens, &json!({"error": "x"})).is_err());
+        // A refresh without a new refresh token keeps the old one.
+        tokens.refresh_token = Some("r".into());
+        apply(&mut tokens, &json!({"access_token": "b"})).unwrap();
+        assert_eq!(tokens.refresh_token.as_deref(), Some("r"));
+        assert_eq!(tokens.expires_at, None);
+    }
+}

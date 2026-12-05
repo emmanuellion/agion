@@ -9,6 +9,7 @@ import type {
   Session,
   SessionSummary,
   Skill,
+  McpAuthStatus,
   McpServer,
   McpTool,
   ToolInfo,
@@ -32,6 +33,10 @@ export const api = {
     invoke<ApiProbe>("test_api_connection", { baseUrl, apiKey }),
   listTools: () => invoke<ToolInfo[]>("list_tools"),
   mcpListTools: (server: McpServer) => invoke<McpTool[]>("mcp_list_tools", { server }),
+  mcpConnect: (server: McpServer) => invoke<McpAuthStatus>("mcp_connect", { server }),
+  mcpDisconnect: (name: string) => invoke<void>("mcp_disconnect", { name }),
+  mcpAuthStatus: (servers: McpServer[]) =>
+    invoke<Record<string, McpAuthStatus>>("mcp_auth_status", { servers }),
   listSkills: () => invoke<Skill[]>("list_skills"),
   saveSkill: (skill: Skill) => invoke<Skill>("save_skill", { skill }),
   deleteSkill: (id: string) => invoke<void>("delete_skill", { id }),

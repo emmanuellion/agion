@@ -159,7 +159,7 @@ Placez un fichier `.gguf` compatible dans l'un des dossiers scannés
 | `remember`, `recall`, `forget` | Mémoire entre les conversations |
 | `update_plan` | Plan de la tâche, affiché au-dessus de la zone de saisie |
 | `delegate` | Sous-agent en lecture seule, dans un contexte séparé |
-| `mcp__<serveur>__<outil>` | Outils des serveurs MCP ajoutés dans **Réglages, Outils** (transport stdio) |
+| `mcp__<serveur>__<outil>` | Outils des serveurs MCP ajoutés dans **Réglages, Outils** : GitHub, Gmail, Google Drive, Google Agenda prêts à connecter, ou tout serveur local (stdio) ou en ligne (HTTP, jeton ou OAuth) |
 
 Chaque outil est déclaré une seule fois dans
 [`src-tauri/src/tools/catalog.rs`](src-tauri/src/tools/catalog.rs) et se
@@ -193,6 +193,8 @@ demande une validation, sauf en mode **Tout autoriser**.
   l'agent a lancé en arrière-plan hors sandbox (le sandbox Windows isole ses
   serveurs du réseau).
 - **Serveurs MCP** : lancés avec les droits de l'utilisateur, hors sandbox.
+  Les jetons OAuth sont gardés à part, dans `mcp-tokens.json` du dossier de
+  l'app, en clair comme les clés d'API.
   Un outil MCP qui ne se déclare pas en lecture seule compte comme une écriture
   (validation demandée en mode sûr, refusé en mode plan).
 - **Aucune télémétrie**.

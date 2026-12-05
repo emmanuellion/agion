@@ -152,6 +152,36 @@ pub async fn mcp_list_tools(
     crate::mcp::list_tools(&server).await
 }
 
+/// Signs in to an http MCP server: the browser opens on its sign-in page.
+#[tauri::command]
+pub async fn mcp_connect(
+    state: State<'_, AppState>,
+    server: crate::config::McpServer,
+) -> Result<crate::mcp_oauth::Status, String> {
+    crate::mcp_oauth::connect(&server, &state.http, |url| {
+        open::that(url).map_err(|e| format!("navigateur impossible à ouvrir : {e}"))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn mcp_disconnect(name: String) -> Result<(), String> {
+    crate::mcp_oauth::disconnect(&name)?;
+    crate::mcp::stop(&name);
+    Ok(())
+}
+
+/// Sign-in state of each server, by name.
+#[tauri::command]
+pub async fn mcp_auth_status(
+    servers: Vec<crate::config::McpServer>,
+) -> Result<std::collections::HashMap<String, crate::mcp_oauth::Status>, String> {
+    Ok(servers
+        .iter()
+        .map(|server| (server.name.clone(), crate::mcp_oauth::status(server)))
+        .collect())
+}
+
 #[tauri::command]
 pub async fn test_api_connection(
     state: State<'_, AppState>,

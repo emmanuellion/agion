@@ -1,5 +1,5 @@
 //! MCP client: the tools of the servers configured in Settings > Tools,
-//! over the stdio transport (one JSON-RPC message per line).
+//! over stdio (one JSON-RPC message per line) or Streamable HTTP.
 //!
 //! A server starts on first use and stays up until Agion exits or its
 //! settings change. Its tools are offered as `mcp__<server>__<tool>`.
@@ -52,20 +52,58 @@ pub fn is_mcp(name: &str) -> bool {
 }
 
 struct Connection {
-    /// Command, arguments and environment it was started with.
+    /// Settings it was opened with: a change opens a new one.
     signature: String,
+    link: Link,
+    next_id: u64,
+    tools: Option<Vec<McpTool>>,
+}
+
+enum Link {
+    Stdio(Process),
+    Http(Http),
+}
+
+/// A server Agion started, spoken to over its standard streams.
+struct Process {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
-    next_id: u64,
-    tools: Option<Vec<McpTool>>,
     stderr: Arc<Mutex<String>>,
+}
+
+/// A server reached by its address (Streamable HTTP).
+struct Http {
+    client: reqwest::Client,
+    server: McpServer,
+    /// Mcp-Session-Id given by the server at initialize.
+    session: Option<String>,
+    /// Version agreed at initialize, sent back on every request.
+    protocol: Option<String>,
+    /// The server forgot the session: open a new connection next time.
+    broken: bool,
+}
+
+impl Connection {
+    fn alive(&mut self) -> bool {
+        match &mut self.link {
+            Link::Stdio(process) => matches!(process.child.try_wait(), Ok(None)),
+            Link::Http(http) => !http.broken,
+        }
+    }
+
+    fn pid(&self) -> Option<u32> {
+        match &self.link {
+            Link::Stdio(process) => process.child.id(),
+            Link::Http(_) => None,
+        }
+    }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
         // A start cut short by discover's timeout must not leave npx's child behind.
-        if matches!(self.child.try_wait(), Ok(None)) {
+        if matches!(self.link, Link::Stdio(_)) && self.alive() {
             kill(self);
         }
     }
@@ -82,7 +120,12 @@ fn connections() -> &'static Mutex<HashMap<String, (Shared, Option<u32>)>> {
 }
 
 fn signature(server: &McpServer) -> String {
-    json!([server.command.trim(), server.args, server.env]).to_string()
+    let auth = &server.auth;
+    json!([
+        server.transport, server.command.trim(), server.args, server.env, server.url.trim(),
+        server.headers, auth.kind, auth.token, auth.client_id, auth.client_secret, auth.scopes, auth.issuer
+    ])
+    .to_string()
 }
 
 /// Model-safe name: letters, digits, _ and -, 64 characters at most.
@@ -115,8 +158,8 @@ fn resolve_program(program: &str) -> PathBuf {
     path
 }
 
-fn stderr_tail(conn: &Connection) -> String {
-    let text = conn.stderr.lock().unwrap();
+fn stderr_tail(process: &Process) -> String {
+    let text = process.stderr.lock().unwrap();
     let count = text.chars().count();
     text.chars().skip(count.saturating_sub(600)).collect::<String>().trim().to_string()
 }
@@ -139,7 +182,10 @@ fn server_command(server: &McpServer) -> tokio::process::Command {
     cmd
 }
 
-async fn spawn(server: &McpServer) -> Result<Connection, String> {
+async fn open(server: &McpServer) -> Result<Connection, String> {
+    if server.is_http() {
+        return open_http(server).await;
+    }
     let command = server.command.trim();
     if command.is_empty() {
         return Err("commande du serveur vide".into());
@@ -170,45 +216,103 @@ async fn spawn(server: &McpServer) -> Result<Connection, String> {
     }
     let mut conn = Connection {
         signature: signature(server),
-        child,
-        stdin,
-        stdout,
+        link: Link::Stdio(Process { child, stdin, stdout, stderr }),
         next_id: 1,
         tools: None,
-        stderr,
     };
-    let init = request(
-        &mut conn,
-        "initialize",
-        json!({
-            "protocolVersion": PROTOCOL,
-            "capabilities": {},
-            "clientInfo": {"name": "agion", "version": env!("CARGO_PKG_VERSION")}
-        }),
-        START_TIMEOUT,
-    )
-    .await;
-    if let Err(error) = init {
-        let detail = stderr_tail(&conn);
+    if let Err(error) = request(&mut conn, "initialize", initialize_params(), START_TIMEOUT).await {
+        let detail = match &conn.link {
+            Link::Stdio(process) => stderr_tail(process),
+            Link::Http(_) => String::new(),
+        };
         kill(&mut conn);
         return Err(if detail.is_empty() { error } else { format!("{error} — {detail}") });
     }
-    send(&mut conn, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await?;
+    notify(&mut conn, "notifications/initialized").await?;
     Ok(conn)
 }
 
-async fn send(conn: &mut Connection, message: &Value) -> Result<(), String> {
+fn initialize_params() -> Value {
+    json!({
+        "protocolVersion": PROTOCOL,
+        "capabilities": {},
+        "clientInfo": {"name": "agion", "version": env!("CARGO_PKG_VERSION")}
+    })
+}
+
+async fn open_http(server: &McpServer) -> Result<Connection, String> {
+    let url = server.url.trim();
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("adresse du serveur invalide : elle doit commencer par https://".into());
+    }
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("client HTTP : {e}"))?;
+    let mut conn = Connection {
+        signature: signature(server),
+        link: Link::Http(Http { client, server: server.clone(), session: None, protocol: None, broken: false }),
+        next_id: 1,
+        tools: None,
+    };
+    let id = conn.next_id;
+    conn.next_id += 1;
+    let Link::Http(http) = &mut conn.link else { unreachable!() };
+    let message = json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": initialize_params()});
+    let answer = tokio::time::timeout(START_TIMEOUT, http_exchange(http, &message, id))
+        .await
+        .map_err(|_| format!("pas de réponse à initialize après {} s", START_TIMEOUT.as_secs()))??;
+    match answer {
+        Ok(result) => {
+            http.protocol = Some(result["protocolVersion"].as_str().unwrap_or(PROTOCOL).to_string());
+            notify(&mut conn, "notifications/initialized").await?;
+        }
+        // Stateless servers (Google Workspace) answer without a session: carry on.
+        Err(error) => eprintln!("agion: MCP {} sans initialize : {error}", server.name),
+    }
+    Ok(conn)
+}
+
+/// Reply to a request the server sends us: only ping and roots are known.
+fn reply_to(message: &Value) -> Option<Value> {
+    let asked = message.get("method").and_then(Value::as_str)?;
+    let their_id = message.get("id")?;
+    Some(match asked {
+        "ping" => json!({"jsonrpc": "2.0", "id": their_id, "result": {}}),
+        "roots/list" => json!({"jsonrpc": "2.0", "id": their_id, "result": {"roots": []}}),
+        _ => json!({"jsonrpc": "2.0", "id": their_id, "error": {"code": -32601, "message": "non pris en charge par Agion"}}),
+    })
+}
+
+/// The result of a response, or the error the server gave.
+fn outcome(message: &Value) -> Result<Value, String> {
+    match message.get("error") {
+        Some(error) => Err(error["message"].as_str().unwrap_or("erreur inconnue").to_string()),
+        None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+    }
+}
+
+async fn send(process: &mut Process, message: &Value) -> Result<(), String> {
     let mut line = message.to_string();
     line.push('\n');
-    conn.stdin
+    process
+        .stdin
         .write_all(line.as_bytes())
         .await
         .map_err(|e| format!("le serveur ne répond plus : {e}"))?;
-    conn.stdin.flush().await.map_err(|e| format!("le serveur ne répond plus : {e}"))
+    process.stdin.flush().await.map_err(|e| format!("le serveur ne répond plus : {e}"))
 }
 
-/// Sends a request and reads lines until its answer. Requests from the
-/// server get a minimal reply; logs and notifications are skipped.
+async fn notify(conn: &mut Connection, method: &str) -> Result<(), String> {
+    let message = json!({"jsonrpc": "2.0", "method": method});
+    match &mut conn.link {
+        Link::Stdio(process) => send(process, &message).await,
+        Link::Http(http) => http_post(http, &message).await.map(|_| ()),
+    }
+}
+
+/// Sends a request and waits for its answer. Requests from the server get a
+/// minimal reply; logs and notifications are skipped.
 async fn request(
     conn: &mut Connection,
     method: &str,
@@ -217,54 +321,156 @@ async fn request(
 ) -> Result<Value, String> {
     let id = conn.next_id;
     conn.next_id += 1;
-    send(conn, &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).await?;
-    let read = async {
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let n = conn
-                .stdout
-                .read_line(&mut line)
-                .await
-                .map_err(|e| format!("lecture impossible : {e}"))?;
-            if n == 0 {
-                return Err("le serveur s'est arrêté".to_string());
+    let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+    let answer = match &mut conn.link {
+        Link::Stdio(process) => tokio::time::timeout(timeout, stdio_exchange(process, &message, id)).await,
+        Link::Http(http) => tokio::time::timeout(timeout, http_exchange(http, &message, id)).await,
+    };
+    answer
+        .map_err(|_| format!("pas de réponse à {method} après {} s", timeout.as_secs()))??
+        .map_err(|error| format!("le serveur a refusé {method} : {error}"))
+}
+
+/// Outer error: the exchange failed. Inner: the server answered with an error.
+type Exchange = Result<Result<Value, String>, String>;
+
+async fn stdio_exchange(process: &mut Process, message: &Value, id: u64) -> Exchange {
+    send(process, message).await?;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = process
+            .stdout
+            .read_line(&mut line)
+            .await
+            .map_err(|e| format!("lecture impossible : {e}"))?;
+        if n == 0 {
+            return Err("le serveur s'est arrêté".to_string());
+        }
+        let Ok(message) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        if message.get("method").is_some() {
+            if let Some(reply) = reply_to(&message) {
+                send(process, &reply).await?;
             }
-            let Ok(message) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        }
+        if message.get("id").and_then(Value::as_u64) == Some(id) {
+            return Ok(outcome(&message));
+        }
+    }
+}
+
+/// One POST to an http server, with its session, version and credentials.
+async fn http_post(http: &mut Http, message: &Value) -> Result<reqwest::Response, String> {
+    let server = &http.server;
+    let mut request = http
+        .client
+        .post(server.url.trim())
+        .header(reqwest::header::ACCEPT, "application/json, text/event-stream")
+        .json(message);
+    for (name, value) in &server.headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    if let Some(session) = &http.session {
+        request = request.header("Mcp-Session-Id", session);
+    }
+    if let Some(protocol) = &http.protocol {
+        request = request.header("MCP-Protocol-Version", protocol);
+    }
+    match server.auth.kind.as_str() {
+        "bearer" if !server.auth.token.trim().is_empty() => {
+            request = request.bearer_auth(server.auth.token.trim());
+        }
+        "oauth" => {
+            if let Some(token) = crate::mcp_oauth::access_token(server, &http.client).await? {
+                request = request.bearer_auth(token);
+            }
+        }
+        _ => {}
+    }
+    let response = request.send().await.map_err(|e| format!("serveur injoignable : {e}"))?;
+    if let Some(session) = response.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+        http.session = Some(session.to_string());
+    }
+    let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Err(match server.auth.kind.as_str() {
+            "oauth" => format!(
+                "connexion requise ({status}) : clique sur « Se connecter » pour {} dans Réglages > Outils > Serveurs MCP",
+                server.name
+            ),
+            "bearer" => format!("jeton refusé ({status}) : vérifie le jeton de {} dans les réglages", server.name),
+            _ => format!("ce serveur demande une connexion ({status}) : choisis une authentification dans les réglages"),
+        });
+    }
+    if status == reqwest::StatusCode::NOT_FOUND && http.session.is_some() {
+        http.broken = true;
+        return Err("session MCP expirée : elle sera rouverte au prochain appel".into());
+    }
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        let body: String = body.chars().take(300).collect();
+        return Err(format!("le serveur a répondu {status} : {}", body.trim()));
+    }
+    Ok(response)
+}
+
+/// Sends a request over HTTP and reads its answer, as JSON or as a stream of
+/// server-sent events.
+async fn http_exchange(http: &mut Http, message: &Value, id: u64) -> Exchange {
+    let response = http_post(http, message).await?;
+    let is_stream = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|kind| kind.starts_with("text/event-stream"));
+    if !is_stream {
+        let body: Value = response.json().await.map_err(|e| format!("réponse illisible : {e}"))?;
+        let found = match &body {
+            Value::Array(items) => items.iter().find(|item| item["id"].as_u64() == Some(id)).cloned(),
+            other => Some(other.clone()),
+        };
+        return Ok(outcome(&found.ok_or("réponse sans résultat")?));
+    }
+    let mut stream = response.bytes_stream();
+    let mut buffer = String::new();
+    while let Some(chunk) = futures_util::StreamExt::next(&mut stream).await {
+        let chunk = chunk.map_err(|e| format!("flux interrompu : {e}"))?;
+        buffer.push_str(&String::from_utf8_lossy(&chunk).replace("\r\n", "\n"));
+        while let Some(end) = buffer.find("\n\n") {
+            let event: String = buffer.drain(..end + 2).collect();
+            let data: Vec<&str> = event
+                .lines()
+                .filter_map(|line| line.strip_prefix("data:"))
+                .map(|data| data.strip_prefix(' ').unwrap_or(data))
+                .collect();
+            let Ok(message) = serde_json::from_str::<Value>(&data.join("\n")) else {
                 continue;
             };
-            if let Some(asked) = message.get("method").and_then(Value::as_str) {
-                if let Some(their_id) = message.get("id") {
-                    let reply = match asked {
-                        "ping" => json!({"jsonrpc": "2.0", "id": their_id, "result": {}}),
-                        "roots/list" => json!({"jsonrpc": "2.0", "id": their_id, "result": {"roots": []}}),
-                        _ => json!({"jsonrpc": "2.0", "id": their_id, "error": {"code": -32601, "message": "non pris en charge par Agion"}}),
-                    };
-                    send(conn, &reply).await?;
+            if message.get("method").is_some() {
+                if let Some(reply) = reply_to(&message) {
+                    http_post(http, &reply).await?;
                 }
                 continue;
             }
-            if message.get("id").and_then(Value::as_u64) != Some(id) {
-                continue;
+            if message.get("id").and_then(Value::as_u64) == Some(id) {
+                return Ok(outcome(&message));
             }
-            if let Some(error) = message.get("error") {
-                let text = error["message"].as_str().unwrap_or("erreur inconnue");
-                return Err(format!("le serveur a refusé {method} : {text}"));
-            }
-            return Ok(message.get("result").cloned().unwrap_or(Value::Null));
         }
-    };
-    tokio::time::timeout(timeout, read)
-        .await
-        .map_err(|_| format!("pas de réponse à {method} après {} s", timeout.as_secs()))?
+    }
+    Err("le flux s'est terminé sans réponse".into())
 }
 
 fn kill(conn: &mut Connection) {
-    // npx and uvx start the real server as a child: stop the whole tree.
-    if let Some(pid) = conn.child.id() {
-        crate::sandbox::kill_tree(pid);
+    if let Link::Stdio(process) = &mut conn.link {
+        // npx and uvx start the real server as a child: stop the whole tree.
+        if let Some(pid) = process.child.id() {
+            crate::sandbox::kill_tree(pid);
+        }
+        let _ = process.child.start_kill();
     }
-    let _ = conn.child.start_kill();
 }
 
 /// Ends a connection taken out of the table, by its PID when a call holds it.
@@ -285,7 +491,7 @@ async fn connection(server: &McpServer) -> Result<Guard, String> {
     let existing = connections().lock().unwrap().get(&server.name).map(|(shared, _)| shared.clone());
     if let Some(shared) = existing {
         let mut conn = shared.clone().lock_owned().await;
-        let alive = matches!(conn.child.try_wait(), Ok(None));
+        let alive = conn.alive();
         // Still in the table: stop or discover did not end it while we waited.
         let listed = connections()
             .lock()
@@ -297,8 +503,8 @@ async fn connection(server: &McpServer) -> Result<Guard, String> {
         }
         kill(&mut conn);
     }
-    let conn = spawn(server).await?;
-    let pid = conn.child.id();
+    let conn = open(server).await?;
+    let pid = conn.pid();
     let shared = Arc::new(tokio::sync::Mutex::new(conn));
     let guard = shared.clone().lock_owned().await;
     connections().lock().unwrap().insert(server.name.clone(), (shared, pid));
@@ -365,6 +571,20 @@ fn failures() -> &'static Mutex<HashMap<String, (String, std::time::Instant, Str
 /// list_tools within DISCOVER_TIMEOUT, skipping a server that just failed:
 /// otherwise a hung server would cost every run the full wait.
 async fn discover_one(server: &McpServer) -> Result<Vec<McpTool>, String> {
+    // Not signed in: its tools would cost context and fail when called.
+    if server.is_http() {
+        let missing = match server.auth.kind.as_str() {
+            "oauth" => crate::mcp_oauth::tokens(server).is_none(),
+            "bearer" => server.auth.token.trim().is_empty(),
+            _ => false,
+        };
+        if missing {
+            return Err(format!(
+                "serveur MCP « {} » ignoré : connexion requise dans Réglages > Outils > Serveurs MCP",
+                server.name
+            ));
+        }
+    }
     let signature = signature(server);
     if let Some((_, _, error)) = failures()
         .lock()
@@ -548,8 +768,8 @@ for line in sys.stdin:
             name: name.into(),
             command: python.into(),
             args: vec!["-u".into(), script.to_string_lossy().to_string()],
-            env: Default::default(),
             enabled: true,
+            ..Default::default()
         })
     }
 
@@ -592,7 +812,7 @@ for line in sys.stdin:
                 .find(|(name, _)| *name == "AGION_API_KEY")
                 .map(|(_, value)| value.map(|v| v.to_string_lossy().to_string()))
         };
-        let mut server = McpServer { name: "s".into(), command: "x".into(), args: vec![], env: Default::default(), enabled: true };
+        let mut server = McpServer { name: "s".into(), command: "x".into(), enabled: true, ..Default::default() };
         assert_eq!(key(&server), Some(None), "la clé doit être retirée");
         server.env.insert("AGION_API_KEY".into(), "k".into());
         assert_eq!(key(&server), Some(Some("k".into())));
@@ -633,7 +853,7 @@ for line in sys.stdin:
         stop("calc-busy");
         let mut exited = false;
         for _ in 0..50 {
-            if matches!(conn.child.try_wait(), Ok(Some(_))) {
+            if !conn.alive() {
                 exited = true;
                 break;
             }

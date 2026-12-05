@@ -57,10 +57,35 @@ export interface ToolsConfig {
 
 export interface McpServer {
   name: string;
+  /** "stdio" (or empty): a command Agion starts. "http": a web address. */
+  transport: string;
   command: string;
   args: string[];
   env: Record<string, string>;
+  url: string;
+  headers: Record<string, string>;
+  auth: McpAuth;
+  /** Ready-made entry it comes from (github, gmail...). */
+  preset: string;
   enabled: boolean;
+}
+
+export interface McpAuth {
+  /** "none" (or empty), "bearer" or "oauth". */
+  kind: string;
+  token: string;
+  client_id: string;
+  client_secret: string;
+  scopes: string[];
+  issuer: string;
+}
+
+export interface McpAuthStatus {
+  connected: boolean;
+  /** Unix time, in seconds. */
+  expires_at: number | null;
+  renewable: boolean;
+  scope: string | null;
 }
 
 export interface McpTool {

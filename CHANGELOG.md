@@ -4,6 +4,16 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ## [Unreleased]
 
+### Ajouté
+
+- Serveurs MCP en ligne (Streamable HTTP), avec jeton d'accès ou connexion
+  OAuth : PKCE, retour sur une adresse locale, découverte du serveur
+  d'autorisation, enregistrement automatique du client, renouvellement des
+  jetons.
+- Serveurs prêts à connecter : GitHub (jeton personnel), Gmail, Google Drive et
+  Google Agenda (client OAuth Google, réutilisé d'un service à l'autre).
+- Un serveur pas encore connecté ne propose pas ses outils au modèle.
+
 ## [0.2.0] - 2026-12-05
 
 ### Modifié

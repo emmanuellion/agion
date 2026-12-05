@@ -10,6 +10,7 @@ pub mod llm;
 pub mod local_path;
 pub mod lsp;
 pub mod mcp;
+pub mod mcp_oauth;
 pub mod memory;
 pub mod redact;
 pub mod sandbox;
@@ -122,6 +123,9 @@ pub fn run() {
             commands::workspace_tree,
             commands::test_api_connection,
             commands::mcp_list_tools,
+            commands::mcp_connect,
+            commands::mcp_disconnect,
+            commands::mcp_auth_status,
             commands::list_skills,
             commands::save_skill,
             commands::delete_skill
