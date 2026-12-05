@@ -57,3 +57,5 @@ harness = false
 
 [target.'cfg(windows)'.dependencies]
 sandboxrs-windows = "0.1.1"
+# Already in the tree through tauri: decodes cmd output in the OEM code page.
+windows-sys = { version = "0.61", features = ["Win32_Globalization"] }

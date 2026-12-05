@@ -6,6 +6,41 @@ pub fn scratch_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("python-runs")
 }
 
+/// Text of a command's output. cmd writes in the OEM code page (437, 850…)
+/// when `chcp 65001` is refused, as in an AppContainer on Windows Server:
+/// output that is not UTF-8 is then decoded from that code page.
+pub fn decode_output(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => {
+            #[cfg(windows)]
+            if let Some(text) = decode_oem(bytes) {
+                return text;
+            }
+            String::from_utf8_lossy(bytes).into_owned()
+        }
+    }
+}
+
+#[cfg(windows)]
+fn decode_oem(bytes: &[u8]) -> Option<String> {
+    use windows_sys::Win32::Globalization::{MultiByteToWideChar, CP_OEMCP};
+    let len = i32::try_from(bytes.len()).ok()?;
+    // SAFETY: the input pointer and length come from a live slice; the first
+    // call only measures, the second writes at most `size` u16 into `wide`.
+    let size = unsafe {
+        MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0)
+    };
+    if size <= 0 {
+        return None;
+    }
+    let mut wide = vec![0u16; size as usize];
+    let written = unsafe {
+        MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), size)
+    };
+    (written > 0).then(|| String::from_utf16_lossy(&wide[..written as usize]))
+}
+
 /// Kills a process and everything it started: cmd, sh, sandbox-exec and npx
 /// run the real program as a child. On Unix, `pid` must lead its own process
 /// group (spawned with `process_group(0)`).
@@ -200,6 +235,16 @@ mod tests {
             available(),
             cfg!(any(target_os = "macos", target_os = "windows"))
         );
+    }
+
+    #[test]
+    fn output_that_is_not_utf8_is_read_in_the_oem_code_page() {
+        assert_eq!(super::decode_output("café".as_bytes()), "café");
+        // « é » is 0x82 in the OEM code pages of English and French Windows.
+        #[cfg(windows)]
+        if matches!(unsafe { windows_sys::Win32::Globalization::GetOEMCP() }, 437 | 850) {
+            assert_eq!(super::decode_output(&[b'c', b'a', b'f', 0x82]), "café");
+        }
     }
 
     #[cfg(windows)]

@@ -84,9 +84,9 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         let _ = std::fs::remove_file(&batch);
         let output = output.map_err(|error| format!("tâche sandbox interrompue : {error}"))??;
         let (stdout, cut_out) =
-            super::truncate_chars(&String::from_utf8_lossy(&output.stdout), 20_000);
+            super::truncate_chars(&crate::sandbox::decode_output(&output.stdout), 20_000);
         let (stderr, cut_err) =
-            super::truncate_chars(&String::from_utf8_lossy(&output.stderr), 20_000);
+            super::truncate_chars(&crate::sandbox::decode_output(&output.stderr), 20_000);
         return Ok(json!({
             "command": command,
             "cwd": pretty_cwd,
@@ -120,9 +120,9 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         Err(e) => Err(format!("impossible de lancer la commande : {e}")),
         Ok(Some(out)) => {
             let (stdout, cut_out) =
-                super::truncate_chars(&String::from_utf8_lossy(&out.stdout), 20_000);
+                super::truncate_chars(&crate::sandbox::decode_output(&out.stdout), 20_000);
             let (stderr, cut_err) =
-                super::truncate_chars(&String::from_utf8_lossy(&out.stderr), 20_000);
+                super::truncate_chars(&crate::sandbox::decode_output(&out.stderr), 20_000);
             Ok(json!({
                 "command": command,
                 "cwd": ctx.guard.pretty(&cwd.path),
