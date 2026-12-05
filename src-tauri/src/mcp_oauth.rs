@@ -36,6 +36,8 @@ pub struct Tokens {
     pub resource: Option<String>,
     /// Server address the tokens were given for.
     pub url: String,
+    /// Servers signed in through these tokens.
+    pub servers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -89,11 +91,24 @@ fn update(change: impl FnOnce(&mut HashMap<String, Tokens>)) -> Result<(), Strin
     })
 }
 
-/// Tokens of a server, if they were given for its current address.
+/// Servers with the same authorization server and client share one sign-in
+/// (Gmail, Drive and Agenda with one Google client); others have their own.
+fn shared_key(server: &McpServer) -> Option<String> {
+    let (issuer, client) = (server.auth.issuer.trim(), server.auth.client_id.trim());
+    (!issuer.is_empty() && !client.is_empty()).then(|| format!("{issuer}|{client}"))
+}
+
+fn store_key(server: &McpServer) -> String {
+    shared_key(server).unwrap_or_else(|| server.name.clone())
+}
+
+/// Tokens of a server: shared ones for its client, its own ones if they were
+/// given for its current address.
 pub fn tokens(server: &McpServer) -> Option<Tokens> {
+    let shared = shared_key(server).is_some();
     load()
-        .remove(&server.name)
-        .filter(|tokens| tokens.url == server.url.trim() && !tokens.access_token.is_empty())
+        .remove(&store_key(server))
+        .filter(|tokens| (shared || tokens.url == server.url.trim()) && !tokens.access_token.is_empty())
 }
 
 pub fn status(server: &McpServer) -> Status {
@@ -108,9 +123,10 @@ pub fn status(server: &McpServer) -> Status {
     }
 }
 
+/// Signs `name` out, with every server sharing its sign-in.
 pub fn disconnect(name: &str) -> Result<(), String> {
     update(|all| {
-        all.remove(name);
+        all.retain(|key, tokens| key != name && !tokens.servers.iter().any(|server| server == name));
     })
 }
 
@@ -145,7 +161,7 @@ pub async fn access_token(server: &McpServer, http: &reqwest::Client) -> Result<
     apply(&mut tokens, &answer)?;
     let saved = tokens.clone();
     update(|all| {
-        all.insert(server.name.clone(), saved);
+        all.insert(store_key(server), saved);
     })?;
     Ok(Some(tokens.access_token))
 }
@@ -418,8 +434,13 @@ pub async fn connect(
         ..Default::default()
     };
     apply(&mut tokens, &answer)?;
+    let key = store_key(server);
     update(|all| {
-        all.insert(server.name.clone(), tokens);
+        tokens.servers = all.get(&key).map(|old| old.servers.clone()).unwrap_or_default();
+        if !tokens.servers.contains(&server.name) {
+            tokens.servers.push(server.name.clone());
+        }
+        all.insert(key, tokens);
     })?;
     // The open connection still carries the old credentials.
     crate::mcp::stop(&server.name);
@@ -509,13 +530,19 @@ mod tests {
                         "/authorize" => {
                             let query: HashMap<String, String> = Url::parse(&format!("{origin}{target}")).unwrap().query_pairs().into_owned().collect();
                             assert_eq!(query["code_challenge_method"], "S256");
-                            assert_eq!(query["resource"], format!("{origin}/mcp"));
+                            match query["client_id"].as_str() {
+                                // Registered after discovery: a token for the resource found.
+                                "agion-1" => assert_eq!(query["resource"], format!("{origin}/mcp")),
+                                // Client and issuer given in the settings: no resource.
+                                "client-1" => assert!(!query.contains_key("resource")),
+                                other => panic!("client inconnu : {other}"),
+                            }
                             let back = format!("{}/?code=code-1&state={}", query["redirect_uri"], query["state"]);
                             ("302 Found", "text/plain", String::new(), Some(back))
                         }
                         "/token" => {
                             assert!(body.contains("code_verifier="), "{body}");
-                            assert!(body.contains("client_id=agion-1"), "{body}");
+                            assert!(body.contains("client_id=agion-1") || body.contains("client_id=client-1"), "{body}");
                             ("200 OK", "application/json", json!({"access_token": "jeton-1", "refresh_token": "r-1", "expires_in": 3600}).to_string(), None)
                         }
                         "/mcp" if !authorized => ("401 Unauthorized", "text/plain", String::new(), None),
@@ -548,10 +575,24 @@ mod tests {
         (base, task)
     }
 
+    /// One store for every test: `init` keeps the first folder it is given.
+    fn init_store() {
+        static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+        init(DIR.get_or_init(|| tempfile::tempdir().unwrap()).path());
+    }
+
+    /// A "browser" that follows the authorize redirect back to Agion.
+    fn browser(url: &str) -> Result<(), String> {
+        let url = url.to_string();
+        tokio::spawn(async move {
+            let _ = reqwest::get(url).await;
+        });
+        Ok(())
+    }
+
     #[tokio::test]
     async fn signs_in_then_calls_a_tool_that_needs_the_token() {
-        let dir = tempfile::tempdir().unwrap();
-        init(dir.path());
+        init_store();
         let (base, service) = fake_service().await;
         let server = McpServer {
             name: "oauth-test".into(),
@@ -569,16 +610,7 @@ mod tests {
         assert!(tools.is_empty() && errors[0].contains("connexion requise"), "{errors:?}");
 
         let http = reqwest::Client::new();
-        // The "browser" follows the authorize redirect back to Agion.
-        let signed_in = connect(&server, &http, |url| {
-            let url = url.to_string();
-            tokio::spawn(async move {
-                let _ = reqwest::get(url).await;
-            });
-            Ok(())
-        })
-        .await
-        .unwrap();
+        let signed_in = connect(&server, &http, browser).await.unwrap();
         assert!(signed_in.connected && signed_in.renewable);
 
         let (tools, errors) = crate::mcp::discover(std::slice::from_ref(&server)).await;
@@ -590,6 +622,43 @@ mod tests {
         disconnect("oauth-test").unwrap();
         assert!(!status(&server).connected);
         crate::mcp::stop("oauth-test");
+        service.abort();
+    }
+
+    #[tokio::test]
+    async fn one_sign_in_serves_every_google_service() {
+        init_store();
+        let (base, service) = fake_service().await;
+        let google = |name: &str, path: &str| McpServer {
+            name: name.into(),
+            transport: "http".into(),
+            url: format!("{base}{path}"),
+            auth: McpAuth {
+                kind: "oauth".into(),
+                issuer: base.clone(),
+                client_id: "client-1".into(),
+                ..Default::default()
+            },
+            enabled: true,
+            ..Default::default()
+        };
+        let (gmail, agenda) = (google("gmail-test", "/mcp"), google("agenda-test", "/mcp?service=agenda"));
+        assert!(!status(&agenda).connected);
+
+        let http = reqwest::Client::new();
+        connect(&gmail, &http, browser).await.unwrap();
+        // Signed in through Gmail only, Agenda is connected too, at its own address.
+        assert!(status(&agenda).connected);
+        let (tools, errors) = crate::mcp::discover(std::slice::from_ref(&agenda)).await;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(tools[0].name, "mcp__agenda-test__whoami");
+        let answer = crate::mcp::call(std::slice::from_ref(&agenda), &tools[0], &json!({})).await.unwrap();
+        assert_eq!(answer["content"], "connecté");
+
+        // Signing out of one signs out of all of them.
+        disconnect("gmail-test").unwrap();
+        assert!(!status(&gmail).connected && !status(&agenda).connected);
+        crate::mcp::stop("agenda-test");
         service.abort();
     }
 

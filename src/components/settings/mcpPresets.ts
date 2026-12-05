@@ -14,7 +14,7 @@ export interface McpPreset {
 }
 
 const GOOGLE_HELP =
-  "Dans un projet Google Cloud : active l'API du service et son serveur MCP, configure l'écran de consentement (ajoute-toi comme utilisateur test), puis crée un ID client OAuth « Application de bureau » en cochant « Use this client for an AI-powered agent ». Colle ici l'ID et le secret, enregistre, puis clique sur « Se connecter ». Le même client sert pour Gmail, Drive et Agenda.";
+  "Dans un projet Google Cloud : active l'API du service et son serveur MCP, configure l'écran de consentement (ajoute-toi comme utilisateur test), puis crée un ID client OAuth « Application de bureau » en cochant « Use this client for an AI-powered agent ». Colle ici l'ID et le secret, enregistre, puis clique sur « Se connecter à Google ». Le même client sert pour Gmail, Drive et Agenda : une seule connexion suffit pour tous les services qui le partagent.";
 const GOOGLE_LINK = {
   label: "Guide Google",
   url: "https://developers.google.com/workspace/guides/configure-mcp-servers",

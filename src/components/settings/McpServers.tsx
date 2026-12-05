@@ -37,6 +37,10 @@ function parsePairs(text: string, separator: string): Record<string, string> {
 
 const isHttp = (server: McpServer) => server.transport === "http";
 
+/** Same authorization server and client: one sign-in serves them all, as in mcp_oauth.rs. */
+const signInKey = (server: McpServer) =>
+  server.auth?.issuer && server.auth.client_id ? `${server.auth.issuer}|${server.auth.client_id}` : null;
+
 function host(url: string): string {
   try {
     return new URL(url).host;
@@ -126,7 +130,9 @@ export function McpServers({ draft, update, expert }: TabProps) {
     if (!current) return;
     setSignIn({ busy: true });
     try {
-      await api.mcpConnect(current);
+      // The shared sign-in asks for what every service sharing it needs.
+      const scopes = [...new Set(sharing.flatMap((server) => server.auth.scopes))];
+      await api.mcpConnect({ ...current, auth: { ...current.auth, scopes } });
       setSignIn({ busy: false });
     } catch (cause) {
       setSignIn({ busy: false, error: errorMessage(cause) });
@@ -145,6 +151,10 @@ export function McpServers({ draft, update, expert }: TabProps) {
   // Presets fix the transport and the kind of sign-in; custom servers choose.
   const custom = !preset || preset.id.startsWith("custom");
   const status = current ? statuses[current.name] : undefined;
+  const key = current ? signInKey(current) : null;
+  const sharing = current ? (key ? servers.filter((server) => signInKey(server) === key) : [current]) : [];
+  const together = sharing.length > 1 ? ` pour ${sharing.map((server) => server.name).join(", ")}` : "";
+  const google = current?.auth?.issuer === "https://accounts.google.com";
   const ready = current
     ? isHttp(current)
       ? Boolean(current.url)
@@ -380,6 +390,8 @@ export function McpServers({ draft, update, expert }: TabProps) {
                 <>
                   <span className="row__ok" role="status">
                     Connecté
+                    {google ? " à Google" : ""}
+                    {together}
                     {status.renewable ? ", renouvelé automatiquement" : ""}
                   </span>
                   <button type="button" className="button" onClick={() => void connect()} disabled={signIn.busy}>
@@ -390,14 +402,17 @@ export function McpServers({ draft, update, expert }: TabProps) {
                   </button>
                 </>
               ) : (
-                <button
-                  type="button"
-                  className="button button--primary"
-                  onClick={() => void connect()}
-                  disabled={signIn.busy || !current.url || (!custom && !current.auth.client_id)}
-                >
-                  {signIn.busy ? "Termine la connexion dans le navigateur" : "Se connecter"}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="button button--primary"
+                    onClick={() => void connect()}
+                    disabled={signIn.busy || !current.url || (!custom && !current.auth.client_id)}
+                  >
+                    {signIn.busy ? "Termine la connexion dans le navigateur" : google ? "Se connecter à Google" : "Se connecter"}
+                  </button>
+                  {together && <span className="hint">Une seule connexion{together}</span>}
+                </>
               )}
               {signIn.error && (
                 <span className="form-error" role="alert">

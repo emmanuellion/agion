@@ -98,7 +98,35 @@ test("a Google service reuses the client already entered, then signs in", async 
   expect(agenda).toMatchObject({ name: "agenda", transport: "http", preset: "google-calendar" });
   expect(agenda.auth).toMatchObject({ kind: "oauth", client_id: "id-1", client_secret: "s-1" });
   expect(agenda.auth.scopes).toContain("https://www.googleapis.com/auth/calendar.events");
-  fireEvent.click(screen.getByRole("button", { name: "Se connecter" }));
+  fireEvent.click(screen.getByRole("button", { name: "Se connecter à Google" }));
   await act(async () => {});
   expect(api.mcpConnect).toHaveBeenCalledWith(agenda);
+});
+
+test("one Google sign-in asks for the scopes of every service sharing the client", async () => {
+  const { api } = await import("../../lib/api");
+  vi.mocked(api.mcpConnect).mockClear();
+  const google = (name: string, preset: string, scopes: string[]) => ({
+    name, transport: "http", command: "", args: [], env: {}, headers: {}, preset, enabled: true,
+    url: `https://${name}mcp.googleapis.com/mcp/v1self`,
+    auth: { kind: "oauth", token: "", client_id: "id-1", client_secret: "s-1", scopes, issuer: "https://accounts.google.com" },
+  });
+  const servers = [
+    google("gmail", "gmail", ["https://www.googleapis.com/auth/gmail.readonly"]),
+    google("agenda", "google-calendar", ["https://www.googleapis.com/auth/calendar.events"]),
+  ];
+  const draft = { tools: { disabled: [], mcp_servers: servers } } as unknown as Config;
+  render(<McpServers draft={draft} update={() => {}} expert={false} />);
+  fireEvent.click(screen.getByText("agenda"));
+  expect(screen.getByText("Une seule connexion pour gmail, agenda")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Se connecter à Google" }));
+  await act(async () => {});
+  const sent = vi.mocked(api.mcpConnect).mock.calls[0][0];
+  expect(sent.name).toBe("agenda");
+  expect(sent.auth.scopes).toEqual(
+    expect.arrayContaining([
+      "https://www.googleapis.com/auth/gmail.readonly",
+      "https://www.googleapis.com/auth/calendar.events",
+    ]),
+  );
 });
