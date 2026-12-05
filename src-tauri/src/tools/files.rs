@@ -269,40 +269,9 @@ pub fn edit_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     // Applied in order on the text in memory: nothing is written if one fails.
     for (index, edit) in edits.iter().enumerate() {
         let which = if several { format!("remplacement {} : ", index + 1) } else { String::new() };
-        let old = str_arg(edit, "old_string").map_err(|e| format!("{which}{e}"))?;
-        let new = str_arg(edit, "new_string").map_err(|e| format!("{which}{e}"))?;
-        let replace_all = bool_or(edit, "replace_all", false);
-        if old.is_empty() {
-            return Err(format!("{which}old_string ne peut pas être vide"));
-        }
-        // read_file shows lines without \r: a multi-line old_string written
-        // from it has \n where a CRLF file has \r\n.
-        let crlf = text.contains("\r\n");
-        let old = if crlf && old.contains('\n') && !old.contains("\r\n") {
-            old.replace('\n', "\r\n")
-        } else {
-            old
-        };
-        // The file alone decides: a line added to a CRLF file ends in \r\n too.
-        let new = if crlf { new.replace("\r\n", "\n").replace('\n', "\r\n") } else { new };
-        let count = text.matches(&old).count();
-        if count == 0 {
-            return Err(format!(
-                "{which}old_string introuvable. Vérifie les espaces, les retours à la ligne et la casse ; relis le fichier.{}",
-                if several { " Aucun remplacement n'a été écrit." } else { "" }
-            ));
-        }
-        if count > 1 && !replace_all {
-            return Err(format!(
-                "{which}old_string apparaît {count} fois. Ajoute du contexte pour le rendre unique, ou passe replace_all=true."
-            ));
-        }
-        text = if replace_all {
-            text.replace(&old, &new)
-        } else {
-            text.replacen(&old, &new, 1)
-        };
-        replacements += if replace_all { count } else { 1 };
+        let (edited, count) = apply_edit(&text, edit, &which, several)?;
+        text = edited;
+        replacements += count;
     }
     ctx.backup(&[&resolved.path], "modification de fichier");
     write_atomic(&resolved.path, text.as_bytes())?;
@@ -311,6 +280,49 @@ pub fn edit_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         "replacements": replacements,
         "bytes": text.len()
     }))
+}
+
+/// Applies one edit of edit_file to `text`: returns the new text and the
+/// number of replacements. `which` prefixes the errors when there are several.
+fn apply_edit(
+    text: &str,
+    edit: &Value,
+    which: &str,
+    several: bool,
+) -> Result<(String, usize), String> {
+    let old = str_arg(edit, "old_string").map_err(|e| format!("{which}{e}"))?;
+    let new = str_arg(edit, "new_string").map_err(|e| format!("{which}{e}"))?;
+    let replace_all = bool_or(edit, "replace_all", false);
+    if old.is_empty() {
+        return Err(format!("{which}old_string ne peut pas être vide"));
+    }
+    // read_file shows lines without \r: a multi-line old_string written
+    // from it has \n where a CRLF file has \r\n.
+    let crlf = text.contains("\r\n");
+    let old = if crlf && old.contains('\n') && !old.contains("\r\n") {
+        old.replace('\n', "\r\n")
+    } else {
+        old
+    };
+    // The file alone decides: a line added to a CRLF file ends in \r\n too.
+    let new = if crlf { new.replace("\r\n", "\n").replace('\n', "\r\n") } else { new };
+    let count = text.matches(&old).count();
+    if count == 0 {
+        return Err(format!(
+            "{which}old_string introuvable. Vérifie les espaces, les retours à la ligne et la casse ; relis le fichier.{}",
+            if several { " Aucun remplacement n'a été écrit." } else { "" }
+        ));
+    }
+    if count > 1 && !replace_all {
+        return Err(format!(
+            "{which}old_string apparaît {count} fois. Ajoute du contexte pour le rendre unique, ou passe replace_all=true."
+        ));
+    }
+    if replace_all {
+        Ok((text.replace(&old, &new), count))
+    } else {
+        Ok((text.replacen(&old, &new, 1), 1))
+    }
 }
 
 pub fn delete_path(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
@@ -355,26 +367,7 @@ pub fn move_path(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let overwrite = bool_or(args, "overwrite", false);
     let src = ctx.guard.resolve(&src_raw)?;
     let dst = ctx.guard.resolve(&dst_raw)?;
-    if !src.path.exists() {
-        return Err("la source n'existe pas".into());
-    }
-    if src.path == ctx.guard.workspace {
-        return Err("refus de déplacer la racine de l'espace de travail".into());
-    }
-    if src.path == dst.path {
-        return Err("source et destination sont identiques".into());
-    }
-    // Onto a parent, overwrite would delete the source with it (onto "." the
-    // whole workspace); into itself, a copy would never end.
-    if src.path.starts_with(&dst.path) || dst.path.starts_with(&src.path) {
-        return Err("la source et la destination se contiennent l'une l'autre".into());
-    }
-    if dst.path.exists() {
-        if !overwrite {
-            return Err("la destination existe déjà (overwrite=false)".into());
-        }
-        ctx.guard.assert_deletable(&dst.path)?;
-    }
+    check_move(ctx, &src.path, &dst.path, overwrite)?;
     // Copying leaves the source untouched: only the destination changes.
     let touched: &[&Path] = if copy {
         &[&dst.path]
@@ -383,11 +376,7 @@ pub fn move_path(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     };
     ctx.backup(touched, if copy { "copie" } else { "déplacement" });
     if dst.path.exists() {
-        if dst.path.is_dir() {
-            fs::remove_dir_all(&dst.path).map_err(|e| format!("destination : {e}"))?;
-        } else {
-            fs::remove_file(&dst.path).map_err(|e| format!("destination : {e}"))?;
-        }
+        remove_any(&dst.path).map_err(|e| format!("destination : {e}"))?;
     }
     if let Some(parent) = dst.path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("dossier de destination : {e}"))?;
@@ -398,17 +387,46 @@ pub fn move_path(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     } else if fs::rename(&src.path, &dst.path).is_err() {
         // Cross-device move: copy then delete.
         copy_recursive(&src.path, &dst.path).map_err(|e| format!("déplacement : {e}"))?;
-        if src.path.is_dir() {
-            fs::remove_dir_all(&src.path).map_err(|e| format!("nettoyage source : {e}"))?;
-        } else {
-            fs::remove_file(&src.path).map_err(|e| format!("nettoyage source : {e}"))?;
-        }
+        remove_any(&src.path).map_err(|e| format!("nettoyage source : {e}"))?;
     }
     Ok(json!({
         "source": display_path(ctx, &src.path),
         "destination": display_path(ctx, &dst.path),
         "copied": copy
     }))
+}
+
+/// Safety checks of move_path, run before anything is written.
+fn check_move(ctx: &ToolContext, src: &Path, dst: &Path, overwrite: bool) -> Result<(), String> {
+    if !src.exists() {
+        return Err("la source n'existe pas".into());
+    }
+    if src == ctx.guard.workspace {
+        return Err("refus de déplacer la racine de l'espace de travail".into());
+    }
+    if src == dst {
+        return Err("source et destination sont identiques".into());
+    }
+    // Onto a parent, overwrite would delete the source with it (onto "." the
+    // whole workspace); into itself, a copy would never end.
+    if src.starts_with(dst) || dst.starts_with(src) {
+        return Err("la source et la destination se contiennent l'une l'autre".into());
+    }
+    if dst.exists() {
+        if !overwrite {
+            return Err("la destination existe déjà (overwrite=false)".into());
+        }
+        ctx.guard.assert_deletable(dst)?;
+    }
+    Ok(())
+}
+
+fn remove_any(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
 }
 
 fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -528,6 +546,62 @@ const IGNORED_DIRS: &[&str] = &[
     ".vscode",
 ];
 
+/// The query as a regex, or taken literally when it is not a valid one
+/// (the bool says so).
+fn query_regex(query: &str, case_sensitive: bool) -> Result<(regex::Regex, bool), String> {
+    match regex::RegexBuilder::new(query)
+        .case_insensitive(!case_sensitive)
+        .build()
+    {
+        Ok(re) => Ok((re, false)),
+        Err(_) => {
+            let escaped = regex::escape(query);
+            let re = regex::RegexBuilder::new(&escaped)
+                .case_insensitive(!case_sensitive)
+                .build()
+                .map_err(|e| format!("expression invalide : {e}"))?;
+            Ok((re, true))
+        }
+    }
+}
+
+/// The first `limit` lines of `bytes` that match, as (line number, text cut
+/// to 400 characters).
+fn matching_lines(bytes: &[u8], regex: &regex::Regex, limit: usize) -> Vec<(usize, String)> {
+    // Lossy: one line in another encoding must not hide the next matches.
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| regex.is_match(line))
+        .take(limit)
+        .map(|(idx, line)| (idx + 1, super::truncate_chars(line.trim_end(), 400).0))
+        .collect()
+}
+
+/// Calls `visit` on every file under `dir`, skipping IGNORED_DIRS, until it
+/// returns false.
+fn walk_files(dir: &Path, mut visit: impl FnMut(&Path) -> bool) {
+    let walker = walkdir::WalkDir::new(dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            if e.file_type().is_dir() {
+                let name = e.file_name().to_string_lossy();
+                !IGNORED_DIRS.contains(&name.as_ref())
+            } else {
+                true
+            }
+        });
+    for entry in walker.flatten() {
+        if entry.file_type().is_file() && !visit(entry.path()) {
+            break;
+        }
+    }
+}
+
 pub fn search_text(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let query = str_arg(args, "query")?;
     if query.trim().is_empty() {
@@ -539,20 +613,7 @@ pub fn search_text(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let max = u64_or(args, "max_results", 100).clamp(1, 200) as usize;
     let base = ctx.guard.resolve(&path_raw)?;
 
-    let (regex, literal_fallback) = match regex::RegexBuilder::new(&query)
-        .case_insensitive(!case_sensitive)
-        .build()
-    {
-        Ok(re) => (re, false),
-        Err(_) => {
-            let escaped = regex::escape(&query);
-            let re = regex::RegexBuilder::new(&escaped)
-                .case_insensitive(!case_sensitive)
-                .build()
-                .map_err(|e| format!("expression invalide : {e}"))?;
-            (re, true)
-        }
-    };
+    let (regex, literal_fallback) = query_regex(&query, case_sensitive)?;
     let glob_pattern =
         glob::Pattern::new(&glob_filter).map_err(|e| format!("filtre glob invalide : {e}"))?;
 
@@ -595,20 +656,16 @@ pub fn search_text(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
             skipped_binary += 1;
             return true;
         }
-        // Lossy: one line in another encoding must not hide the next matches.
-        for (idx, line) in String::from_utf8_lossy(&bytes).lines().enumerate() {
-            if regex.is_match(line) {
-                let (text, _) = super::truncate_chars(line.trim_end(), 400);
-                matches.push(json!({
-                    "path": display_path(ctx, path),
-                    "line": idx + 1,
-                    "text": text
-                }));
-                if matches.len() >= max {
-                    truncated = true;
-                    return false;
-                }
-            }
+        for (line, text) in matching_lines(&bytes, &regex, max - matches.len()) {
+            matches.push(json!({
+                "path": display_path(ctx, path),
+                "line": line,
+                "text": text
+            }));
+        }
+        if matches.len() >= max {
+            truncated = true;
+            return false;
         }
         true
     };
@@ -616,25 +673,7 @@ pub fn search_text(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     if base.path.is_file() {
         visit(&base.path);
     } else if base.path.is_dir() {
-        let walker = walkdir::WalkDir::new(&base.path)
-            .follow_links(false)
-            .into_iter()
-            .filter_entry(|e| {
-                if e.depth() == 0 {
-                    return true;
-                }
-                if e.file_type().is_dir() {
-                    let name = e.file_name().to_string_lossy();
-                    !IGNORED_DIRS.contains(&name.as_ref())
-                } else {
-                    true
-                }
-            });
-        for entry in walker.flatten() {
-            if entry.file_type().is_file() && !visit(entry.path()) {
-                break;
-            }
-        }
+        walk_files(&base.path, visit);
     } else {
         return Err("chemin introuvable".into());
     }
@@ -900,6 +939,105 @@ b
         let found = find_files(&ctx, &json!({"pattern": "*.md", "path": "Projets [2024]"})).unwrap();
         assert_eq!(found["count"], 1, "{found}");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn move_copies_renames_and_refuses_unsafe_cases() {
+        let (dir, ctx) = setup();
+        write_file(&ctx, &json!({"path": "a.txt", "content": "a"})).unwrap();
+        write_file(&ctx, &json!({"path": "b.txt", "content": "b"})).unwrap();
+        let err = move_path(&ctx, &json!({"source": "absent.txt", "destination": "x.txt"})).unwrap_err();
+        assert!(err.contains("n'existe pas"), "{err}");
+        let err = move_path(&ctx, &json!({"source": ".", "destination": "x"})).unwrap_err();
+        assert!(err.contains("racine"), "{err}");
+        let err = move_path(&ctx, &json!({"source": "a.txt", "destination": "a.txt"})).unwrap_err();
+        assert!(err.contains("identiques"), "{err}");
+        let err = move_path(&ctx, &json!({"source": "a.txt", "destination": "b.txt"})).unwrap_err();
+        assert!(err.contains("existe déjà"), "{err}");
+
+        let out = move_path(&ctx, &json!({"source": "a.txt", "destination": "sub/c.txt", "copy": true})).unwrap();
+        assert_eq!(out["copied"], true);
+        assert!(dir.join("a.txt").exists());
+        assert_eq!(fs::read_to_string(dir.join("sub/c.txt")).unwrap(), "a");
+
+        move_path(&ctx, &json!({"source": "a.txt", "destination": "b.txt", "overwrite": true})).unwrap();
+        assert!(!dir.join("a.txt").exists());
+        assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "a");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn edit_refuses_empty_old_string_and_counts_replace_all() {
+        let (dir, ctx) = setup();
+        write_file(&ctx, &json!({"path": "a.txt", "content": "x x x"})).unwrap();
+        let err = edit_file(&ctx, &json!({"path": "a.txt", "old_string": "", "new_string": "y"})).unwrap_err();
+        assert!(err.contains("vide"), "{err}");
+        let err = edit_file(&ctx, &json!({"path": "a.txt", "old_string": "z", "new_string": "y"})).unwrap_err();
+        assert!(err.contains("introuvable") && !err.contains("Aucun"), "{err}");
+        let out = edit_file(
+            &ctx,
+            &json!({"path": "a.txt", "old_string": "x", "new_string": "y", "replace_all": true}),
+        )
+        .unwrap();
+        assert_eq!(out["replacements"], 3);
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "y y y");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn search_filters_skips_and_truncates() {
+        let (dir, ctx) = setup();
+        write_file(&ctx, &json!({"path": "a.md", "content": "cible 1\ncible 2\ncible 3\n"})).unwrap();
+        write_file(&ctx, &json!({"path": "b.txt", "content": "cible txt\n"})).unwrap();
+        write_file(&ctx, &json!({"path": "node_modules/c.md", "content": "cible ignorée\n"})).unwrap();
+        fs::write(dir.join("d.md"), b"cible\0binaire").unwrap();
+
+        let found = search_text(&ctx, &json!({"query": "CIBLE", "glob": "*.md"})).unwrap();
+        assert_eq!(found["count"], 3, "{found}");
+        assert_eq!(found["skipped_binary"], 1);
+        assert_eq!(found["scanned_files"], 2);
+        assert_eq!(found["truncated"], false);
+
+        let found = search_text(&ctx, &json!({"query": "cible", "max_results": 2})).unwrap();
+        assert_eq!(found["count"], 2);
+        assert_eq!(found["truncated"], true);
+
+        let found = search_text(&ctx, &json!({"query": "CIBLE", "case_sensitive": true})).unwrap();
+        assert_eq!(found["count"], 0);
+
+        let found = search_text(&ctx, &json!({"query": "cible (", "path": "a.md"})).unwrap();
+        assert_eq!(found["literal_fallback"], true);
+        assert_eq!(found["count"], 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn apply_edit_converts_crlf_and_prefixes_errors() {
+        let edit = json!({"old_string": "a\nb", "new_string": "x\ny"});
+        assert_eq!(apply_edit("a\r\nb\r\n", &edit, "", false).unwrap(), ("x\r\ny\r\n".to_string(), 1));
+        let all = json!({"old_string": "a", "new_string": "b", "replace_all": true});
+        assert_eq!(apply_edit("a a", &all, "", false).unwrap(), ("b b".to_string(), 2));
+        let one = json!({"old_string": "a", "new_string": "b"});
+        let err = apply_edit("a a", &one, "remplacement 2 : ", true).unwrap_err();
+        assert!(err.starts_with("remplacement 2 : ") && err.contains("2 fois"), "{err}");
+        let err = apply_edit("x", &one, "remplacement 1 : ", true).unwrap_err();
+        assert!(err.ends_with("Aucun remplacement n'a été écrit."), "{err}");
+        let err = apply_edit("a", &json!({"old_string": "a"}), "remplacement 3 : ", true).unwrap_err();
+        assert!(err.starts_with("remplacement 3 : "), "{err}");
+    }
+
+    #[test]
+    fn matching_lines_limits_and_cuts_long_lines() {
+        let re = regex::Regex::new("x").unwrap();
+        let bytes = b"x1\nnon\nx3\n\xff x4\n";
+        assert_eq!(
+            matching_lines(bytes, &re, 10),
+            vec![(1, "x1".to_string()), (3, "x3".to_string()), (4, "\u{fffd} x4".to_string())]
+        );
+        assert_eq!(matching_lines(bytes, &re, 1), vec![(1, "x1".to_string())]);
+        let long = format!("x{}  \n", "y".repeat(500));
+        let (_, text) = &matching_lines(long.as_bytes(), &re, 1)[0];
+        assert!(text.starts_with(&format!("x{}", "y".repeat(399))) && text.ends_with("[tronqué]"), "{text}");
     }
 
     #[test]
