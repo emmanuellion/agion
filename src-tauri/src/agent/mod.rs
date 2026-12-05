@@ -188,27 +188,7 @@ impl<'a> Run<'a> {
             });
 
             let (turn, waiting, writing) = self.ask_model(session, step).await?;
-            // The server's own timings beat a clock that includes the network.
-            let decode = match turn.timings {
-                Some(t) => (t.predicted_n, Duration::from_secs_f64(t.predicted_ms / 1000.0)),
-                None => (turn.usage.completion_tokens, writing),
-            };
-            self.decode.0 += decode.0;
-            self.decode.1 += decode.1;
-            let prefill = match turn.timings {
-                Some(t) => (t.prompt_n, Duration::from_secs_f64(t.prompt_ms / 1000.0)),
-                // Without timings, the uncached prompt over the wait for the
-                // first token: an estimate that includes the network.
-                None => {
-                    self.prefill_estimated = true;
-                    let usage = turn.usage;
-                    (usage.prompt_tokens.saturating_sub(usage.cached_tokens), waiting)
-                }
-            };
-            self.prefill.0 += prefill.0;
-            self.prefill.1 += prefill.1;
-            self.usage.add(turn.usage);
-            session.usage.add(turn.usage);
+            self.record_turn(session, &turn, waiting, writing);
             let truncated = turn.finish_reason.as_deref() == Some("length");
             let AssistantTurn {
                 content,
@@ -223,10 +203,7 @@ impl<'a> Run<'a> {
             }
 
             // The same answer twice means the model has nothing to add.
-            let answer = content
-                .as_deref()
-                .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
-                .filter(|text| !text.is_empty());
+            let answer = normalized_answer(content.as_deref());
             if answer.is_some() && answer == last_answer {
                 self.answer_only = true;
             }
@@ -239,67 +216,14 @@ impl<'a> Run<'a> {
             if ignored_calls {
                 tool_calls.clear();
             }
-            let message = Message::assistant(content, reasoning, tool_calls.clone());
-            session.messages.push(message.clone());
-            session.touch();
-            self.host.emit(AgentEvent::Message {
-                session_id: session.id.clone(),
-                message,
-            });
-            // With tool calls, the first result saves the session anyway.
-            if tool_calls.is_empty() {
-                self.host.persist(session).await;
-            }
+            self.store_turn(session, content, reasoning, tool_calls.clone())
+                .await;
 
             if tool_calls.is_empty() {
-                // Cut at the token limit with nothing to run: the run would
-                // end in silence, mid-sentence or mid-thought.
-                if truncated {
-                    let place = if has_answer { "" } else { " pendant la réflexion" };
-                    self.host.emit(AgentEvent::Error {
-                        session_id: session.id.clone(),
-                        message: format!(
-                            "La réponse a été coupée à la limite de {} tokens{place}. Passe « Longueur d'une réponse » sur Automatique dans Réglages > Agent, ou augmente-la, puis relance.",
-                            self.max_tokens
-                        ),
-                    });
-                } else if ignored_calls && !has_answer {
-                    self.host.emit(AgentEvent::Error {
-                        session_id: session.id.clone(),
-                        message: "Le modèle s'est arrêté sans réponse finale (limite d'étapes atteinte ou appels répétés). Envoie un message pour continuer.".into(),
-                    });
-                }
+                self.report_silent_end(session, truncated, has_answer, ignored_calls);
                 break;
             }
-
-            let mut repeated = false;
-            let mut pending = tool_calls.into_iter();
-            while let Some(call) = pending.next() {
-                let outcome = match self.check_cancelled() {
-                    Ok(()) => self.call_tool(session, call.clone(), truncated).await,
-                    Err(error) => Err(error),
-                };
-                match outcome {
-                    Ok(again) => repeated |= again,
-                    Err(error) => {
-                        // Every call needs its result, or the API rejects
-                        // all later requests of the conversation.
-                        let reason = match error {
-                            AgentError::Cancelled => "appel annulé par l'utilisateur",
-                            _ => "appel interrompu",
-                        };
-                        for call in std::iter::once(call).chain(pending) {
-                            let args = parse_tool_args(&call.function.arguments).unwrap_or_default();
-                            let done = Done::rejected(&call, args, "Appel annulé", reason.to_string());
-                            self.finish(session, done).await;
-                        }
-                        return Err(error);
-                    }
-                }
-            }
-            if !repeated {
-                self.repeats = 0;
-            }
+            self.run_calls(session, tool_calls, truncated).await?;
         }
 
         self.host.emit(AgentEvent::RunFinished {
@@ -311,6 +235,136 @@ impl<'a> Run<'a> {
             prefill_estimated: self.prefill_estimated,
         });
         Ok(self.usage)
+    }
+
+    /// Adds one turn's usage and speeds to the run's totals.
+    fn record_turn(
+        &mut self,
+        session: &mut Session,
+        turn: &AssistantTurn,
+        waiting: Duration,
+        writing: Duration,
+    ) {
+        // The server's own timings beat a clock that includes the network.
+        let decode = match turn.timings {
+            Some(t) => (t.predicted_n, Duration::from_secs_f64(t.predicted_ms / 1000.0)),
+            None => (turn.usage.completion_tokens, writing),
+        };
+        self.decode.0 += decode.0;
+        self.decode.1 += decode.1;
+        let prefill = match turn.timings {
+            Some(t) => (t.prompt_n, Duration::from_secs_f64(t.prompt_ms / 1000.0)),
+            // Without timings, the uncached prompt over the wait for the
+            // first token: an estimate that includes the network.
+            None => {
+                self.prefill_estimated = true;
+                let usage = turn.usage;
+                (usage.prompt_tokens.saturating_sub(usage.cached_tokens), waiting)
+            }
+        };
+        self.prefill.0 += prefill.0;
+        self.prefill.1 += prefill.1;
+        self.usage.add(turn.usage);
+        session.usage.add(turn.usage);
+    }
+
+    /// Stores the model's turn and shows it.
+    async fn store_turn(
+        &self,
+        session: &mut Session,
+        content: Option<String>,
+        reasoning: Option<String>,
+        tool_calls: Vec<ToolCall>,
+    ) {
+        let no_calls = tool_calls.is_empty();
+        let message = Message::assistant(content, reasoning, tool_calls);
+        session.messages.push(message.clone());
+        session.touch();
+        self.host.emit(AgentEvent::Message {
+            session_id: session.id.clone(),
+            message,
+        });
+        // With tool calls, the first result saves the session anyway.
+        if no_calls {
+            self.host.persist(session).await;
+        }
+    }
+
+    /// The run ends on a turn with nothing to run: says so when that turn is
+    /// not a real answer.
+    fn report_silent_end(
+        &self,
+        session: &Session,
+        truncated: bool,
+        has_answer: bool,
+        ignored_calls: bool,
+    ) {
+        // Cut at the token limit with nothing to run: the run would
+        // end in silence, mid-sentence or mid-thought.
+        let message = if truncated {
+            let place = if has_answer { "" } else { " pendant la réflexion" };
+            format!(
+                "La réponse a été coupée à la limite de {} tokens{place}. Passe « Longueur d'une réponse » sur Automatique dans Réglages > Agent, ou augmente-la, puis relance.",
+                self.max_tokens
+            )
+        } else if ignored_calls && !has_answer {
+            "Le modèle s'est arrêté sans réponse finale (limite d'étapes atteinte ou appels répétés). Envoie un message pour continuer.".into()
+        } else {
+            return;
+        };
+        self.host.emit(AgentEvent::Error {
+            session_id: session.id.clone(),
+            message,
+        });
+    }
+
+    /// Runs the turn's calls in order. On cancel or error, every call left
+    /// still gets a result before the error goes up.
+    async fn run_calls(
+        &mut self,
+        session: &mut Session,
+        tool_calls: Vec<ToolCall>,
+        truncated: bool,
+    ) -> Result<(), AgentError> {
+        let mut repeated = false;
+        let mut pending = tool_calls.into_iter();
+        while let Some(call) = pending.next() {
+            let outcome = match self.check_cancelled() {
+                Ok(()) => self.call_tool(session, call.clone(), truncated).await,
+                Err(error) => Err(error),
+            };
+            match outcome {
+                Ok(again) => repeated |= again,
+                Err(error) => {
+                    self.reject_all(session, std::iter::once(call).chain(pending), &error)
+                        .await;
+                    return Err(error);
+                }
+            }
+        }
+        if !repeated {
+            self.repeats = 0;
+        }
+        Ok(())
+    }
+
+    /// Every call needs its result, or the API rejects all later requests
+    /// of the conversation.
+    async fn reject_all(
+        &self,
+        session: &mut Session,
+        calls: impl Iterator<Item = ToolCall>,
+        error: &AgentError,
+    ) {
+        let reason = match error {
+            AgentError::Cancelled => "appel annulé par l'utilisateur",
+            _ => "appel interrompu",
+        };
+        for call in calls {
+            let args = parse_tool_args(&call.function.arguments).unwrap_or_default();
+            let done = Done::rejected(&call, args, "Appel annulé", reason.to_string());
+            self.finish(session, done).await;
+        }
     }
 
     /// One model request, with context preparation and retries.
@@ -326,14 +380,7 @@ impl<'a> Run<'a> {
         };
         let structured =
             self.cfg.agent.structured_tools && self.client.is_local() && !self.answer_only;
-        let mut system = if self.answer_only {
-            prompt::system_prompt(self.cfg, &[], self.data_dir, Mode::AnswerOnly)
-        } else {
-            self.system.clone()
-        };
-        if structured {
-            system.push_str(&prompt::structured_protocol(definitions));
-        }
+        let system = self.request_system(definitions, structured);
 
         let prepared = crate::context::prepare(
             self.client,
@@ -346,6 +393,34 @@ impl<'a> Run<'a> {
             self.tools.vision.then_some(self.data_dir),
         )
         .await;
+        self.report_context(session, &prepared).await;
+
+        let params = self.chat_params(definitions, structured);
+        // With the envelope protocol the tools live in the prompt.
+        let wire_tools: &[Value] = if structured { &[] } else { definitions };
+        let (mut turn, waiting, writing) = self
+            .stream_with_retries(&session.id, &prepared.messages, wire_tools, &params)
+            .await?;
+        if structured && turn.tool_calls.is_empty() {
+            apply_envelope(&mut turn, step)?;
+        }
+        Ok((turn, waiting, writing))
+    }
+
+    fn request_system(&self, definitions: &[Value], structured: bool) -> String {
+        let mut system = if self.answer_only {
+            prompt::system_prompt(self.cfg, &[], self.data_dir, Mode::AnswerOnly)
+        } else {
+            self.system.clone()
+        };
+        if structured {
+            system.push_str(&prompt::structured_protocol(definitions));
+        }
+        system
+    }
+
+    /// Tells the host how full the context is, and saves a fresh summary.
+    async fn report_context(&self, session: &Session, prepared: &crate::context::PreparedContext) {
         let session_id = session.id.clone();
         if prepared.summarized_messages > 0 {
             self.host.persist(session).await;
@@ -363,12 +438,14 @@ impl<'a> Run<'a> {
             });
         }
         self.host.emit(AgentEvent::Context {
-            session_id: session_id.clone(),
+            session_id,
             tokens: prepared.tokens,
             budget: prepared.budget,
         });
+    }
 
-        let params = ChatParams {
+    fn chat_params(&self, definitions: &[Value], structured: bool) -> ChatParams {
+        ChatParams {
             temperature: self.cfg.agent.temperature,
             top_p: self.cfg.agent.top_p,
             max_tokens: self.max_tokens,
@@ -380,14 +457,23 @@ impl<'a> Run<'a> {
                     .collect();
                 crate::grammar::tool_envelope(&names)
             }),
-        };
-        // With the envelope protocol the tools live in the prompt.
-        let wire_tools: &[Value] = if structured { &[] } else { definitions };
+        }
+    }
 
+    /// Streams the answer, asking again on a transient error as long as
+    /// nothing was shown. Returns the turn, the wait for the first token and
+    /// the time spent writing.
+    async fn stream_with_retries(
+        &self,
+        session_id: &str,
+        messages: &[Value],
+        wire_tools: &[Value],
+        params: &ChatParams,
+    ) -> Result<(AssistantTurn, Duration, Duration), AgentError> {
         let mut attempt = 0;
         let mut first_token = None;
         let mut sent;
-        let mut turn = loop {
+        let turn = loop {
             let mut streamed = false;
             sent = Instant::now();
             let outcome = {
@@ -395,21 +481,16 @@ impl<'a> Run<'a> {
                     streamed = true;
                     first_token.get_or_insert_with(Instant::now);
                     self.host.emit(AgentEvent::Delta {
-                        session_id: session_id.clone(),
-                        kind: match kind {
-                            DeltaKind::Content => "content",
-                            DeltaKind::Reasoning => "reasoning",
-                            DeltaKind::ToolCall => "tool_call",
-                        }
-                        .into(),
+                        session_id: session_id.to_string(),
+                        kind: delta_kind(kind).into(),
                         text: text.to_string(),
                     });
                 };
                 self.client
                     .stream_chat(
-                        &prepared.messages,
+                        messages,
                         wire_tools,
-                        &params,
+                        params,
                         self.host.cancel_token(),
                         &mut on_delta,
                     )
@@ -422,7 +503,7 @@ impl<'a> Run<'a> {
                 Err(error) if error.is_transient() && !streamed && attempt < LLM_RETRIES => {
                     attempt += 1;
                     self.host.emit(AgentEvent::Activity {
-                        session_id: session_id.clone(),
+                        session_id: session_id.to_string(),
                         text: format!(
                             "Le modèle ne répond pas, nouvel essai ({attempt}/{LLM_RETRIES})"
                         ),
@@ -435,25 +516,6 @@ impl<'a> Run<'a> {
         };
         let waiting = first_token.map(|first| first - sent).unwrap_or_default();
         let writing = first_token.map(|start| start.elapsed()).unwrap_or_default();
-
-        if structured && turn.tool_calls.is_empty() {
-            match turn
-                .content
-                .as_deref()
-                .and_then(crate::grammar::parse_envelope)
-            {
-                Some(crate::grammar::Envelope::Tool { name, arguments }) => {
-                    turn.tool_calls = vec![ToolCall::new(
-                        format!("s{step}_json_0"),
-                        name,
-                        arguments.to_string(),
-                    )];
-                    turn.content = None;
-                }
-                Some(crate::grammar::Envelope::Answer(answer)) => turn.content = Some(answer),
-                None => return Err(LlmError::Parse("réponse hors du protocole JSON".into()).into()),
-            }
-        }
         Ok((turn, waiting, writing))
     }
 
@@ -466,39 +528,15 @@ impl<'a> Run<'a> {
         truncated: bool,
     ) -> Result<bool, AgentError> {
         let name = call.function.name.clone();
-        let args = match parse_tool_args(&call.function.arguments) {
-            Ok(args) => args,
-            Err(error) => {
-                let error = if truncated {
-                    "ta réponse a été coupée par la limite de tokens, les arguments sont incomplets. Refais l'appel avec un contenu plus court : pour un long fichier, écris le début avec write_file puis ajoute la suite par morceaux avec append.".to_string()
-                } else {
-                    error
-                };
-                let done = Done::rejected(&call, json!({}), "Arguments invalides", error);
-                self.finish(session, done).await;
-                return Ok(false);
-            }
-        };
-        if let Err(error) =
-            crate::tools::schema::validate_tool_arguments(&self.definitions, &name, &args)
-        {
-            self.finish(
-                session,
-                Done::rejected(&call, args, "Arguments invalides", error),
-            )
-            .await;
+        let Some(args) = self.checked_args(session, &call, truncated).await else {
             return Ok(false);
-        }
+        };
 
         let assessment = ToolRegistry::assess(&self.tools, &name, &args);
         let mutates = ToolRegistry::mutates(&self.tools, &name);
         if self.read_only() && mutates {
-            let reason = if self.mode == Mode::Plan {
-                "mode plan actif : cette action modifierait l'ordinateur. Décris-la dans le plan au lieu de l'exécuter."
-            } else {
-                "un sous-agent travaille en lecture seule"
-            };
-            let done = Done::rejected(&call, args, &assessment.summary, reason.to_string());
+            let reason = self.read_only_refusal().to_string();
+            let done = Done::rejected(&call, args, &assessment.summary, reason);
             self.finish(session, done).await;
             return Ok(false);
         }
@@ -506,40 +544,30 @@ impl<'a> Run<'a> {
         let signature = format!("{name}|{args}");
         // Polling a command must see fresh output each time.
         let cacheable = name != "command_status";
-        if let Some(cached) = self.seen.get(&signature).filter(|_| cacheable).cloned() {
-            self.repeats += 1;
-            self.answer_only |= self.repeats >= MAX_REPEATS;
-            let mut value: Value = serde_json::from_str(&cached.content).unwrap_or_default();
-            if let Value::Object(map) = &mut value {
-                map.insert(
-                    "note".into(),
-                    json!(
-                        "Appel identique déjà fait : voici le même résultat. Utilise-le et avance."
-                    ),
-                );
+        match repeat_policy(&self.seen, &self.mutations, &signature, cacheable, mutates) {
+            Repeat::Cached(cached) => {
+                self.repeats += 1;
+                self.answer_only |= self.repeats >= MAX_REPEATS;
+                let done = Done {
+                    call_id: call.id,
+                    name,
+                    args,
+                    result: with_repeat_note(&cached),
+                    risk: assessment.risk,
+                    summary: assessment.summary,
+                    duration_ms: 0,
+                };
+                self.finish(session, done).await;
+                return Ok(true);
             }
-            let done = Done {
-                call_id: call.id,
-                name,
-                args,
-                result: ToolResult {
-                    content: value.to_string(),
-                    is_error: cached.is_error,
-                },
-                risk: assessment.risk,
-                summary: assessment.summary,
-                duration_ms: 0,
-            };
-            self.finish(session, done).await;
-            return Ok(true);
-        }
-        let runs = self.mutations.get(&signature).copied().unwrap_or(0);
-        if mutates && runs >= MAX_REPEATS {
-            self.answer_only = true;
-            let error = format!("cet appel a déjà été exécuté {runs} fois à l'identique");
-            let done = Done::rejected(&call, args, &assessment.summary, error);
-            self.finish(session, done).await;
-            return Ok(true);
+            Repeat::Refused(runs) => {
+                self.answer_only = true;
+                let error = format!("cet appel a déjà été exécuté {runs} fois à l'identique");
+                let done = Done::rejected(&call, args, &assessment.summary, error);
+                self.finish(session, done).await;
+                return Ok(true);
+            }
+            Repeat::Fresh => {}
         }
 
         let needs_approval = assessment.invalid.is_none()
@@ -558,43 +586,16 @@ impl<'a> Run<'a> {
             needs_approval,
         });
 
-        let mut denied = false;
-        if needs_approval {
-            // A sub-agent has nobody to ask.
-            denied = self.mode == Mode::SubAgent
-                || !self.ask_user(session, &call, &args, &assessment).await;
-            self.check_cancelled()?;
-        }
+        let denied = if needs_approval {
+            self.deny(session, &call, &args, &assessment).await?
+        } else {
+            false
+        };
 
         let started = Instant::now();
-        let result = if denied {
-            ToolResult::error(
-                "l'utilisateur a refusé cet appel. N'insiste pas : explique ce que tu voulais faire ou propose autre chose.",
-            )
-        } else if let Some(reason) = &assessment.invalid {
-            ToolResult::error(reason.clone())
-        } else if matches!(
-            ToolRegistry::find(&name).map(|spec| &spec.handler),
-            Some(Handler::Agent)
-        ) {
-            let outcome = self.delegate(session, &args).await;
-            ToolRegistry::wrap(outcome, self.output_cap)
-        } else {
-            let run = ToolRegistry::execute(&self.tools, &name, &args, self.output_cap);
-            match tokio::time::timeout(TOOL_TIMEOUT, run).await {
-                Ok(result) => result,
-                Err(_) => ToolResult::error("outil interrompu : délai dépassé"),
-            }
-        };
-        let ran = !denied && assessment.invalid.is_none();
-        if ran && mutates {
-            // The disk changed: earlier reads may be stale.
-            self.seen.clear();
-            // Only back-to-back repeats count: edit, check, edit, check is work.
-            self.mutations.retain(|key, _| *key == signature);
-            *self.mutations.entry(signature).or_default() += 1;
-        } else if ran && cacheable {
-            self.seen.insert(signature, result.clone());
+        let result = self.run_tool(session, &name, &args, &assessment, denied).await;
+        if !denied && assessment.invalid.is_none() {
+            self.remember(signature, mutates, cacheable, &result);
         }
 
         let done = Done {
@@ -608,6 +609,102 @@ impl<'a> Run<'a> {
         };
         self.finish(session, done).await;
         Ok(false)
+    }
+
+    /// Parses and checks the call's arguments. A bad call gets its error as
+    /// its result, and None comes back.
+    async fn checked_args(
+        &self,
+        session: &mut Session,
+        call: &ToolCall,
+        truncated: bool,
+    ) -> Option<Value> {
+        let done = match parse_tool_args(&call.function.arguments) {
+            Ok(args) => {
+                let name = &call.function.name;
+                match crate::tools::schema::validate_tool_arguments(&self.definitions, name, &args)
+                {
+                    Ok(()) => return Some(args),
+                    Err(error) => Done::rejected(call, args, "Arguments invalides", error),
+                }
+            }
+            Err(error) => {
+                let error = if truncated {
+                    "ta réponse a été coupée par la limite de tokens, les arguments sont incomplets. Refais l'appel avec un contenu plus court : pour un long fichier, écris le début avec write_file puis ajoute la suite par morceaux avec append.".to_string()
+                } else {
+                    error
+                };
+                Done::rejected(call, json!({}), "Arguments invalides", error)
+            }
+        };
+        self.finish(session, done).await;
+        None
+    }
+
+    fn read_only_refusal(&self) -> &'static str {
+        if self.mode == Mode::Plan {
+            "mode plan actif : cette action modifierait l'ordinateur. Décris-la dans le plan au lieu de l'exécuter."
+        } else {
+            "un sous-agent travaille en lecture seule"
+        }
+    }
+
+    /// Asks for approval. Returns true when the call is refused.
+    async fn deny(
+        &self,
+        session: &Session,
+        call: &ToolCall,
+        args: &Value,
+        assessment: &crate::tools::Assessment,
+    ) -> Result<bool, AgentError> {
+        // A sub-agent has nobody to ask.
+        let denied =
+            self.mode == Mode::SubAgent || !self.ask_user(session, call, args, assessment).await;
+        self.check_cancelled()?;
+        Ok(denied)
+    }
+
+    async fn run_tool(
+        &mut self,
+        session: &mut Session,
+        name: &str,
+        args: &Value,
+        assessment: &crate::tools::Assessment,
+        denied: bool,
+    ) -> ToolResult {
+        if denied {
+            ToolResult::error(
+                "l'utilisateur a refusé cet appel. N'insiste pas : explique ce que tu voulais faire ou propose autre chose.",
+            )
+        } else if let Some(reason) = &assessment.invalid {
+            ToolResult::error(reason.clone())
+        } else if matches!(
+            ToolRegistry::find(name).map(|spec| &spec.handler),
+            Some(Handler::Agent)
+        ) {
+            let outcome = self.delegate(session, args).await;
+            ToolRegistry::wrap(outcome, self.output_cap)
+        } else {
+            let run = ToolRegistry::execute(&self.tools, name, args, self.output_cap);
+            match tokio::time::timeout(TOOL_TIMEOUT, run).await {
+                Ok(result) => result,
+                Err(_) => ToolResult::error("outil interrompu : délai dépassé"),
+            }
+        }
+    }
+
+    /// Bookkeeping after a call that ran: a read is kept for identical
+    /// calls, a change on disk drops them.
+    fn remember(&mut self, signature: String, mutates: bool, cacheable: bool, result: &ToolResult) {
+        if mutates {
+            // The disk changed: earlier reads may be stale.
+            self.seen.clear();
+            // Only back-to-back repeats count: edit, check, edit, check is work.
+            self.mutations.retain(|key, _| *key == signature);
+            *self.mutations.entry(signature).or_default() += 1;
+        } else if cacheable {
+            self.seen.insert(signature, result.clone());
+        }
     }
 
     async fn ask_user(
@@ -831,6 +928,83 @@ fn should_ask(mode: ApprovalMode, risk: Risk, outside: bool) -> bool {
     }
 }
 
+/// The answer's text with its spacing normalised, None when empty.
+fn normalized_answer(content: Option<&str>) -> Option<String> {
+    content
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|text| !text.is_empty())
+}
+
+fn delta_kind(kind: DeltaKind) -> &'static str {
+    match kind {
+        DeltaKind::Content => "content",
+        DeltaKind::Reasoning => "reasoning",
+        DeltaKind::ToolCall => "tool_call",
+    }
+}
+
+/// Under the JSON envelope protocol, the call or the answer arrives as text.
+fn apply_envelope(turn: &mut AssistantTurn, step: u32) -> Result<(), AgentError> {
+    match turn
+        .content
+        .as_deref()
+        .and_then(crate::grammar::parse_envelope)
+    {
+        Some(crate::grammar::Envelope::Tool { name, arguments }) => {
+            turn.tool_calls = vec![ToolCall::new(
+                format!("s{step}_json_0"),
+                name,
+                arguments.to_string(),
+            )];
+            turn.content = None;
+        }
+        Some(crate::grammar::Envelope::Answer(answer)) => turn.content = Some(answer),
+        None => return Err(LlmError::Parse("réponse hors du protocole JSON".into()).into()),
+    }
+    Ok(())
+}
+
+/// What to do with a call: answer it from the cache, refuse it, or run it.
+enum Repeat {
+    Cached(ToolResult),
+    /// A mutating call already run this many times back to back.
+    Refused(u32),
+    Fresh,
+}
+
+fn repeat_policy(
+    seen: &HashMap<String, ToolResult>,
+    mutations: &HashMap<String, u32>,
+    signature: &str,
+    cacheable: bool,
+    mutates: bool,
+) -> Repeat {
+    if let Some(cached) = seen.get(signature).filter(|_| cacheable) {
+        return Repeat::Cached(cached.clone());
+    }
+    let runs = mutations.get(signature).copied().unwrap_or(0);
+    if mutates && runs >= MAX_REPEATS {
+        Repeat::Refused(runs)
+    } else {
+        Repeat::Fresh
+    }
+}
+
+/// The cached result, with a note telling the model it already has it.
+fn with_repeat_note(cached: &ToolResult) -> ToolResult {
+    let mut value: Value = serde_json::from_str(&cached.content).unwrap_or_default();
+    if let Value::Object(map) = &mut value {
+        map.insert(
+            "note".into(),
+            json!("Appel identique déjà fait : voici le même résultat. Utilise-le et avance."),
+        );
+    }
+    ToolResult {
+        content: value.to_string(),
+        is_error: cached.is_error,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1019,6 +1193,52 @@ mod tests {
         assert_eq!(parse_tool_args("").unwrap(), json!({}));
         assert_eq!(parse_tool_args("{\"a\":1}").unwrap()["a"], 1);
         assert!(parse_tool_args("{oops").is_err());
+    }
+
+    #[test]
+    fn envelope_becomes_a_call_or_an_answer() {
+        let mut turn = AssistantTurn {
+            content: Some(r#"{"tool": "read_file", "arguments": {"path": "a.txt"}}"#.into()),
+            ..Default::default()
+        };
+        apply_envelope(&mut turn, 3).unwrap();
+        assert_eq!(turn.content, None);
+        assert_eq!(turn.tool_calls[0].id, "s3_json_0");
+        assert_eq!(turn.tool_calls[0].function.name, "read_file");
+        assert_eq!(parse_tool_args(&turn.tool_calls[0].function.arguments).unwrap()["path"], "a.txt");
+
+        let mut turn = AssistantTurn {
+            content: Some(r#"{"answer": "fini"}"#.into()),
+            ..Default::default()
+        };
+        apply_envelope(&mut turn, 1).unwrap();
+        assert_eq!(turn.content.as_deref(), Some("fini"));
+        assert!(turn.tool_calls.is_empty());
+
+        let mut turn = AssistantTurn {
+            content: Some("du texte libre".into()),
+            ..Default::default()
+        };
+        assert!(matches!(apply_envelope(&mut turn, 1), Err(AgentError::Llm(LlmError::Parse(_)))));
+    }
+
+    #[test]
+    fn repeat_policy_caches_reads_and_counts_writes() {
+        let mut seen = HashMap::new();
+        seen.insert("read|{}".to_string(), ToolResult::error("x"));
+        let mut mutations = HashMap::new();
+        mutations.insert("write|{}".to_string(), MAX_REPEATS);
+        let policy = |signature, cacheable, mutates| {
+            repeat_policy(&seen, &mutations, signature, cacheable, mutates)
+        };
+        assert!(matches!(policy("read|{}", true, false), Repeat::Cached(_)));
+        assert!(matches!(policy("read|{}", false, false), Repeat::Fresh));
+        assert!(matches!(policy("write|{}", true, true), Repeat::Refused(MAX_REPEATS)));
+        assert!(matches!(policy("write|{}", true, false), Repeat::Fresh));
+        assert!(matches!(policy("other|{}", true, true), Repeat::Fresh));
+        let noted = with_repeat_note(&seen["read|{}"]);
+        assert!(noted.is_error);
+        assert!(noted.content.contains("Appel identique"));
     }
 
     /// The fake MCP server needs Python: skipped locally without it, an error in CI.
@@ -1328,6 +1548,189 @@ mod tests {
         assert!(tool_outputs(&session)[0].contains("Il y a 42 fichiers."));
         // The sub-agent conversation stays out of the parent session.
         assert_eq!(session.messages.len(), 4);
+    }
+
+    /// Streams some text and one tool call in the same turn.
+    fn say_and_call(text: &str, name: &str, args: Value) -> String {
+        let say = json!({"choices": [{"delta": {"content": text}}]});
+        format!("data: {say}\n\n{}", tool_call(name, args))
+    }
+
+    /// Streams an answer cut at the token limit.
+    fn cut_answer(text: &str) -> String {
+        let delta = json!({"choices": [{"delta": {"content": text}}]});
+        format!("data: {delta}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"length\"}}]}}\n\ndata: [DONE]")
+    }
+
+    fn errors(host: &TestHost) -> Vec<String> {
+        host.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::Error { message, .. } => Some(message.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn offers_tools(request: &Value) -> bool {
+        request["tools"].as_array().is_some_and(|tools| !tools.is_empty())
+    }
+
+    /// The same text twice: the calls of the second turn are dropped and the
+    /// run ends on that text, without an error.
+    #[tokio::test]
+    async fn the_same_answer_twice_ends_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+        std::fs::write(dir.path().join("b.txt"), "b").unwrap();
+        let (client, server, requests) = recording_model(vec![
+            say_and_call("Je  lis.", "read_file", json!({"path": "a.txt"})),
+            say_and_call("Je lis.", "read_file", json!({"path": "b.txt"})),
+        ])
+        .await;
+        let cfg = config(dir.path());
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Lis"));
+        let host = TestHost::new(true);
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(tool_outputs(&session).len(), 1);
+        let last = session.messages.last().unwrap();
+        assert_eq!(last.role, "assistant");
+        assert_eq!(last.content.as_deref(), Some("Je lis."));
+        assert!(last.tool_calls.as_ref().is_none_or(|calls| calls.is_empty()));
+        assert!(errors(&host).is_empty(), "{:?}", errors(&host));
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+
+    /// An answer cut at the token limit with nothing to run is reported.
+    #[tokio::test]
+    async fn a_cut_answer_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, server) = mock_model(vec![cut_answer("Voici le déb")]).await;
+        let cfg = config(dir.path());
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Écris"));
+        let host = TestHost::new(true);
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        let errors = errors(&host);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("coupée à la limite"), "{}", errors[0]);
+        assert!(!errors[0].contains("pendant la réflexion"), "{}", errors[0]);
+        let finished = host.events.lock().unwrap().iter().any(|event| {
+            matches!(event, AgentEvent::RunFinished { steps: 1, prefill_estimated: true, .. })
+        });
+        assert!(finished);
+    }
+
+    /// Arguments cut by the token limit get a hint, not the JSON error.
+    #[tokio::test]
+    async fn cut_arguments_explain_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let delta = json!({"choices": [{"delta": {"tool_calls": [{
+            "index": 0, "id": "call_0", "type": "function",
+            "function": {"name": "write_file", "arguments": "{\"path\": \"a.txt\", \"content\": \"x"}
+        }]}}]});
+        let cut = format!("data: {delta}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"length\"}}]}}\n\ndata: [DONE]");
+        let (client, server) = mock_model(vec![cut, answer("fini")]).await;
+        let cfg = config(dir.path());
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Écris"));
+        let host = TestHost::new(true);
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        let outputs = tool_outputs(&session);
+        assert!(outputs[0].contains("limite de tokens"), "{}", outputs[0]);
+        assert!(!dir.path().join("a.txt").exists());
+    }
+
+    /// Calls made on the last step are dropped and the silent end reported.
+    #[tokio::test]
+    async fn calls_on_the_last_step_are_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, server, requests) =
+            recording_model(vec![tool_call("read_file", json!({"path": "a.txt"}))]).await;
+        let mut cfg = config(dir.path());
+        cfg.agent.max_steps = 1;
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Lis"));
+        let host = TestHost::new(true);
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert!(tool_outputs(&session).is_empty());
+        assert!(!offers_tools(&requests.lock().unwrap()[0]));
+        let errors = errors(&host);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("sans réponse finale"), "{}", errors[0]);
+    }
+
+    /// An identical read is served from the cache with a note; after
+    /// MAX_REPEATS of them the model must answer without tools.
+    #[tokio::test]
+    async fn repeated_reads_come_from_the_cache_then_stop_the_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "contenu").unwrap();
+        let read = || tool_call("read_file", json!({"path": "a.txt"}));
+        let (client, server, requests) =
+            recording_model(vec![read(), read(), read(), answer("fini")]).await;
+        let cfg = config(dir.path());
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Lis"));
+        let host = TestHost::new(true);
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        let outputs = tool_outputs(&session);
+        assert_eq!(outputs.len(), 3);
+        assert!(!outputs[0].contains("Appel identique"));
+        for output in &outputs[1..] {
+            assert!(output.contains("Appel identique"), "{output}");
+            assert!(output.contains("contenu"), "{output}");
+        }
+        let requests = requests.lock().unwrap();
+        assert!(offers_tools(&requests[2]));
+        assert!(!offers_tools(&requests[3]));
+        assert_eq!(session.messages.last().unwrap().content.as_deref(), Some("fini"));
+    }
+
+    /// A sub-agent cannot ask for approval: its calls that need one are denied.
+    #[tokio::test]
+    async fn a_sub_agent_is_denied_what_needs_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "xyzzy").unwrap();
+        let (client, server, requests) = recording_model(vec![
+            tool_call("delegate", json!({"task": "Lis a.txt"})),
+            tool_call("read_file", json!({"path": "a.txt"})),
+            answer("Refusé."),
+            answer("Le sous-agent n'a pas pu lire."),
+        ])
+        .await;
+        let mut cfg = config(dir.path());
+        cfg.agent.approval_mode = ApprovalMode::AlwaysAsk;
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Délègue"));
+        let host = TestHost::new(true);
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        let requests = requests.lock().unwrap();
+        let sub = requests[2]["messages"].to_string();
+        assert!(sub.contains("a refusé cet appel"), "{sub}");
+        assert!(!sub.contains("xyzzy"), "{sub}");
+        assert!(tool_outputs(&session)[0].contains("Refusé."));
     }
 
     /// End-to-end test against a live llama-server (le modèle local).
