@@ -59,7 +59,10 @@ $CmakeArgs = @(
     "-DLLAMA_BUILD_UI=OFF",
     "-DLLAMA_USE_PREBUILT_UI=OFF",
     "-DGGML_METAL=OFF",
-    "-DGGML_NATIVE=OFF"
+    "-DGGML_NATIVE=OFF",
+    # Static CRT and no OpenMP: the sidecar must start without the VC++ redistributable (vcruntime140/vcomp140).
+    "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
+    "-DGGML_OPENMP=OFF"
 )
 if ($ExtraCmakeArgs) {
     $CmakeArgs += $ExtraCmakeArgs.Split(" ", [System.StringSplitOptions]::RemoveEmptyEntries)

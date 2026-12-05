@@ -30,7 +30,10 @@ export function Dialog({
     const target = panel.current?.querySelector<HTMLElement>("[autofocus], [data-autofocus]");
     (target ?? panel.current)?.focus();
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closeRef.current();
+      if (event.key !== "Escape") return;
+      // Only the topmost dialog answers, so Escape on a confirmation keeps its parent open.
+      const dialogs = document.querySelectorAll('[role="dialog"]');
+      if (dialogs[dialogs.length - 1] === panel.current) closeRef.current();
     };
     window.addEventListener("keydown", onKey);
     return () => {

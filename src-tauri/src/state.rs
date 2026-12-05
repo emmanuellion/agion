@@ -182,12 +182,11 @@ impl AppState {
     }
 }
 
-#[cfg(test)]
+// Setting a folder's date needs a directory handle, which Windows refuses here.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    // Setting a folder's date needs a directory handle, which Windows refuses here.
-    #[cfg(unix)]
     #[test]
     fn removes_old_previews_and_extra_logs() {
         let dir = tempfile::tempdir().unwrap();

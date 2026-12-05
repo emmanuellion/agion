@@ -50,7 +50,7 @@ export function AgentTab({ draft, update, expert }: TabProps) {
     <>
       <Section
         title="Espace de travail"
-        description="Le dossier où l'agent lit et écrit. Les chemins relatifs partent d'ici."
+        description="Dossier par défaut des nouvelles conversations. Chacune peut choisir le sien sous la zone de saisie."
       >
         <div className="field-row">
           <input
@@ -128,15 +128,37 @@ export function AgentTab({ draft, update, expert }: TabProps) {
             max={100}
             onChange={(max_steps) => set({ max_steps })}
           />
-          <NumberField
-            label="Longueur d'une réponse"
-            hint="En tokens. Limite aussi la taille d'un fichier écrit en une fois."
-            value={agent.max_tokens}
-            min={64}
-            max={32_768}
-            step={256}
-            onChange={(max_tokens) => set({ max_tokens })}
-          />
+          <div className="field">
+            <span className="field__label">Longueur d'une réponse</span>
+            <Segmented
+              label="Longueur d'une réponse"
+              value={agent.max_tokens === 0 ? "auto" : "fixed"}
+              options={[
+                { id: "auto", label: "Automatique" },
+                { id: "fixed", label: "Fixe" },
+              ]}
+              onChange={(mode) => {
+                if (mode === "auto") set({ max_tokens: 0 });
+                else if (agent.max_tokens === 0) set({ max_tokens: 16_384 });
+              }}
+            />
+            {agent.max_tokens === 0 ? (
+              <span className="hint">
+                Modèle local : un quart du contexte, pour écrire des fichiers entiers. API : 12,8 %
+                du contexte, comme Claude, et au moins 4096.
+              </span>
+            ) : (
+              <input
+                type="number"
+                aria-label="Longueur d'une réponse en tokens"
+                value={agent.max_tokens}
+                min={64}
+                max={128_000}
+                step={256}
+                onChange={(event) => set({ max_tokens: Number(event.target.value) })}
+              />
+            )}
+          </div>
           {expert && (
             <>
               <NumberField

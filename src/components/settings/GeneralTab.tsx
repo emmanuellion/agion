@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import type { AppInfo, Theme } from "../../lib/types";
+import type { AppInfo, ChatWidth, Theme } from "../../lib/types";
 import { api } from "../../lib/api";
 import { Section, Segmented, type TabProps } from "./fields";
 
@@ -8,6 +8,12 @@ const THEMES: Array<{ id: Theme; label: string }> = [
   { id: "system", label: "Comme le système" },
   { id: "light", label: "Clair" },
   { id: "dark", label: "Sombre" },
+];
+
+const WIDTHS: Array<{ id: ChatWidth; label: string }> = [
+  { id: "narrow", label: "Étroite" },
+  { id: "medium", label: "Moyenne" },
+  { id: "large", label: "Large" },
 ];
 
 export function GeneralTab({ draft, update, appInfo }: TabProps & { appInfo: AppInfo | null }) {
@@ -30,12 +36,27 @@ export function GeneralTab({ draft, update, appInfo }: TabProps & { appInfo: App
   return (
     <>
       <Section title="Apparence">
-        <Segmented
-          label="Thème"
-          value={draft.ui.theme}
-          options={THEMES}
-          onChange={(theme) => update((config) => ({ ...config, ui: { ...config.ui, theme } }))}
-        />
+        <div className="field">
+          <span className="field__label">Thème</span>
+          <Segmented
+            label="Thème"
+            value={draft.ui.theme}
+            options={THEMES}
+            onChange={(theme) => update((config) => ({ ...config, ui: { ...config.ui, theme } }))}
+          />
+        </div>
+        <div className="field">
+          <span className="field__label">Largeur de la conversation</span>
+          <Segmented
+            label="Largeur de la conversation"
+            value={draft.ui.chat_width}
+            options={WIDTHS}
+            onChange={(chat_width) =>
+              update((config) => ({ ...config, ui: { ...config.ui, chat_width } }))
+            }
+          />
+          <span className="hint">Elle ne dépasse jamais la fenêtre.</span>
+        </div>
       </Section>
 
       <Section

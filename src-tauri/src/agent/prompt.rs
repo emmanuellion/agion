@@ -68,7 +68,7 @@ pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode)
             "- Pour une tâche de trois étapes ou plus, tiens le plan à jour avec update_plan.\n",
         );
     }
-    if has("lsp_diagnostics") || has("run_tests") {
+    if has("diagnostics") || has("run_tests") {
         prompt.push_str("- Après avoir modifié du code, vérifie-le avec les outils de diagnostic ou de test disponibles.\n");
     }
     if has("delegate") {

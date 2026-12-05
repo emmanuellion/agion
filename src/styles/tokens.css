@@ -1,19 +1,20 @@
 /* Light is the base. The dark values replace it under [data-theme="dark"]. */
 :root {
-  --bg: #ffffff;
-  --bg-side: #f7f6f3;
-  --surface: #f2f1ed;
-  --surface-strong: #e7e5df;
-  --line: #e4e2dc;
-  --line-strong: #cbc8c0;
-  --text: #1d1c1a;
-  --text-2: #5d5a54;
-  --text-3: #8a877f;
+  --bg: #faf9f5;
+  --bg-side: #f3f1ea;
+  --bg-raised: #ffffff;
+  --surface: #efede5;
+  --surface-strong: #e6e3d9;
+  --line: #e3e0d6;
+  --line-strong: #cfccc1;
+  --text: #1f1e1c;
+  --text-2: #5f5d57;
+  --text-3: #8b8880;
 
-  /* One accent: the primary action and the current selection. */
-  --accent: #c2410c;
+  /* One accent: the primary action (send, save) and switches. */
+  --accent: #c6613f;
   --accent-text: #ffffff;
-  --accent-soft: #fbeee6;
+  --accent-soft: #f5e4dc;
 
   /* Links, and the kind of action a tool performs. */
   --blue: #2563a8;
@@ -30,8 +31,11 @@
   --removed: #fbeceb;
   --scrim: rgb(20 19 17 / 0.32);
   --shadow: 0 12px 32px rgb(20 19 17 / 0.14), 0 1px 3px rgb(20 19 17 / 0.08);
+  --shadow-soft: 0 4px 16px rgb(20 19 17 / 0.06), 0 0 0 1px rgb(20 19 17 / 0.02);
 
-  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  /* Greeting, page titles and the assistant's answers. */
+  --serif: "Iowan Old Style", "Charter", "Source Serif 4", Georgia, "Times New Roman", serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
 
   /* Type scale. */
@@ -50,8 +54,9 @@
   --s6: 32px;
   --s7: 48px;
 
-  --radius: 6px;
-  --radius-l: 10px;
+  --radius: 8px;
+  --radius-l: 12px;
+  --radius-xl: 20px;
   --column: 736px;
 
   --dur-instant: 80ms;
@@ -67,19 +72,21 @@
 }
 
 [data-theme="dark"] {
-  --bg: #1c1b19;
-  --bg-side: #161513;
-  --surface: #272623;
-  --surface-strong: #33312d;
-  --line: #312f2b;
-  --line-strong: #4a4742;
-  --text: #edebe6;
-  --text-2: #aba79f;
-  --text-3: #7f7b73;
+  --bg: #262624;
+  --bg-side: #1f1e1d;
+  --bg-raised: #30302e;
+  /* Lighter than raised surfaces, so a hover shows inside menus and dialogs. */
+  --surface: #383734;
+  --surface-strong: #42413d;
+  --line: #3a3935;
+  --line-strong: #4f4d48;
+  --text: #f5f4ef;
+  --text-2: #bdbab0;
+  --text-3: #8d8a82;
 
-  --accent: #ee8246;
-  --accent-text: #1c1b19;
-  --accent-soft: #3a2a20;
+  --accent: #d97757;
+  --accent-text: #ffffff;
+  --accent-soft: #3e2c25;
 
   --blue: #7fb4ec;
   --blue-soft: #1f2c3b;
@@ -94,6 +101,7 @@
   --removed: #3b2422;
   --scrim: rgb(0 0 0 / 0.5);
   --shadow: 0 12px 32px rgb(0 0 0 / 0.45), 0 1px 3px rgb(0 0 0 / 0.3);
+  --shadow-soft: 0 4px 18px rgb(0 0 0 / 0.22);
 
   color-scheme: dark;
 }
@@ -104,4 +112,13 @@
     --dur-base: 120ms;
     --dur-slow: 120ms;
   }
+}
+
+/* Conversation width chosen in the settings. The column still shrinks with the window. */
+.app[data-width="narrow"] {
+  --column: 640px;
+}
+
+.app[data-width="large"] {
+  --column: 960px;
 }

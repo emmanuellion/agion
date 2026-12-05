@@ -53,20 +53,35 @@ async fn search_duckduckgo(
 ) -> Result<Vec<Value>, String> {
     let client = http_client()?;
     let url = "https://html.duckduckgo.com/html/";
-    let resp = client
-        .get(url)
-        .query(&[("q", query), ("kl", "fr-fr")])
-        .header("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.7")
-        .send()
-        .await
-        .map_err(|e| format!("DuckDuckGo injoignable : {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("DuckDuckGo a répondu {}", resp.status()));
+    let mut html = String::new();
+    // Searches in quick succession get an anti-bot page (often status 202):
+    // one more try after a pause usually goes through.
+    for attempt in 0..2 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        }
+        let resp = client
+            .get(url)
+            .query(&[("q", query), ("kl", "fr-fr")])
+            .header("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.7")
+            .send()
+            .await
+            .map_err(|e| format!("DuckDuckGo injoignable : {e}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(format!("DuckDuckGo a répondu {status}"));
+        }
+        html = resp
+            .text()
+            .await
+            .map_err(|e| format!("lecture de la réponse : {e}"))?;
+        if status.as_u16() != 202 && !is_anti_bot(&html) {
+            break;
+        }
+        if attempt == 1 {
+            return Err("DuckDuckGo bloque un moment les recherches automatiques trop rapprochées. Espace les recherches, ou configure Brave, Tavily ou SearXNG dans les réglages.".into());
+        }
     }
-    let html = resp
-        .text()
-        .await
-        .map_err(|e| format!("lecture de la réponse : {e}"))?;
     let mut results = parse_duckduckgo(&html);
     if results.is_empty() {
         // Some regions only serve the "lite" endpoint.
@@ -84,6 +99,11 @@ async fn search_duckduckgo(
     let _ = ctx;
     results.truncate(max);
     Ok(results)
+}
+
+/// DuckDuckGo's challenge page asks to prove a human is searching.
+fn is_anti_bot(html: &str) -> bool {
+    html.contains("anomaly-modal") || html.contains("anomaly.js") || html.contains("challenge-form")
 }
 
 fn dedup_result(results: &mut Vec<Value>) {
@@ -288,12 +308,49 @@ async fn search_searxng(ctx: &ToolContext, query: &str, max: usize) -> Result<Ve
 }
 
 fn http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    client(false)
+}
+
+/// `public_only` connects only to the public addresses of a name, so a DNS
+/// answer that changes after check_public_url (rebinding) cannot reach the
+/// local network. Search providers keep the system resolver: a SearXNG
+/// instance may be local on purpose.
+fn client(public_only: bool) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .timeout(std::time::Duration::from_secs(25))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| format!("client HTTP : {e}"))
+        .redirect(reqwest::redirect::Policy::none());
+    // Behind a proxy the resolver would also resolve the proxy, often private;
+    // the proxy resolves the target, so only check_public_url's pre-check holds.
+    if public_only && !proxy_configured(|name| std::env::var(name).ok()) {
+        builder = builder.dns_resolver(std::sync::Arc::new(PublicResolver));
+    }
+    builder.build().map_err(|e| format!("client HTTP : {e}"))
+}
+
+/// Whether reqwest will use a proxy from the environment (the variables it reads).
+fn proxy_configured(var: impl Fn(&str) -> Option<String>) -> bool {
+    ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+        .iter()
+        .any(|name| var(name).is_some_and(|value| !value.trim().is_empty()))
+}
+
+/// Resolver that drops every non-public address.
+struct PublicResolver;
+
+impl reqwest::dns::Resolve for PublicResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((name.as_str(), 0))
+                .await?
+                .filter(|addr| is_public_ip(addr.ip()))
+                .collect();
+            if addrs.is_empty() {
+                return Err(format!("adresse privée ou réservée refusée ({})", name.as_str()).into());
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
 }
 
 /// GET that follows redirects by hand, so every hop goes through the egress
@@ -303,11 +360,10 @@ async fn get_public(
     mut url: Url,
     accept: &str,
 ) -> Result<(reqwest::Response, Url), String> {
-    let client = http_client()?;
     for _ in 0..5 {
-        check_egress(ctx, &url)?;
-        check_public_url(&url).await?;
-        let resp = client
+        check_target(ctx, &url).await?;
+        // A local server started by the agent is reached through loopback on purpose.
+        let resp = client(agent_server_port(&url).is_none())?
             .get(url.clone())
             .header("Accept", accept)
             .header("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.7")
@@ -506,6 +562,41 @@ pub fn check_egress(ctx: &ToolContext, url: &Url) -> Result<(), String> {
     }
 }
 
+/// Where fetch_url and browse may go: public addresses within the domain
+/// policy, or a local server started by the agent in the background.
+pub(crate) async fn check_target(ctx: &ToolContext, url: &Url) -> Result<(), String> {
+    if let Some(port) = agent_server_port(url) {
+        match super::shell::jobs::local_ports().get(&port) {
+            Some(false) => return Ok(()),
+            // AppContainer network isolation: nothing outside reaches it.
+            Some(true) => {
+                return Err(format!(
+                    "le serveur du port {port} tourne dans le bac à sable, qui l'isole du réseau : il n'est pas joignable. Dis à l'utilisateur de désactiver « Bac à sable pour Python et le shell » dans Réglages > Outils pour tester un serveur local."
+                ))
+            }
+            None => {}
+        }
+        return Err(format!(
+            "adresse locale refusée : seul un serveur lancé par run_command avec background=true est accessible, et aucun ne tourne sur le port {port}"
+        ));
+    }
+    check_egress(ctx, url)?;
+    check_public_url(url).await
+}
+
+/// Port of a loopback http URL (localhost, 127.0.0.1, [::1]).
+fn agent_server_port(url: &Url) -> Option<u16> {
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return None;
+    }
+    let loopback = match url.host()? {
+        url::Host::Domain(name) => name.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    };
+    loopback.then(|| url.port_or_known_default()).flatten()
+}
+
 pub(crate) async fn check_public_url(url: &Url) -> Result<(), String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("seules les URL http(s) sont autorisées".into());
@@ -677,6 +768,24 @@ fn html_to_text(html: &str) -> (String, String, String) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_proxy_in_the_environment_is_detected() {
+        let env = |set: &'static [(&'static str, &'static str)]| {
+            move |name: &str| set.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string())
+        };
+        assert!(!super::proxy_configured(env(&[])));
+        assert!(!super::proxy_configured(env(&[("HTTPS_PROXY", " "), ("NO_PROXY", "x")])));
+        assert!(super::proxy_configured(env(&[("https_proxy", "http://10.0.0.1:3128")])));
+        assert!(super::proxy_configured(env(&[("ALL_PROXY", "socks5://10.0.0.1")])));
+    }
+
+    #[test]
+    fn spots_the_duckduckgo_challenge_page() {
+        assert!(super::is_anti_bot("<div class=\"anomaly-modal__title\">"));
+        assert!(!super::is_anti_bot("<a class=\"result__a\" href=\"x\">"));
+    }
+
     use super::*;
 
     #[test]
@@ -736,6 +845,13 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn public_resolver_drops_local_addresses() {
+        use reqwest::dns::Resolve;
+        let name: reqwest::dns::Name = "localhost".parse().unwrap();
+        assert!(PublicResolver.resolve(name).await.is_err());
+    }
+
+    #[tokio::test]
     #[ignore]
     async fn live_search_and_fetch() {
         let dir = std::env::temp_dir().join(format!("agion-web-{}", uuid::Uuid::new_v4()));
@@ -750,6 +866,8 @@ mod tests {
             python_enabled: false,
             sandbox_enabled: false,
             subagents: false,
+            vision: false,
+            mcp: Default::default(),
             http: reqwest::Client::new(),
         };
         let results = search(

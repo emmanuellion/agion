@@ -7,6 +7,8 @@ export interface MenuItem<T extends string> {
   id: T;
   label: string;
   description?: string;
+  /** Short state shown after the label, "Par défaut" for example. */
+  badge?: string;
   disabled?: boolean;
 }
 
@@ -91,7 +93,10 @@ export function Menu<T extends string>({
               }}
             >
               <span className="menu__text">
-                <span className="menu__label">{item.label}</span>
+                <span className="menu__label">
+                  {item.label}
+                  {item.badge && <span className="menu__badge">{item.badge}</span>}
+                </span>
                 {item.description && <span className="menu__desc">{item.description}</span>}
               </span>
               {item.id === value && <Check size={14} className="menu__check" aria-hidden />}

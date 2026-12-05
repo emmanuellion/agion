@@ -14,6 +14,13 @@ interface Progress {
   maxSteps: number;
 }
 
+interface Speed {
+  prefill: number | null;
+  decode: number | null;
+  /** Prefill timed from the first token's wait, network included. */
+  estimated: boolean;
+}
+
 interface ContextUsage {
   tokens: number;
   budget: number;
@@ -30,6 +37,8 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [context, setContext] = useState<ContextUsage | null>(null);
+  /** Speeds of the last run, in tokens per second. */
+  const [speed, setSpeed] = useState<Speed | null>(null);
   const [activity, setActivity] = useState<string | null>(null);
   const [approval, setApproval] = useState<ApprovalRequest | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -72,6 +81,7 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
       setSession(next);
       setMessages(next.messages);
       setContext(null);
+      setSpeed(null);
       setError(null);
       idle();
     },
@@ -134,6 +144,11 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
           break;
         case "run_finished":
           idle();
+          setSpeed({
+            prefill: event.prefill_tokens_per_second,
+            decode: event.tokens_per_second,
+            estimated: event.prefill_estimated,
+          });
           void api
             .getSession(event.session_id)
             .then((fresh) => {
@@ -143,6 +158,9 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
             })
             .catch(() => undefined);
           settledRef.current();
+          break;
+        case "warning":
+          toast("error", event.message);
           break;
         case "error":
           idle();
@@ -160,19 +178,24 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
     };
   }, [toast, flush, clearLive, idle]);
 
+  /** Starts a run. False when the backend refused it: nothing was sent. */
   const start = useCallback(
-    async (request: (id: string) => Promise<void>) => {
-      if (!sessionId || running) return;
+    async (request: (id: string) => Promise<void>): Promise<boolean> => {
+      if (!sessionId || running) return false;
       setRunning(true);
       setError(null);
       try {
         await request(sessionId);
+        return true;
       } catch (cause) {
         setRunning(false);
-        setError(errorMessage(cause));
+        // A toast, not the run error box: its "Relancer" would regenerate
+        // the previous answer, since this message never reached the history.
+        toast("error", errorMessage(cause));
+        return false;
       }
     },
-    [sessionId, running],
+    [sessionId, running, toast],
   );
 
   const send = useCallback(
@@ -211,6 +234,7 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
     running,
     progress,
     context,
+    speed,
     activity,
     approval,
     error,

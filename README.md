@@ -55,11 +55,13 @@ Chaque outil se coupe individuellement dans les réglages :
   `.docx`, `.xlsx` et `.pptx` via Python.
 - **Contrôles sans vision** — `inspect_artifact` vérifie la structure, les
   formules, les liens, les images et les pages, puis génère des aperçus PNG.
-- **Recherche projet BM25** — `project_search` retrouve le contexte utile dans
-  le code et les documents, avec chemin et ligne.
+- **Recherche projet BM25** — `search_text` avec `by_meaning` retrouve le
+  contexte utile dans le code et les documents, avec chemin et ligne. Les
+  identifiants comptent aussi par morceaux (`calculate_total` répond à
+  « calculate total »).
 - **Navigateur headless** — `browse` capture une page ou retourne son DOM rendu.
-- **LSP réel** — `lsp_diagnostics` interroge rust-analyzer, typescript-language-server,
-  pyright, gopls ou clangd via JSON-RPC stdio.
+- **LSP réel** — `diagnostics` avec un fichier interroge rust-analyzer,
+  typescript-language-server, pyright, gopls ou clangd via JSON-RPC stdio.
 - **Diagnostics et tests** — `run_tests` et `diagnostics` détectent et exécutent
   les vérifications du projet.
 - **Office structuré** — `office_create` crée des documents Word, classeurs
@@ -90,9 +92,8 @@ Chaque outil se coupe individuellement dans les réglages :
 - **Mémoire longue durée** — fichiers Markdown locaux, plafonnés et consultables
   via `remember` / `recall` / `forget`.
 - **Instructions projet** — `AGION.md` ou `AGENTS.md` injecté automatiquement.
-- **Sandbox OS** — macOS Seatbelt validé ; Windows AppContainer / Windows
-  Sandbox API expérimental pour Python et shell : écritures limitées, réseau
-  bloqué si le backend est disponible.
+- **Sandbox OS** — macOS Seatbelt et Windows AppContainer validés pour Python
+  et shell : écritures limitées, réseau bloqué.
 - **Approbations** — trois modes : tout demander, sûr par défaut, tout autoriser,
   avec diff pour les éditions.
 - **Thème clair, sombre ou celui du système**.
@@ -143,18 +144,22 @@ Placez un fichier `.gguf` compatible dans l'un des dossiers scannés
 
 | Outil | Rôle |
 |---|---|
-| `list_dir`, `read_file`, `write_file`, `edit_file`, `apply_patch` | Explorer, lire et modifier les fichiers |
+| `list_dir`, `read_file`, `write_file`, `edit_file`, `apply_patch` | Explorer, lire et modifier les fichiers ; `write_file` ajoute en fin de fichier avec `append` ; `edit_file` fait plusieurs remplacements en un appel avec `edits` ; `apply_patch` applique par contexte, sans `git`, et accepte des en-têtes `@@` sans numéros |
 | `make_dir`, `move_path`, `delete_path`, `undo_last` | Créer, déplacer, supprimer, annuler |
-| `find_files`, `search_text`, `project_search` | Chercher par nom, par texte ou par pertinence (BM25) |
-| `web_search`, `fetch_url`, `download_file`, `browse` | Chercher, lire, télécharger, rendre une page |
+| `open_path` | Ouvrir un fichier ou un dossier avec son application par défaut (programmes refusés) |
+| `find_files`, `search_text`, `outline` | Chercher par nom, par texte exact ou par pertinence (BM25, `by_meaning`) ; plan d'un fichier de code avec ses numéros de ligne |
+| `web_search`, `fetch_url`, `download_file`, `browse` | Chercher, lire, télécharger, rendre une page ; `localhost` seulement pour un serveur lancé par l'agent en arrière-plan |
 | `read_document` | Extraire le texte d'un PDF, DOCX, XLSX ou PPTX |
 | `office_create`, `inspect_artifact` | Créer un document Office, contrôler un fichier produit |
+| `view_image` | Montrer une image ou un aperçu au modèle (modèles qui lisent les images : option de la connexion API, ou fichier `mmproj` en local) |
 | `run_python`, `python_setup` | Exécuter du Python, réparer le runtime inclus |
-| `git`, `lsp_diagnostics` | Lire un dépôt, interroger un serveur de langage |
-| `run_tests`, `diagnostics`, `run_command` | Tests, compilation, shell (désactivés par défaut) |
+| `git` | Lire un dépôt |
+| `diagnostics` | Erreurs d'un fichier (serveur de langage) ou de tout le projet (compilation) |
+| `run_tests`, `run_command`, `command_status` | Tests, shell, commandes en arrière-plan à suivre ou arrêter (désactivés par défaut) |
 | `remember`, `recall`, `forget` | Mémoire entre les conversations |
 | `update_plan` | Plan de la tâche, affiché au-dessus de la zone de saisie |
 | `delegate` | Sous-agent en lecture seule, dans un contexte séparé |
+| `mcp__<serveur>__<outil>` | Outils des serveurs MCP ajoutés dans **Réglages, Outils** (transport stdio) |
 
 Chaque outil est déclaré une seule fois dans
 [`src-tauri/src/tools/catalog.rs`](src-tauri/src/tools/catalog.rs) et se
@@ -172,9 +177,10 @@ demande une validation, sauf en mode **Tout autoriser**.
   demandées, shell toujours demandé sauf en mode tout autoriser.
 - **Audit local** : les appels d'outils sont journalisés dans `audit.jsonl`.
 - **Web non fiable** : les instructions trouvées dans les pages sont ignorées.
-- **Sandbox OS** : sur macOS (Seatbelt) et Windows (AppContainer / Windows
-  Sandbox API), Python et shell écrivent uniquement dans l'espace de travail,
-  les données de l'app et les dossiers temporaires ; réseau bloqué.
+- **Sandbox OS** : sur macOS (Seatbelt), Python et shell écrivent uniquement
+  dans l'espace de travail, les données de l'app et les dossiers temporaires ;
+  sous Windows (AppContainer), dans l'espace de travail et un dossier
+  temporaire dédié. Réseau bloqué dans les deux cas.
 - **Python hors sandbox** : si le sandbox est désactivé, le code Python peut
   accéder aux fichiers de l'utilisateur ; relisez-le avant d'approuver.
 - **Sauvegarde/undo** : les mutations fichiers sont sauvegardées localement et
@@ -183,6 +189,12 @@ demande une validation, sauf en mode **Tout autoriser**.
   une clé dédiée. Les sorties d'audit sont expurgées.
 - **Chemins cliquables** : les exécutables et scripts demandent une confirmation.
 - **Egress web** : liste d'autorisation de domaines dans Réglages → Recherche web.
+  Les adresses locales et privées sont refusées, sauf le port d'un serveur que
+  l'agent a lancé en arrière-plan hors sandbox (le sandbox Windows isole ses
+  serveurs du réseau).
+- **Serveurs MCP** : lancés avec les droits de l'utilisateur, hors sandbox.
+  Un outil MCP qui ne se déclare pas en lecture seule compte comme une écriture
+  (validation demandée en mode sûr, refusé en mode plan).
 - **Aucune télémétrie**.
 
 Détails : [SECURITY.md](SECURITY.md).
@@ -215,7 +227,7 @@ Détails : [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - Rust stable
 - CMake 3.20+
 - macOS : Xcode Command Line Tools
-- Windows : Visual Studio 2022 + C++ (ou Docker pour le cross-build)
+- Windows : Visual Studio 2022 ou Build Tools + C++ (ou Docker pour le cross-build)
 - Un GGUF Olala pour tester l'app
 
 ### Développement
@@ -236,7 +248,14 @@ signe l'app en ad-hoc et reconstruit le DMG.
 
 ### Build Windows
 
-Le build Windows est cross-compilé depuis macOS dans Docker :
+Sous Windows :
+
+```powershell
+.\scripts\build-llama.ps1 -LlamaRepo C:\src\llama.cpp-olala
+npm run app:build
+```
+
+Ou cross-compilé depuis macOS dans Docker :
 
 ```bash
 ./release/build-windows.sh /chemin/vers/llama.cpp-olala
@@ -278,10 +297,9 @@ scripts/              build, packaging, runtime Python
 
 - Pas de vision : l'agent ne voit pas les captures, il s'appuie sur les contrôles
   structurels. L'utilisateur juge le rendu visuel.
-- Le sandbox Windows est cross-compilé mais le backend AppContainer n'est **pas
-  disponible sur le runner GitHub Actions** utilisé pour le test. Il est donc
-  désactivé par défaut sous Windows et reste expérimental : une validation sur
-  Windows 11 est obligatoire avant de le présenter comme une isolation fiable.
+- Le sandbox Windows (AppContainer) est désactivé par défaut. Dans le shell
+  sandboxé, `dir` et `cd` échouent et les variables `for` s'écrivent `%%i`
+  (voir [docs/WINDOWS.md](docs/WINDOWS.md)).
 - Le mode GBNF est opt-in et local ; il remplace les tool calls natifs par un
   envelope JSON (`{"tool":...}` / `{"answer":...}`). Les tool calls natifs
   restent le mode par défaut. Il n'a pas encore été validé avec le modèle réel.

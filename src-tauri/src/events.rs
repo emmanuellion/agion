@@ -83,8 +83,21 @@ pub enum AgentEvent {
         session_id: String,
         usage: Usage,
         steps: u32,
+        /// Output tokens per second while the model was writing. None when
+        /// the service sends no usage.
+        tokens_per_second: Option<f64>,
+        /// Prompt tokens read per second, cache excluded.
+        prefill_tokens_per_second: Option<f64>,
+        /// The prefill rate was measured from the first token's wait, network
+        /// included, because the service sends no timings.
+        prefill_estimated: bool,
     },
     Error {
+        session_id: String,
+        message: String,
+    },
+    /// A problem worth showing that does not end the run (a failed save).
+    Warning {
         session_id: String,
         message: String,
     },

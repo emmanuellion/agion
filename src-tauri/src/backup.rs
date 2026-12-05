@@ -26,7 +26,9 @@ fn backups_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("backups")
 }
 
-fn dir_size(path: &Path) -> u64 {
+/// Size of `path`, counted only until it passes `limit`: past it the caller
+/// only needs to know it is too large (a workspace may hold node_modules).
+fn dir_size(path: &Path, limit: u64) -> u64 {
     let Ok(metadata) = std::fs::symlink_metadata(path) else {
         return 0;
     };
@@ -36,10 +38,13 @@ fn dir_size(path: &Path) -> u64 {
     if !metadata.is_dir() {
         return 0;
     }
-    let mut total = 0;
+    let mut total = 0u64;
     if let Ok(read) = std::fs::read_dir(path) {
         for entry in read.flatten() {
-            total += dir_size(&entry.path());
+            total = total.saturating_add(dir_size(&entry.path(), limit.saturating_sub(total)));
+            if total > limit {
+                break;
+            }
         }
     }
     total
@@ -75,7 +80,7 @@ fn prune(data_dir: &Path, limit: u64) {
             let manifest = read_manifest(&path);
             let restored = manifest.as_ref().map_or(true, |manifest| manifest.restored);
             let created_at = manifest.map_or(0, |manifest| manifest.created_at);
-            (!restored, created_at, dir_size(&path), path)
+            (!restored, created_at, dir_size(&path, u64::MAX), path)
         })
         .collect();
     backups.sort_by_key(|(pending, created_at, _, _)| (*pending, *created_at));
@@ -98,7 +103,9 @@ fn read_manifest(dir: &Path) -> Option<Manifest> {
 /// them all back. Paths too large to copy are recorded without content: undo
 /// then reports the operation as not undoable instead of skipping it.
 pub fn snapshot(data_dir: &Path, paths: &[&Path], label: &str) -> std::io::Result<()> {
-    let too_large = paths.iter().map(|path| dir_size(path)).sum::<u64>() > MAX_BACKUP_BYTES;
+    let too_large = paths.iter().fold(0u64, |total, path| {
+        total.saturating_add(dir_size(path, MAX_BACKUP_BYTES.saturating_sub(total)))
+    }) > MAX_BACKUP_BYTES;
     let id = uuid::Uuid::new_v4().to_string();
     let root = backups_dir(data_dir).join(&id);
     std::fs::create_dir_all(&root)?;
@@ -155,19 +162,23 @@ pub fn undo_last(data_dir: &Path) -> Result<String, String> {
         return Err("aucune modification à annuler".into());
     };
 
-    // Consumed either way: a failed undo must not block the earlier ones.
-    manifest.restored = true;
-    std::fs::write(
-        root.join(&manifest.id).join("manifest.json"),
-        serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("marquage de la sauvegarde impossible : {e}"))?;
+    let mark_restored = |manifest: &mut Manifest| -> Result<(), String> {
+        manifest.restored = true;
+        std::fs::write(
+            root.join(&manifest.id).join("manifest.json"),
+            serde_json::to_vec_pretty(&*manifest).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| format!("marquage de la sauvegarde impossible : {e}"))
+    };
 
     if manifest
         .entries
         .iter()
         .any(|entry| entry.existed && entry.backup.is_none())
     {
+        // Consumed either way: a failed undo must not block the earlier ones.
+        // (A restore that fails below stays pending: its backup is kept for a retry.)
+        mark_restored(&mut manifest)?;
         return Err(format!(
             "« {} » touchait trop de données pour être sauvegardé : cette modification ne peut pas être annulée. Le prochain essai annulera la précédente.",
             manifest.label
@@ -175,9 +186,22 @@ pub fn undo_last(data_dir: &Path) -> Result<String, String> {
     }
 
     for entry in manifest.entries.iter().rev() {
+        // A file now stands where a folder was, or the reverse: copying over
+        // it would fail, so it goes first.
+        if let Ok(metadata) = std::fs::symlink_metadata(&entry.original) {
+            if entry.backup.is_some() && metadata.is_dir() != entry.is_dir {
+                let removal = if metadata.is_dir() {
+                    std::fs::remove_dir_all(&entry.original)
+                } else {
+                    std::fs::remove_file(&entry.original)
+                };
+                removal.map_err(|e| format!("remplacement de « {} » impossible : {e}", entry.original.display()))?;
+            }
+        }
         match (&entry.backup, entry.original.exists()) {
-            // Created by the operation: remove it.
-            (None, true) if entry.is_dir || !entry.existed => {
+            // Created by the operation: remove it (an entry that existed
+            // without a backup returned above).
+            (None, true) => {
                 let removal = if std::fs::symlink_metadata(&entry.original)
                     .is_ok_and(|metadata| metadata.is_dir())
                 {
@@ -202,6 +226,7 @@ pub fn undo_last(data_dir: &Path) -> Result<String, String> {
             }
         }
     }
+    mark_restored(&mut manifest)?;
     Ok(format!(
         "Dernière modification annulée : {}",
         manifest.label
@@ -295,6 +320,17 @@ mod tests {
     }
 
     #[test]
+    fn size_stops_counting_past_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c", "d"] {
+            std::fs::write(dir.path().join(name), [0u8; 10]).unwrap();
+        }
+        assert_eq!(dir_size(dir.path(), u64::MAX), 40);
+        let partial = dir_size(dir.path(), 15);
+        assert!(partial > 15 && partial < 40, "{partial}");
+    }
+
+    #[test]
     fn a_move_is_undone_in_one_step() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
@@ -306,6 +342,26 @@ mod tests {
         undo_last(&data).unwrap();
         assert_eq!(std::fs::read_to_string(&source).unwrap(), "contenu");
         assert!(!destination.exists());
+    }
+
+    #[test]
+    fn undo_restores_a_folder_replaced_by_a_file_and_the_reverse() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let folder = dir.path().join("d");
+        let file = dir.path().join("a.txt");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("x.txt"), "dedans").unwrap();
+        std::fs::write(&file, "texte").unwrap();
+        snapshot(&data, &[&folder, &file], "remplacement").unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::write(&folder, "fichier").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        undo_last(&data).unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join("x.txt")).unwrap(), "dedans");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "texte");
+        assert!(undo_last(&data).is_err());
     }
 
     #[test]

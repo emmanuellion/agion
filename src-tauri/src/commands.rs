@@ -51,8 +51,8 @@ impl AgentHost for TauriHost {
                 "tool": name,
                 "ok": ok,
                 "duration_ms": duration_ms,
-                "summary": summary,
-                "output": crate::redact::secrets(&crate::tools::truncate_chars(output, 1500).0)
+                "summary": crate::redact::secrets(summary),
+                "output": crate::redact::excerpt(output, 1500)
             });
             let path = self.state.paths.audit_log.clone();
             tauri::async_runtime::spawn(async move { audit::append(&path, entry).await });
@@ -108,13 +108,25 @@ impl AgentHost for TauriHost {
     }
 
     async fn persist(&self, session: &Session) {
-        self.state
-            .sessions
-            .write()
-            .await
-            .insert(session.id.clone(), session.clone());
-        if let Err(error) = sessions::save(&self.state.paths.sessions_dir, session).await {
+        let mut session = session.clone();
+        let saved = {
+            let mut stored = self.state.sessions.write().await;
+            // A rename or a collection change made during the run wins over
+            // the run's own copy.
+            if let Some(current) = stored.get(&session.id) {
+                session.title = current.title.clone();
+                session.collection = current.collection.clone();
+            }
+            stored.insert(session.id.clone(), session.clone());
+            // Saved under the lock: disk writes keep the order of the edits.
+            sessions::save(&self.state.paths.sessions_dir, &session).await
+        };
+        if let Err(error) = saved {
             eprintln!("agion: sauvegarde de session impossible : {error}");
+            self.emit(AgentEvent::Warning {
+                session_id: session.id.clone(),
+                message: format!("Impossible d'enregistrer la conversation : {error}"),
+            });
         }
     }
 }
@@ -130,6 +142,14 @@ pub struct ApiProbe {
     /// Context window per model, for the services that publish it.
     pub context_windows: std::collections::HashMap<String, u64>,
     pub latency_ms: u64,
+}
+
+/// Starts an MCP server from the settings form and lists its tools.
+#[tauri::command]
+pub async fn mcp_list_tools(
+    server: crate::config::McpServer,
+) -> Result<Vec<crate::mcp::McpTool>, String> {
+    crate::mcp::list_tools(&server).await
 }
 
 #[tauri::command]
@@ -425,6 +445,27 @@ pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<()
         .map_err(|e| format!("suppression : {e}"))
 }
 
+/// Applies `change` to a stored session and saves it.
+async fn edit_session(
+    state: &AppState,
+    id: &str,
+    change: impl FnOnce(&mut Session) -> Result<(), String>,
+) -> Result<Session, String> {
+    // Held across the save: a run's persist cannot slip in between and be
+    // overwritten by this older copy, and disk writes stay in order.
+    let mut stored = state.sessions.write().await;
+    let mut session = stored
+        .get(id)
+        .cloned()
+        .ok_or_else(|| "session introuvable".to_string())?;
+    change(&mut session)?;
+    sessions::save(&state.paths.sessions_dir, &session)
+        .await
+        .map_err(|e| format!("enregistrement : {e}"))?;
+    stored.insert(id.to_string(), session.clone());
+    Ok(session)
+}
+
 #[tauri::command]
 pub async fn rename_session(
     state: State<'_, AppState>,
@@ -435,20 +476,104 @@ pub async fn rename_session(
     if title.is_empty() {
         return Err("titre vide".into());
     }
-    let mut session = {
-        let sessions = state.sessions.read().await;
-        sessions
-            .get(&id)
-            .cloned()
-            .ok_or_else(|| "session introuvable".to_string())?
-    };
-    session.title = crate::tools::truncate_chars(title, 80).0;
-    session.touch();
-    sessions::save(&state.paths.sessions_dir, &session)
+    edit_session(state.inner(), &id, |session| {
+        session.title = crate::tools::truncate_chars(title, 80).0;
+        session.touch();
+        Ok(())
+    })
+    .await
+}
+
+/// Sets the folder the agent works in for one conversation. None or an
+/// empty path goes back to the workspace of the settings.
+#[tauri::command]
+pub async fn set_session_workspace(
+    state: State<'_, AppState>,
+    id: String,
+    workspace: Option<String>,
+) -> Result<Session, String> {
+    if state.running.lock().await.as_deref() == Some(id.as_str()) {
+        return Err("impossible de changer de dossier pendant une génération".into());
+    }
+    let workspace = workspace
+        .map(|path| path.trim().to_string())
+        .filter(|path| !path.is_empty());
+    if let Some(path) = &workspace {
+        if !crate::config::expand_tilde(path).is_dir() {
+            return Err(format!("le dossier « {path} » n'existe pas"));
+        }
+    }
+    edit_session(state.inner(), &id, |session| {
+        session.workspace = workspace;
+        Ok(())
+    })
+    .await
+}
+
+fn collection_name(name: Option<String>) -> Option<String> {
+    name.map(|name| crate::tools::truncate_chars(name.trim(), 60).0)
+        .filter(|name| !name.is_empty())
+}
+
+/// Files a conversation under a collection, or takes it out with None.
+#[tauri::command]
+pub async fn set_session_collection(
+    state: State<'_, AppState>,
+    id: String,
+    collection: Option<String>,
+) -> Result<Session, String> {
+    let collection = collection_name(collection);
+    edit_session(state.inner(), &id, |session| {
+        session.collection = collection;
+        Ok(())
+    })
+    .await
+}
+
+/// Renames a collection in every conversation it holds. None dissolves it:
+/// the conversations stay, outside any collection.
+#[tauri::command]
+pub async fn rename_collection(
+    state: State<'_, AppState>,
+    from: String,
+    to: Option<String>,
+) -> Result<(), String> {
+    let to = collection_name(to);
+    let ids: Vec<String> = state
+        .sessions
+        .read()
         .await
-        .map_err(|e| format!("enregistrement : {e}"))?;
-    state.sessions.write().await.insert(id, session.clone());
-    Ok(session)
+        .values()
+        .filter(|session| session.collection.as_deref() == Some(from.as_str()))
+        .map(|session| session.id.clone())
+        .collect();
+    for id in ids {
+        let to = to.clone();
+        edit_session(state.inner(), &id, |session| {
+            session.collection = to;
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// Folder the agent works in for a conversation: its own, or the settings'.
+async fn workspace_of(state: &AppState, session_id: Option<&str>) -> std::path::PathBuf {
+    let own = match session_id {
+        Some(id) => state
+            .sessions
+            .read()
+            .await
+            .get(id)
+            .and_then(|session| session.workspace.clone()),
+        None => None,
+    };
+    let path = match own {
+        Some(path) => path,
+        None => state.config.read().await.agent.workspace.clone(),
+    };
+    crate::config::expand_tilde(&path)
 }
 
 #[tauri::command]
@@ -516,7 +641,10 @@ async fn prepare_and_spawn(
             .cloned()
             .ok_or_else(|| "session introuvable".to_string())?
     };
-    let cfg = state.config.read().await.clone();
+    let mut cfg = state.config.read().await.clone();
+    if let Some(workspace) = &session.workspace {
+        cfg.agent.workspace = workspace.clone();
+    }
 
     let client = match cfg.model.provider {
         ModelProvider::Local => {
@@ -533,8 +661,7 @@ async fn prepare_and_spawn(
                 );
             }
             let client = ChatClient::new(status.port, state.http.clone())
-                .with_api_key(api_key)
-                .with_local(true);
+                .with_api_key(api_key);
             if !client.health().await {
                 return Err("Le serveur local ne répond pas. Redémarre-le.".into());
             }
@@ -571,21 +698,16 @@ async fn prepare_and_spawn(
                 .rposition(|message| message.role == "user")
                 .ok_or("aucun message à relancer")?;
             session.messages.truncate(last_user + 1);
-            if session.summary_through > last_user {
-                session.summary_through = 0;
-                session.compacted_summary = None;
-            }
         }
     }
     session.touch();
-    state
-        .sessions
-        .write()
-        .await
-        .insert(session_id.clone(), session.clone());
-    sessions::save(&state.paths.sessions_dir, &session)
-        .await
-        .map_err(|e| format!("sauvegarde de la session : {e}"))?;
+    // Memory changes only once the disk has the message: a failed save
+    // leaves nothing behind, so resending the draft does not duplicate it.
+    edit_session(state, &session_id, |stored| {
+        *stored = session.clone();
+        Ok(())
+    })
+    .await?;
     let _ = app.emit(
         "agion://agent",
         AgentEvent::RunStarted {
@@ -666,8 +788,12 @@ pub async fn resolve_approval(
 }
 
 #[tauri::command]
-pub async fn local_path_info(state: State<'_, AppState>, path: String) -> Result<PathInfo, String> {
-    let workspace = crate::config::expand_tilde(&state.config.read().await.agent.workspace);
+pub async fn local_path_info(
+    state: State<'_, AppState>,
+    path: String,
+    session_id: Option<String>,
+) -> Result<PathInfo, String> {
+    let workspace = workspace_of(state.inner(), session_id.as_deref()).await;
     crate::local_path::info(&path, &workspace)
 }
 
@@ -676,8 +802,9 @@ pub async fn open_local_path(
     state: State<'_, AppState>,
     path: String,
     force: Option<bool>,
+    session_id: Option<String>,
 ) -> Result<(), String> {
-    let workspace = crate::config::expand_tilde(&state.config.read().await.agent.workspace);
+    let workspace = workspace_of(state.inner(), session_id.as_deref()).await;
     crate::local_path::open(&path, &workspace, force.unwrap_or(false))
 }
 
@@ -774,9 +901,10 @@ pub async fn workspace_tree(
     state: State<'_, AppState>,
     path: Option<String>,
     depth: Option<u32>,
+    session_id: Option<String>,
 ) -> Result<Vec<TreeEntry>, String> {
     let cfg = state.config.read().await.clone();
-    let workspace = crate::config::expand_tilde(&cfg.agent.workspace);
+    let workspace = workspace_of(state.inner(), session_id.as_deref()).await;
     let guard = crate::security::PathGuard::new(&workspace, cfg.agent.allow_outside_workspace);
     let root = match path {
         Some(path) if !path.trim().is_empty() => guard.resolve(&path)?.path,
@@ -808,4 +936,51 @@ pub async fn get_audit_tail(
         &state.paths.audit_log,
         limit.unwrap_or(100).clamp(1, 1000),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use tokio::sync::{Mutex, RwLock};
+
+    fn state(data_dir: std::path::PathBuf, session: &Session) -> AppState {
+        let paths = crate::state::AppPaths::from_data_dir(data_dir);
+        AppState {
+            config: Arc::new(RwLock::new(Config::default())),
+            server: Arc::new(Mutex::new(crate::server::ServerManager::new(paths.clone()))),
+            sessions: Arc::new(RwLock::new(HashMap::from([(session.id.clone(), session.clone())]))),
+            approvals: Arc::new(Mutex::new(HashMap::new())),
+            cancels: Arc::new(Mutex::new(HashMap::new())),
+            running: Arc::new(Mutex::new(None)),
+            paths,
+            http: reqwest::Client::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_save_leaves_the_session_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::new(None);
+        // A file where the sessions folder should be: every save fails.
+        std::fs::write(dir.path().join("sessions"), b"").unwrap();
+        let state = state(dir.path().to_path_buf(), &session);
+        let added = edit_session(&state, &session.id, |stored| {
+            stored.messages.push(Message::user("Bonjour"));
+            Ok(())
+        })
+        .await;
+        assert!(added.is_err());
+        assert!(state.sessions.read().await[&session.id].messages.is_empty());
+
+        std::fs::remove_file(dir.path().join("sessions")).unwrap();
+        edit_session(&state, &session.id, |stored| {
+            stored.messages.push(Message::user("Bonjour"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(state.sessions.read().await[&session.id].messages.len(), 1);
+        assert!(dir.path().join("sessions").join(format!("{}.json", session.id)).exists());
+    }
 }

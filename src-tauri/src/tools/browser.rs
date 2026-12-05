@@ -63,6 +63,11 @@ fn target_url(ctx: &ToolContext, raw: &str) -> Result<String, String> {
         return Ok(raw.to_string());
     }
     let path = ctx.guard.resolve(raw)?;
+    // The catalog entry lists no path argument, so nothing asked before reading
+    // outside the workspace.
+    if path.outside {
+        return Err("browse n'ouvre que les fichiers du workspace".into());
+    }
     if !path.path.exists() {
         return Err("fichier local introuvable".into());
     }
@@ -80,9 +85,9 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let url = target_url(ctx, &raw)?;
     if url.starts_with("http://") || url.starts_with("https://") {
         let parsed = url::Url::parse(&url).map_err(|e| format!("URL invalide : {e}"))?;
-        crate::tools::web::check_egress(ctx, &parsed)?;
-        // Same rule as fetch_url: no local or private network address.
-        crate::tools::web::check_public_url(&parsed).await?;
+        // Same rule as fetch_url: no local or private network address, except
+        // a server the agent started in the background.
+        crate::tools::web::check_target(ctx, &parsed).await?;
     }
     let chrome = find_chrome().ok_or_else(|| {
         "Chrome/Edge/Chromium introuvable. Installe un navigateur Chromium pour utiliser browse.".to_string()
@@ -202,10 +207,24 @@ mod tests {
             python_enabled: false,
             sandbox_enabled: false,
             subagents: false,
+            vision: false,
+            mcp: Default::default(),
             http: reqwest::Client::new(),
         };
         std::fs::write(ctx_dir.path().join("page.html"), "<h1>x</h1>").unwrap();
         let url = target_url(&ctx, "page.html").unwrap();
         assert!(url.starts_with("file://"));
+    }
+
+    #[test]
+    fn refuses_local_files_outside_the_workspace() {
+        let workspace = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let page = elsewhere.path().join("page.html");
+        std::fs::write(&page, "<h1>x</h1>").unwrap();
+        let mut ctx = crate::tools::test_context(workspace.path());
+        ctx.guard = crate::security::PathGuard::new(workspace.path(), true);
+        let error = target_url(&ctx, &page.to_string_lossy()).unwrap_err();
+        assert!(error.contains("workspace"), "{error}");
     }
 }

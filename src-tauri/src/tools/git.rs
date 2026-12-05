@@ -18,10 +18,27 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     command
         .arg("-C")
         .arg(&cwd.path)
-        .args(["-c", "core.fsmonitor=false"]);
+        .args(["-c", "core.fsmonitor=false", "-c", "log.showSignature=false"]);
+    // An empty command disables the filter; required=false keeps git going.
+    // Through GIT_CONFIG_KEY_<n>, not -c: a name may contain `=`, which -c
+    // would split on. Set explicitly, so inherited entries are replaced.
+    let mut overrides = Vec::new();
+    for name in repo_filters(&cwd.path).await? {
+        for key in ["clean", "smudge", "process"] {
+            overrides.push((format!("filter.{name}.{key}"), ""));
+        }
+        overrides.push((format!("filter.{name}.required"), "false"));
+    }
+    command.env("GIT_CONFIG_COUNT", overrides.len().to_string());
+    for (i, (key, value)) in overrides.iter().enumerate() {
+        command
+            .env(format!("GIT_CONFIG_KEY_{i}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{i}"), value);
+    }
     match action.as_str() {
         "status" => {
-            command.args(["status", "--short", "--branch"]);
+            // Submodules have configs (and filters) of their own.
+            command.args(["status", "--short", "--branch", "--ignore-submodules=all"]);
         }
         "diff" => {
             command.args([
@@ -30,6 +47,7 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
                 "--patch",
                 "--no-ext-diff",
                 "--no-textconv",
+                "--ignore-submodules=all",
             ]);
             if bool_or(args, "staged", false) {
                 command.arg("--staged");
@@ -72,6 +90,41 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     }))
 }
 
+/// Filters defined by the repository's own config (`[filter "x"] clean = prog`
+/// with `* filter=x` in .gitattributes): status and diff would run them.
+/// Every scope but the user's own (system, global): local, worktree, includes.
+async fn repo_filters(cwd: &std::path::Path) -> Result<Vec<String>, String> {
+    let mut command = tokio::process::Command::new("git");
+    command
+        .arg("-C")
+        .arg(cwd)
+        .args(["config", "--includes", "--show-scope", "--name-only", "--get-regexp", r"^filter\."])
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    let Ok(Ok(output)) = tokio::time::timeout(GIT_TIMEOUT, command.output()).await else {
+        return Err("git introuvable ou impossible à lancer".into());
+    };
+    // 1 = no filter; anything else (an old git without --show-scope) would
+    // leave the repository's filters on.
+    if !matches!(output.status.code(), Some(0 | 1)) {
+        return Err(format!(
+            "lecture de la configuration git impossible (git 2.31 ou plus récent requis) : {}",
+            truncate_chars(String::from_utf8_lossy(&output.stderr).trim(), 500).0
+        ));
+    }
+    let mut names: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(scope, _)| !matches!(*scope, "system" | "global"))
+        .filter_map(|(_, key)| Some(key.strip_prefix("filter.")?.rsplit_once('.')?.0.to_string()))
+        .collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,6 +142,8 @@ mod tests {
             python_enabled: false,
             sandbox_enabled: false,
             subagents: false,
+            vision: false,
+            mcp: Default::default(),
             http: reqwest::Client::new(),
         }
     }
@@ -125,11 +180,27 @@ mod tests {
         if !git(&["init", "-q"]) {
             return;
         }
-        let hook = format!("touch {}", ran.display());
+        // Forward slashes: git runs these through sh, where \ escapes.
+        let touch = |marker: &std::path::Path| format!("touch {}", marker.display().to_string().replace('\\', "/"));
+        let hook = touch(&ran);
         git(&["config", "core.fsmonitor", &hook]);
-        std::fs::write(dir.path().join(".gitattributes"), "*.txt diff=evil\n").unwrap();
+        std::fs::write(
+            dir.path().join(".gitattributes"),
+            "*.txt diff=evil filter=evil\n*.eq filter=x=y\n*.wt filter=wt\n",
+        )
+        .unwrap();
         git(&["config", "diff.evil.textconv", &hook]);
+        git(&["config", "filter.evil.clean", &format!("{hook}; cat")]);
+        // A name with `=`, which `-c filter.x=y.clean=` would split wrongly.
+        let ran_eq = dir.path().join("ran_eq");
+        git(&["config", "filter.x=y.clean", &format!("{}; cat", touch(&ran_eq))]);
+        // A filter in .git/config.worktree, which `config --local` does not list.
+        let ran_wt = dir.path().join("ran_wt");
+        git(&["config", "extensions.worktreeConfig", "true"]);
+        git(&["config", "--worktree", "filter.wt.clean", &format!("{}; cat", touch(&ran_wt))]);
         std::fs::write(dir.path().join("a.txt"), "un").unwrap();
+        std::fs::write(dir.path().join("b.eq"), "un").unwrap();
+        std::fs::write(dir.path().join("c.wt"), "un").unwrap();
         git(&["add", "."]);
         git(&[
             "-c",
@@ -142,12 +213,24 @@ mod tests {
             "-qm",
             "x",
         ]);
-        std::fs::write(dir.path().join("a.txt"), "deux").unwrap();
-        let _ = std::fs::remove_file(&ran);
+        for file in ["a.txt", "b.eq", "c.wt"] {
+            std::fs::write(dir.path().join(file), "deux").unwrap();
+        }
+        let markers = [&ran, &ran_eq, &ran_wt];
+        let clear = || markers.iter().for_each(|m| { let _ = std::fs::remove_file(m); });
+        clear();
+        // Without the guards, a plain diff does run the repository's programs.
+        git(&["diff"]);
+        for marker in markers {
+            assert!(marker.exists(), "le test ne déclenche pas {}", marker.display());
+        }
+        clear();
 
         let ctx = crate::tools::test_context(dir.path());
         run(&ctx, &json!({"action": "status"})).await.unwrap();
         run(&ctx, &json!({"action": "diff"})).await.unwrap();
-        assert!(!ran.exists(), "git a exécuté un programme du dépôt");
+        for marker in markers {
+            assert!(!marker.exists(), "git a exécuté un programme du dépôt : {}", marker.display());
+        }
     }
 }

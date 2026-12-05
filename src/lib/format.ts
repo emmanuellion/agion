@@ -19,6 +19,11 @@ export function formatBytes(bytes: number): string {
   return `${formatted} ${units[unit]}`;
 }
 
+/** « 1 étape », « 3 étapes ». */
+export function plural(count: number, word: string): string {
+  return `${count} ${word}${count > 1 ? "s" : ""}`;
+}
+
 export function formatNumber(value: number): string {
   return new Intl.NumberFormat("fr-FR").format(value);
 }

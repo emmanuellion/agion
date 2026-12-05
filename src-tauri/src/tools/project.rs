@@ -62,12 +62,36 @@ fn text_extension(path: &Path) -> bool {
     )
 }
 
+/// Words of a text. An identifier also yields its parts, so "calculate
+/// total" finds calculate_total and calculateTotal.
 fn tokenize(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|term| term.len() >= 2 && term.len() <= 64)
-        .map(str::to_string)
-        .collect()
+    let mut out = Vec::new();
+    for word in text.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        let mut parts: Vec<String> = Vec::new();
+        let mut current = String::new();
+        let mut previous_lower = false;
+        for c in word.chars() {
+            if c == '_' || (c.is_uppercase() && previous_lower) {
+                if !current.is_empty() {
+                    parts.push(std::mem::take(&mut current));
+                }
+            }
+            if c != '_' {
+                current.extend(c.to_lowercase());
+            }
+            previous_lower = c.is_lowercase() || c.is_ascii_digit();
+        }
+        if !current.is_empty() {
+            parts.push(current);
+        }
+        let whole = word.to_lowercase();
+        if parts.len() > 1 {
+            out.extend(parts);
+        }
+        out.push(whole);
+    }
+    out.retain(|term| term.len() >= 2 && term.len() <= 64);
+    out
 }
 
 fn add_chunk(chunks: &mut Vec<Chunk>, path: &Path, start_line: usize, text: String) {
@@ -191,6 +215,24 @@ fn score(query: &[String], chunks: &[Chunk]) -> Vec<(usize, f64)> {
     results
 }
 
+/// `search_text`: exact text or regex by default, ranking by meaning with
+/// by_meaning (the former project_search tool).
+pub async fn search_text(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    if args["by_meaning"].as_bool() == Some(true) {
+        let mut args = args.clone();
+        if args.get("limit").is_none() {
+            if let Some(max) = args.get("max_results").and_then(Value::as_u64) {
+                args["limit"] = json!(max.min(20));
+            }
+        }
+        return search(ctx, &args).await;
+    }
+    let (ctx, args) = (ctx.clone(), args.clone());
+    tokio::task::spawn_blocking(move || super::files::search_text(&ctx, &args))
+        .await
+        .unwrap_or_else(|e| Err(format!("tâche interrompue : {e}")))
+}
+
 pub async fn search(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let query = str_arg(args, "query")?;
     let terms = tokenize(&query);
@@ -251,6 +293,8 @@ mod tests {
             python_enabled: false,
             sandbox_enabled: false,
             subagents: false,
+            vision: false,
+            mcp: Default::default(),
             http: reqwest::Client::new(),
         }
     }

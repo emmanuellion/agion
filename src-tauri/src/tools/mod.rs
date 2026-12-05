@@ -12,7 +12,9 @@ pub mod diagnostics;
 pub mod document;
 pub mod files;
 pub mod git;
+pub mod image;
 pub mod office;
+pub mod outline;
 pub mod patch;
 pub mod project;
 pub mod python;
@@ -71,6 +73,8 @@ pub enum Requires {
     Python,
     Shell,
     Subagents,
+    /// A model that reads images.
+    Vision,
 }
 
 type BlockingFn = fn(&ToolContext, &Value) -> Result<Value, String>;
@@ -115,6 +119,10 @@ pub struct ToolContext {
     pub python_enabled: bool,
     pub sandbox_enabled: bool,
     pub subagents: bool,
+    /// The model reads images (view_image).
+    pub vision: bool,
+    /// Tools of the MCP servers, discovered at the start of a run.
+    pub mcp: crate::mcp::Tools,
     pub http: reqwest::Client,
 }
 
@@ -141,6 +149,8 @@ impl ToolContext {
             python_enabled: cfg.agent.python_enabled,
             sandbox_enabled: cfg.agent.sandbox_enabled,
             subagents: cfg.agent.subagents_enabled,
+            vision: cfg.vision(),
+            mcp: Default::default(),
             http: reqwest::Client::new(),
         }
     }
@@ -161,11 +171,24 @@ impl ToolContext {
             Requires::Python => self.python_enabled,
             Requires::Shell => self.shell_enabled,
             Requires::Subagents => self.subagents,
+            Requires::Vision => self.vision,
         }
     }
 
     fn offers(&self, spec: &ToolSpec) -> bool {
-        self.provides(spec.requires) && !self.tools.disabled.iter().any(|name| name == spec.name)
+        self.provides(spec.requires) && !self.disabled(spec.name)
+    }
+
+    fn disabled(&self, name: &str) -> bool {
+        self.tools.disabled.iter().any(|disabled| disabled == name)
+    }
+
+    /// The MCP tool behind a model-facing name.
+    pub fn mcp_tool(&self, name: &str) -> Option<&crate::mcp::McpTool> {
+        if !crate::mcp::is_mcp(name) {
+            return None;
+        }
+        self.mcp.iter().find(|tool| tool.name == name)
     }
 }
 
@@ -224,20 +247,37 @@ impl ToolRegistry {
 
     /// OpenAI-style function definitions for the tools offered in this context.
     pub fn definitions(ctx: &ToolContext) -> Vec<Value> {
-        catalog::TOOLS
-            .iter()
-            .filter(|spec| ctx.offers(spec))
-            .map(|spec| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": spec.name,
-                        "description": spec.description,
-                        "parameters": (spec.parameters)()
-                    }
-                })
+        let builtin = catalog::TOOLS.iter().filter(|spec| ctx.offers(spec)).map(|spec| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": spec.name,
+                    "description": spec.description,
+                    "parameters": (spec.parameters)()
+                }
             })
-            .collect()
+        });
+        let mcp = ctx.mcp.iter().filter(|tool| !ctx.disabled(&tool.name)).map(|tool| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": format!("[MCP {}] {}", tool.server, tool.description),
+                    "parameters": tool.schema
+                }
+            })
+        });
+        builtin.chain(mcp).collect()
+    }
+
+    /// Changes something: refused in plan mode and by sub-agents.
+    pub fn mutates(ctx: &ToolContext, name: &str) -> bool {
+        match ctx.mcp_tool(name) {
+            Some(tool) => !tool.read_only,
+            // browse asks first (Write risk) but changes nothing: plan mode may use it.
+            None if name == "browse" => false,
+            None => Self::find(name).is_some_and(|spec| spec.risk.mutates()),
+        }
     }
 
     pub fn catalog() -> Vec<ToolInfo> {
@@ -256,6 +296,16 @@ impl ToolRegistry {
 
     /// Resolves the paths of a call and describes it, before any approval.
     pub fn assess(ctx: &ToolContext, name: &str, args: &Value) -> Assessment {
+        if let Some(tool) = ctx.mcp_tool(name) {
+            // Configured by the user, but its effects are unknown: anything
+            // not declared read-only is treated as a write.
+            return Assessment {
+                risk: if tool.read_only { Risk::Network } else { Risk::Write },
+                summary: format!("{} › {}", tool.server, tool.tool),
+                outside: false,
+                invalid: None,
+            };
+        }
         let Some(spec) = Self::find(name) else {
             return Assessment {
                 risk: Risk::Shell,
@@ -275,6 +325,12 @@ impl ToolRegistry {
             };
             if raw.trim().is_empty() {
                 continue;
+            }
+            if name == "view_image" {
+                if let Some(path) = image::preview_path(ctx, raw) {
+                    pretty.push((field, path.file_name().unwrap_or_default().to_string_lossy().to_string()));
+                    continue;
+                }
             }
             match ctx.guard.resolve(raw) {
                 Ok(resolved) => {
@@ -326,6 +382,9 @@ impl ToolRegistry {
         args: &Value,
         max_chars: usize,
     ) -> ToolResult {
+        if let Some(tool) = ctx.mcp_tool(name) {
+            return Self::wrap(crate::mcp::call(&ctx.tools.mcp_servers, tool, args).await, max_chars);
+        }
         let result = match Self::find(name).map(|spec| &spec.handler) {
             Some(Handler::Blocking(run)) => {
                 let (run, ctx, args) = (*run, ctx.clone(), args.clone());
@@ -490,6 +549,8 @@ pub(crate) fn test_context(dir: &std::path::Path) -> ToolContext {
         python_enabled: false,
         sandbox_enabled: false,
         subagents: false,
+        vision: false,
+        mcp: Default::default(),
         http: reqwest::Client::new(),
     }
 }
@@ -517,6 +578,48 @@ mod tests {
         assert_eq!(parsed["result"]["path"], "rapport.md");
         assert_eq!(parsed["result"]["count"], 3);
         assert_eq!(parsed["truncated"], true);
+    }
+
+    #[test]
+    fn diagnostics_is_always_a_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = test_context(tmp.path());
+        // The language server runs build scripts and proc-macros: code execution.
+        let file = ToolRegistry::assess(&ctx, "diagnostics", &serde_json::json!({"path": "src/main.rs"}));
+        assert_eq!(file.risk, Risk::Shell);
+        assert!(ToolRegistry::mutates(&ctx, "diagnostics"));
+        let project = ToolRegistry::assess(&ctx, "diagnostics", &serde_json::json!({}));
+        assert_eq!(project.risk, Risk::Shell);
+    }
+
+    #[test]
+    fn browse_asks_first_but_changes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = test_context(tmp.path());
+        let call = ToolRegistry::assess(&ctx, "browse", &serde_json::json!({"url": "https://example.com"}));
+        assert_eq!(call.risk, Risk::Write);
+        assert!(!ToolRegistry::mutates(&ctx, "browse"));
+    }
+
+    #[tokio::test]
+    async fn search_text_ranks_by_meaning_on_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.rs"), "fn calculate_total() -> i32 { 42 }
+").unwrap();
+        std::fs::write(tmp.path().join("b.md"), "Notes de réunion.
+").unwrap();
+        let ctx = test_context(tmp.path());
+        let exact = ToolRegistry::execute(&ctx, "search_text", &serde_json::json!({"query": "calculate_total"}), 20_000).await;
+        assert!(!exact.is_error, "{}", exact.content);
+        let meaning = ToolRegistry::execute(
+            &ctx,
+            "search_text",
+            &serde_json::json!({"query": "calculate total function", "by_meaning": true}),
+            20_000,
+        )
+        .await;
+        assert!(!meaning.is_error, "{}", meaning.content);
+        assert!(meaning.content.contains("a.rs"), "{}", meaning.content);
     }
 
     #[test]

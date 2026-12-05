@@ -16,7 +16,9 @@ pub struct PathInfo {
 const DANGEROUS_EXTENSIONS: &[&str] = &[
     "exe", "msi", "bat", "cmd", "com", "scr", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh",
     "lnk", "url", "app", "dmg", "pkg", "deb", "rpm", "appimage", "sh", "command", "py", "pl", "rb",
-    "jar", "reg",
+    "jar", "reg", "hta", "cpl", "msc", "chm", "pif", "scf", "wsc", "sct", "psm1", "inf",
+    "application", "appref-ms", "settingcontent-ms", "library-ms", "search-ms", "xll", "iso", "img",
+    "vhd", "vhdx", "msp",
 ];
 
 pub fn info(raw: &str, workspace: &Path) -> Result<PathInfo, String> {
@@ -54,11 +56,22 @@ fn resolve(raw: &str, workspace: &Path) -> Result<PathBuf, String> {
     if raw.is_empty() {
         return Err("Chemin vide".into());
     }
+    let network = |path: &str| {
+        crate::security::is_network_path(path, &[workspace])
+            .then(|| format!("Chemin réseau refusé : {raw}"))
+    };
+    if let Some(error) = network(raw) {
+        return Err(error);
+    }
 
     // Accept file:// URLs too, in case a previous assistant produced one.
     if let Ok(url) = url::Url::parse(raw) {
         if url.scheme() == "file" {
             if let Ok(path) = url.to_file_path() {
+                // file://host/share becomes \\host\share.
+                if let Some(error) = network(&path.to_string_lossy()) {
+                    return Err(error);
+                }
                 if path.exists() {
                     return Ok(path);
                 }
@@ -67,6 +80,10 @@ fn resolve(raw: &str, workspace: &Path) -> Result<PathBuf, String> {
     }
 
     let expanded = crate::config::expand_tilde(raw);
+    // "~///host/s" expands to "//host/s".
+    if let Some(error) = network(&expanded.to_string_lossy()) {
+        return Err(error);
+    }
     let candidates: Vec<PathBuf> = if expanded.is_absolute() {
         vec![expanded]
     } else {
@@ -120,6 +137,16 @@ mod tests {
         std::fs::write(tmp.path().join("setup.exe"), "MZ").unwrap();
         let found = info("setup.exe", tmp.path()).unwrap();
         assert!(found.dangerous);
+    }
+
+    #[test]
+    fn flags_html_applications_and_refuses_network_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("page.hta"), "<script>").unwrap();
+        assert!(info("page.hta", tmp.path()).unwrap().dangerous);
+        assert!(info(r"\\evil.example\s\x", tmp.path()).is_err());
+        assert!(info("file://evil.example/s/x", tmp.path()).is_err());
+        assert!(info("~///evil.example/s/x", tmp.path()).unwrap_err().contains("réseau"));
     }
 
     #[test]

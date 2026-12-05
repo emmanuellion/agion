@@ -1,4 +1,60 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Scratch folder for run_python scripts and sandboxed Windows shell batches.
+/// On Windows it is also the sandbox's TEMP and its only writable spot in data_dir.
+pub fn scratch_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("python-runs")
+}
+
+/// Kills a process and everything it started: cmd, sh, sandbox-exec and npx
+/// run the real program as a child. On Unix, `pid` must lead its own process
+/// group (spawned with `process_group(0)`).
+pub fn kill_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .output();
+    }
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .output();
+    }
+}
+
+/// Runs a command to the end and returns its output, or None once `timeout`
+/// is over: the command is then killed with everything it started.
+pub async fn output_within(
+    mut command: tokio::process::Command,
+    timeout: std::time::Duration,
+) -> std::io::Result<Option<std::process::Output>> {
+    use std::process::Stdio;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    let child = command.spawn()?;
+    let pid = child.id();
+    let wait = child.wait_with_output();
+    tokio::pin!(wait);
+    match tokio::time::timeout(timeout, &mut wait).await {
+        Ok(output) => output.map(Some),
+        // Before the child is dropped: taskkill /T needs the parent alive.
+        Err(_) => {
+            if let Some(pid) = pid {
+                kill_tree(pid);
+            }
+            Ok(None)
+        }
+    }
+}
 
 /// Whether an OS sandbox can be used on this platform.
 pub fn available() -> bool {
@@ -23,13 +79,15 @@ fn quote(path: &Path) -> String {
         .replace('"', "\\\"")
 }
 
-/// Seatbelt profile: read everywhere, write only in the workspace, app data and
-/// temporary directories. Network is denied for sandboxed Python/shell.
+/// Seatbelt profile: read everywhere, write only in the workspace, the scratch
+/// folder and temporary directories. Network is denied for sandboxed Python/shell.
+/// The rest of data_dir (config.json, python-env, sessions) stays read-only:
+/// sandboxed code must not rewrite the settings; python_setup runs unsandboxed.
 #[cfg(target_os = "macos")]
 pub fn profile(workspace: &Path, data_dir: &Path) -> String {
     let mut writable: Vec<String> = vec![
         quote(workspace),
-        quote(data_dir),
+        quote(&scratch_dir(data_dir)),
         "/private/tmp".to_string(),
         "/tmp".to_string(),
         "/dev/null".to_string(),
@@ -119,7 +177,8 @@ pub fn shell_command(
     #[cfg(windows)]
     {
         let mut cmd = tokio::process::Command::new("cmd");
-        cmd.arg("/C").arg(command);
+        // Raw: Rust's quoting turns `"` into `\"`, which cmd.exe keeps as is.
+        cmd.arg("/C").raw_arg(command);
         cmd
     }
     #[cfg(not(windows))]
@@ -136,29 +195,26 @@ mod tests {
 
     #[test]
     fn sandbox_capability_is_explicit() {
-        #[cfg(target_os = "macos")]
-        assert!(available());
-        #[cfg(not(target_os = "macos"))]
-        assert!(!available());
+        // Windows reports true and fails closed in run_windows when no backend works.
+        assert_eq!(
+            available(),
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     #[tokio::test]
-    async fn real_windows_sandbox_runs_echo() {
-        let dir = tempfile::tempdir().unwrap();
-        let output = run_windows(
-            Path::new("cmd.exe"),
-            &["/C".to_string(), "echo sandbox-ok".to_string()],
-            dir.path(),
-            dir.path(),
-            dir.path(),
-            30,
-            &[],
-        )
-        .expect("sandbox Windows");
-        assert!(output.status.success());
-        assert!(String::from_utf8_lossy(&output.stdout).contains("sandbox-ok"));
+    async fn cmd_keeps_the_quotes_of_the_command() {
+        let dir = std::env::temp_dir();
+        let output = shell_command(r#"echo "a b""#, &dir, &dir, false)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), r#""a b""#);
     }
+
+    // The real AppContainer run lives in tests/windows_sandbox.rs: its probe
+    // relaunches the current executable, which libtest's harness cannot answer.
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -168,7 +224,8 @@ mod tests {
             Path::new("/tmp/agion-data"),
         );
         assert!(text.contains("/tmp/agion-workspace"));
-        assert!(text.contains("/tmp/agion-data"));
+        assert!(text.contains("(subpath \"/tmp/agion-data/python-runs\")"));
+        assert!(!text.contains("(subpath \"/tmp/agion-data\")"));
         assert!(text.contains("(deny network*)"));
         assert!(text.contains("(deny file-write*)"));
     }
@@ -196,7 +253,45 @@ pub fn run_windows(
     timeout_secs: u64,
     envs: &[(String, String)],
 ) -> Result<WindowsOutput, String> {
-    use sandboxrs_windows::{Sandbox, Stdio};
+    use sandboxrs_windows::Stdio;
+    let (sandbox, program, scratch) = windows_sandbox(program, cwd, workspace, data_dir, timeout_secs)?;
+    let mut command = sandbox.command(&program);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("TEMP", &scratch)
+        .env("TMP", &scratch);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    let output = command
+        .output()
+        .map_err(|error| format!("exécution sandbox Windows impossible : {error}"))?;
+    Ok(WindowsOutput {
+        status: output.status,
+        stdout: output.stdout,
+        stderr: output.stderr,
+        backend: output.backend.label().to_string(),
+        duration_ms: output.duration.as_millis() as u64,
+    })
+}
+
+
+/// The AppContainer policy shared by foreground and background runs: the
+/// workspace, the cwd and a scratch folder writable, the program's folder
+/// readable. Returns the sandbox, the resolved program and the scratch folder.
+#[cfg(target_os = "windows")]
+fn windows_sandbox(
+    program: &Path,
+    cwd: &Path,
+    workspace: &Path,
+    data_dir: &Path,
+    timeout_secs: u64,
+) -> Result<(sandboxrs_windows::Sandbox, PathBuf, PathBuf), String> {
+    use sandboxrs_windows::Sandbox;
     use std::time::Duration;
 
     // Resolve bare command names (cmd.exe, python.exe) to absolute paths; the
@@ -216,46 +311,67 @@ pub fn run_windows(
             })
             .ok_or_else(|| format!("programme introuvable dans PATH : {}", program.display()))?
     };
-    let program_root = program
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(workspace);
+    // Grants are ACEs set recursively on every file and left behind, so keep
+    // them narrow: no %TEMP% or whole data_dir (config, sessions, backups).
+    let scratch = scratch_dir(data_dir);
+    std::fs::create_dir_all(&scratch)
+        .map_err(|error| format!("dossier temporaire du sandbox impossible : {error}"))?;
+    // AppContainers can already read %SystemRoot%; granting there is denied
+    // (or, elevated, would rewrite system ACLs).
+    let system_root = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let grantable = |path: &Path| {
+        !path.as_os_str().is_empty()
+            && !system_root.as_ref().is_some_and(|root| path.starts_with(root))
+    };
     let mut builder = Sandbox::builder(workspace)
         .read_write(workspace)
-        .read_write(data_dir)
+        .read_write(&scratch)
         .read_write(cwd)
-        .read_write(std::env::temp_dir())
-        .read_only(program_root)
         .timeout(Duration::from_secs(timeout_secs.clamp(1, 300)))
         .max_memory(2 * 1024 * 1024 * 1024)
         .max_processes(32)
         .identity("agion");
-    if let Some(resource_dir) = program.parent().and_then(|path| path.parent()) {
-        if !resource_dir.as_os_str().is_empty() {
-            builder = builder.read_only(resource_dir);
+    // Program folder and its parent (the bundled python/ and the resource dir);
+    // a batch in scratch is already covered and must not open data_dir.
+    if !program.starts_with(&scratch) {
+        for dir in program.ancestors().skip(1).take(2) {
+            if grantable(dir) {
+                builder = builder.read_only(dir);
+            }
         }
     }
     let sandbox = builder.build().map_err(|error| {
         format!("sandbox Windows indisponible ({error}). Désactive le sandbox ou utilise un système compatible.")
     })?;
+    Ok((sandbox, program, scratch))
+}
+
+/// Starts a sandboxed process without waiting for it. Its job object kills
+/// the whole tree when the child is dropped or Agion exits.
+#[cfg(target_os = "windows")]
+pub fn spawn_windows(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    workspace: &Path,
+    data_dir: &Path,
+    envs: &[(String, String)],
+) -> Result<sandboxrs_windows::SandboxChild, String> {
+    use sandboxrs_windows::Stdio;
+    let (sandbox, program, scratch) = windows_sandbox(program, cwd, workspace, data_dir, 300)?;
     let mut command = sandbox.command(&program);
     command
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .env("TEMP", &scratch)
+        .env("TMP", &scratch);
     for (key, value) in envs {
         command.env(key, value);
     }
-    let output = command
-        .output()
-        .map_err(|error| format!("exécution sandbox Windows impossible : {error}"))?;
-    Ok(WindowsOutput {
-        status: output.status,
-        stdout: output.stdout,
-        stderr: output.stderr,
-        backend: output.backend.label().to_string(),
-        duration_ms: output.duration.as_millis() as u64,
-    })
+    command
+        .spawn()
+        .map_err(|error| format!("lancement sandbox Windows impossible : {error}"))
 }

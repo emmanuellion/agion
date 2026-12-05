@@ -102,6 +102,8 @@ mod tests {
             python_enabled: true,
             sandbox_enabled: false,
             subagents: false,
+            vision: false,
+            mcp: Default::default(),
             http: reqwest::Client::new(),
         }
     }

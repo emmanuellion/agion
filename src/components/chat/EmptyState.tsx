@@ -1,28 +1,44 @@
-const SUGGESTIONS = [
-  "Liste les fichiers de mon espace de travail et propose un rangement par thème.",
-  "Résume le document le plus récent de mon espace de travail en dix lignes.",
-  "Cherche les nouveautés de llama.cpp de ce mois-ci et cite tes sources.",
+const STARTERS = [
+  {
+    label: "Ranger mes fichiers",
+    text: "Liste les fichiers de mon espace de travail et propose un rangement par thème.",
+  },
+  {
+    label: "Résumer un document",
+    text: "Résume le document le plus récent de mon espace de travail en dix lignes.",
+  },
+  {
+    label: "Faire une veille",
+    text: "Cherche les nouveautés de llama.cpp de ce mois-ci et cite tes sources.",
+  },
 ];
 
-export function EmptyState({
-  workspace,
-  onPick,
-}: {
-  workspace: string;
-  onPick: (text: string) => void;
-}) {
+function greeting(hour = new Date().getHours()): string {
+  return hour >= 5 && hour < 18 ? "Bonjour" : "Bonsoir";
+}
+
+/** Shown above the composer while the conversation is empty. */
+export function EmptyState({ workspace }: { workspace: string }) {
   return (
     <div className="empty">
-      <h2>Par quoi on commence ?</h2>
+      <h2>{greeting()}, par quoi on commence ?</h2>
       <p>
-        L'agent lit et modifie les fichiers de <code>{workspace}</code>, cherche sur le web et
-        te demande ton accord avant d'écrire ou de supprimer.
+        L'agent travaille dans <code>{workspace}</code> et demande ton accord avant d'écrire ou de
+        supprimer.
       </p>
-      <ul className="empty__suggestions">
-        {SUGGESTIONS.map((text) => (
-          <li key={text}>
-            <button type="button" onClick={() => onPick(text)}>
-              {text}
+    </div>
+  );
+}
+
+/** Ready-made requests, under the composer of an empty conversation. */
+export function Starters({ onPick }: { onPick: (text: string) => void }) {
+  return (
+    <div className="starters">
+      <ul>
+        {STARTERS.map((starter) => (
+          <li key={starter.label}>
+            <button type="button" onClick={() => onPick(starter.text)} title={starter.text}>
+              {starter.label}
             </button>
           </li>
         ))}

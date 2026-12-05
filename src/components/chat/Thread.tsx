@@ -62,6 +62,33 @@ export function Thread({
     if (el) el.scrollTop = el.scrollHeight;
   };
 
+  // "Derniers messages" glides down with an ease-in-out; any wheel, touch or key stops it.
+  const glide = useRef(0);
+  const stopGlide = () => cancelAnimationFrame(glide.current);
+  const glideToBottom = () => {
+    const el = scroller.current;
+    if (!el) return;
+    stopGlide();
+    const from = el.scrollTop;
+    const distance = el.scrollHeight - el.clientHeight - from;
+    if (distance <= 0 || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      toBottom();
+      return;
+    }
+    // Longer trips take a little longer, never more than half a second.
+    const duration = Math.min(500, 250 + distance / 8);
+    const start = performance.now();
+    const frame = (now: number) => {
+      const t = Math.min(1, (now - start) / duration);
+      const eased = t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
+      // The target is read each frame: a streamed answer keeps growing.
+      el.scrollTop = from + (el.scrollHeight - el.clientHeight - from) * eased;
+      if (t < 1) glide.current = requestAnimationFrame(frame);
+    };
+    glide.current = requestAnimationFrame(frame);
+  };
+  useEffect(() => stopGlide, []);
+
   // Opening a conversation always starts at its end.
   useEffect(() => {
     setPinned(true);
@@ -91,6 +118,9 @@ export function Thread({
     <div
       className="thread"
       ref={scroller}
+      onWheel={stopGlide}
+      onTouchStart={stopGlide}
+      onKeyDown={stopGlide}
       onScroll={(event) => {
         const el = event.currentTarget;
         setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
@@ -164,10 +194,7 @@ export function Thread({
       <button
         type="button"
         className={cn("thread__jump", !pinned && blocks.length > 0 && "is-visible")}
-        onClick={() => {
-          setPinned(true);
-          toBottom();
-        }}
+        onClick={glideToBottom}
         tabIndex={pinned ? -1 : 0}
         aria-hidden={pinned}
       >

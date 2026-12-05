@@ -89,6 +89,8 @@ pub async fn prepare(
     tools: &[Value],
     budget: usize,
     structured: bool,
+    // App data folder when the model reads images: view_image results get their image.
+    images: Option<&std::path::Path>,
 ) -> PreparedContext {
     let build = |session: &Session, recent: &[Message]| {
         let system = match &session.compacted_summary {
@@ -107,8 +109,13 @@ pub async fn prepare(
     let mut tokens = count_tokens(client, &messages, tools).await;
     let mut summarized_messages = 0;
     let mut dropped = 0;
+    // Images are joined after the checks below: keep room for them in the text budget.
+    let text_budget = |session: &Session| match images {
+        Some(_) => budget.saturating_sub(image_reserve(&session.messages[session.summary_through..])),
+        None => budget,
+    };
 
-    if tokens > budget * COMPACT_RATIO / 100 {
+    if tokens > text_budget(session) * COMPACT_RATIO / 100 {
         let split = split_for_summary(&session.messages, session.summary_through, KEEP_USER_TURNS);
         if split > session.summary_through && split < session.messages.len() {
             let input = transcript(
@@ -132,12 +139,13 @@ pub async fn prepare(
 
     // Still too long (one huge turn, or the summary failed): leave the oldest
     // turns out of this request. The stored history is untouched.
-    if tokens > budget {
+    let text_budget = text_budget(session);
+    if tokens > text_budget {
         let fixed = estimate_text_tokens(&messages[0].to_string())
             + estimate_text_tokens(&serde_json::to_string(tools).unwrap_or_default());
         let trimmed = crate::sessions::trim_history(
             &session.messages[session.summary_through..],
-            budget.saturating_sub(fixed).max(512),
+            text_budget.saturating_sub(fixed).max(512),
             cfg.preserve_reasoning(),
         );
         if trimmed.dropped > 0 {
@@ -147,6 +155,12 @@ pub async fn prepare(
         }
     }
 
+    if let Some(data_dir) = images {
+        let (with_images, joined) = crate::tools::image::attach(messages, data_dir);
+        messages = with_images;
+        tokens += joined * crate::tools::image::IMAGE_TOKENS;
+    }
+
     PreparedContext {
         messages,
         tokens,
@@ -154,6 +168,17 @@ pub async fn prepare(
         summarized_messages,
         dropped,
     }
+}
+
+/// Prompt cost of the images `attach` will join: successful view_image
+/// results, at most KEEP_IMAGES.
+fn image_reserve(messages: &[Message]) -> usize {
+    let viewed = messages
+        .iter()
+        .filter(|message| message.role == "tool" && message.name.as_deref() == Some("view_image"))
+        .filter(|message| message.content.as_deref().is_some_and(|content| content.contains("\"image_id\"")))
+        .count();
+    viewed.min(crate::tools::image::KEEP_IMAGES) * crate::tools::image::IMAGE_TOKENS
 }
 
 async fn count_tokens(client: &ChatClient, messages: &[Value], tools: &[Value]) -> usize {
@@ -196,5 +221,15 @@ mod tests {
         tool.name = Some("read_file".into());
         let text = transcript(None, &[tool]);
         assert!(text.contains("OUTIL (read_file)"));
+    }
+
+    #[test]
+    fn viewed_images_are_reserved_up_to_six() {
+        let image = |id: &str| Message::tool(id.into(), "view_image".into(), r#"{"ok":true,"result":{"image_id":"x.png"}}"#.into());
+        let failed = Message::tool("f".into(), "view_image".into(), r#"{"ok":false,"error":"introuvable"}"#.into());
+        let mut history = vec![user("u"), image("1"), failed];
+        assert_eq!(image_reserve(&history), crate::tools::image::IMAGE_TOKENS);
+        history.extend((0..8).map(|index| image(&index.to_string())));
+        assert_eq!(image_reserve(&history), 6 * crate::tools::image::IMAGE_TOKENS);
     }
 }

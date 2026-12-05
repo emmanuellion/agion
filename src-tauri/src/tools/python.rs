@@ -99,13 +99,12 @@ async fn capture(
     mut command: tokio::process::Command,
     timeout_secs: u64,
 ) -> Result<(std::process::Output, u64), String> {
-    command.stdin(Stdio::null()).kill_on_drop(true);
     no_window(&mut command);
     let started = Instant::now();
-    match tokio::time::timeout(Duration::from_secs(timeout_secs), command.output()).await {
-        Err(_) => Err(format!("processus interrompu après {timeout_secs}s")),
-        Ok(Err(error)) => Err(format!("impossible de lancer le processus : {error}")),
-        Ok(Ok(output)) => Ok((output, started.elapsed().as_millis() as u64)),
+    match crate::sandbox::output_within(command, Duration::from_secs(timeout_secs)).await {
+        Ok(None) => Err(format!("processus interrompu après {timeout_secs}s")),
+        Err(error) => Err(format!("impossible de lancer le processus : {error}")),
+        Ok(Some(output)) => Ok((output, started.elapsed().as_millis() as u64)),
     }
 }
 
@@ -286,7 +285,7 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
 
     let (program, prefix, environment) = interpreter(ctx).await?;
 
-    let runs_dir = ctx.data_dir.join("python-runs");
+    let runs_dir = crate::sandbox::scratch_dir(&ctx.data_dir);
     std::fs::create_dir_all(&runs_dir)
         .map_err(|e| format!("création du dossier de scripts impossible : {e}"))?;
     let script = runs_dir.join(format!("run-{}.py", uuid::Uuid::new_v4()));
@@ -400,6 +399,8 @@ mod tests {
             python_enabled: true,
             sandbox_enabled: false,
             subagents: false,
+            vision: false,
+            mcp: Default::default(),
             http: reqwest::Client::new(),
         }
     }

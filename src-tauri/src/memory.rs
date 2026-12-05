@@ -126,11 +126,12 @@ pub fn remember(data_dir: &Path, name: &str, content: &str) -> Result<MemoryEntr
     let tmp = path.with_extension("md.tmp");
     std::fs::write(&tmp, content.as_bytes())
         .map_err(|e| format!("écriture mémoire impossible : {e}"))?;
-    #[cfg(windows)]
-    if path.exists() {
-        let _ = std::fs::remove_file(&path);
-    }
-    std::fs::rename(&tmp, &path).map_err(|e| format!("finalisation mémoire impossible : {e}"))?;
+    // rename replaces an existing file, on Windows too: deleting it first
+    // would lose both versions if the rename failed.
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("finalisation mémoire impossible : {e}")
+    })?;
 
     Ok(MemoryEntry {
         name: path

@@ -10,12 +10,24 @@ interface Props {
   messages: Message[];
   /** Changes when the agent may have touched files, to reload the tree. */
   revision: number;
+  sessionId: string | null;
+  /** Folder of the conversation, to reload the tree when it changes. */
+  workspace: string | null;
   onClose: () => void;
   onOpenPath: (path: string) => void;
   onUndo: () => void;
 }
 
-export function SidePanel({ kind, messages, revision, onClose, onOpenPath, onUndo }: Props) {
+export function SidePanel({
+  kind,
+  messages,
+  revision,
+  sessionId,
+  workspace,
+  onClose,
+  onOpenPath,
+  onUndo,
+}: Props) {
   return (
     <aside className="panel" aria-label={kind === "files" ? "Fichiers" : "Historique"}>
       <header className="panel__head">
@@ -43,7 +55,12 @@ export function SidePanel({ kind, messages, revision, onClose, onOpenPath, onUnd
       </header>
       <div className="panel__body">
         {kind === "files" ? (
-          <FileTree revision={revision} onOpenPath={onOpenPath} />
+          <FileTree
+            revision={revision}
+            sessionId={sessionId}
+            workspace={workspace}
+            onOpenPath={onOpenPath}
+          />
         ) : (
           <ActivityLog messages={messages} />
         )}
@@ -54,9 +71,13 @@ export function SidePanel({ kind, messages, revision, onClose, onOpenPath, onUnd
 
 function FileTree({
   revision,
+  sessionId,
+  workspace,
   onOpenPath,
 }: {
   revision: number;
+  sessionId: string | null;
+  workspace: string | null;
   onOpenPath: (path: string) => void;
 }) {
   const [entries, setEntries] = useState<WorkspaceTreeEntry[] | null>(null);
@@ -65,7 +86,7 @@ function FileTree({
   useEffect(() => {
     let cancelled = false;
     api
-      .workspaceTree(undefined, 3)
+      .workspaceTree(sessionId, undefined, 3)
       .then((tree) => {
         if (cancelled) return;
         setEntries(tree);
@@ -77,7 +98,7 @@ function FileTree({
     return () => {
       cancelled = true;
     };
-  }, [revision]);
+  }, [revision, sessionId, workspace]);
 
   if (error) return <p className="panel__note is-error">{error}</p>;
   if (!entries) return <p className="panel__note">Lecture du dossier</p>;

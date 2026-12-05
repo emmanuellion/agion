@@ -38,9 +38,14 @@ fn language(path: &Path) -> Option<(&'static str, &'static str, &'static [&'stat
 fn find_program(program: &str) -> Option<String> {
     let paths = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&paths) {
-        let candidate = dir.join(program);
-        if candidate.is_file() {
-            return Some(candidate.to_string_lossy().to_string());
+        // On Windows npm puts an extensionless sh shim next to the .cmd; it
+        // is not executable there.
+        #[cfg(not(windows))]
+        {
+            let candidate = dir.join(program);
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().to_string());
+            }
         }
         #[cfg(windows)]
         {
@@ -114,12 +119,27 @@ fn severity(value: &Value) -> String {
     .to_string()
 }
 
-fn diagnostics_from(value: &Value, uri: &str) -> Vec<LspDiagnostic> {
-    let params = value.get("params").unwrap_or(&Value::Null);
-    if params.get("uri").and_then(|v| v.as_str()) != Some(uri) {
-        return Vec::new();
+/// Whether two file URIs name the same file: servers may rewrite the URI
+/// (rust-analyzer sends `file:///c:/` for `file:///C:/`).
+fn same_file(a: &str, b: &str) -> bool {
+    let path = |uri: &str| url::Url::parse(uri).ok()?.to_file_path().ok();
+    match (path(a), path(b)) {
+        (Some(a), Some(b)) if cfg!(windows) => {
+            a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+        }
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
     }
-    params
+}
+
+/// The diagnostics of a publishDiagnostics notification, None when it is for
+/// another file.
+fn diagnostics_from(value: &Value, uri: &str) -> Option<Vec<LspDiagnostic>> {
+    let params = value.get("params").unwrap_or(&Value::Null);
+    if !same_file(params.get("uri").and_then(|v| v.as_str())?, uri) {
+        return None;
+    }
+    let found = params
         .get("diagnostics")
         .and_then(|v| v.as_array())
         .map(|items| {
@@ -140,7 +160,8 @@ fn diagnostics_from(value: &Value, uri: &str) -> Vec<LspDiagnostic> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    Some(found)
 }
 
 async fn shutdown(mut child: Child, stdin: &mut ChildStdin) {
@@ -180,13 +201,17 @@ pub async fn diagnostics(ctx: &ToolContext, args: &Value) -> Result<Value, Strin
         .map_err(|_| "workspace invalide".to_string())?
         .to_string();
 
-    let mut child = Command::new(&program)
+    let mut command = Command::new(&program);
+    command
         .args(args_for_server)
         .current_dir(&ctx.workspace)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let mut child = command
         .spawn()
         .map_err(|e| format!("lancement LSP impossible : {e}"))?;
     let mut stdin = child
@@ -244,8 +269,11 @@ pub async fn diagnostics(ctx: &ToolContext, args: &Value) -> Result<Value, Strin
             if message.get("method").and_then(|v| v.as_str())
                 == Some("textDocument/publishDiagnostics")
             {
-                let found = diagnostics_from(&message, &uri);
-                return Ok::<Vec<LspDiagnostic>, String>(found);
+                // Servers also publish for other files (dependencies, the
+                // rest of the project): wait for the one asked.
+                if let Some(found) = diagnostics_from(&message, &uri) {
+                    return Ok::<Vec<LspDiagnostic>, String>(found);
+                }
             }
         }
     })
@@ -295,6 +323,8 @@ mod tests {
             python_enabled: false,
             sandbox_enabled: false,
             subagents: false,
+            vision: false,
+            mcp: Default::default(),
             http: reqwest::Client::new(),
         };
         let result = diagnostics(&ctx, &json!({"path": "bad.cpp"})).await;
@@ -313,9 +343,24 @@ mod tests {
                 "severity":1,"message":"erreur","source":"rust-analyzer"
             }]}
         });
-        let found = diagnostics_from(&message, "file:///a.rs");
+        let found = diagnostics_from(&message, "file:///a.rs").unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].line, 3);
         assert_eq!(found[0].severity, "error");
+    }
+
+    #[test]
+    fn skips_diagnostics_of_other_files() {
+        let message = |uri: &str| json!({"params":{"uri":uri,"diagnostics":[]}});
+        let (asked, other, rewritten) = if cfg!(windows) {
+            ("file:///C:/p/a.rs", "file:///C:/p/b.rs", "file:///c:/p/a.rs")
+        } else {
+            ("file:///p/a.rs", "file:///p/b.rs", "file:///p/./a.rs")
+        };
+        assert!(diagnostics_from(&message(other), asked).is_none());
+        assert!(diagnostics_from(&message(asked), asked).is_some());
+        if cfg!(windows) {
+            assert!(diagnostics_from(&message(rewritten), asked).is_some());
+        }
     }
 }

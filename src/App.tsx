@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AppInfo,
   Config,
   ModelCandidate,
   ServerStatus,
+  Session,
   SessionSummary,
   SettingsTab,
 } from "./lib/types";
@@ -14,8 +16,8 @@ import { useAgentRun } from "./hooks/useAgentRun";
 import { useApiModels } from "./hooks/useApiModels";
 import { useTheme } from "./hooks/useTheme";
 import { useToasts } from "./hooks/useToasts";
-import { Composer, type ModelChoice } from "./components/chat/Composer";
-import { EmptyState } from "./components/chat/EmptyState";
+import { Composer, type ConversationStats, type ModelChoice } from "./components/chat/Composer";
+import { EmptyState, Starters } from "./components/chat/EmptyState";
 import { PlanPanel } from "./components/chat/PlanPanel";
 import { Thread } from "./components/chat/Thread";
 import { Sidebar } from "./components/layout/Sidebar";
@@ -55,6 +57,19 @@ export default function App() {
   const run = useAgentRun(toast, refreshSessions);
   const { session, running, show } = run;
   const currentId = session?.id ?? null;
+  const turns = run.messages.filter((message) => message.role === "user").length;
+  const stats: ConversationStats | null =
+    turns > 0
+      ? {
+          turns,
+          steps: run.messages.filter((message) => message.role === "assistant").length,
+          input: session?.usage.prompt_tokens ?? 0,
+          output: session?.usage.completion_tokens ?? 0,
+          cached: session?.usage.cached_tokens ?? 0,
+          speed: run.speed,
+          context: run.context,
+        }
+      : null;
 
   useTheme(config?.ui.theme ?? "system");
   const apiModels = useApiModels(config?.model.profiles ?? []);
@@ -130,14 +145,10 @@ export default function App() {
       setConfig(saved);
       void api.getAppInfo().then(setAppInfo);
       void api.listModels().then(setModels);
-      toast(
-        "success",
-        serverChanged && server?.state === "running"
-          ? "Réglages enregistrés. Redémarre le serveur local pour les appliquer."
-          : "Réglages enregistrés.",
-      );
+      // The settings dialog stays open and shows both messages itself.
+      return { config: saved, restart: serverChanged && server?.state === "running" };
     },
-    [config, server?.state, toast],
+    [config, server?.state],
   );
 
   const selectModel = useCallback(
@@ -167,12 +178,15 @@ export default function App() {
   const newChat = useCallback(async () => {
     if (running) return;
     try {
-      show(await api.createSession());
+      // A new conversation stays in the folder of the one on screen.
+      let created = await api.createSession();
+      if (session?.workspace) created = await api.setSessionWorkspace(created.id, session.workspace);
+      show(created);
       setSessions(await api.listSessions());
     } catch (cause) {
       toast("error", errorMessage(cause));
     }
-  }, [running, show, toast]);
+  }, [running, session?.workspace, show, toast]);
 
   const selectSession = useCallback(
     (id: string) => {
@@ -215,12 +229,51 @@ export default function App() {
     [currentId, run, toast],
   );
 
+  // The settings' folder, then the folders of the latest conversations.
+  const workspaces = useMemo(() => {
+    const own = sessions.flatMap((item) => (item.workspace ? [item.workspace] : []));
+    return [...new Set([config?.agent.workspace ?? "", ...own])].filter(Boolean).slice(0, 9);
+  }, [sessions, config?.agent.workspace]);
+
+  const changeWorkspace = useCallback(
+    async (path: string) => {
+      if (!currentId) return;
+      try {
+        // The settings' folder is stored as no choice, so it follows the settings.
+        const own = path === config?.agent.workspace ? null : path;
+        run.setSession(await api.setSessionWorkspace(currentId, own));
+        setSessions(await api.listSessions());
+      } catch (cause) {
+        toast("error", errorMessage(cause));
+      }
+    },
+    [currentId, config?.agent.workspace, run, toast],
+  );
+
+  const pickWorkspace = useCallback(async () => {
+    const picked = await openDialog({ directory: true, multiple: false });
+    if (typeof picked === "string") await changeWorkspace(picked);
+  }, [changeWorkspace]);
+
+  const editSessions = useCallback(
+    async (change: Promise<Session | void>) => {
+      try {
+        const updated = await change;
+        if (updated && updated.id === currentId) run.setSession(updated);
+        setSessions(await api.listSessions());
+      } catch (cause) {
+        toast("error", errorMessage(cause));
+      }
+    },
+    [currentId, run, toast],
+  );
+
   const openPath = useCallback(
     async (path: string) => {
       try {
-        const info = await api.localPathInfo(path);
+        const info = await api.localPathInfo(path, currentId);
         if (!info.dangerous) {
-          await api.openLocalPath(path);
+          await api.openLocalPath(path, currentId);
           return;
         }
         setConfirmation({
@@ -229,13 +282,15 @@ export default function App() {
           confirmLabel: "Ouvrir le fichier",
           danger: true,
           onConfirm: () =>
-            void api.openLocalPath(path, true).catch((cause) => toast("error", errorMessage(cause))),
+            void api
+              .openLocalPath(path, currentId, true)
+              .catch((cause) => toast("error", errorMessage(cause))),
         });
       } catch (cause) {
         toast("error", errorMessage(cause));
       }
     },
-    [toast],
+    [currentId, toast],
   );
 
   const undo = useCallback(async () => {
@@ -259,7 +314,10 @@ export default function App() {
     const text = (drafts[currentId] ?? "").trim();
     if (!text) return;
     setDrafts((previous) => ({ ...previous, [currentId]: "" }));
-    void run.send(text);
+    void run.send(text).then((sent) => {
+      // Refused before it was stored: give the text back unless a new one was typed.
+      if (!sent) setDrafts((previous) => (previous[currentId] ? previous : { ...previous, [currentId]: text }));
+    });
   };
 
   useEffect(() => {
@@ -366,13 +424,17 @@ export default function App() {
   ];
 
   return (
-    <div className={cn("app", sidebarHidden && "is-sidebar-hidden", panel && "has-panel")}>
+    <div
+      className={cn("app", sidebarHidden && "is-sidebar-hidden", panel && "has-panel")}
+      data-width={config.ui.chat_width}
+    >
       <Sidebar
         sessions={sessions}
         currentId={currentId}
         running={running}
         server={usesApi ? null : server}
         modelName={activeModelName(config)}
+        serviceName={usesApi ? (activeProfile(config)?.name ?? null) : null}
         onNew={() => void newChat()}
         onSelect={selectSession}
         onDelete={(target) =>
@@ -384,11 +446,15 @@ export default function App() {
             onConfirm: () => void deleteSession(target.id),
           })
         }
+        onRename={(id, title) => void editSessions(api.renameSession(id, title))}
+        onMove={(id, collection) => void editSessions(api.setSessionCollection(id, collection))}
+        onRenameCollection={(from, to) => void editSessions(api.renameCollection(from, to))}
         onOpenSettings={() => setSettingsTab("models")}
         onOpenServer={() => setServerOpen(true)}
       />
 
-      <main className="main">
+      {/* An empty conversation centres the greeting and the composer. */}
+      <main className={cn("main", run.messages.length === 0 && !running && !run.error && "is-empty")}>
         <Topbar
           title={session?.title ?? "Agion"}
           renameDisabled={running}
@@ -396,7 +462,6 @@ export default function App() {
           onToggleSidebar={() => setSidebarHidden((value) => !value)}
           panel={panel}
           onPanel={setPanel}
-          context={run.context}
           progress={running ? run.progress : null}
         />
 
@@ -420,12 +485,7 @@ export default function App() {
           onRegenerate={() => void run.regenerate()}
           onDismissError={() => run.setError(null)}
           empty={
-            <EmptyState
-              workspace={config.agent.workspace}
-              onPick={(text) =>
-                currentId && setDrafts((previous) => ({ ...previous, [currentId]: text }))
-              }
-            />
+            <EmptyState workspace={config.agent.workspace} />
           }
         />
 
@@ -446,7 +506,19 @@ export default function App() {
           apiModels={apiModels}
           onModelChange={(choice) => void selectModel(choice)}
           onOpenSettings={setSettingsTab}
+          stats={stats}
+          workspace={session?.workspace ?? config.agent.workspace}
+          workspaces={workspaces}
+          onWorkspaceChange={(path) => void changeWorkspace(path)}
+          onPickWorkspace={() => void pickWorkspace()}
         />
+        {run.messages.length === 0 && !running && !run.error && (
+          <Starters
+            onPick={(text) =>
+              currentId && setDrafts((previous) => ({ ...previous, [currentId]: text }))
+            }
+          />
+        )}
       </main>
 
       {panel && (
@@ -454,6 +526,8 @@ export default function App() {
           kind={panel}
           messages={run.messages}
           revision={revision}
+          sessionId={currentId}
+          workspace={session?.workspace ?? null}
           onClose={() => setPanel(null)}
           onOpenPath={(path) => void openPath(path)}
           onUndo={() => void undo()}
@@ -473,6 +547,7 @@ export default function App() {
             setSettingsTab(null);
             setServerOpen(true);
           }}
+          onRestartServer={api.serverRestart}
         />
       )}
 

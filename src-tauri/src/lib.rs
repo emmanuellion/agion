@@ -9,6 +9,7 @@ pub mod grammar;
 pub mod llm;
 pub mod local_path;
 pub mod lsp;
+pub mod mcp;
 pub mod memory;
 pub mod redact;
 pub mod sandbox;
@@ -105,6 +106,9 @@ pub fn run() {
             commands::get_session,
             commands::delete_session,
             commands::rename_session,
+            commands::set_session_workspace,
+            commands::set_session_collection,
+            commands::rename_collection,
             commands::send_message,
             commands::regenerate,
             commands::list_tools,
@@ -117,6 +121,7 @@ pub fn run() {
             commands::undo_last,
             commands::workspace_tree,
             commands::test_api_connection,
+            commands::mcp_list_tools,
             commands::list_skills,
             commands::save_skill,
             commands::delete_skill
@@ -125,6 +130,8 @@ pub fn run() {
         .expect("erreur au démarrage d'Agion")
         .run(|app, event| match event {
             tauri::RunEvent::Exit => {
+                crate::tools::shell::jobs::stop_all();
+                crate::mcp::stop_all();
                 let state = app.state::<AppState>().inner().clone();
                 tauri::async_runtime::block_on(async move {
                     state.shutdown().await;
@@ -148,7 +155,7 @@ mod eval_tasks {
         let raw = include_str!("../../evals/tasks.json");
         let value: serde_json::Value = serde_json::from_str(raw).unwrap();
         let tasks = value["tasks"].as_array().unwrap();
-        assert_eq!(tasks.len(), 30);
+        assert_eq!(tasks.len(), 37);
         let mut ids = std::collections::HashSet::new();
         for task in tasks {
             let id = task["id"].as_str().unwrap();

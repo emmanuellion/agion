@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { FolderTree, History, PanelLeft } from "lucide-react";
-import { cn, formatNumber } from "../../lib/format";
+import { cn } from "../../lib/format";
 
 export type SidePanelKind = "files" | "activity";
 
@@ -12,7 +12,6 @@ interface Props {
   onToggleSidebar: () => void;
   panel: SidePanelKind | null;
   onPanel: (panel: SidePanelKind | null) => void;
-  context: { tokens: number; budget: number } | null;
   progress: { step: number; maxSteps: number } | null;
 }
 
@@ -23,7 +22,6 @@ export function Topbar({
   onToggleSidebar,
   panel,
   onPanel,
-  context,
   progress,
 }: Props) {
   const [draft, setDraft] = useState<string | null>(null);
@@ -34,7 +32,6 @@ export function Topbar({
     setDraft(null);
     if (next && next !== title) onRename(next);
   };
-  const used = context ? Math.min(1, context.tokens / context.budget) : 0;
   const toggle = (kind: SidePanelKind) => onPanel(panel === kind ? null : kind);
 
   return (
@@ -81,17 +78,6 @@ export function Topbar({
       {progress && (
         <span className="topbar__meta">
           Étape {progress.step} sur {progress.maxSteps}
-        </span>
-      )}
-      {context && (
-        <span
-          className={cn("meter", used > 0.72 && "is-high")}
-          title={`Contexte : ${formatNumber(context.tokens)} tokens sur ${formatNumber(context.budget)}. Au-delà de 72 %, les anciens échanges sont résumés.`}
-        >
-          <span className="meter__track" aria-hidden>
-            <span style={{ transform: `scaleX(${used})` }} />
-          </span>
-          {Math.round(used * 100)} %
         </span>
       )}
       <button

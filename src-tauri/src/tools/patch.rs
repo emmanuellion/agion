@@ -1,6 +1,4 @@
 use serde_json::{json, Value};
-use std::process::Stdio;
-use std::time::Duration;
 
 use super::{str_arg, str_or, ToolContext};
 
@@ -13,55 +11,234 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     if !cwd.path.is_dir() {
         return Err("le dossier du patch n'existe pas".into());
     }
-    if !ctx.data_dir.starts_with(&ctx.workspace) {
-        ctx.backup(&[&ctx.workspace], "application de patch");
-    }
-    let dir = ctx.data_dir.join("patches");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("dossier de patch impossible : {e}"))?;
-    let file = dir.join(format!("{}.patch", uuid::Uuid::new_v4()));
-    std::fs::write(&file, patch.as_bytes())
-        .map_err(|e| format!("écriture du patch impossible : {e}"))?;
-
-    let check = git_apply(&cwd.path, &file, true).await;
-    if let Err(error) = &check {
-        let _ = std::fs::remove_file(&file);
-        return Err(format!("le patch ne s'applique pas : {error}"));
-    }
-    let result = git_apply(&cwd.path, &file, false).await;
-    let _ = std::fs::remove_file(&file);
-    let stdout = result?;
+    // Not `git apply`: it runs the clean/smudge filters a repository's
+    // .gitattributes and .git/config name, i.e. code chosen by the repository.
+    // Models often write "@@" without line numbers, or slightly wrong ones:
+    // each hunk is placed by its context instead.
+    let files = apply_by_context(ctx, &cwd.path, &patch)
+        .map_err(|e| format!("le patch ne s'applique pas : {e}"))?;
     Ok(json!({
         "cwd": ctx.guard.pretty(&cwd.path),
-        "result": stdout,
+        "result": format!("{} fichier(s) modifié(s) en plaçant chaque bloc par son contexte", files.len()),
+        "files": files,
         "undo_available": true
     }))
 }
 
-async fn git_apply(
-    cwd: &std::path::Path,
-    file: &std::path::Path,
-    check: bool,
-) -> Result<String, String> {
-    let mut command = tokio::process::Command::new("git");
-    command
-        .arg("-C")
-        .arg(cwd)
-        .arg("apply")
-        .arg("--whitespace=nowarn");
-    if check {
-        command.arg("--check");
+struct FilePatch {
+    old: Option<String>,
+    new: Option<String>,
+    /// Each hunk: the old start line of its @@ header, if any, and its lines.
+    hunks: Vec<(Option<usize>, Vec<(char, String)>)>,
+    /// Whether the new side ends with a newline, when a
+    /// "\ No newline at end of file" marker says so.
+    eol: Option<bool>,
+}
+
+/// `a/src/x.rs` -> `src/x.rs`; `/dev/null` -> None.
+fn patch_path(raw: &str) -> Option<String> {
+    let path = raw.split('\t').next().unwrap_or(raw).trim();
+    if path == "/dev/null" {
+        return None;
     }
-    command.arg(file).stdin(Stdio::null()).kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
-    let output = tokio::time::timeout(Duration::from_secs(60), command.output())
-        .await
-        .map_err(|_| "git apply a dépassé le délai".to_string())?
-        .map_err(|e| format!("git introuvable : {e}"))?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    Some(
+        path.strip_prefix("a/")
+            .or_else(|| path.strip_prefix("b/"))
+            .unwrap_or(path)
+            .to_string(),
+    )
+}
+
+fn parse_unified(patch: &str) -> Result<Vec<FilePatch>, String> {
+    let mut files: Vec<FilePatch> = Vec::new();
+    let lines: Vec<&str> = patch.lines().map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+    for (i, &line) in lines.iter().enumerate() {
+        // "--- x" is a file header only before "+++ y" and "@@": inside a
+        // hunk it is a removed line starting with "--" (an SQL or Lua comment).
+        let header = |at: usize, prefix: &str| lines.get(i + at).is_some_and(|l| l.starts_with(prefix));
+        if let Some(rest) = line.strip_prefix("--- ").filter(|_| header(1, "+++ ") && header(2, "@@")) {
+            files.push(FilePatch { old: patch_path(rest), new: None, hunks: Vec::new(), eol: None });
+        } else if let Some(rest) = line.strip_prefix("+++ ").filter(|_| i > 0 && lines[i - 1].starts_with("--- ") && header(1, "@@")) {
+            let file = files.last_mut().ok_or("ligne +++ sans ligne --- avant")?;
+            file.new = patch_path(rest);
+        } else if line.starts_with("@@") {
+            // "@@ -12,3 +12,4 @@": 12 only breaks ties between equal contexts.
+            let start = line
+                .strip_prefix("@@ -")
+                .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+                .and_then(|digits| digits.parse().ok());
+            files.last_mut().ok_or("bloc @@ sans fichier")?.hunks.push((start, Vec::new()));
+        } else if let Some(file) = files.last_mut().filter(|f| !f.hunks.is_empty()) {
+            let hunk = &mut file.hunks.last_mut().unwrap().1;
+            match line.chars().next() {
+                Some(kind @ (' ' | '-' | '+')) => hunk.push((kind, line[1..].to_string())),
+                None => hunk.push((' ', String::new())),
+                // "\ No newline at end of file" is about the side of the line before it.
+                Some('\\') => match hunk.last().map(|(kind, _)| *kind) {
+                    Some('-') => file.eol = file.eol.or(Some(true)),
+                    Some(_) => file.eol = Some(false),
+                    None => {}
+                },
+                _ => {} // "diff --git", "index"
+            }
+        }
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    if files.is_empty() || files.iter().all(|f| f.hunks.is_empty()) {
+        return Err("aucun bloc reconnu (lignes ---, +++ puis @@)".into());
+    }
+    Ok(files)
+}
+
+/// Finds `needle` in `lines`; a second pass ignores trailing spaces. When it
+/// appears several times, the line number of the @@ header (`hint`, 0-based)
+/// picks the closest one, as git does.
+fn locate(lines: &[String], needle: &[String], hint: Option<usize>) -> Result<usize, String> {
+    for loose in [false, true] {
+        // File lines keep their own \r: it is not part of the text.
+        let same = |a: &String, b: &String| {
+            let a = a.strip_suffix('\r').unwrap_or(a);
+            if loose { a.trim_end() == b.trim_end() } else { a == b.as_str() }
+        };
+        let found: Vec<usize> = (0..=lines.len().saturating_sub(needle.len()))
+            .filter(|&i| lines.len() >= needle.len() && needle.iter().enumerate().all(|(k, n)| same(&lines[i + k], n)))
+            .collect();
+        match (found.len(), hint) {
+            (1, _) => return Ok(found[0]),
+            (0, _) => continue,
+            (_, Some(hint)) => return Ok(*found.iter().min_by_key(|&&i| i.abs_diff(hint)).unwrap()),
+            _ => return Err("contexte présent plusieurs fois : ajoute des lignes de contexte ou le numéro de ligne dans @@".into()),
+        }
+    }
+    Err("contexte introuvable dans le fichier".into())
+}
+
+/// Applies every hunk by matching its context lines, ignoring the numbers in
+/// the @@ header. Nothing is written unless every hunk of every file fits.
+fn apply_by_context(ctx: &ToolContext, root: &std::path::Path, patch: &str) -> Result<Vec<String>, String> {
+    let mut writes: Vec<(std::path::PathBuf, Option<String>)> = Vec::new();
+    // A second section on a file would reread the disk and its write would
+    // silently drop the first one's changes.
+    let mut seen: Vec<std::path::PathBuf> = Vec::new();
+    let mut claim = |path: &std::path::Path, name: &str| -> Result<(), String> {
+        if seen.iter().any(|p| p == path) {
+            return Err(format!("{name} est touché par plusieurs sections du patch : regroupe ses blocs dans une seule"));
+        }
+        seen.push(path.to_path_buf());
+        Ok(())
+    };
+    for file in parse_unified(patch)? {
+        let target = file.new.clone().or(file.old.clone()).ok_or("chemin de fichier absent")?;
+        let resolve = |name: &str| ctx.guard.resolve(&root.join(name).to_string_lossy());
+        let resolved = resolve(&target)?;
+        let path = resolved.path;
+        claim(&path, &target)?;
+        if file.new.is_none() {
+            // Deletion: only of a file holding exactly the lines it removes.
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("{target} : {e}"))?;
+            let removed: Vec<&str> = file.hunks.iter().flat_map(|(_, h)| h).filter(|(k, _)| *k != '+').map(|(_, l)| l.as_str()).collect();
+            if !text.lines().map(|l| l.trim_end_matches('\r')).eq(removed) {
+                return Err(format!("{target} : son contenu ne correspond pas aux lignes que le patch supprime"));
+            }
+            // The link itself, not its target, as delete_path does.
+            writes.push((resolved.requested, None));
+            continue;
+        }
+        let mut renamed_from = None;
+        let (mut lines, crlf, trailing) = if let Some(old) = &file.old {
+            // A rename reads the old name, writes the new one, removes the old.
+            let source = resolve(old)?;
+            let text = std::fs::read_to_string(&source.path).map_err(|e| format!("{old} : {e}"))?;
+            if source.path != path {
+                claim(&source.path, old)?;
+                if path.exists() {
+                    return Err(format!("{target} existe déjà : le patch y renomme {old}"));
+                }
+                renamed_from = Some(source.requested);
+            }
+            // Each line keeps its own ending; added lines take the most common one.
+            let crlf = text.matches("\r\n").count() * 2 > text.matches('\n').count();
+            let mut lines: Vec<String> =
+                text.split_inclusive('\n').map(|l| l.strip_suffix('\n').unwrap_or(l).to_string()).collect();
+            if crlf && !text.ends_with('\n') {
+                // Removed again below if it stays the last line.
+                lines.last_mut().into_iter().for_each(|last| last.push('\r'));
+            }
+            (lines, crlf, text.is_empty() || text.ends_with('\n'))
+        } else {
+            if path.exists() {
+                return Err(format!("{target} existe déjà : le patch le crée"));
+            }
+            (Vec::new(), false, true)
+        };
+        let ending = if crlf { "\r" } else { "" };
+        let original_len = lines.len();
+        let mut previous: Option<usize> = None;
+        // Lines added minus lines removed by the hunks already applied.
+        let mut shift: isize = 0;
+        for (n, (start, hunk)) in file.hunks.iter().enumerate() {
+            let old: Vec<String> = hunk.iter().filter(|(k, _)| *k != '+').map(|(_, l)| l.clone()).collect();
+            // The shift of earlier hunks only fits hunks given in file order.
+            if let (Some(start), Some(before)) = (*start, previous) {
+                if start < before {
+                    return Err(format!("{target}, bloc {} : @@ -{start} vient après @@ -{before} ; donne les blocs dans l'ordre du fichier", n + 1));
+                }
+            }
+            previous = start.or(previous);
+            if let Some(start) = start.filter(|&s| old.is_empty() && original_len > 0 && s > original_len) {
+                return Err(format!("{target}, bloc {} : la ligne {start} dépasse la fin du fichier ({original_len} lignes)", n + 1));
+            }
+            // "-12,3" starts at line 12; "-12,0" (pure addition) inserts after it.
+            let hint = start.map(|line| {
+                let line = if old.is_empty() { line } else { line.saturating_sub(1) };
+                line.saturating_add_signed(shift).min(lines.len())
+            });
+            let at = if old.is_empty() {
+                match hint {
+                    Some(at) => at,
+                    None if lines.is_empty() => 0,
+                    None => return Err(format!("{target}, bloc {} : aucune ligne de contexte pour le placer", n + 1)),
+                }
+            } else {
+                locate(&lines, &old, hint).map_err(|e| format!("{target}, bloc {} : {e}", n + 1))?
+            };
+            // Context lines keep the file's own text and ending.
+            let mut end = at;
+            let mut new = Vec::new();
+            for (kind, line) in hunk {
+                match kind {
+                    '+' => new.push(format!("{line}{ending}")),
+                    ' ' => {
+                        new.push(lines[end].clone());
+                        end += 1;
+                    }
+                    _ => end += 1,
+                }
+            }
+            shift += new.len() as isize - old.len() as isize;
+            lines.splice(at..end, new);
+        }
+        // git writes "x\n" for a new file unless the marker says otherwise.
+        let trailing = file.eol.unwrap_or(trailing);
+        let mut text = lines.join("\n");
+        if trailing && !lines.is_empty() {
+            text.push('\n');
+        } else if text.ends_with('\r') {
+            text.pop(); // the last line's ending, with nothing after it
+        }
+        writes.push((path, Some(text)));
+        writes.extend(renamed_from.map(|source| (source, None)));
+    }
+    let paths: Vec<&std::path::Path> = writes.iter().map(|(p, _)| p.as_path()).collect();
+    ctx.backup(&paths, "application de patch");
+    let mut done = Vec::new();
+    for (path, text) in &writes {
+        match text {
+            Some(text) => super::files::write_atomic(path, text.as_bytes())?,
+            None => std::fs::remove_file(path).map_err(|e| format!("suppression : {e}"))?,
+        }
+        done.push(ctx.guard.pretty(path));
+    }
+    Ok(done)
 }
 
 #[cfg(test)]
@@ -81,25 +258,43 @@ mod tests {
             python_enabled: false,
             sandbox_enabled: false,
             subagents: false,
+            vision: false,
+            mcp: Default::default(),
             http: reqwest::Client::new(),
         }
     }
 
     #[tokio::test]
-    async fn applies_a_simple_patch_when_git_exists() {
+    async fn places_hunks_without_line_numbers_by_context() {
+        let dir = std::env::temp_dir().join(format!("agion-patch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/main.rs"), "use x;\r\nfn hello() {}\r\nfn main() {}\r\n").unwrap();
+        let patch = "--- a/src/main.rs\n+++ b/src/main.rs\n@@\n-fn hello() {}\n+fn bonjour() {}\n fn main() {}\n";
+        run(&ctx(&dir), &json!({"patch": patch})).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("src/main.rs")).unwrap(),
+            "use x;\r\nfn bonjour() {}\r\nfn main() {}\r\n"
+        );
+        // An ambiguous context changes nothing.
+        std::fs::write(dir.join("b.txt"), "x\nx\n").unwrap();
+        let ambiguous = "--- a/b.txt\n+++ b/b.txt\n@@\n-x\n+y\n";
+        assert!(run(&ctx(&dir), &json!({"patch": ambiguous})).await.is_err());
+        // With line numbers, the closest copy is changed, as git does, and a
+        // pure addition lands after the named line.
+        std::fs::write(dir.join("c.txt"), "x\na\nx\nb\n").unwrap();
+        let numbered = "--- a/c.txt\n+++ b/c.txt\n@@ -3,1 +3,1 @@\n-x\n+y\n@@ -4,0 +5,1 @@\n+c\n";
+        run(&ctx(&dir), &json!({"patch": numbered})).await.unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("c.txt")).unwrap(), "x\na\ny\nb\nc\n");
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "x\nx\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn applies_a_simple_patch() {
         let dir = std::env::temp_dir().join(format!("agion-patch-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), "ancien\n").unwrap();
         let patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-ancien\n+nouveau\n";
-        if tokio::process::Command::new("git")
-            .arg("--version")
-            .output()
-            .await
-            .is_err()
-        {
-            std::fs::remove_dir_all(dir).unwrap();
-            return;
-        }
         run(&ctx(&dir), &json!({"patch": patch, "cwd": "."}))
             .await
             .unwrap();
@@ -108,5 +303,96 @@ mod tests {
             "nouveau\n"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn removed_sql_comment_is_a_line_not_a_header() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("q.sql"), "select 1;\n-- TODO\nselect 2;\n").unwrap();
+        let patch = "--- a/q.sql\n+++ b/q.sql\n@@ -1,3 +1,2 @@\n select 1;\n--- TODO\n select 2;\n";
+        let out = run(&ctx(dir.path()), &json!({"patch": patch})).await.unwrap();
+        assert_eq!(out["files"], json!(["q.sql"]));
+        assert_eq!(std::fs::read_to_string(dir.path().join("q.sql")).unwrap(), "select 1;\nselect 2;\n");
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert!(!names.iter().any(|n| n.to_string_lossy().contains("TODO")), "{names:?}");
+    }
+
+    #[tokio::test]
+    async fn creates_deletes_and_renames_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("old.txt"), "bye\n").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "un\ndeux\n").unwrap();
+        let patch = "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+salut\n\
+--- a/old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n\
+--- a/a.txt\n+++ b/b.txt\n@@ -1,2 +1,2 @@\n un\n-deux\n+trois\n";
+        run(&ctx(dir.path()), &json!({"patch": patch})).await.unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("new.txt")).unwrap(), "salut\n");
+        assert!(!dir.path().join("old.txt").exists());
+        assert!(!dir.path().join("a.txt").exists());
+        assert_eq!(std::fs::read_to_string(dir.path().join("b.txt")).unwrap(), "un\ntrois\n");
+        // Creating a file that exists is refused.
+        assert!(run(&ctx(dir.path()), &json!({"patch": "--- /dev/null\n+++ b/b.txt\n@@\n+x\n"})).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_file_in_two_sections_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "un\ndeux\n").unwrap();
+        let twice = "--- a/a.txt\n+++ b/a.txt\n@@\n-un\n+1\n--- a/a.txt\n+++ b/a.txt\n@@\n-deux\n+2\n";
+        let error = run(&ctx(dir.path()), &json!({"patch": twice})).await.unwrap_err();
+        assert!(error.contains("plusieurs sections"), "{error}");
+        let rename_then_edit = "--- a/a.txt\n+++ b/b.txt\n@@\n-un\n+1\n--- a/a.txt\n+++ b/a.txt\n@@\n-deux\n+2\n";
+        assert!(run(&ctx(dir.path()), &json!({"patch": rename_then_edit})).await.is_err());
+        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "un\ndeux\n");
+        assert!(!dir.path().join("b.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn deletions_are_checked_before_anything_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "un\n").unwrap();
+        std::fs::write(dir.path().join("old.txt"), "garde\r\n").unwrap();
+        let missing = "--- a/a.txt\n+++ b/a.txt\n@@\n-un\n+1\n--- a/absent.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n";
+        assert!(run(&ctx(dir.path()), &json!({"patch": missing})).await.is_err());
+        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "un\n");
+        let different = "--- a/old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-autre\n";
+        let error = run(&ctx(dir.path()), &json!({"patch": different})).await.unwrap_err();
+        assert!(error.contains("ne correspond pas"), "{error}");
+        assert!(dir.path().join("old.txt").exists());
+        let same = "--- a/old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-garde\n";
+        run(&ctx(dir.path()), &json!({"patch": same})).await.unwrap();
+        assert!(!dir.path().join("old.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn numbered_hunks_must_be_in_order_and_inside_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "un\ndeux\n").unwrap();
+        let reversed = "--- a/a.txt\n+++ b/a.txt\n@@ -2 +2 @@\n-deux\n+2\n@@ -1 +1 @@\n-un\n+1\n";
+        assert!(run(&ctx(dir.path()), &json!({"patch": reversed})).await.unwrap_err().contains("ordre"));
+        let past_end = "--- a/a.txt\n+++ b/a.txt\n@@ -500,0 +501 @@\n+fin\n";
+        assert!(run(&ctx(dir.path()), &json!({"patch": past_end})).await.unwrap_err().contains("dépasse"));
+        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "un\ndeux\n");
+    }
+
+    #[tokio::test]
+    async fn line_endings_and_final_newline_follow_the_file_and_the_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+        // A mixed file keeps each line's own ending.
+        std::fs::write(dir.path().join("mixed.txt"), "a\nb\r\nc\n").unwrap();
+        run(&ctx(dir.path()), &json!({"patch": "--- a/mixed.txt\n+++ b/mixed.txt\n@@\n-a\n+A\n b\n"})).await.unwrap();
+        assert_eq!(read("mixed.txt"), "A\nb\r\nc\n");
+        // A line added after the last one of a CRLF file without final newline.
+        std::fs::write(dir.path().join("crlf.txt"), "a\r\nb").unwrap();
+        run(&ctx(dir.path()), &json!({"patch": "--- a/crlf.txt\n+++ b/crlf.txt\n@@ -2,0 +3 @@\n+c\n"})).await.unwrap();
+        assert_eq!(read("crlf.txt"), "a\r\nb\r\nc");
+        // New and empty files get a final newline unless the marker says otherwise.
+        std::fs::write(dir.path().join("empty.txt"), "").unwrap();
+        run(&ctx(dir.path()), &json!({"patch": "--- a/empty.txt\n+++ b/empty.txt\n@@ -0,0 +1 @@\n+x\n"})).await.unwrap();
+        assert_eq!(read("empty.txt"), "x\n");
+        let bare = "--- /dev/null\n+++ b/bare.txt\n@@ -0,0 +1 @@\n+x\n\\ No newline at end of file\n";
+        run(&ctx(dir.path()), &json!({"patch": bare})).await.unwrap();
+        assert_eq!(read("bare.txt"), "x");
     }
 }

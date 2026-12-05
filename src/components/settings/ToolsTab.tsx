@@ -3,6 +3,7 @@ import type { Config, ToolGroup, ToolInfo } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
 import { riskLabel } from "../../lib/format";
 import { Section, Toggle, patchAgent, patchTools, type TabProps } from "./fields";
+import { McpServers } from "./McpServers";
 
 const GROUPS: Array<[ToolGroup, string]> = [
   ["files", "Fichiers"],
@@ -27,12 +28,28 @@ function provided(tool: ToolInfo, draft: Config): boolean {
       return draft.agent.shell_enabled;
     case "subagents":
       return draft.agent.subagents_enabled;
+    case "vision":
+      return modelReadsImages(draft);
     default:
       return true;
   }
 }
 
-export function ToolsTab({ draft, update }: TabProps) {
+/** Same rule as Config::vision on the Rust side. */
+function modelReadsImages(draft: Config): boolean {
+  if (draft.model.provider === "api") {
+    return draft.model.profiles.some(
+      (profile) => profile.id === draft.model.active_profile && profile.vision,
+    );
+  }
+  return (
+    draft.server.mmproj.trim() !== "" ||
+    draft.server.extra_args.some((arg) => ["--mmproj", "-mm", "--mmproj-url", "-mmu"].includes(arg.trim()))
+  );
+}
+
+export function ToolsTab(props: TabProps) {
+  const { draft, update } = props;
   const [tools, setTools] = useState<ToolInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
   const agent = draft.agent;
@@ -75,7 +92,7 @@ export function ToolsTab({ draft, update }: TabProps) {
           checked={agent.sandbox_enabled}
           onChange={(sandbox_enabled) => patchAgent(update, { sandbox_enabled })}
           label="Bac à sable pour Python et le shell"
-          description="Écriture limitée à l'espace de travail et réseau coupé. Fiable sur macOS, expérimental sur Windows."
+          description="Écriture limitée à l'espace de travail et réseau coupé, sur macOS et Windows."
         />
         <Toggle
           checked={agent.subagents_enabled}
@@ -111,7 +128,9 @@ export function ToolsTab({ draft, update }: TabProps) {
                   description={
                     provided(tool, draft)
                       ? tool.description
-                      : "Indisponible : la capacité correspondante est désactivée."
+                      : tool.requires === "vision"
+                        ? "Indisponible : le modèle choisi ne lit pas les images (Réglages > Modèles)."
+                        : "Indisponible : la capacité correspondante est désactivée."
                   }
                 />
               ))}
@@ -119,6 +138,8 @@ export function ToolsTab({ draft, update }: TabProps) {
           );
         })}
       </Section>
+
+      <McpServers {...props} />
     </>
   );
 }

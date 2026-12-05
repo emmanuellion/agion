@@ -351,14 +351,21 @@ textarea:focus-visible {
   word-break: break-word;
 }
 
+/* Missing setup: a quiet line at the top of the column, not a full-width alert. */
 .notice--bar {
-  background: var(--accent-soft);
   display: flex;
+  flex: none;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
   gap: var(--s3);
-  border-radius: 0;
-  border-bottom: 1px solid var(--line);
+  width: calc(100% - 2 * var(--s4));
+  max-width: calc(var(--column) - 2 * var(--s4));
+  margin: var(--s1) auto 0;
+  padding: 6px 6px 6px var(--s4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--bg-raised);
+  color: var(--text-2);
 }
 
 .facts {

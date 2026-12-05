@@ -64,6 +64,19 @@ pub struct AssistantTurn {
     pub tool_calls: Vec<ToolCall>,
     pub usage: Usage,
     pub finish_reason: Option<String>,
+    /// Server-side timings, sent by llama.cpp only.
+    pub timings: Option<Timings>,
+}
+
+/// llama.cpp `timings`: prompt tokens processed (cache excluded) and tokens
+/// generated, with the time each took.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Timings {
+    pub cache_n: u64,
+    pub prompt_n: u64,
+    pub prompt_ms: f64,
+    pub predicted_n: u64,
+    pub predicted_ms: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -194,29 +207,56 @@ impl ChatClient {
         user: &str,
         max_tokens: u32,
     ) -> Result<String, LlmError> {
-        let mut body = json!({
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user}
-            ],
-            "stream": false,
-            "temperature": 0.2,
-            "max_tokens": max_tokens
-        });
-        if let Some(model) = &self.model {
-            body["model"] = Value::String(model.clone());
-        }
-        let resp = self
-            .auth(self.http.post(&self.chat_url).json(&body))
-            .send()
-            .await
-            .map_err(|e| LlmError::Http(e.to_string()))?;
-        if !resp.status().is_success() {
+        let resp = loop {
+            let mut body = json!({
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user}
+                ],
+                "stream": false
+            });
+            {
+                // Same refusals as stream_chat: reasoning models take neither.
+                let rejected = self.rejected.lock().unwrap_or_else(|e| e.into_inner());
+                if !rejected.contains("temperature") {
+                    body["temperature"] = json!(0.2);
+                }
+                let limit = if rejected.contains("max_tokens") {
+                    "max_completion_tokens"
+                } else {
+                    "max_tokens"
+                };
+                body[limit] = json!(max_tokens);
+            }
+            if let Some(model) = &self.model {
+                body["model"] = Value::String(model.clone());
+            }
+            let resp = self
+                .auth(self.http.post(&self.chat_url).json(&body))
+                .send()
+                .await
+                .map_err(|e| LlmError::Http(e.to_string()))?;
+            if resp.status().is_success() {
+                break resp;
+            }
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
+            // A 400 naming an optional parameter: drop it and ask again.
+            if status == 400 && !self.local {
+                if let Some(param) = rejected_param(&body) {
+                    let newly = self
+                        .rejected
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(param);
+                    if newly {
+                        continue;
+                    }
+                }
+            }
             let (body, _) = crate::tools::truncate_chars(body.trim(), 1200);
             return Err(LlmError::Api { status, body });
-        }
+        };
         let value: Value = resp
             .json()
             .await
@@ -367,6 +407,7 @@ struct SseParser {
     calls: BTreeMap<usize, PartialCall>,
     usage: Usage,
     finish_reason: Option<String>,
+    timings: Option<Timings>,
 }
 
 impl SseParser {
@@ -403,7 +444,21 @@ impl SseParser {
                 prompt_tokens: usage["prompt_tokens"].as_u64().unwrap_or(0),
                 completion_tokens: usage["completion_tokens"].as_u64().unwrap_or(0),
                 total_tokens: usage["total_tokens"].as_u64().unwrap_or(0),
+                // DeepSeek names it apart; OpenAI and llama.cpp nest it.
+                cached_tokens: usage["prompt_cache_hit_tokens"]
+                    .as_u64()
+                    .or_else(|| usage["prompt_tokens_details"]["cached_tokens"].as_u64())
+                    .unwrap_or(0),
             };
+        }
+        if let Some(timings) = value.get("timings").filter(|t| t.is_object()) {
+            self.timings = Some(Timings {
+                cache_n: timings["cache_n"].as_u64().unwrap_or(0),
+                prompt_n: timings["prompt_n"].as_u64().unwrap_or(0),
+                prompt_ms: timings["prompt_ms"].as_f64().unwrap_or(0.0),
+                predicted_n: timings["predicted_n"].as_u64().unwrap_or(0),
+                predicted_ms: timings["predicted_ms"].as_f64().unwrap_or(0.0),
+            });
         }
 
         let Some(choice) = value["choices"].get(0) else {
@@ -491,12 +546,17 @@ impl SseParser {
             ));
         }
 
+        let mut usage = self.usage;
+        if usage.cached_tokens == 0 {
+            usage.cached_tokens = self.timings.map_or(0, |t| t.cache_n);
+        }
         Ok(AssistantTurn {
             content,
             reasoning,
             tool_calls,
-            usage: self.usage,
+            usage,
             finish_reason: self.finish_reason,
+            timings: self.timings,
         })
     }
 }
@@ -514,7 +574,7 @@ mod tests {
             r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":" \".\""}}]}}]}"#,
             r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}]}"#,
             r#"data: {"choices":[{"finish_reason":"tool_calls","delta":{}}]}"#,
-            r#"data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}"#,
+            r#"data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15},"timings":{"cache_n":4,"prompt_n":6,"prompt_ms":12.5,"predicted_n":5,"predicted_ms":100.0}}"#,
             "data: [DONE]",
         ];
         let mut parser = SseParser::default();
@@ -533,6 +593,17 @@ mod tests {
         assert_eq!(turn.tool_calls[0].function.name, "list_dir");
         assert_eq!(turn.tool_calls[0].function.arguments, "{\"path\": \".\"}");
         assert_eq!(turn.usage.total_tokens, 15);
+        assert_eq!(
+            turn.timings,
+            Some(Timings {
+                cache_n: 4,
+                prompt_n: 6,
+                prompt_ms: 12.5,
+                predicted_n: 5,
+                predicted_ms: 100.0
+            })
+        );
+        assert_eq!(turn.usage.cached_tokens, 4);
         assert_eq!(turn.finish_reason.as_deref(), Some("tool_calls"));
         assert_eq!(deltas, "list_dir");
     }
@@ -561,6 +632,57 @@ mod tests {
         assert_eq!(body["max_completion_tokens"], 100);
         assert!(body.get("temperature").is_none());
         assert!(rejected_param("context length exceeded").is_none());
+    }
+
+    /// A reasoning model refuses max_tokens, then temperature: complete asks
+    /// again without them.
+    #[tokio::test]
+    async fn complete_drops_parameters_the_endpoint_rejected() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let replies = [
+                ("400 Bad Request", r#"{"error":{"message":"Unsupported parameter: 'max_tokens'"}}"#),
+                ("400 Bad Request", r#"{"error":{"message":"Unsupported value: 'temperature'"}}"#),
+                ("200 OK", r#"{"choices":[{"message":{"content":"résumé"}}]}"#),
+            ];
+            let mut bodies = Vec::new();
+            for (status, reply) in replies {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buffer = vec![0u8; 8192];
+                loop {
+                    let read = socket.read(&mut buffer).await.unwrap();
+                    request.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&request).to_string();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let length = head
+                            .to_lowercase()
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                            .unwrap_or(0);
+                        if body.len() >= length || read == 0 {
+                            bodies.push(serde_json::from_str::<Value>(body).unwrap());
+                            break;
+                        }
+                    }
+                }
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            bodies
+        });
+        let client = ChatClient::from_url(format!("http://{address}"), reqwest::Client::new());
+        assert_eq!(client.complete("s", "u", 50).await.unwrap(), "résumé");
+        let bodies = server.await.unwrap();
+        assert_eq!(bodies[0]["max_tokens"], 50);
+        assert_eq!(bodies[2]["max_completion_tokens"], 50);
+        assert!(bodies[2].get("max_tokens").is_none());
+        assert!(bodies[2].get("temperature").is_none());
     }
 
     #[test]

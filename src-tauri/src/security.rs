@@ -2,6 +2,20 @@ use std::path::{Path, PathBuf};
 
 use crate::config::expand_tilde;
 
+/// `std::fs::canonicalize` without the Windows `\\?\C:\` verbatim prefix:
+/// cmd.exe refuses it as a working directory (falls back to C:\Windows) and it
+/// leaks into every path shown to the model. std re-adds it for long paths.
+pub fn canonicalize(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
+    let path = std::fs::canonicalize(path)?;
+    #[cfg(windows)]
+    if let Some(rest) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        if rest.as_bytes().get(1) == Some(&b':') {
+            return Ok(PathBuf::from(rest));
+        }
+    }
+    Ok(path)
+}
+
 /// Resolves every path the model gives us and guarantees it stays inside the
 /// workspace unless the user explicitly allowed otherwise.
 #[derive(Clone, Debug)]
@@ -24,7 +38,7 @@ pub struct ResolvedPath {
 impl PathGuard {
     pub fn new(workspace: &Path, allow_outside: bool) -> Self {
         let workspace =
-            std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+            canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
         Self {
             workspace,
             allow_outside,
@@ -35,7 +49,7 @@ impl PathGuard {
     pub fn allow_paths(mut self, paths: impl IntoIterator<Item = PathBuf>) -> Self {
         self.extra_allowed = paths
             .into_iter()
-            .filter_map(|path| std::fs::canonicalize(path).ok())
+            .filter_map(|path| canonicalize(path).ok())
             .collect();
         self
     }
@@ -48,10 +62,24 @@ impl PathGuard {
         if raw.contains('\0') {
             return Err("chemin invalide".into());
         }
+        let roots: Vec<&Path> = std::iter::once(self.workspace.as_path())
+            .chain(self.extra_allowed.iter().map(PathBuf::as_path))
+            .collect();
+        if is_network_path(raw, &roots) {
+            return Err(format!(
+                "chemin réseau refusé : {raw}. Seuls les fichiers de cet ordinateur sont accessibles."
+            ));
+        }
 
         let mut candidate = expand_tilde(raw);
         if !candidate.is_absolute() {
             candidate = self.workspace.join(candidate);
+        }
+        // "~///host/s" expands to "//host/s": check the expanded path too.
+        if is_network_path(&candidate.to_string_lossy(), &roots) {
+            return Err(format!(
+                "chemin réseau refusé : {raw}. Seuls les fichiers de cet ordinateur sont accessibles."
+            ));
         }
 
         // Walk up to the first existing ancestor, canonicalize it (resolving
@@ -62,16 +90,13 @@ impl PathGuard {
             let Some(name) = existing.file_name() else {
                 return Err(format!("chemin introuvable : {raw}"));
             };
-            if name == ".." || name == "." {
-                return Err(format!("chemin invalide : {raw}"));
-            }
             suffix.push(name.to_os_string());
             if !existing.pop() {
                 return Err(format!("chemin introuvable : {raw}"));
             }
         }
 
-        let mut resolved = std::fs::canonicalize(&existing)
+        let mut resolved = canonicalize(&existing)
             .map_err(|e| format!("impossible de résoudre {raw} : {e}"))?;
 
         // Refuse broken symlinks in the missing suffix: they would be created
@@ -108,7 +133,7 @@ impl PathGuard {
 
     /// Refuses obviously catastrophic deletions even when access is allowed.
     pub fn assert_deletable(&self, path: &Path) -> Result<(), String> {
-        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let path = canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         if path == self.workspace {
             return Err("refus de supprimer la racine de l'espace de travail".into());
         }
@@ -116,7 +141,7 @@ impl PathGuard {
             return Err("refus de supprimer la racine du système".into());
         }
         if let Some(home) = dirs::home_dir() {
-            let home = std::fs::canonicalize(&home).unwrap_or(home);
+            let home = canonicalize(&home).unwrap_or(home);
             if path == home {
                 return Err("refus de supprimer le dossier personnel".into());
             }
@@ -138,6 +163,44 @@ impl PathGuard {
     }
 }
 
+/// A raw path naming a network share (`\\host\share`, `//host/share`): even
+/// exists() on it makes Windows connect to the host and send the user's NTLM
+/// hash, so it is refused before any filesystem call. Local verbatim paths
+/// (`\\?\C:\`) and paths under one of `roots` pass.
+pub fn is_network_path(raw: &str, roots: &[&Path]) -> bool {
+    let raw = raw.trim();
+    let mut chars = raw.chars();
+    let is_sep = |c: Option<char>| matches!(c, Some('\\' | '/'));
+    if !(is_sep(chars.next()) && is_sep(chars.next())) {
+        return false;
+    }
+    let normalize = |text: &str| {
+        let text = text.replace('/', "\\");
+        // canonicalize writes a share as \\?\UNC\host\share.
+        let text = match text.strip_prefix(r"\\?\UNC\") {
+            Some(rest) => format!(r"\\{rest}"),
+            None => text,
+        };
+        if cfg!(windows) {
+            text.to_lowercase()
+        } else {
+            text
+        }
+    };
+    let candidate = normalize(raw);
+    if let Some(rest) = candidate.strip_prefix(r"\\?\") {
+        if rest.as_bytes().get(1) == Some(&b':') {
+            return false;
+        }
+    }
+    !roots.iter().any(|root| {
+        let root = normalize(&root.to_string_lossy());
+        let root = root.trim_end_matches('\\');
+        root.starts_with(r"\\")
+            && (candidate == root || candidate.starts_with(&format!("{root}\\")))
+    })
+}
+
 #[cfg(windows)]
 fn is_within(base: &Path, candidate: &Path) -> bool {
     let base = base.to_string_lossy().to_lowercase();
@@ -155,6 +218,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn canonical_paths_have_no_verbatim_prefix() {
+        let path = canonicalize(&std::env::temp_dir()).unwrap();
+        assert!(!path.to_string_lossy().starts_with(r"\\?\"), "{}", path.display());
+    }
+
+    #[test]
     fn stays_inside_workspace() {
         let tmp = std::env::temp_dir().join(format!("agion-guard-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
@@ -162,7 +231,7 @@ mod tests {
         let inside = guard.resolve("notes/todo.txt").unwrap();
         assert!(inside
             .path
-            .starts_with(std::fs::canonicalize(&tmp).unwrap()));
+            .starts_with(canonicalize(&tmp).unwrap()));
         assert!(!inside.outside);
         std::fs::remove_dir_all(&tmp).unwrap();
     }
@@ -199,6 +268,19 @@ mod tests {
         assert!(guard.resolve("escape/secret.txt").is_err());
         std::fs::remove_dir_all(&tmp).unwrap();
         std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn refuses_network_paths_before_touching_them() {
+        let workspace = tempfile::tempdir().unwrap();
+        let guard = PathGuard::new(workspace.path(), true);
+        for raw in [r"\\evil.example\s\x", r"\\host@SSL\x", "//host/share/x", r"\\?\UNC\host\s", "~///evil.example/s/x"] {
+            assert!(guard.resolve(raw).unwrap_err().contains("réseau"), "{raw}");
+        }
+        assert!(!is_network_path(r"\\?\C:\Users\x", &[]));
+        let share = Path::new(r"\\?\UNC\srv\share\ws");
+        assert!(!is_network_path(r"\\srv\share\ws\a.txt", &[share]));
+        assert!(is_network_path(r"\\srv\share\wsx\a.txt", &[share]));
     }
 
     #[test]

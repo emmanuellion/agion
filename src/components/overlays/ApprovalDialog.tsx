@@ -67,7 +67,8 @@ export function ApprovalDialog({
           type="button"
           className="button"
           onClick={() => onDecision(false)}
-          data-autofocus={sensitive || undefined}
+          // Always Refuse: an Enter meant for the composer must not approve.
+          data-autofocus
         >
           Refuser
         </button>
@@ -75,7 +76,6 @@ export function ApprovalDialog({
           type="button"
           className={cn("button", sensitive ? "button--danger" : "button--primary")}
           onClick={() => onDecision(true)}
-          data-autofocus={!sensitive || undefined}
         >
           Autoriser
         </button>

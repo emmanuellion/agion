@@ -1,23 +1,26 @@
 import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Check, Plus, Trash2 } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { Check, ChevronRight, Plus, Trash2 } from "lucide-react";
 import type { ApiProbe, ApiProfile, ModelCandidate, ServerConfig } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
 import { cn, formatBytes, modelDisplayName } from "../../lib/format";
 import { Field, LinesField, NumberField, Section, Toggle, type TabProps } from "./fields";
 
 /** Known services. Picking one fills the technical fields of a profile. */
-const PRESETS: Array<Partial<ApiProfile> & { name: string; base_url: string }> = [
+/** `keys` is the page where the user creates a key for that service. */
+const PRESETS: Array<Partial<ApiProfile> & { name: string; base_url: string; keys?: string }> = [
   {
     name: "DeepSeek",
     base_url: "https://api.deepseek.com",
     model: "deepseek-flash",
     context_window: 1_000_000,
     keep_reasoning: true,
+    keys: "https://platform.deepseek.com/api_keys",
   },
-  { name: "OpenAI", base_url: "https://api.openai.com/v1" },
-  { name: "OpenRouter", base_url: "https://openrouter.ai/api/v1" },
-  { name: "Mistral", base_url: "https://api.mistral.ai/v1" },
+  { name: "OpenAI", base_url: "https://api.openai.com/v1", keys: "https://platform.openai.com/api-keys" },
+  { name: "OpenRouter", base_url: "https://openrouter.ai/api/v1", keys: "https://openrouter.ai/keys" },
+  { name: "Mistral", base_url: "https://api.mistral.ai/v1", keys: "https://console.mistral.ai/api-keys" },
   { name: "Ollama", base_url: "http://127.0.0.1:11434/v1", context_window: 32_000 },
   { name: "LM Studio", base_url: "http://127.0.0.1:1234/v1", context_window: 32_000 },
   { name: "llama.cpp", base_url: "http://127.0.0.1:8080/v1", context_window: 32_000 },
@@ -32,7 +35,11 @@ const BLANK: ApiProfile = {
   model: "",
   context_window: 128_000,
   keep_reasoning: false,
+  vision: false,
 };
+
+/** Id of the local llama.cpp entry in the list; API profiles use their own id. */
+const LOCAL = "local";
 
 interface Props extends TabProps {
   models: ModelCandidate[];
@@ -40,61 +47,153 @@ interface Props extends TabProps {
   onOpenServer: () => void;
 }
 
+function host(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
 export function ModelsTab({ draft, update, expert, models, onRefreshModels, onOpenServer }: Props) {
   const { provider, profiles, active_profile } = draft.model;
-  const current = provider === "api" ? profiles.find((item) => item.id === active_profile) : null;
+  const activeId = provider === "api" ? active_profile : LOCAL;
+  // The open entry is edited below the list; using it is a separate action.
+  const [openId, setOpenId] = useState(activeId);
+  const [removed, setRemoved] = useState<{ profile: ApiProfile; index: number; wasActive: boolean } | null>(null);
+  const current = profiles.find((item) => item.id === openId) ?? null;
+  const shownId = current ? current.id : LOCAL;
 
   const setModel = (patch: Partial<typeof draft.model>) =>
     update((config) => ({ ...config, model: { ...config.model, ...patch } }));
+
   const add = () => {
     const id = `api-${Date.now().toString(36)}`;
-    setModel({ provider: "api", profiles: [...profiles, { ...BLANK, id }], active_profile: id });
+    // Becomes the model in use only when nothing usable is selected yet.
+    const nothingUsable = provider === "local" && !draft.model_path;
+    setModel({
+      profiles: [...profiles, { ...BLANK, id }],
+      ...(nothingUsable ? { provider: "api" as const, active_profile: id } : {}),
+    });
+    setOpenId(id);
+    setRemoved(null);
   };
+
+  const remove = (profile: ApiProfile) => {
+    const index = profiles.findIndex((item) => item.id === profile.id);
+    const rest = profiles.filter((item) => item.id !== profile.id);
+    const wasActive = activeId === profile.id;
+    if (wasActive) {
+      setModel({
+        profiles: rest,
+        active_profile: rest[0]?.id ?? "",
+        provider: rest.length > 0 ? "api" : "local",
+      });
+    } else {
+      setModel({ profiles: rest });
+    }
+    if (openId === profile.id) setOpenId(wasActive ? (rest[0]?.id ?? LOCAL) : activeId);
+    setRemoved({ profile, index, wasActive });
+  };
+
+  const restore = () => {
+    if (!removed) return;
+    const { profile, index, wasActive } = removed;
+    update((config) => {
+      const list = [...config.model.profiles];
+      list.splice(Math.min(index, list.length), 0, profile);
+      return {
+        ...config,
+        model: {
+          ...config.model,
+          profiles: list,
+          ...(wasActive ? { provider: "api" as const, active_profile: profile.id } : {}),
+        },
+      };
+    });
+    setOpenId(profile.id);
+    setRemoved(null);
+  };
+
+  const rows = [
+    {
+      id: LOCAL,
+      name: draft.model_path ? modelDisplayName(draft.model_path) : "Modèle local",
+      meta: draft.model_path ? "Sur cet ordinateur, avec llama.cpp" : "Aucun fichier choisi",
+      incomplete: !draft.model_path,
+      profile: null,
+    },
+    ...profiles.map((profile) => ({
+      id: profile.id,
+      name: profile.name || "Sans nom",
+      meta: [profile.model || "Modèle à choisir", profile.base_url && host(profile.base_url)]
+        .filter(Boolean)
+        .join(", "),
+      incomplete: !profile.model || !profile.base_url,
+      profile,
+    })),
+  ];
 
   return (
     <>
       <Section
-        title="Modèle utilisé"
-        description="Le modèle sélectionné répond dans le chat. Enregistres-en plusieurs pour passer de l'un à l'autre sous la zone de saisie."
+        title="Connexions"
+        description="Chaque connexion ajoute ses modèles au sélecteur de la zone de saisie."
       >
-        <ul className="choices">
+        <ul className="connections">
+          {rows.map((row) => {
+            return (
+              <li key={row.id} className={cn("connection", row.id === shownId && "is-open")}>
+                <button
+                  type="button"
+                  className="connection__main"
+                  onClick={() => setOpenId(row.id)}
+                  aria-current={row.id === shownId}
+                >
+                  <span className="connection__name">{row.name}</span>
+                  <span className={cn("connection__meta", row.incomplete && "is-incomplete")}>
+                    {row.meta}
+                  </span>
+                </button>
+                {row.profile ? (
+                  <button
+                    type="button"
+                    className="icon-button connection__remove"
+                    aria-label={`Supprimer ${row.name}`}
+                    title="Supprimer"
+                    onClick={() => remove(row.profile!)}
+                  >
+                    <Trash2 size={15} aria-hidden />
+                  </button>
+                ) : (
+                  <span className="connection__remove" aria-hidden />
+                )}
+                <ChevronRight size={15} className="connection__chevron" aria-hidden />
+              </li>
+            );
+          })}
           <li>
-            <button
-              type="button"
-              className={cn("choice", provider === "local" && "is-selected")}
-              onClick={() => setModel({ provider: "local" })}
-            >
-              <span className="choice__name">
-                {draft.model_path ? modelDisplayName(draft.model_path) : "Modèle local"}
-              </span>
-              <span className="choice__meta">Sur cet ordinateur</span>
-              {provider === "local" && <Check size={14} aria-hidden />}
+            <button type="button" className="connection__add" onClick={add}>
+              <Plus size={15} aria-hidden />
+              Connecter une API
             </button>
           </li>
-          {profiles.map((profile) => (
-            <li key={profile.id}>
-              <button
-                type="button"
-                className={cn("choice", profile.id === current?.id && "is-selected")}
-                onClick={() => setModel({ provider: "api", active_profile: profile.id })}
-              >
-                <span className="choice__name">{profile.name}</span>
-                <span className="choice__meta">{profile.model || "Modèle à choisir"}</span>
-                {profile.id === current?.id && <Check size={14} aria-hidden />}
-              </button>
-            </li>
-          ))}
         </ul>
-        <button type="button" className="button" onClick={add}>
-          <Plus size={14} aria-hidden />
-          Connecter une API
-        </button>
+        {removed && (
+          <p className="connections__undo" role="status">
+            Connexion « {removed.profile.name || "sans nom"} » retirée.{" "}
+            <button type="button" className="link" onClick={restore}>
+              Rétablir
+            </button>
+          </p>
+        )}
       </Section>
 
       {current ? (
         <ApiProfileForm
           key={current.id}
           profile={current}
+          expert={expert}
           onChange={(patch) =>
             setModel({
               profiles: profiles.map((item) =>
@@ -102,14 +201,6 @@ export function ModelsTab({ draft, update, expert, models, onRefreshModels, onOp
               ),
             })
           }
-          onRemove={() => {
-            const rest = profiles.filter((item) => item.id !== current.id);
-            setModel({
-              profiles: rest,
-              active_profile: rest[0]?.id ?? "",
-              provider: rest.length > 0 ? "api" : "local",
-            });
-          }}
         />
       ) : (
         <LocalModel
@@ -127,12 +218,12 @@ export function ModelsTab({ draft, update, expert, models, onRefreshModels, onOp
 
 function ApiProfileForm({
   profile,
+  expert,
   onChange,
-  onRemove,
 }: {
   profile: ApiProfile;
+  expert: boolean;
   onChange: (patch: Partial<ApiProfile>) => void;
-  onRemove: () => void;
 }) {
   const [probe, setProbe] = useState<ApiProbe | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
@@ -161,7 +252,12 @@ function ApiProfileForm({
     try {
       const result = await api.testApiConnection(profile.base_url, profile.api_key);
       setProbe(result);
-      if (!profile.model && result.models[0]) onChange({ model: result.models[0] });
+      const model = profile.model || result.models[0];
+      // The service knows its context window better than a default does.
+      const window = model ? result.context_windows[model] : undefined;
+      if (model && (model !== profile.model || window)) {
+        onChange({ model, ...(window ? { context_window: window } : {}) });
+      }
     } catch (cause) {
       setProbeError(errorMessage(cause));
     } finally {
@@ -169,13 +265,33 @@ function ApiProfileForm({
     }
   };
 
+  // After a successful test the model is picked from what the service lists.
+  const listed = probe?.models.length
+    ? [...new Set([...(profile.model ? [profile.model] : []), ...probe.models])]
+    : null;
+
+  const onThisComputer = Boolean(service?.base_url.startsWith("http://127.0.0.1"));
+  const keyHint = service?.keys ? (
+    <button type="button" className="link" onClick={() => void openUrl(service.keys!)}>
+      Créer une clé sur {host(service.keys)}
+    </button>
+  ) : onThisComputer ? (
+    `Inutile pour ${service?.name} sur cet ordinateur : laisse vide.`
+  ) : (
+    "Laisse vide si le service n'en demande pas."
+  );
+  const pickModel = (model: string) => {
+    const window = probe?.context_windows[model];
+    onChange({ model, ...(window ? { context_window: window } : {}) });
+  };
+
   return (
     <Section
-      title={`Connexion à ${profile.name}`}
-      description="Choisis le service, colle ta clé, puis teste la connexion pour récupérer la liste des modèles."
+      title={profile.name || "Nouvelle connexion"}
+      description="Trois étapes : choisis le service, colle ta clé, puis vérifie la connexion pour choisir le modèle."
     >
       <div className="grid">
-        <Field label="Service">
+        <Field label="1. Service" wide={!expert}>
           <select value={service?.name ?? ""} onChange={(event) => pickService(event.target.value)}>
             <option value="">Autre service compatible OpenAI</option>
             {PRESETS.map((preset) => (
@@ -183,82 +299,101 @@ function ApiProfileForm({
             ))}
           </select>
         </Field>
-        <Field label="Nom affiché">
-          <input value={profile.name} onChange={(event) => onChange({ name: event.target.value })} />
-        </Field>
-        <Field
-          label="Clé d'API"
-          hint="Enregistrée dans le fichier de réglages de cet ordinateur. Vide : la variable AGION_API_KEY est utilisée."
-          wide
-        >
+        {expert && (
+          <Field label="Nom affiché">
+            <input value={profile.name} onChange={(event) => onChange({ name: event.target.value })} />
+          </Field>
+        )}
+        {/* A known service fills its address; only another service or expert mode asks for it. */}
+        {(expert || !service) && (
+          <Field label="Adresse de l'API" hint="L'adresse de base, souvent terminée par /v1, sans /chat/completions." wide>
+            <input
+              value={profile.base_url}
+              placeholder="http://127.0.0.1:8080/v1"
+              spellCheck={false}
+              onChange={(event) => onChange({ base_url: event.target.value })}
+            />
+          </Field>
+        )}
+        <label className="field field--wide">
+          <span className="field__label">2. Clé d'API</span>
           <input
             type="password"
             value={profile.api_key}
-            placeholder="sk-…"
+            placeholder={onThisComputer ? "Pas de clé" : "sk-…"}
             autoComplete="off"
             onChange={(event) => onChange({ api_key: event.target.value })}
           />
-        </Field>
-        <Field
-          label="Adresse de l'API"
-          hint="L'adresse de base du service, sans /chat/completions."
-          wide
-        >
-          <input
-            value={profile.base_url}
-            placeholder="https://api.exemple.com/v1"
-            spellCheck={false}
-            onChange={(event) => onChange({ base_url: event.target.value })}
-          />
-        </Field>
-        <Field label="Modèle" hint="Teste la connexion pour obtenir la liste.">
-          <input
-            list="api-models"
-            value={profile.model}
-            spellCheck={false}
-            onChange={(event) => onChange({ model: event.target.value })}
-          />
-          <datalist id="api-models">
-            {probe?.models.map((model) => <option key={model} value={model} />)}
-          </datalist>
-        </Field>
-        <NumberField
-          label="Fenêtre de contexte"
-          hint="En tokens. Sert à décider quand résumer la conversation."
-          value={profile.context_window}
-          min={2048}
-          max={2_000_000}
-          step={1000}
-          onChange={(context_window) => onChange({ context_window })}
-        />
-      </div>
-      <Toggle
-        checked={profile.keep_reasoning}
-        onChange={(keep_reasoning) => onChange({ keep_reasoning })}
-        label="Renvoyer la réflexion au modèle"
-        description="Certains services, dont DeepSeek, refusent une conversation avec outils si le modèle ne retrouve pas ses réflexions précédentes."
-      />
-      <div className="row">
-        <button
-          type="button"
-          className="button"
-          onClick={() => void test()}
-          disabled={probing || !profile.base_url.trim()}
-        >
-          {probing ? "Test en cours" : "Tester la connexion"}
-        </button>
-        {probe && (
-          <span className="row__ok">
-            Connexion réussie en {probe.latency_ms} ms, {probe.models.length} modèles disponibles.
+          <span className="hint">
+            {keyHint}
+            {expert && " Vide : la variable d'environnement AGION_API_KEY est utilisée."}
           </span>
-        )}
-        <span className="row__spacer" />
-        <button type="button" className="button button--quiet-danger" onClick={onRemove}>
-          <Trash2 size={13} aria-hidden />
-          Supprimer cette connexion
-        </button>
+        </label>
       </div>
-      {probeError && <p className="form-error">{probeError}</p>}
+
+      <div className="field">
+        <span className="field__label">3. Vérifier et choisir le modèle</span>
+        <div className="row">
+          <button
+            type="button"
+            className="button"
+            onClick={() => void test()}
+            disabled={probing || !profile.base_url.trim()}
+          >
+            {probing ? "Vérification" : "Vérifier la connexion"}
+          </button>
+          {probe && (
+            <span className="row__ok">
+              Connexion réussie : {probe.models.length} modèles disponibles.
+            </span>
+          )}
+        </div>
+        {probeError && <p className="form-error">{probeError}</p>}
+      </div>
+
+      <div className="grid">
+        <Field label="Modèle" hint={listed ? undefined : "Vérifie la connexion pour voir la liste des modèles."} wide={!expert}>
+          {listed ? (
+            <select value={profile.model} onChange={(event) => pickModel(event.target.value)}>
+              {listed.map((model) => (
+                <option key={model}>{model}</option>
+              ))}
+            </select>
+          ) : (
+            <input
+              value={profile.model}
+              placeholder="nom-du-modele"
+              spellCheck={false}
+              onChange={(event) => onChange({ model: event.target.value })}
+            />
+          )}
+        </Field>
+        {expert && (
+          <NumberField
+            label="Fenêtre de contexte"
+            hint="En tokens. Remplie par la vérification quand le service la donne. Sert à décider quand résumer la conversation."
+            value={profile.context_window}
+            min={2048}
+            max={2_000_000}
+            step={1000}
+            onChange={(context_window) => onChange({ context_window })}
+          />
+        )}
+      </div>
+      {(expert || profile.keep_reasoning) && (
+        <Toggle
+          checked={profile.keep_reasoning}
+          onChange={(keep_reasoning) => onChange({ keep_reasoning })}
+          label="Renvoyer la réflexion au modèle"
+          description="Certains services, dont DeepSeek, refusent une conversation avec outils si le modèle ne retrouve pas ses réflexions précédentes."
+        />
+      )}
+      <Toggle
+        checked={profile.vision}
+        onChange={(vision) => onChange({ vision })}
+        label="Le modèle lit les images"
+        description="Active l'outil view_image : l'agent regarde ses captures et ses aperçus. À n'activer que si le modèle accepte les images, sinon le service refusera la requête."
+      />
     </Section>
   );
 }
@@ -270,13 +405,14 @@ function LocalModel({ draft, update, expert, models, onRefreshModels, onOpenServ
   const setServer = (patch: Partial<ServerConfig>) =>
     update((config) => ({ ...config, server: { ...config.server, ...patch } }));
 
-  const browse = async () => {
+  const pickGguf = async (apply: (path: string) => void) => {
     const picked = await open({
       multiple: false,
       filters: [{ name: "Modèle GGUF", extensions: ["gguf"] }],
     });
-    if (typeof picked === "string") setPath(picked);
+    if (typeof picked === "string") apply(picked);
   };
+  const browse = () => pickGguf(setPath);
   const refresh = async () => {
     setRefreshing(true);
     await onRefreshModels().finally(() => setRefreshing(false));
@@ -285,8 +421,8 @@ function LocalModel({ draft, update, expert, models, onRefreshModels, onOpenServ
   return (
     <>
       <Section
-        title="Fichier du modèle"
-        description="Un fichier .gguf. Sur Apple Silicon, préfère la version bf16. Sur processeur seul, une version quantifiée (q5_k_m ou q6_k)."
+        title="Modèle local"
+        description="Un fichier .gguf lancé par llama.cpp sur cet ordinateur. Sur Apple Silicon, préfère la version bf16. Sur processeur seul, une version quantifiée (q5_k_m ou q6_k)."
       >
         {models.length > 0 && (
           <ul className="choices">
@@ -311,7 +447,7 @@ function LocalModel({ draft, update, expert, models, onRefreshModels, onOpenServ
         <div className="field-row">
           <input
             value={draft.model_path ?? ""}
-            placeholder="/chemin/vers/modele.gguf"
+            placeholder="Chemin du fichier .gguf"
             aria-label="Chemin du modèle"
             spellCheck={false}
             onChange={(event) => setPath(event.target.value || null)}
@@ -319,6 +455,11 @@ function LocalModel({ draft, update, expert, models, onRefreshModels, onOpenServ
           <button type="button" className="button" onClick={() => void browse()}>
             Parcourir
           </button>
+          {draft.model_path && (
+            <button type="button" className="button button--quiet-danger" onClick={() => setPath(null)}>
+              Retirer
+            </button>
+          )}
         </div>
         <p className="hint">
           {models.length === 0 &&
@@ -327,6 +468,36 @@ function LocalModel({ draft, update, expert, models, onRefreshModels, onOpenServ
             {refreshing ? "Recherche en cours" : "Chercher à nouveau"}
           </button>
         </p>
+        <Field
+          label="Lecture d'images (facultatif)"
+          hint="Le fichier mmproj-….gguf publié avec un modèle multimodal. Active l'outil view_image, utilise plus de mémoire. Redémarre le serveur après un changement."
+          wide
+        >
+          <div className="field-row">
+            <input
+              value={server.mmproj}
+              placeholder="Chemin du fichier mmproj .gguf"
+              spellCheck={false}
+              onChange={(event) => setServer({ mmproj: event.target.value })}
+            />
+            <button
+              type="button"
+              className="button"
+              onClick={() => void pickGguf((mmproj) => setServer({ mmproj }))}
+            >
+              Parcourir
+            </button>
+            {server.mmproj && (
+              <button
+                type="button"
+                className="button button--quiet-danger"
+                onClick={() => setServer({ mmproj: "" })}
+              >
+                Retirer
+              </button>
+            )}
+          </div>
+        </Field>
       </Section>
 
       <Section

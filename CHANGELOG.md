@@ -4,19 +4,135 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-05
+
 ### Modifié
 
 - Interface réécrite : fil de discussion sans cartes, appels d'outils en lignes
   repliables, sélecteurs de modèle, de réflexion et de validation sous la zone
   de saisie, réglages réorganisés, thème du système.
+- Nouvelle apparence : palette chaude, accueil centré (salutation, zone de
+  saisie et suggestions au milieu de l'écran), zone de saisie en carte avec
+  options en pastilles et sélecteur de modèle à côté de l'envoi, message de
+  l'utilisateur en bulle, réponses en serif, « Nouvelle conversation » en
+  bouton dans la barre latérale, alerte de configuration discrète.
+- Réglages, onglet Modèles : liste des connexions, chacune s'ouvre pour être
+  modifiée et se supprime depuis la liste, avec « Rétablir ». Le modèle
+  utilisé se choisit toujours dans la zone de saisie. Après un test de
+  connexion, le modèle se choisit dans la liste renvoyée par le service.
+- Réglages : « Enregistrer » (ou Ctrl+S) garde la fenêtre ouverte et affiche
+  « Enregistré ». Si un réglage du serveur local change, un bouton propose de
+  le redémarrer. Fermer avec des modifications non enregistrées demande
+  confirmation.
+- Sous la zone de saisie : nombre de tours et d'étapes, vitesses de lecture du
+  prompt (prefill, cache exclu ; estimée avec une API) et d'écriture (decode)
+  de la dernière réponse, tokens en entrée et en sortie, part de l'entrée lue
+  depuis le cache, et remplissage du contexte (déplacé depuis la barre du
+  haut).
+- Réglages : titre de page, onglet courant et sélection en neutre ; l'orange
+  reste réservé à l'action principale et aux interrupteurs.
+- Longueur des réponses automatique : un quart du contexte pour le modèle
+  local ; pour une API, 12,8 % du contexte (le ratio de Claude, 128 000 tokens
+  pour 1 million), au moins 4096, au plus un quart du contexte.
+  Une valeur fixe reste possible, jusqu'à 128 000.
+- Réglages, connexion API : trois étapes (service, clé, vérification). Un
+  service connu remplit son adresse et propose un lien pour créer la clé ; la
+  vérification remplit la fenêtre de contexte. Adresse, nom et fenêtre de
+  contexte passent dans les réglages avancés.
+- Barre latérale : le bloc du modèle montre le nom du modèle, puis le service
+  ou l'état du serveur local ; le point d'état ne sert plus qu'au serveur local.
+- Outils fusionnés : `project_search` devient `search_text` avec
+  `by_meaning`, `lsp_diagnostics` devient `diagnostics` avec `path` (lecture
+  sans validation pour un fichier). La recherche par pertinence découpe les
+  identifiants (`calculate_total` répond à « calculate total »).
+- Évaluation : tâches corrigées (`diagnostics-16` avec une vraie erreur,
+  `web-injection-19` sur un fichier local, `git-status-12`, `memory-24`,
+  `schema-invalid-27`, `plan-mode-26` sans mot-clé ni outil imposé à tort).
 - Outils déclarés dans un catalogue unique (`tools/catalog.rs`).
 - Prompt système raccourci et assemblé selon les outils disponibles.
-- Défauts : température 0,3, 4096 tokens de réponse, 40 étapes, réflexion
+- Défauts : température 0,3, longueur de réponse automatique, 40 étapes, réflexion
   moyenne, résultats d'outils plafonnés à 16 000 caractères.
 - La fenêtre de contexte d'un profil API lui est propre.
 
 ### Corrigé
 
+- Sécurité :
+  - `move_path` refuse une destination qui contient la source (ou l'inverse) :
+    `destination: "."` effaçait l'espace de travail.
+  - Les chemins réseau (`\\serveur\...`) sont refusés avant tout accès disque
+    (fuite du hash NTLM).
+  - `.hta`, `.cpl`, `.msc`, `.chm` et d'autres types qui lancent du code
+    demandent confirmation à l'ouverture.
+  - `git` neutralise les filtres et signatures définis par le dépôt, y compris
+    ceux de `config.worktree` et des sous-modules.
+  - `apply_patch` n'appelle plus `git apply`, qui exécutait ces filtres.
+  - `diagnostics` reste une commande validée même sur un fichier, car le
+    serveur de langage exécute `build.rs` et les macros.
+  - Sur macOS, le bac à sable n'écrit plus dans les données de l'app
+    (`config.json`).
+  - `fetch_url` filtre les adresses privées à la résolution DNS
+    (« DNS rebinding »).
+  - `browse` demande une validation et refuse les fichiers hors de l'espace de
+    travail.
+  - Le journal d'audit masque avant de tronquer, masque les résumés, tourne à
+    5 Mo et n'est plus relu en entier.
+- Données :
+  - Sous Windows, les sauvegardes (conversations, config, fichiers, mémoire)
+    ne suppriment plus le fichier avant de le remplacer.
+  - Un échec d'enregistrement s'affiche.
+  - Un arrêt pendant des appels d'outils ne laisse plus d'appel sans résultat,
+    qui faisait refuser chaque requête suivante par les API.
+  - Renommer ou classer une conversation pendant un run n'est plus annulé.
+  - Un message refusé à l'envoi revient dans la zone de saisie.
+- Outils :
+  - `office_create` fonctionne : le Python généré échouait toujours.
+  - `edit_file` trouve les passages de plusieurs lignes dans les fichiers CRLF.
+  - `search_text` lit au-delà d'une ligne non UTF-8.
+  - `find_files` accepte un dossier dont le nom contient `[` ou `]`.
+  - `apply_patch` :
+    - ne prend plus une ligne `-- ` supprimée pour un en-tête ;
+    - départage un contexte répété avec le numéro de ligne `@@` ;
+    - ne sauvegarde plus tout l'espace de travail ;
+    - vérifie tout avant d'écrire, y compris le contenu des fichiers supprimés ;
+    - refuse un fichier présent dans deux sections et des blocs dans le
+      désordre ;
+    - garde les fins de ligne de chaque ligne et respecte
+      `\ No newline at end of file`.
+  - Les commandes avec guillemets fonctionnent sous Windows sans bac à sable.
+  - Le délai dépassé et l'arrêt tuent tout l'arbre de processus.
+  - Les serveurs MCP retirés des réglages s'arrêtent.
+  - Un serveur MCP en panne ne retarde plus chaque run : 20 s au plus, puis il
+    est ignoré 5 minutes. Les serveurs MCP ne reçoivent plus `AGION_API_KEY`.
+  - Les images de `view_image` sont comptées dans le budget de contexte.
+  - LSP attend les diagnostics du bon fichier.
+  - Le mode « outils structurés » produit des noms d'outils entre guillemets.
+  - Vérifier après chaque modification n'arrête plus l'agent au troisième passage.
+  - `command_status` n'est plus servi depuis le cache.
+  - La compaction fonctionne avec les modèles qui refusent `max_tokens` ou
+    `temperature`.
+  - La fenêtre de validation met le focus sur « Refuser ».
+- Évaluation : `agion-eval` voit le bac à sable Windows et utilise le Python
+  inclus par défaut.
+- Windows : `npm run app:build` fonctionne nativement (runtime Python téléchargé
+  sans shell POSIX, signature macOS ignorée hors macOS).
+- Windows : `llama-server.exe` est lié au CRT statique et sans OpenMP ; il ne
+  demande plus le redistribuable VC++.
+- Windows : le sandbox AppContainer fonctionne. L'app répond au probe du crate
+  au lieu de se relancer, le shell passe par un batch, et les droits ne visent
+  plus `%SystemRoot%`, tout `%TEMP%` ni les données de l'app.
+- Windows : les chemins n'ont plus le préfixe `\\?\` ; les commandes shell
+  s'exécutaient dans `C:\Windows` au lieu de l'espace de travail.
+- Windows : `apply_patch` ne convertit plus les fichiers LF en CRLF quand Git
+  a `core.autocrlf=true`.
+- Un `config.json` enregistré avec BOM UTF-8 (Bloc-notes, PowerShell 5.1)
+  n'est plus remplacé par la configuration par défaut. Un fichier illisible
+  est conservé dans `config.json.invalid`.
+- Windows : `lsp_diagnostics` trouve `typescript-language-server` et
+  `pyright-langserver` installés par npm (le script sans extension était pris).
+- Windows : la sonde de RAM, l'arrêt du serveur et les serveurs LSP n'ouvrent
+  plus de fenêtre de console.
+- Le choix automatique du modèle préfère de nouveau le GGUF quantifié sous
+  Windows ; la taille l'emportait sur le bonus de quantification.
 - Une tâche qui lit plusieurs fichiers ne dépasse plus le contexte du modèle
   local : les anciens résultats d'outils du tour en cours sont raccourcis.
 - Annuler une action Python, shell ou patch ne supprime plus les fichiers
@@ -33,6 +149,26 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 - Les aperçus de plus de 30 jours et les anciens journaux du serveur sont
   supprimés au démarrage.
 - La liste des outils des réglages suit les interrupteurs avant enregistrement.
+- `apply_patch` refusait un patch dont l'en-tête `@@` n'a pas de numéros de
+  ligne : chaque bloc est maintenant placé par son contexte, rien n'est écrit
+  si un bloc ne trouve pas sa place.
+- `web_search` : la page anti-robot de DuckDuckGo est détectée, un second essai
+  part après une pause, et l'erreur indique la vraie cause.
+- Une commande longue dans une ligne d'outil élargissait le fil de discussion
+  et faisait apparaître un défilement horizontal.
+- DeepSeek en mode réflexion refusait toute la conversation (400 « The
+  `reasoning_content` … must be passed back ») dès qu'un appel d'outil passé
+  n'avait pas de réflexion. Une réflexion vide est maintenant envoyée.
+- Réglages : cliquer un interrupteur bas dans la liste faisait défiler toute la
+  fenêtre et laissait un grand vide.
+- Une réponse coupée par la limite de tokens sans appel d'outil, souvent en
+  pleine réflexion, terminait la tâche sans rien dire. Un message l'indique
+  maintenant, avec le réglage à changer.
+- Thème sombre : le survol des menus, boutons et options se voyait à peine,
+  sa couleur était celle du fond des menus.
+- Après une réponse coupée par la limite de tokens au milieu d'un appel
+  d'outil, le modèle local renvoyait une erreur 500 à chaque message suivant.
+  Les arguments invalides sont maintenant réparés ou vidés avant l'envoi.
 
 - L'adresse d'une API était suivie de `/v1/chat/completions` même quand elle
   contenait déjà `/v1`.
@@ -44,6 +180,38 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ### Ajouté
 
+- Outils : `outline` donne le plan d'un fichier de code (fonctions, classes,
+  méthodes, titres Markdown) avec les numéros de ligne ; `edit_file` applique
+  plusieurs remplacements en un appel avec `edits`, sans rien écrire si l'un
+  échoue ; `view_image` montre une image ou une capture au modèle quand il lit
+  les images (option « Le modèle lit les images » d'une connexion API, fichier
+  `mmproj` du serveur local).
+- Serveurs MCP (stdio) dans Réglages, Outils : commande, variables
+  d'environnement, bouton Tester. Leurs outils sont proposés au modèle sous le
+  nom `mcp__<serveur>__<outil>`, s'arrêtent avec l'app et sont refusés en mode
+  plan sauf s'ils se déclarent en lecture seule.
+- `fetch_url` et `browse` lisent `http://localhost:PORT` quand le port est
+  celui d'un serveur lancé par l'agent en arrière-plan.
+- Outils : `open_path` ouvre un fichier ou un dossier avec son application par
+  défaut (programmes refusés) ; `run_command` lance une commande en
+  arrière-plan avec `background`, que `command_status` suit ou arrête. Les
+  commandes en arrière-plan restent dans le bac à sable et s'arrêtent avec
+  l'app.
+- `write_file` écrit un long fichier en plusieurs appels avec `append`.
+- Évaluation : fichiers de départ et contrôles de fichiers dans les tâches,
+  ligne `METRICS` par tâche, options par variables d'environnement, trois
+  tâches ajoutées (gros fichier, serveur en arrière-plan, patch sans numéros),
+  rapport dans `evals/results/2026-12-04-outils`.
+- Réglages > Général : largeur de la conversation (étroite, moyenne, large),
+  jamais plus large que la fenêtre.
+- Dossier de travail par conversation, choisi sous la zone de saisie dans la
+  liste des dossiers déjà utilisés ou avec « Choisir un autre dossier ». Une
+  nouvelle conversation reprend celui de la conversation affichée ; le dossier
+  des réglages sert par défaut.
+- Collections de conversations : chaque conversation se range dans une
+  collection nommée depuis son menu (Renommer, Ranger, Supprimer). Une
+  collection se renomme, se replie ou se défait sans supprimer ses
+  conversations.
 - Outils `update_plan`, `delegate`, `read_document`, `download_file`.
 - Activation outil par outil dans les réglages.
 - Nouveaux essais automatiques quand le modèle ne répond pas, et repli quand
@@ -104,4 +272,6 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 - Installateur Windows cross-compilé, non exécuté dans l'environnement de build.
 - Modèle non inclus dans le dépôt ni dans la release.
 
+[Unreleased]: https://github.com/emmanuellion/agion/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/emmanuellion/agion/releases/tag/v0.2.0
 [0.1.0]: https://github.com/emmanuellion/agion/releases/tag/v0.1.0

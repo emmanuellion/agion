@@ -36,6 +36,8 @@ pub struct ApiProfile {
     /// Sends earlier reasoning back with the history. Some APIs (DeepSeek)
     /// reject a tool conversation without it.
     pub keep_reasoning: bool,
+    /// The model reads images: enables view_image.
+    pub vision: bool,
 }
 
 impl Default for ApiProfile {
@@ -48,6 +50,7 @@ impl Default for ApiProfile {
             model: String::new(),
             context_window: 128_000,
             keep_reasoning: false,
+            vision: false,
         }
     }
 }
@@ -104,6 +107,8 @@ pub struct ServerConfig {
     pub auto_start: bool,
     /// Extra raw arguments appended to llama-server.
     pub extra_args: Vec<String>,
+    /// Vision projector (.gguf) of a multimodal model: `--mmproj`. Empty: none.
+    pub mmproj: String,
     /// How long to wait for /health before giving up.
     pub startup_timeout_secs: u64,
 }
@@ -123,6 +128,7 @@ impl Default for ServerConfig {
             kv_cache_type: "f16".to_string(),
             auto_start: true,
             extra_args: Vec::new(),
+            mmproj: String::new(),
             startup_timeout_secs: 300,
         }
     }
@@ -174,7 +180,7 @@ impl Default for AgentConfig {
             temperature: 0.3,
             top_p: 0.95,
             // Room for a whole file in one write_file call.
-            max_tokens: 4096,
+            max_tokens: 0,
             reasoning_effort: "medium".to_string(),
             shell_enabled: false,
             // macOS Seatbelt is validated. Windows AppContainer is experimental:
@@ -209,6 +215,20 @@ pub struct ToolsConfig {
     pub fetch_enabled: bool,
     /// Tool names hidden from the model, on top of the capability switches.
     pub disabled: Vec<String>,
+    /// MCP servers whose tools are offered to the model.
+    pub mcp_servers: Vec<McpServer>,
+}
+
+/// An MCP server started by Agion (stdio transport).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpServer {
+    /// Short name, used in the tool names (mcp__<name>__<tool>).
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -218,6 +238,8 @@ pub struct UiConfig {
     pub theme: String,
     /// Shows advanced model, server and agent controls.
     pub expert_mode: bool,
+    /// narrow | medium | large: maximum width of the conversation column.
+    pub chat_width: String,
 }
 
 impl Default for UiConfig {
@@ -225,6 +247,7 @@ impl Default for UiConfig {
         Self {
             theme: "system".to_string(),
             expert_mode: false,
+            chat_width: "medium".to_string(),
         }
     }
 }
@@ -241,6 +264,7 @@ impl Default for ToolsConfig {
             search_enabled: true,
             fetch_enabled: true,
             disabled: Vec::new(),
+            mcp_servers: Vec::new(),
         }
     }
 }
@@ -292,6 +316,21 @@ impl Config {
                 .active()
                 .map(|profile| profile.context_window as usize)
                 .unwrap_or(self.server.ctx as usize),
+        }
+    }
+
+    /// Whether the active model reads images.
+    pub fn vision(&self) -> bool {
+        match self.model.provider {
+            ModelProvider::Local => {
+                !self.server.mmproj.trim().is_empty()
+                    || self
+                        .server
+                        .extra_args
+                        .iter()
+                        .any(|arg| matches!(arg.trim(), "--mmproj" | "-mm" | "--mmproj-url" | "-mmu"))
+            }
+            ModelProvider::Api => self.model.active().is_some_and(|profile| profile.vision),
         }
     }
 
@@ -368,7 +407,10 @@ impl Config {
         self.agent.max_steps = self.agent.max_steps.clamp(1, 100);
         self.agent.temperature = self.agent.temperature.clamp(0.0, 2.0);
         self.agent.top_p = self.agent.top_p.clamp(0.01, 1.0);
-        self.agent.max_tokens = self.agent.max_tokens.clamp(64, 32_768);
+        // 0 means automatic, sized from the context window.
+        if self.agent.max_tokens != 0 {
+            self.agent.max_tokens = self.agent.max_tokens.clamp(64, 128_000);
+        }
         self.agent.max_tool_output_chars = self.agent.max_tool_output_chars.clamp(1_000, 200_000);
         if !matches!(
             self.agent.reasoning_effort.as_str(),
@@ -404,6 +446,9 @@ impl Config {
         self.tools.disabled.dedup();
         if !matches!(self.ui.theme.as_str(), "system" | "dark" | "light") {
             self.ui.theme = "system".to_string();
+        }
+        if !matches!(self.ui.chat_width.as_str(), "narrow" | "medium" | "large") {
+            self.ui.chat_width = "medium".to_string();
         }
     }
 }
@@ -608,8 +653,9 @@ fn model_score(candidate: &ModelCandidate, windows: bool) -> i64 {
             score += 400;
         }
     }
-    // Favour a size that fits comfortably in consumer RAM, then the biggest.
-    score + (candidate.size / (1024 * 1024)) as i64
+    // Size only breaks ties: in GiB it stays below every bonus above (in MiB a
+    // 13 GB bf16 outscored the quantized bonus on Windows).
+    score + (candidate.size / (1024 * 1024 * 1024)) as i64
 }
 
 /// Picks the most suitable model for this platform (bf16/Metal on macOS,
@@ -692,6 +738,7 @@ fn total_ram_bytes() -> Option<u64> {
     }
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         let output = std::process::Command::new("powershell")
             .args([
                 "-NoProfile",
@@ -699,6 +746,7 @@ fn total_ram_bytes() -> Option<u64> {
                 "-Command",
                 "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory",
             ])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW: no console flash from the GUI app
             .output()
             .ok()?;
         return String::from_utf8_lossy(&output.stdout).trim().parse().ok();
@@ -778,10 +826,18 @@ pub fn auto_import_model(models_dir: &std::path::Path, cfg: &mut Config) -> Opti
 
 /// Loads the configuration, falling back to defaults on error.
 pub fn load(path: &std::path::Path) -> Config {
-    let mut cfg = std::fs::read(path)
-        .ok()
-        .and_then(|data| serde_json::from_slice::<Config>(&data).ok())
-        .unwrap_or_default();
+    let mut cfg = match std::fs::read(path) {
+        Ok(data) => {
+            // Notepad and PowerShell 5.1 write a UTF-8 BOM that serde_json rejects.
+            let json = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&data);
+            serde_json::from_slice::<Config>(json).unwrap_or_else(|_| {
+                // Defaults get saved over the file later: keep the user's copy.
+                let _ = std::fs::copy(path, path.with_extension("json.invalid"));
+                Config::default()
+            })
+        }
+        Err(_) => Config::default(),
+    };
     cfg.normalize();
     cfg
 }
@@ -798,16 +854,34 @@ pub fn save(path: &std::path::Path, cfg: &Config) -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     }
-    #[cfg(windows)]
-    if path.exists() {
-        let _ = std::fs::remove_file(path);
-    }
-    std::fs::rename(tmp, path)
+    // rename replaces the target on Windows too: the old file stays until then.
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loads_a_bom_config_and_keeps_an_unreadable_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let mut cfg = Config::default();
+        cfg.agent.max_steps = 7;
+        let mut data = b"\xEF\xBB\xBF".to_vec();
+        data.extend(serde_json::to_vec(&cfg).unwrap());
+        std::fs::write(&path, data).unwrap();
+        assert_eq!(load(&path).agent.max_steps, 7);
+
+        std::fs::write(&path, "{ broken").unwrap();
+        assert_eq!(load(&path).agent.max_steps, Config::default().agent.max_steps);
+        assert_eq!(
+            std::fs::read_to_string(path.with_extension("json.invalid")).unwrap(),
+            "{ broken"
+        );
+    }
 
     #[test]
     fn normalizes_out_of_range_values() {

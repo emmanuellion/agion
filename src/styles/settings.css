@@ -1,9 +1,13 @@
 .settings {
+  border-radius: 16px;
   display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
-  max-width: 900px;
-  height: min(680px, 100%);
-  overflow: hidden;
+  grid-template-columns: 208px minmax(0, 1fr);
+  max-width: 960px;
+  height: calc(100% - 4 * var(--s7));
+  /* clip, not hidden: a focused child must never scroll the frame itself.
+     clip is not a scroll container, so the content-sized minimum must go. */
+  min-height: 0;
+  overflow: clip;
 }
 
 .settings__nav {
@@ -19,7 +23,7 @@
 }
 
 .settings__tab {
-  height: 32px;
+  height: 34px;
   padding: 0 var(--s2);
   border: 0;
   border-radius: var(--radius);
@@ -33,8 +37,7 @@
 }
 
 .settings__tab.is-current {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--surface-strong);
   font-weight: 550;
 }
 
@@ -62,9 +65,17 @@
 .settings__content {
   flex: 1;
   min-height: 0;
-  padding: var(--s5) var(--s6) var(--s6);
+  padding: var(--s5) var(--s7) var(--s6) var(--s6);
   overflow-y: auto;
   animation: fade var(--dur-base) var(--ease-out);
+}
+
+.settings .settings__title {
+  margin-bottom: var(--s5);
+  font-family: var(--serif);
+  font-size: 28px;
+  font-weight: 400;
+  line-height: 1.2;
 }
 
 .settings__footer {
@@ -76,9 +87,16 @@
   border-top: 1px solid var(--line);
 }
 
-.settings__footer .form-error {
+.settings__footer .form-error,
+.settings__notice {
   flex: 1;
   min-width: 0;
+}
+
+.settings__notice,
+.settings__saved {
+  color: var(--text-2);
+  font-size: var(--text-xs);
 }
 
 /* ----- Sections and fields */
@@ -162,6 +180,8 @@
 /* ----- Toggle */
 
 .toggle {
+  /* Holds the hidden checkbox, so focusing it scrolls the list to this row. */
+  position: relative;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -257,6 +277,10 @@
     color var(--dur-fast);
 }
 
+.segmented button:hover:not(.is-selected) {
+  color: var(--text);
+}
+
 .segmented button.is-selected {
   background: var(--bg);
   color: var(--text);
@@ -294,7 +318,7 @@
 }
 
 .choice.is-selected {
-  background: var(--accent-soft);
+  background: var(--surface-strong);
 }
 
 .choice.is-selected .choice__name {
@@ -321,7 +345,121 @@
 
 .choice svg {
   flex: none;
-  color: var(--accent);
+}
+
+/* ----- Model connections: open one to edit it, "Utiliser" to answer with it */
+
+.connections {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+}
+
+.connections > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.connection {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  padding-right: var(--s3);
+  transition: background var(--dur-fast);
+}
+
+.connection:hover {
+  background: var(--surface);
+}
+
+.connection.is-open {
+  background: var(--surface-strong);
+}
+
+.connection__main {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px var(--s2) 10px var(--s4);
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.connection__name {
+  overflow: hidden;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connection__meta {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connection__meta.is-incomplete {
+  color: var(--warn);
+}
+
+.connection__chevron {
+  flex: none;
+  color: var(--text-3);
+  pointer-events: none;
+}
+
+/* Same width on every row, so "Utiliser" lines up. */
+.connection__remove {
+  flex: none;
+  width: 28px;
+}
+
+.connection .icon-button.connection__remove {
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast),
+    background var(--dur-fast),
+    color var(--dur-fast);
+}
+
+.connection:hover .connection__remove,
+.connection.is-open .connection__remove,
+.connection .connection__remove:focus-visible {
+  opacity: 1;
+}
+
+.connection .icon-button.connection__remove:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.connection__add {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  min-height: 44px;
+  padding: 0 var(--s4);
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font-weight: 500;
+  text-align: left;
+  transition:
+    background var(--dur-fast),
+    color var(--dur-fast);
+}
+
+.connection__add:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.connections__undo {
+  color: var(--text-2);
 }
 
 .profiles {
@@ -386,6 +524,12 @@
 .tool-group {
   display: grid;
   gap: var(--s3);
+}
+
+.mcp-form {
+  display: grid;
+  gap: var(--s3);
+  margin-top: var(--s2);
 }
 
 .tool-group + .tool-group {

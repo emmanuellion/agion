@@ -12,6 +12,8 @@ pub struct Usage {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
+    /// Prompt tokens the service read from its cache instead of processing.
+    pub cached_tokens: u64,
 }
 
 impl Usage {
@@ -19,6 +21,7 @@ impl Usage {
         self.prompt_tokens += other.prompt_tokens;
         self.completion_tokens += other.completion_tokens;
         self.total_tokens += other.total_tokens;
+        self.cached_tokens += other.cached_tokens;
     }
 }
 
@@ -134,14 +137,17 @@ impl Message {
             "content": self.content.clone().unwrap_or_default(),
         });
         if preserve_reasoning {
-            if let Some(reasoning) = &self.reasoning_content {
-                if !reasoning.is_empty() {
-                    value["reasoning_content"] = Value::String(reasoning.clone());
-                }
+            let reasoning = self.reasoning_content.clone().unwrap_or_default();
+            let has_calls = self.tool_calls.as_ref().is_some_and(|calls| !calls.is_empty());
+            // DeepSeek rejects the whole request when a past tool call carries
+            // no reasoning, even when the model wrote none for it.
+            if !reasoning.is_empty() || (self.role == "assistant" && has_calls) {
+                value["reasoning_content"] = Value::String(reasoning);
             }
         }
         if let Some(calls) = &self.tool_calls {
             if !calls.is_empty() {
+                let calls: Vec<ToolCall> = calls.iter().map(sendable_call).collect();
                 value["tool_calls"] = serde_json::to_value(calls).unwrap_or(Value::Null);
             }
         }
@@ -173,6 +179,13 @@ pub struct Session {
     /// Number of messages represented by `compacted_summary`.
     #[serde(default)]
     pub summary_through: usize,
+    /// Folder the agent works in for this conversation. None uses the
+    /// workspace of the settings.
+    #[serde(default)]
+    pub workspace: Option<String>,
+    /// Name of the collection the conversation is filed under.
+    #[serde(default)]
+    pub collection: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -183,6 +196,8 @@ pub struct SessionSummary {
     pub updated_at: i64,
     pub message_count: usize,
     pub preview: String,
+    pub workspace: Option<String>,
+    pub collection: Option<String>,
 }
 
 impl Session {
@@ -198,6 +213,8 @@ impl Session {
             usage: Usage::default(),
             compacted_summary: None,
             summary_through: 0,
+            workspace: None,
+            collection: None,
         }
     }
 
@@ -217,6 +234,8 @@ impl Session {
             updated_at: self.updated_at,
             message_count: self.messages.len(),
             preview,
+            workspace: self.workspace.clone(),
+            collection: self.collection.clone(),
         }
     }
 
@@ -250,8 +269,34 @@ pub fn build_request_messages(
 ) -> Vec<Value> {
     let mut out = Vec::with_capacity(history.len() + 1);
     out.push(json!({"role": "system", "content": system_prompt}));
-    out.extend(history.iter().map(|m| m.to_api(preserve_reasoning)));
+    // Calls still waiting for their result. A session saved mid-turn (an
+    // older version stopped there) would otherwise be refused by the API.
+    let mut unanswered: Vec<&ToolCall> = Vec::new();
+    for message in history {
+        if message.role == "tool" {
+            unanswered.retain(|call| Some(&call.id) != message.tool_call_id.as_ref());
+        } else {
+            answer_interrupted(&mut out, &mut unanswered);
+        }
+        out.push(message.to_api(preserve_reasoning));
+        if message.role == "assistant" {
+            unanswered = message.tool_calls.iter().flatten().collect();
+        }
+    }
+    answer_interrupted(&mut out, &mut unanswered);
     out
+}
+
+/// A stand-in result for each call left without one, in the request only.
+fn answer_interrupted(out: &mut Vec<Value>, unanswered: &mut Vec<&ToolCall>) {
+    for call in unanswered.drain(..) {
+        out.push(json!({
+            "role": "tool",
+            "tool_call_id": call.id,
+            "name": call.function.name,
+            "content": r#"{"ok":false,"error":"appel interrompu"}"#
+        }));
+    }
 }
 
 /// Request format for the optional JSON envelope protocol. Native tool calls
@@ -377,11 +422,11 @@ pub async fn save(dir: &Path, session: &Session) -> std::io::Result<()> {
     let tmp = dir.join(format!(".{}.{}.tmp", session.id, uuid::Uuid::new_v4()));
     let data = serde_json::to_vec_pretty(session)?;
     tokio::fs::write(&tmp, data).await?;
-    #[cfg(windows)]
-    if path.exists() {
-        let _ = tokio::fs::remove_file(&path).await;
+    // rename replaces the target on Windows too: the old file stays until then.
+    if let Err(error) = tokio::fs::rename(&tmp, &path).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(error);
     }
-    tokio::fs::rename(&tmp, &path).await?;
     Ok(())
 }
 
@@ -412,6 +457,26 @@ pub fn load_all_sync(dir: &Path) -> Vec<Session> {
     }
     sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     sessions
+}
+
+/// llama-server rejects the whole request (HTTP 500) when a past call holds
+/// invalid JSON, as left by a reply cut at the token limit. Its result
+/// already tells the model the call failed.
+fn sendable_call(call: &ToolCall) -> ToolCall {
+    let raw = call.function.arguments.trim();
+    let arguments = if serde_json::from_str::<Value>(raw).is_ok() {
+        raw.to_string()
+    } else {
+        let repaired = crate::tools::schema::repair_json(raw);
+        if serde_json::from_str::<Value>(&repaired).is_ok() {
+            repaired
+        } else {
+            "{}".to_string()
+        }
+    };
+    let mut call = call.clone();
+    call.function.arguments = arguments;
+    call
 }
 
 #[cfg(test)]
@@ -451,6 +516,32 @@ mod tests {
             .unwrap()
             .contains("tool_result"));
         assert!(messages[3].get("tool_calls").is_none());
+    }
+
+    #[test]
+    fn cut_tool_arguments_are_sent_as_valid_json() {
+        let msg = Message::assistant(
+            None,
+            None,
+            vec![ToolCall::new(
+                "call_0".into(),
+                "write_file".into(),
+                "{\"path\":\"index.html\",\"content\":\"<!DOCTYPE html>\n<html lang=\\\"fr".into(),
+            )],
+        );
+        let api = msg.to_api(false);
+        let arguments = api["tool_calls"][0]["function"]["arguments"].as_str().unwrap();
+        assert!(serde_json::from_str::<Value>(arguments).is_ok(), "{arguments}");
+    }
+
+    #[test]
+    fn tool_calls_without_reasoning_send_an_empty_one() {
+        let call = ToolCall::new("c".into(), "list_dir".into(), "{}".into());
+        let msg = Message::assistant(None, None, vec![call]);
+        assert_eq!(msg.to_api(true)["reasoning_content"], "");
+        assert!(msg.to_api(false).get("reasoning_content").is_none());
+        let plain = Message::assistant(Some("ok".into()), None, vec![]);
+        assert!(plain.to_api(true).get("reasoning_content").is_none());
     }
 
     #[test]
@@ -516,6 +607,44 @@ mod tests {
             .contains("retiré"));
         assert_eq!(trimmed.messages[4].content, history[4].content);
         assert_eq!(trimmed.messages[6].content, history[6].content);
+    }
+
+    #[test]
+    fn calls_left_without_a_result_get_one_in_the_request() {
+        let call = |id: &str| ToolCall::new(id.into(), "read_file".into(), "{}".into());
+        let history = vec![
+            Message::user("lis"),
+            Message::assistant(None, None, vec![call("a"), call("b"), call("c")]),
+            Message::tool("a".into(), "read_file".into(), "ok".into()),
+            Message::user("encore"),
+            Message::assistant(None, None, vec![call("d")]),
+        ];
+        let messages = build_request_messages("system", &history, false);
+        let roles: Vec<&str> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(
+            roles,
+            ["system", "user", "assistant", "tool", "tool", "tool", "user", "assistant", "tool"]
+        );
+        assert_eq!(messages[4]["tool_call_id"], "b");
+        assert_eq!(messages[5]["tool_call_id"], "c");
+        assert_eq!(messages[8]["tool_call_id"], "d");
+        assert!(messages[4]["content"].as_str().unwrap().contains("appel interrompu"));
+        // The history itself is untouched.
+        assert_eq!(history.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn save_replaces_the_previous_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::new(None);
+        save(dir.path(), &session).await.unwrap();
+        session.title = "deuxième".into();
+        save(dir.path(), &session).await.unwrap();
+        let loaded = load_all_sync(dir.path());
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].title, "deuxième");
+        // No temporary file left behind.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

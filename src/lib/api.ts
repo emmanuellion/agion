@@ -9,6 +9,8 @@ import type {
   Session,
   SessionSummary,
   Skill,
+  McpServer,
+  McpTool,
   ToolInfo,
   WorkspaceTreeEntry,
 } from "./types";
@@ -18,16 +20,18 @@ export const api = {
   saveConfig: (config: Config) => invoke<Config>("save_config", { config }),
   getAppInfo: () => invoke<AppInfo>("get_app_info"),
   listModels: () => invoke<ModelCandidate[]>("list_models"),
-  localPathInfo: (path: string) => invoke<PathInfo>("local_path_info", { path }),
-  openLocalPath: (path: string, force = false) =>
-    invoke<void>("open_local_path", { path, force }),
+  localPathInfo: (path: string, sessionId: string | null) =>
+    invoke<PathInfo>("local_path_info", { path, sessionId }),
+  openLocalPath: (path: string, sessionId: string | null, force = false) =>
+    invoke<void>("open_local_path", { path, force, sessionId }),
   readPreview: (path: string) => invoke<string>("read_preview", { path }),
   undoLast: () => invoke<string>("undo_last"),
-  workspaceTree: (path?: string, depth = 2) =>
-    invoke<WorkspaceTreeEntry[]>("workspace_tree", { path, depth }),
+  workspaceTree: (sessionId: string | null, path?: string, depth = 2) =>
+    invoke<WorkspaceTreeEntry[]>("workspace_tree", { path, depth, sessionId }),
   testApiConnection: (baseUrl: string, apiKey: string) =>
     invoke<ApiProbe>("test_api_connection", { baseUrl, apiKey }),
   listTools: () => invoke<ToolInfo[]>("list_tools"),
+  mcpListTools: (server: McpServer) => invoke<McpTool[]>("mcp_list_tools", { server }),
   listSkills: () => invoke<Skill[]>("list_skills"),
   saveSkill: (skill: Skill) => invoke<Skill>("save_skill", { skill }),
   deleteSkill: (id: string) => invoke<void>("delete_skill", { id }),
@@ -45,6 +49,13 @@ export const api = {
   deleteSession: (id: string) => invoke<void>("delete_session", { id }),
   renameSession: (id: string, title: string) =>
     invoke<Session>("rename_session", { id, title }),
+  setSessionWorkspace: (id: string, workspace: string | null) =>
+    invoke<Session>("set_session_workspace", { id, workspace }),
+  setSessionCollection: (id: string, collection: string | null) =>
+    invoke<Session>("set_session_collection", { id, collection }),
+  /** A null name dissolves the collection; its conversations stay. */
+  renameCollection: (from: string, to: string | null) =>
+    invoke<void>("rename_collection", { from, to }),
 
   sendMessage: (sessionId: string, content: string) =>
     invoke<void>("send_message", { sessionId, content }),

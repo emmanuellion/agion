@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -165,6 +165,9 @@ pub fn write_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     }
     let create_parents = bool_or(args, "create_parents", true);
     let overwrite = bool_or(args, "overwrite", true);
+    // A long file is written in several calls: each one stays under the
+    // answer's token limit.
+    let append = bool_or(args, "append", false);
     let resolved = ctx.guard.resolve(&raw)?;
     let path = &resolved.path;
     let existed = path.exists();
@@ -172,9 +175,24 @@ pub fn write_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         if path.is_dir() {
             return Err("la destination est un dossier".into());
         }
-        if !overwrite {
+        if !overwrite && !append {
             return Err("le fichier existe déjà (overwrite=false)".into());
         }
+    }
+    let content = if append && existed {
+        let mut previous =
+            fs::read_to_string(path).map_err(|e| format!("lecture avant ajout : {e}"))?;
+        previous.push_str(&content);
+        previous
+    } else {
+        content
+    };
+    if content.len() > MAX_WRITE_BYTES {
+        return Err(format!(
+            "fichier trop volumineux après ajout ({} octets, limite {})",
+            content.len(),
+            MAX_WRITE_BYTES
+        ));
     }
     if create_parents {
         if let Some(parent) = path.parent() {
@@ -187,11 +205,29 @@ pub fn write_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     Ok(json!({
         "path": display_path(ctx, path),
         "bytes": content.len(),
-        "created": !existed
+        "lines": content.lines().count(),
+        "created": !existed,
+        "appended": append && existed
     }))
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+/// Opens a file or folder with its default application, as a double click
+/// would. Files that can run code are refused: only the user opens those.
+pub fn open_path(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let raw = str_arg(args, "path")?;
+    let resolved = ctx.guard.resolve(&raw)?;
+    let path = resolved.path.to_string_lossy().to_string();
+    crate::local_path::open(&path, &ctx.workspace, false).map_err(|error| {
+        if error.starts_with("__confirm__:") {
+            "ce fichier peut exécuter du code : il ne s'ouvre pas depuis un outil. Donne son chemin à l'utilisateur pour qu'il l'ouvre lui-même.".to_string()
+        } else {
+            error
+        }
+    })?;
+    Ok(json!({ "path": display_path(ctx, &resolved.path), "opened": true }))
+}
+
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| "destination sans dossier parent".to_string())?;
@@ -204,10 +240,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
             .map_err(|e| format!("écriture : {e}"))?;
         file.sync_all().ok();
     }
-    #[cfg(windows)]
-    if path.exists() {
-        fs::remove_file(path).map_err(|e| format!("remplacement : {e}"))?;
-    }
+    // rename replaces an existing file, on Windows too.
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("enregistrement impossible : {e}")
@@ -216,42 +249,67 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 pub fn edit_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let raw = str_arg(args, "path")?;
-    let old = str_arg(args, "old_string")?;
-    let new = str_arg(args, "new_string")?;
-    let replace_all = bool_or(args, "replace_all", false);
-    if old.is_empty() {
-        return Err("old_string ne peut pas être vide".into());
+    // One replacement, or several in one call with `edits`.
+    let edits: Vec<Value> = match args.get("edits").and_then(Value::as_array) {
+        Some(list) if !list.is_empty() => list.clone(),
+        _ => vec![args.clone()],
+    };
+    if edits.len() > 50 {
+        return Err("50 remplacements maximum par appel".into());
     }
     let resolved = ctx.guard.resolve(&raw)?;
     let meta = fs::metadata(&resolved.path).map_err(|e| format!("fichier introuvable : {e}"))?;
     if meta.len() > MAX_READ_BYTES {
         return Err("fichier trop volumineux pour une édition ciblée".into());
     }
-    let text = fs::read_to_string(&resolved.path)
+    let mut text = fs::read_to_string(&resolved.path)
         .map_err(|e| format!("le fichier n'est pas du texte UTF-8 : {e}"))?;
-    let count = text.matches(&old).count();
-    if count == 0 {
-        return Err(
-            "old_string introuvable. Vérifie les espaces, les retours à la ligne et la casse ; relis le fichier."
-                .into(),
-        );
+    let several = edits.len() > 1;
+    let mut replacements = 0;
+    // Applied in order on the text in memory: nothing is written if one fails.
+    for (index, edit) in edits.iter().enumerate() {
+        let which = if several { format!("remplacement {} : ", index + 1) } else { String::new() };
+        let old = str_arg(edit, "old_string").map_err(|e| format!("{which}{e}"))?;
+        let new = str_arg(edit, "new_string").map_err(|e| format!("{which}{e}"))?;
+        let replace_all = bool_or(edit, "replace_all", false);
+        if old.is_empty() {
+            return Err(format!("{which}old_string ne peut pas être vide"));
+        }
+        // read_file shows lines without \r: a multi-line old_string written
+        // from it has \n where a CRLF file has \r\n.
+        let crlf = text.contains("\r\n");
+        let old = if crlf && old.contains('\n') && !old.contains("\r\n") {
+            old.replace('\n', "\r\n")
+        } else {
+            old
+        };
+        // The file alone decides: a line added to a CRLF file ends in \r\n too.
+        let new = if crlf { new.replace("\r\n", "\n").replace('\n', "\r\n") } else { new };
+        let count = text.matches(&old).count();
+        if count == 0 {
+            return Err(format!(
+                "{which}old_string introuvable. Vérifie les espaces, les retours à la ligne et la casse ; relis le fichier.{}",
+                if several { " Aucun remplacement n'a été écrit." } else { "" }
+            ));
+        }
+        if count > 1 && !replace_all {
+            return Err(format!(
+                "{which}old_string apparaît {count} fois. Ajoute du contexte pour le rendre unique, ou passe replace_all=true."
+            ));
+        }
+        text = if replace_all {
+            text.replace(&old, &new)
+        } else {
+            text.replacen(&old, &new, 1)
+        };
+        replacements += if replace_all { count } else { 1 };
     }
-    if count > 1 && !replace_all {
-        return Err(format!(
-            "old_string apparaît {count} fois. Ajoute du contexte pour le rendre unique, ou passe replace_all=true."
-        ));
-    }
-    let updated = if replace_all {
-        text.replace(&old, &new)
-    } else {
-        text.replacen(&old, &new, 1)
-    };
     ctx.backup(&[&resolved.path], "modification de fichier");
-    write_atomic(&resolved.path, updated.as_bytes())?;
+    write_atomic(&resolved.path, text.as_bytes())?;
     Ok(json!({
         "path": display_path(ctx, &resolved.path),
-        "replacements": if replace_all { count } else { 1 },
-        "bytes": updated.len()
+        "replacements": replacements,
+        "bytes": text.len()
     }))
 }
 
@@ -263,11 +321,7 @@ pub fn delete_path(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let path = &resolved.requested;
     let meta = fs::symlink_metadata(path).map_err(|e| format!("introuvable : {e}"))?;
     ctx.guard.assert_deletable(path)?;
-    let kind = if meta.file_type().is_symlink() {
-        "symlink"
-    } else {
-        kind_of(&meta)
-    };
+    let kind = kind_of(&meta);
 
     ctx.backup(&[path], "suppression");
     if permanent {
@@ -304,14 +358,22 @@ pub fn move_path(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     if !src.path.exists() {
         return Err("la source n'existe pas".into());
     }
-    if src.path == ctx.workspace {
+    if src.path == ctx.guard.workspace {
         return Err("refus de déplacer la racine de l'espace de travail".into());
     }
     if src.path == dst.path {
         return Err("source et destination sont identiques".into());
     }
-    if dst.path.exists() && !overwrite {
-        return Err("la destination existe déjà (overwrite=false)".into());
+    // Onto a parent, overwrite would delete the source with it (onto "." the
+    // whole workspace); into itself, a copy would never end.
+    if src.path.starts_with(&dst.path) || dst.path.starts_with(&src.path) {
+        return Err("la source et la destination se contiennent l'une l'autre".into());
+    }
+    if dst.path.exists() {
+        if !overwrite {
+            return Err("la destination existe déjà (overwrite=false)".into());
+        }
+        ctx.guard.assert_deletable(&dst.path)?;
     }
     // Copying leaves the source untouched: only the destination changes.
     let touched: &[&Path] = if copy {
@@ -397,11 +459,13 @@ pub fn find_files(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     if !base.path.is_dir() {
         return Err("le chemin de départ n'est pas un dossier".into());
     }
-    let glob_pattern = base
-        .path
-        .join(&pattern)
-        .to_string_lossy()
-        .replace('\\', "/");
+    // The base is a real folder name: "Projets [2024]" is not a glob class.
+    let base_glob = glob::Pattern::escape(&base.path.to_string_lossy().replace('\\', "/"));
+    let glob_pattern = format!(
+        "{}/{}",
+        base_glob.trim_end_matches('/'),
+        pattern.replace('\\', "/")
+    );
 
     let mut matches = Vec::new();
     let mut errors = 0usize;
@@ -523,22 +587,17 @@ pub fn search_text(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
             return true;
         }
         scanned += 1;
-        let Ok(file) = fs::File::open(path) else {
+        // Files here are 2 Mo at most.
+        let Ok(bytes) = fs::read(path) else {
             return true;
         };
-        let mut reader = BufReader::new(file);
-        let mut probe = [0u8; 4096];
-        let n = reader.read(&mut probe).unwrap_or(0);
-        if probe[..n].contains(&0) {
+        if bytes.iter().take(4096).any(|b| *b == 0) {
             skipped_binary += 1;
             return true;
         }
-        let Ok(file) = fs::File::open(path) else {
-            return true;
-        };
-        for (idx, line) in BufReader::new(file).lines().enumerate() {
-            let Ok(line) = line else { break };
-            if regex.is_match(&line) {
+        // Lossy: one line in another encoding must not hide the next matches.
+        for (idx, line) in String::from_utf8_lossy(&bytes).lines().enumerate() {
+            if regex.is_match(line) {
                 let (text, _) = super::truncate_chars(line.trim_end(), 400);
                 matches.push(json!({
                     "path": display_path(ctx, path),
@@ -610,9 +669,38 @@ mod tests {
             python_enabled: false,
             sandbox_enabled: false,
             subagents: false,
+            vision: false,
+            mcp: Default::default(),
             http: reqwest::Client::new(),
         };
         (dir, ctx)
+    }
+
+    #[test]
+    fn open_path_refuses_executables_and_missing_files() {
+        let (dir, ctx) = setup();
+        fs::write(dir.join("run.bat"), "echo x").unwrap();
+        let refused = open_path(&ctx, &json!({"path": "run.bat"})).unwrap_err();
+        assert!(refused.contains("exécuter du code"), "{refused}");
+        assert!(open_path(&ctx, &json!({"path": "absent.txt"})).is_err());
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn append_writes_a_long_file_in_several_calls() {
+        let (dir, ctx) = setup();
+        write_file(&ctx, &json!({"path": "long.md", "content": "a
+"})).unwrap();
+        let out = write_file(&ctx, &json!({"path": "long.md", "content": "b
+", "append": true})).unwrap();
+        assert_eq!(out["appended"], true);
+        assert_eq!(fs::read_to_string(dir.join("long.md")).unwrap(), "a
+b
+");
+        // Appending to a missing file creates it.
+        write_file(&ctx, &json!({"path": "new.md", "content": "c", "append": true})).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("new.md")).unwrap(), "c");
+        fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -641,6 +729,34 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("2 fois"));
+    }
+
+    #[test]
+    fn several_edits_apply_in_one_call_or_not_at_all() {
+        let (_dir, ctx) = setup();
+        write_file(&ctx, &json!({"path": "a.rs", "content": "let a = 1;\nlet b = 2;\nlet c = 3;\n"})).unwrap();
+        let done = edit_file(
+            &ctx,
+            &json!({"path": "a.rs", "edits": [
+                {"old_string": "a = 1", "new_string": "a = 10"},
+                {"old_string": "let", "new_string": "const", "replace_all": true}
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(done["replacements"], 4);
+        let text = fs::read_to_string(ctx.workspace.join("a.rs")).unwrap();
+        assert_eq!(text, "const a = 10;\nconst b = 2;\nconst c = 3;\n");
+
+        let err = edit_file(
+            &ctx,
+            &json!({"path": "a.rs", "edits": [
+                {"old_string": "b = 2", "new_string": "b = 20"},
+                {"old_string": "absent", "new_string": "x"}
+            ]}),
+        )
+        .unwrap_err();
+        assert!(err.contains("remplacement 2"), "{err}");
+        assert_eq!(fs::read_to_string(ctx.workspace.join("a.rs")).unwrap(), text);
     }
 
     #[test]
@@ -732,6 +848,57 @@ mod tests {
             .unwrap()
             .iter()
             .any(|m| m["name"] == "notes.md"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn move_refuses_a_destination_containing_the_source_or_inside_it() {
+        let (dir, ctx) = setup();
+        write_file(&ctx, &json!({"path": "a.txt", "content": "a"})).unwrap();
+        write_file(&ctx, &json!({"path": "sub/b.txt", "content": "b"})).unwrap();
+        for (source, destination) in [("a.txt", "."), ("sub/b.txt", "sub"), ("a.txt", "..")] {
+            let args = json!({"source": source, "destination": destination, "overwrite": true});
+            assert!(move_path(&ctx, &args).is_err(), "{source} -> {destination}");
+        }
+        assert!(dir.join("a.txt").exists() && dir.join("sub/b.txt").exists());
+        let into_itself = json!({"source": "sub", "destination": "sub/copie", "copy": true});
+        assert!(move_path(&ctx, &into_itself).is_err());
+        assert!(!dir.join("sub/copie").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn multi_line_edit_matches_a_crlf_file() {
+        let (dir, ctx) = setup();
+        fs::write(dir.join("w.txt"), "un\r\ndeux\r\ntrois\r\n").unwrap();
+        edit_file(
+            &ctx,
+            &json!({"path": "w.txt", "old_string": "un\ndeux", "new_string": "1\n2"}),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(dir.join("w.txt")).unwrap(), "1\r\n2\r\ntrois\r\n");
+        // A one-line old_string that adds a line keeps CRLF too.
+        edit_file(&ctx, &json!({"path": "w.txt", "old_string": "trois", "new_string": "trois\nquatre"})).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("w.txt")).unwrap(), "1\r\n2\r\ntrois\r\nquatre\r\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn search_reads_past_a_line_that_is_not_utf8() {
+        let (dir, ctx) = setup();
+        fs::write(dir.join("latin1.txt"), b"caf\xe9\nici cible\n").unwrap();
+        let found = search_text(&ctx, &json!({"query": "cible"})).unwrap();
+        assert_eq!(found["count"], 1);
+        assert_eq!(found["matches"][0]["line"], 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn find_files_takes_brackets_in_the_base_literally() {
+        let (dir, ctx) = setup();
+        write_file(&ctx, &json!({"path": "Projets [2024]/plan.md", "content": "x"})).unwrap();
+        let found = find_files(&ctx, &json!({"pattern": "*.md", "path": "Projets [2024]"})).unwrap();
+        assert_eq!(found["count"], 1, "{found}");
         fs::remove_dir_all(dir).unwrap();
     }
 

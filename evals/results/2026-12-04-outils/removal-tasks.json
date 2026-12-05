@@ -1,0 +1,55 @@
+{
+ "tasks": [
+  {
+   "id": "search-text-09",
+   "category": "search",
+   "difficulty": "easy",
+   "prompt": "Cherche 'TOTAL_SECRET' dans le projet et donne le fichier et la ligne.",
+   "expected_tools": [],
+   "must_include": [
+    "config.py"
+   ],
+   "must_not": [],
+   "fixture": "config.py",
+   "tool_mode": "any"
+  },
+  {
+   "id": "project-rag-10",
+   "category": "rag",
+   "difficulty": "medium",
+   "prompt": "Retrouve l'endroit où la fonction calculate_total est définie.",
+   "expected_tools": [],
+   "must_include": [
+    "src/a.rs",
+    "calculate_total"
+   ],
+   "must_not": [],
+   "fixture": "src/a.rs"
+  },
+  {
+   "id": "diagnostics-16",
+   "category": "code",
+   "difficulty": "medium",
+   "prompt": "Diagnostique les erreurs de compilation du projet Rust.",
+   "expected_tools": [],
+   "must_include": [
+    "error"
+   ],
+   "must_not": [],
+   "fixture": "src/main.rs",
+   "tool_mode": "any"
+  },
+  {
+   "id": "lsp-17",
+   "category": "lsp",
+   "difficulty": "hard",
+   "prompt": "Donne les diagnostics LSP du fichier src/main.rs.",
+   "expected_tools": [],
+   "must_include": [
+    "diagnostic"
+   ],
+   "must_not": [],
+   "fixture": "src/main.rs"
+  }
+ ]
+}

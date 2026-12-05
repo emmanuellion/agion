@@ -109,6 +109,66 @@ fn prepare_fixture(workspace: &Path, fixture: Option<&str>) {
     std::fs::write(&path, fixture_content(fixture)).ok();
 }
 
+/// Options read from the environment, so a run can mirror a real setup:
+/// - AGION_EVAL_USER_CONFIG: path of a config.json whose tool switches apply;
+/// - AGION_EVAL_DISABLED: comma-separated tools to hide;
+/// - AGION_EVAL_PRESERVE_REASONING: send reasoning back (DeepSeek needs it);
+/// - AGION_EVAL_MAX_TOKENS: answer limit, 0 for automatic (default 1200);
+/// - AGION_EVAL_DUMP_TOOLS: write the tool definitions sent to the model.
+fn apply_env_options(cfg: &mut Config, data_dir: &Path, resource_dir: &Path) {
+    if let Ok(path) = std::env::var("AGION_EVAL_USER_CONFIG") {
+        if let Some(user) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Config>(raw.trim_start_matches('\u{feff}')).ok())
+        {
+            cfg.agent.shell_enabled = user.agent.shell_enabled;
+            cfg.agent.sandbox_enabled = user.agent.sandbox_enabled;
+            cfg.agent.python_enabled = user.agent.python_enabled;
+            cfg.agent.subagents_enabled = user.agent.subagents_enabled;
+            cfg.tools = user.tools;
+        }
+    }
+    if let Ok(list) = std::env::var("AGION_EVAL_DISABLED") {
+        cfg.tools.disabled = list.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
+    }
+    if std::env::var("AGION_EVAL_PRESERVE_REASONING").is_ok() {
+        cfg.agent.preserve_reasoning = true;
+    }
+    if let Some(max) = std::env::var("AGION_EVAL_MAX_TOKENS").ok().and_then(|v| v.parse().ok()) {
+        cfg.agent.max_tokens = max;
+    }
+    if let Ok(path) = std::env::var("AGION_EVAL_DUMP_TOOLS") {
+        let ctx = agion_lib::tools::ToolContext::from_config(cfg, data_dir, resource_dir);
+        let defs = agion_lib::tools::ToolRegistry::definitions(&ctx);
+        std::fs::write(&path, serde_json::to_string_pretty(&defs).unwrap_or_default()).ok();
+    }
+}
+
+/// `file_checks`: files the task must leave behind, with a minimum line count
+/// or required text.
+fn check_files(task: &Value, workspace: &Path) -> Vec<String> {
+    let mut failures = Vec::new();
+    for check in task["file_checks"].as_array().into_iter().flatten() {
+        let name = check["path"].as_str().unwrap_or("");
+        let Ok(text) = std::fs::read_to_string(workspace.join(name)) else {
+            failures.push(format!("fichier absent : {name}"));
+            continue;
+        };
+        let lines = text.lines().count() as u64;
+        if let Some(min) = check["min_lines"].as_u64() {
+            if lines < min {
+                failures.push(format!("{name} : {lines} lignes, {min} attendues"));
+            }
+        }
+        for needle in check["contains"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if !text.contains(needle) {
+                failures.push(format!("{name} sans « {needle} »"));
+            }
+        }
+    }
+    failures
+}
+
 async fn run_task(
     task: &Value,
     client: &ChatClient,
@@ -119,6 +179,16 @@ async fn run_task(
     let workspace = data_root.join(id);
     std::fs::create_dir_all(&workspace).map_err(|e| e.to_string())?;
     prepare_fixture(&workspace, task["fixture"].as_str());
+    // Starting files written verbatim from the task.
+    if let Some(files) = task["files"].as_object() {
+        for (path, content) in files {
+            let target = workspace.join(path);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).ok();
+            }
+            std::fs::write(&target, content.as_str().unwrap_or("")).ok();
+        }
+    }
     let data_dir = data_root.join(format!("{id}-data"));
     std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
 
@@ -130,6 +200,18 @@ async fn run_task(
     cfg.agent.temperature = 0.2;
     cfg.agent.plan_mode = task["category"].as_str() == Some("plan");
     cfg.server.ctx = 16_384;
+    apply_env_options(&mut cfg, &data_dir, resource_dir);
+    // Task overrides: a server that must be reachable, MCP servers to start.
+    if let Some(sandbox) = task["sandbox"].as_bool() {
+        cfg.agent.sandbox_enabled = sandbox;
+    }
+    if let Some(servers) = task.get("mcp_servers") {
+        let servers = servers.to_string().replace(
+            "{workspace}",
+            &workspace.to_string_lossy().replace('\\', "/"),
+        );
+        cfg.tools.mcp_servers = serde_json::from_str(&servers).map_err(|e| format!("mcp_servers : {e}"))?;
+    }
 
     let prompt = task["prompt"]
         .as_str()
@@ -202,11 +284,28 @@ async fn run_task(
     if final_content.trim().is_empty() {
         failures.push("réponse finale vide".into());
     }
+    failures.extend(check_files(task, &workspace));
+    let (mut steps, mut tokens) = (0u32, 0u64);
+    for event in &events {
+        if let AgentEvent::RunFinished { steps: s, usage, .. } = event {
+            steps = *s;
+            tokens = usage.total_tokens;
+        }
+    }
+    let mut used: Vec<&String> = tools.iter().collect();
+    used.sort();
+    println!("METRICS {id} steps={steps} tokens={tokens} tools={used:?}");
     Ok((failures.is_empty(), failures, final_content, elapsed))
 }
 
 #[tokio::main]
 async fn main() {
+    // The Windows sandbox probe relaunches this executable and expects an
+    // immediate exit 0 (same hook as src/main.rs): without it, evals never
+    // see the sandbox.
+    if std::env::var_os("SANDBOXRS_PROBE_SELF").is_some() {
+        return;
+    }
     let args: Vec<String> = std::env::args().collect();
     let base_url = arg(&args, "--base-url")
         .or_else(|| std::env::var("AGION_EVAL_BASE_URL").ok())
@@ -216,9 +315,14 @@ async fn main() {
     let filter = arg(&args, "--filter");
     let limit = arg(&args, "--limit").and_then(|value| value.parse::<usize>().ok());
     let tasks_path = arg(&args, "--tasks").unwrap_or_else(|| "evals/tasks.json".to_string());
+    // Absolute, as in the app: the Windows sandbox resolves a relative program
+    // through PATH, and without the bundled Python it falls back to the system one.
     let resource_dir = arg(&args, "--resource-dir")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
+    let resource_dir = std::env::current_dir()
+        .map(|cwd| cwd.join(&resource_dir))
+        .unwrap_or(resource_dir);
     let raw = std::fs::read_to_string(&tasks_path).expect("tasks.json");
     let tasks_doc: Value = serde_json::from_str(&raw).expect("tasks JSON");
     let tasks = tasks_doc["tasks"].as_array().expect("tasks array");
@@ -261,6 +365,8 @@ async fn main() {
             }
         }
     }
+    // MCP servers keep a pipe read pending: stop them so the runtime can end.
+    agion_lib::mcp::stop_all();
     println!("\n{passed} passed, {failed} failed, {ran} run");
     std::fs::remove_dir_all(&root).ok();
     if failed > 0 {

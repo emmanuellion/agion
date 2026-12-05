@@ -10,6 +10,12 @@ use crate::config::{self, ServerConfig};
 use crate::events::ServerStatus;
 use crate::state::{AppPaths, AppState};
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+/// Child consoles would flash over the GUI app.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 pub struct ServerManager {
     paths: AppPaths,
     child: Option<Child>,
@@ -260,6 +266,10 @@ fn build_args(
         args.push("--lazy-mode".into());
         args.push("on".into());
     }
+    if !cfg.mmproj.trim().is_empty() {
+        args.push("--mmproj".into());
+        args.push(cfg.mmproj.trim().to_string());
+    }
     for extra in &cfg.extra_args {
         if !extra.trim().is_empty() {
             args.push(extra.clone());
@@ -454,6 +464,7 @@ fn process_command_line(pid: u32) -> Option<String> {
             format!("(Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CommandLine");
         let output = std::process::Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
             .ok()?;
         if !output.status.success() {
@@ -468,32 +479,15 @@ fn process_command_line(pid: u32) -> Option<String> {
     }
 }
 
+/// Only the unix `terminate_pid` polls it; Windows uses taskkill /F directly.
+#[cfg(unix)]
 fn pid_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stderr(Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
-    }
-    #[cfg(windows)]
-    {
-        std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-            .output()
-            .map(|output| {
-                output.status.success()
-                    && String::from_utf8_lossy(&output.stdout).contains(&pid.to_string())
-            })
-            .unwrap_or(false)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = pid;
-        false
-    }
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
 }
 
 fn terminate_pid(pid: u32) {
@@ -518,6 +512,7 @@ fn terminate_pid(pid: u32) {
     {
         let _ = std::process::Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
             .status();
     }
     #[cfg(not(any(unix, windows)))]

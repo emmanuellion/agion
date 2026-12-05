@@ -3,8 +3,16 @@ use serde_json::{json, Value};
 use super::{str_or, u64_or, ToolContext};
 
 pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    // One file: the language server, which needs no shell.
+    if args
+        .get("path")
+        .and_then(Value::as_str)
+        .is_some_and(|path| !path.trim().is_empty())
+    {
+        return crate::lsp::diagnostics(ctx, args).await;
+    }
     if !ctx.shell_enabled {
-        return Err("les diagnostics de build nécessitent les commandes shell".into());
+        return Err("vérifier tout le projet demande les commandes shell. Donne path pour diagnostiquer un fichier avec le serveur de langage.".into());
     }
     let cwd = ctx.guard.resolve(&str_or(args, "cwd", "."))?;
     if !cwd.path.is_dir() {

@@ -1,7 +1,17 @@
-import { useMemo, useState } from "react";
-import { Search, Settings, SquarePen, Trash2 } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import {
+  ChevronRight,
+  Folder,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Search,
+  Settings,
+  X,
+} from "lucide-react";
 import type { ServerStatus, SessionSummary } from "../../lib/types";
 import { cn, dayBucket } from "../../lib/format";
+import { useDismiss } from "../../hooks/useDismiss";
 
 interface Props {
   sessions: SessionSummary[];
@@ -10,15 +20,28 @@ interface Props {
   /** Null when a remote API is used: there is no local server to report on. */
   server: ServerStatus | null;
   modelName: string;
+  /** Name of the API service in use; null for the local model. */
+  serviceName: string | null;
   onNew: () => void;
   onSelect: (id: string) => void;
   onDelete: (session: SessionSummary) => void;
+  onRename: (id: string, title: string) => void;
+  /** Null takes the conversation out of its collection. */
+  onMove: (id: string, collection: string | null) => void;
+  /** Null dissolves the collection; its conversations stay. */
+  onRenameCollection: (from: string, to: string | null) => void;
   onOpenSettings: () => void;
   onOpenServer: () => void;
 }
 
+/** What is being typed in the list: a title, a collection name, or a new collection. */
+type Editing =
+  | { kind: "session"; id: string }
+  | { kind: "collection"; name: string }
+  | { kind: "new"; id: string };
+
 const SERVER_LABELS: Record<string, string> = {
-  running: "Modèle local prêt",
+  running: "Prêt sur cet ordinateur",
   starting: "Chargement du modèle",
   error: "Erreur du serveur local",
   stopped: "Serveur local arrêté",
@@ -30,30 +53,77 @@ export function Sidebar({
   running,
   server,
   modelName,
+  serviceName,
   onNew,
   onSelect,
   onDelete,
+  onRename,
+  onMove,
+  onRenameCollection,
   onOpenSettings,
   onOpenServer,
 }: Props) {
   const [query, setQuery] = useState("");
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [folded, setFolded] = useState<Set<string>>(new Set());
 
-  const groups = useMemo(() => {
+  const names = useMemo(
+    () =>
+      [...new Set(sessions.flatMap((session) => (session.collection ? [session.collection] : [])))].sort(
+        (a, b) => a.localeCompare(b, "fr"),
+      ),
+    [sessions],
+  );
+
+  const { collections, days } = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const visible = needle
       ? sessions.filter((session) =>
-          `${session.title} ${session.preview}`.toLowerCase().includes(needle),
+          `${session.title} ${session.preview} ${session.collection ?? ""}`
+            .toLowerCase()
+            .includes(needle),
         )
       : sessions;
-    const buckets = new Map<string, SessionSummary[]>();
+    const collections = new Map<string, SessionSummary[]>(names.map((name) => [name, []]));
+    const days = new Map<string, SessionSummary[]>();
     for (const session of visible) {
-      const bucket = dayBucket(session.updated_at);
-      buckets.set(bucket, [...(buckets.get(bucket) ?? []), session]);
+      if (session.collection) {
+        collections.get(session.collection)?.push(session);
+      } else {
+        const bucket = dayBucket(session.updated_at);
+        days.set(bucket, [...(days.get(bucket) ?? []), session]);
+      }
     }
-    return [...buckets];
-  }, [sessions, query]);
+    return {
+      collections: [...collections].filter(([, items]) => items.length > 0),
+      days: [...days],
+    };
+  }, [sessions, query, names]);
 
   const state = server?.state ?? "running";
+  const toggle = (name: string) =>
+    setFolded((previous) => {
+      const next = new Set(previous);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+
+  const row = (session: SessionSummary) => (
+    <SessionRow
+      key={session.id}
+      session={session}
+      current={session.id === currentId}
+      running={running}
+      collections={names}
+      editing={editing}
+      setEditing={setEditing}
+      onSelect={onSelect}
+      onDelete={onDelete}
+      onRename={onRename}
+      onMove={onMove}
+    />
+  );
 
   return (
     <aside className="sidebar">
@@ -62,17 +132,20 @@ export function Sidebar({
           <img src="/icon.png" alt="" />
           Agion
         </span>
-        <button
-          type="button"
-          className="icon-button"
-          onClick={onNew}
-          disabled={running}
-          title="Nouvelle conversation (⌘N)"
-          aria-label="Nouvelle conversation"
-        >
-          <SquarePen size={16} aria-hidden />
-        </button>
       </div>
+
+      <button
+        type="button"
+        className="sidebar__new"
+        onClick={onNew}
+        disabled={running}
+        title="Nouvelle conversation (⌘N)"
+      >
+        <span className="sidebar__new-icon" aria-hidden>
+          <Plus size={14} strokeWidth={2.5} />
+        </span>
+        Nouvelle conversation
+      </button>
 
       <label className="sidebar__search">
         <Search size={14} aria-hidden />
@@ -85,41 +158,69 @@ export function Sidebar({
       </label>
 
       <nav className="sidebar__sessions" aria-label="Conversations">
-        {groups.length === 0 && (
+        {collections.length === 0 && days.length === 0 && (
           <p className="sidebar__empty">
             {query ? "Aucune conversation ne correspond." : "Aucune conversation."}
           </p>
         )}
-        {groups.map(([bucket, items]) => (
+        {collections.map(([name, items]) => {
+          const open = !folded.has(name) || query.trim() !== "";
+          return (
+            <section key={name} className="collection">
+              {editing?.kind === "collection" && editing.name === name ? (
+                <NameInput
+                  initial={name}
+                  label="Nom de la collection"
+                  onDone={(value) => {
+                    setEditing(null);
+                    if (value && value !== name) onRenameCollection(name, value);
+                  }}
+                />
+              ) : (
+                <div className="collection__head">
+                  <button
+                    type="button"
+                    className="collection__toggle"
+                    onClick={() => toggle(name)}
+                    aria-expanded={open}
+                  >
+                    <ChevronRight
+                      size={13}
+                      className={cn("collection__chevron", open && "is-open")}
+                      aria-hidden
+                    />
+                    <Folder size={13} aria-hidden />
+                    <span className="collection__name">{name}</span>
+                    <span className="collection__count">{items.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="row-action"
+                    onClick={() => setEditing({ kind: "collection", name })}
+                    title="Renommer la collection"
+                    aria-label={`Renommer la collection « ${name} »`}
+                  >
+                    <Pencil size={12} aria-hidden />
+                  </button>
+                  <button
+                    type="button"
+                    className="row-action"
+                    onClick={() => onRenameCollection(name, null)}
+                    title="Défaire la collection. Ses conversations restent."
+                    aria-label={`Défaire la collection « ${name} »`}
+                  >
+                    <X size={13} aria-hidden />
+                  </button>
+                </div>
+              )}
+              {open && <div className="collection__items">{items.map(row)}</div>}
+            </section>
+          );
+        })}
+        {days.map(([bucket, items]) => (
           <section key={bucket}>
             <h3>{bucket}</h3>
-            {items.map((session) => (
-              <div
-                key={session.id}
-                className={cn("session", session.id === currentId && "is-current")}
-              >
-                <button
-                  type="button"
-                  className="session__open"
-                  onClick={() => onSelect(session.id)}
-                  disabled={running && session.id !== currentId}
-                  title={session.preview || session.title}
-                  aria-current={session.id === currentId}
-                >
-                  {session.title}
-                </button>
-                <button
-                  type="button"
-                  className="session__delete"
-                  onClick={() => onDelete(session)}
-                  disabled={running}
-                  title="Supprimer la conversation"
-                  aria-label={`Supprimer « ${session.title} »`}
-                >
-                  <Trash2 size={13} aria-hidden />
-                </button>
-              </div>
-            ))}
+            {items.map(row)}
           </section>
         ))}
       </nav>
@@ -131,10 +232,13 @@ export function Sidebar({
           onClick={server ? onOpenServer : onOpenSettings}
           title={server ? "Ouvrir le serveur local" : "Ouvrir les réglages du modèle"}
         >
-          <span className={cn("dot", `is-${state}`)} aria-hidden />
+          {/* The dot reports the local server; a remote service has no state to show. */}
+          {server && <span className={cn("dot", `is-${state}`)} aria-hidden />}
           <span className="sidebar__status-text">
-            <span>{server ? (SERVER_LABELS[state] ?? SERVER_LABELS.stopped) : "API distante"}</span>
-            <span className="sidebar__model">{modelName}</span>
+            <span className="sidebar__model-name">{modelName}</span>
+            <span className="sidebar__model">
+              {server ? (SERVER_LABELS[state] ?? SERVER_LABELS.stopped) : (serviceName ?? "Service en ligne")}
+            </span>
           </span>
         </button>
         <button
@@ -148,5 +252,182 @@ export function Sidebar({
         </button>
       </div>
     </aside>
+  );
+}
+
+function SessionRow({
+  session,
+  current,
+  running,
+  collections,
+  editing,
+  setEditing,
+  onSelect,
+  onDelete,
+  onRename,
+  onMove,
+}: {
+  session: SessionSummary;
+  current: boolean;
+  running: boolean;
+  collections: string[];
+  editing: Editing | null;
+  setEditing: (editing: Editing | null) => void;
+  onSelect: (id: string) => void;
+  onDelete: (session: SessionSummary) => void;
+  onRename: (id: string, title: string) => void;
+  onMove: (id: string, collection: string | null) => void;
+}) {
+  const [menu, setMenu] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  useDismiss(root, menu, () => setMenu(false));
+  const act = (action: () => void) => () => {
+    setMenu(false);
+    action();
+  };
+
+  if (editing?.kind === "session" && editing.id === session.id) {
+    return (
+      <NameInput
+        initial={session.title}
+        label="Titre de la conversation"
+        onDone={(value) => {
+          setEditing(null);
+          if (value && value !== session.title) onRename(session.id, value);
+        }}
+      />
+    );
+  }
+
+  return (
+    <>
+      <div ref={root} className={cn("session", current && "is-current", menu && "is-menu-open")}>
+        <button
+          type="button"
+          className="session__open"
+          onClick={() => onSelect(session.id)}
+          disabled={running && !current}
+          title={session.preview || session.title}
+          aria-current={current}
+        >
+          {session.title}
+        </button>
+        <button
+          type="button"
+          className="session__more"
+          onClick={() => setMenu((value) => !value)}
+          disabled={running}
+          aria-haspopup="menu"
+          aria-expanded={menu}
+          title="Renommer, classer ou supprimer"
+          aria-label={`Actions pour « ${session.title} »`}
+        >
+          <MoreHorizontal size={14} aria-hidden />
+        </button>
+        {menu && (
+          <div className="row-menu" role="menu" aria-label={session.title}>
+            <button
+              type="button"
+              role="menuitem"
+              className="menu__item"
+              autoFocus
+              onClick={act(() => setEditing({ kind: "session", id: session.id }))}
+            >
+              Renommer
+            </button>
+            <div className="menu__heading">Ranger dans une collection</div>
+            {collections
+              .filter((name) => name !== session.collection)
+              .map((name) => (
+                <button
+                  type="button"
+                  role="menuitem"
+                  key={name}
+                  className="menu__item"
+                  onClick={act(() => onMove(session.id, name))}
+                >
+                  <Folder size={13} aria-hidden />
+                  <span className="menu__label">{name}</span>
+                </button>
+              ))}
+            <button
+              type="button"
+              role="menuitem"
+              className="menu__item"
+              onClick={act(() => setEditing({ kind: "new", id: session.id }))}
+            >
+              <Plus size={13} aria-hidden />
+              Nouvelle collection
+            </button>
+            {session.collection && (
+              <button
+                type="button"
+                role="menuitem"
+                className="menu__item"
+                onClick={act(() => onMove(session.id, null))}
+              >
+                <X size={13} aria-hidden />
+                <span className="menu__label">Retirer de « {session.collection} »</span>
+              </button>
+            )}
+            <div className="row-menu__separator" />
+            <button
+              type="button"
+              role="menuitem"
+              className="menu__item is-danger"
+              onClick={act(() => onDelete(session))}
+            >
+              Supprimer
+            </button>
+          </div>
+        )}
+      </div>
+      {editing?.kind === "new" && editing.id === session.id && (
+        <NameInput
+          initial=""
+          label="Nom de la nouvelle collection"
+          onDone={(value) => {
+            setEditing(null);
+            if (value) onMove(session.id, value);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+/** Inline text field: Enter or leaving it saves, Escape cancels with an empty value. */
+function NameInput({
+  initial,
+  label,
+  onDone,
+}: {
+  initial: string;
+  label: string;
+  onDone: (value: string) => void;
+}) {
+  const [value, setValue] = useState(initial);
+  const done = useRef(false);
+  const finish = (next: string) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(next.trim());
+  };
+  return (
+    <input
+      className="sidebar__rename"
+      value={value}
+      autoFocus
+      maxLength={80}
+      aria-label={label}
+      placeholder={label}
+      onChange={(event) => setValue(event.target.value)}
+      onFocus={(event) => event.target.select()}
+      onBlur={() => finish(value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") finish(value);
+        if (event.key === "Escape") finish("");
+      }}
+    />
   );
 }

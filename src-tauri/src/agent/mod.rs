@@ -59,7 +59,27 @@ pub async fn run_agent(
     } else {
         Mode::Normal
     };
-    Run::new(host, client, cfg, data_dir, resource_dir, mode)
+    // MCP servers start on the first run, then stay up.
+    let discover = crate::mcp::discover(&cfg.tools.mcp_servers);
+    tokio::pin!(discover);
+    let mut tick = tokio::time::interval(Duration::from_millis(200));
+    let (mcp, errors) = loop {
+        tokio::select! {
+            found = &mut discover => break found,
+            _ = tick.tick() => {
+                if host.is_cancelled() {
+                    return Err(AgentError::Cancelled);
+                }
+            }
+        }
+    };
+    for error in errors {
+        host.emit(AgentEvent::Warning {
+            session_id: session.id.clone(),
+            message: error,
+        });
+    }
+    Run::new(host, client, cfg, data_dir, resource_dir, mode, mcp)
         .drive(session)
         .await
         .map(|_| ())
@@ -86,6 +106,11 @@ struct Run<'a> {
     repeats: u32,
     answer_only: bool,
     usage: Usage,
+    /// Tokens written and the time spent writing them, summed over steps.
+    decode: (u64, Duration),
+    /// Prompt tokens read (cache excluded) and the time spent.
+    prefill: (u64, Duration),
+    prefill_estimated: bool,
 }
 
 impl<'a> Run<'a> {
@@ -96,13 +121,15 @@ impl<'a> Run<'a> {
         data_dir: &'a Path,
         resource_dir: &'a Path,
         mode: Mode,
+        mcp: crate::mcp::Tools,
     ) -> Self {
         let window = cfg.context_window();
-        // A small window cannot give a quarter of itself to every answer.
-        let max_tokens = cfg.agent.max_tokens.min((window / 4) as u32).max(256);
+        let local = cfg.model.provider == crate::config::ModelProvider::Local;
+        let max_tokens = output_limit(cfg.agent.max_tokens, window, local);
         let budget = window.saturating_sub(max_tokens as usize + 512).max(1024);
         let mut tools = ToolContext::from_config(cfg, data_dir, resource_dir);
         tools.subagents &= mode == Mode::Normal && window >= SUBAGENT_MIN_WINDOW;
+        tools.mcp = mcp;
         let definitions = ToolRegistry::definitions(&tools);
         let system = prompt::system_prompt(cfg, &definitions, data_dir, mode);
         Self {
@@ -124,6 +151,9 @@ impl<'a> Run<'a> {
             repeats: 0,
             answer_only: false,
             usage: Usage::default(),
+            decode: (0, Duration::ZERO),
+            prefill: (0, Duration::ZERO),
+            prefill_estimated: false,
         }
     }
 
@@ -157,7 +187,26 @@ impl<'a> Run<'a> {
                 max_steps,
             });
 
-            let turn = self.ask_model(session, step).await?;
+            let (turn, waiting, writing) = self.ask_model(session, step).await?;
+            // The server's own timings beat a clock that includes the network.
+            let decode = match turn.timings {
+                Some(t) => (t.predicted_n, Duration::from_secs_f64(t.predicted_ms / 1000.0)),
+                None => (turn.usage.completion_tokens, writing),
+            };
+            self.decode.0 += decode.0;
+            self.decode.1 += decode.1;
+            let prefill = match turn.timings {
+                Some(t) => (t.prompt_n, Duration::from_secs_f64(t.prompt_ms / 1000.0)),
+                // Without timings, the uncached prompt over the wait for the
+                // first token: an estimate that includes the network.
+                None => {
+                    self.prefill_estimated = true;
+                    let usage = turn.usage;
+                    (usage.prompt_tokens.saturating_sub(usage.cached_tokens), waiting)
+                }
+            };
+            self.prefill.0 += prefill.0;
+            self.prefill.1 += prefill.1;
             self.usage.add(turn.usage);
             session.usage.add(turn.usage);
             let truncated = turn.finish_reason.as_deref() == Some("length");
@@ -203,7 +252,18 @@ impl<'a> Run<'a> {
             }
 
             if tool_calls.is_empty() {
-                if ignored_calls && !has_answer {
+                // Cut at the token limit with nothing to run: the run would
+                // end in silence, mid-sentence or mid-thought.
+                if truncated {
+                    let place = if has_answer { "" } else { " pendant la réflexion" };
+                    self.host.emit(AgentEvent::Error {
+                        session_id: session.id.clone(),
+                        message: format!(
+                            "La réponse a été coupée à la limite de {} tokens{place}. Passe « Longueur d'une réponse » sur Automatique dans Réglages > Agent, ou augmente-la, puis relance.",
+                            self.max_tokens
+                        ),
+                    });
+                } else if ignored_calls && !has_answer {
                     self.host.emit(AgentEvent::Error {
                         session_id: session.id.clone(),
                         message: "Le modèle s'est arrêté sans réponse finale (limite d'étapes atteinte ou appels répétés). Envoie un message pour continuer.".into(),
@@ -213,9 +273,29 @@ impl<'a> Run<'a> {
             }
 
             let mut repeated = false;
-            for call in tool_calls {
-                self.check_cancelled()?;
-                repeated |= self.call_tool(session, call, truncated).await?;
+            let mut pending = tool_calls.into_iter();
+            while let Some(call) = pending.next() {
+                let outcome = match self.check_cancelled() {
+                    Ok(()) => self.call_tool(session, call.clone(), truncated).await,
+                    Err(error) => Err(error),
+                };
+                match outcome {
+                    Ok(again) => repeated |= again,
+                    Err(error) => {
+                        // Every call needs its result, or the API rejects
+                        // all later requests of the conversation.
+                        let reason = match error {
+                            AgentError::Cancelled => "appel annulé par l'utilisateur",
+                            _ => "appel interrompu",
+                        };
+                        for call in std::iter::once(call).chain(pending) {
+                            let args = parse_tool_args(&call.function.arguments).unwrap_or_default();
+                            let done = Done::rejected(&call, args, "Appel annulé", reason.to_string());
+                            self.finish(session, done).await;
+                        }
+                        return Err(error);
+                    }
+                }
             }
             if !repeated {
                 self.repeats = 0;
@@ -226,6 +306,9 @@ impl<'a> Run<'a> {
             session_id: session.id.clone(),
             usage: self.usage,
             steps,
+            tokens_per_second: tokens_per_second(self.decode.0, self.decode.1),
+            prefill_tokens_per_second: tokens_per_second(self.prefill.0, self.prefill.1),
+            prefill_estimated: self.prefill_estimated,
         });
         Ok(self.usage)
     }
@@ -235,7 +318,7 @@ impl<'a> Run<'a> {
         &self,
         session: &mut Session,
         step: u32,
-    ) -> Result<AssistantTurn, AgentError> {
+    ) -> Result<(AssistantTurn, Duration, Duration), AgentError> {
         let definitions: &[Value] = if self.answer_only {
             &[]
         } else {
@@ -260,6 +343,7 @@ impl<'a> Run<'a> {
             definitions,
             self.budget,
             structured,
+            self.tools.vision.then_some(self.data_dir),
         )
         .await;
         let session_id = session.id.clone();
@@ -301,11 +385,15 @@ impl<'a> Run<'a> {
         let wire_tools: &[Value] = if structured { &[] } else { definitions };
 
         let mut attempt = 0;
+        let mut first_token = None;
+        let mut sent;
         let mut turn = loop {
             let mut streamed = false;
+            sent = Instant::now();
             let outcome = {
                 let mut on_delta = |kind: DeltaKind, text: &str| {
                     streamed = true;
+                    first_token.get_or_insert_with(Instant::now);
                     self.host.emit(AgentEvent::Delta {
                         session_id: session_id.clone(),
                         kind: match kind {
@@ -345,6 +433,8 @@ impl<'a> Run<'a> {
                 Err(error) => return Err(error.into()),
             }
         };
+        let waiting = first_token.map(|first| first - sent).unwrap_or_default();
+        let writing = first_token.map(|start| start.elapsed()).unwrap_or_default();
 
         if structured && turn.tool_calls.is_empty() {
             match turn
@@ -364,7 +454,7 @@ impl<'a> Run<'a> {
                 None => return Err(LlmError::Parse("réponse hors du protocole JSON".into()).into()),
             }
         }
-        Ok(turn)
+        Ok((turn, waiting, writing))
     }
 
     /// Runs one tool call and stores its result. Returns true when the call
@@ -380,7 +470,7 @@ impl<'a> Run<'a> {
             Ok(args) => args,
             Err(error) => {
                 let error = if truncated {
-                    "ta réponse a été coupée par la limite de tokens, les arguments sont incomplets. Refais l'appel avec un contenu plus court, en plusieurs fois si besoin.".to_string()
+                    "ta réponse a été coupée par la limite de tokens, les arguments sont incomplets. Refais l'appel avec un contenu plus court : pour un long fichier, écris le début avec write_file puis ajoute la suite par morceaux avec append.".to_string()
                 } else {
                     error
                 };
@@ -401,7 +491,7 @@ impl<'a> Run<'a> {
         }
 
         let assessment = ToolRegistry::assess(&self.tools, &name, &args);
-        let mutates = ToolRegistry::find(&name).is_some_and(|spec| spec.risk.mutates());
+        let mutates = ToolRegistry::mutates(&self.tools, &name);
         if self.read_only() && mutates {
             let reason = if self.mode == Mode::Plan {
                 "mode plan actif : cette action modifierait l'ordinateur. Décris-la dans le plan au lieu de l'exécuter."
@@ -414,7 +504,9 @@ impl<'a> Run<'a> {
         }
 
         let signature = format!("{name}|{args}");
-        if let Some(cached) = self.seen.get(&signature).cloned() {
+        // Polling a command must see fresh output each time.
+        let cacheable = name != "command_status";
+        if let Some(cached) = self.seen.get(&signature).filter(|_| cacheable).cloned() {
             self.repeats += 1;
             self.answer_only |= self.repeats >= MAX_REPEATS;
             let mut value: Value = serde_json::from_str(&cached.content).unwrap_or_default();
@@ -498,8 +590,10 @@ impl<'a> Run<'a> {
         if ran && mutates {
             // The disk changed: earlier reads may be stale.
             self.seen.clear();
+            // Only back-to-back repeats count: edit, check, edit, check is work.
+            self.mutations.retain(|key, _| *key == signature);
             *self.mutations.entry(signature).or_default() += 1;
-        } else if ran {
+        } else if ran && cacheable {
             self.seen.insert(signature, result.clone());
         }
 
@@ -580,6 +674,7 @@ impl<'a> Run<'a> {
                 self.data_dir,
                 self.resource_dir,
                 Mode::SubAgent,
+                Default::default(),
             )
             .drive(&mut sub_session)
             .await
@@ -697,6 +792,25 @@ impl AgentHost for SubHost<'_> {
     async fn persist(&self, _session: &Session) {}
 }
 
+/// Tokens one answer may write. 0 means automatic: a quarter of the window
+/// for a local model, whose small window must still fit whole files; for an
+/// API, Claude's ratio (128k out of a 1M window), 4096 at least. No answer
+/// gets more than a quarter of the window.
+fn output_limit(setting: u32, window: usize, local: bool) -> u32 {
+    let wanted = match setting {
+        0 if local => window / 4,
+        0 => (window * 128 / 1000).max(4096),
+        _ => setting as usize,
+    };
+    wanted.min(window / 4).max(256) as u32
+}
+
+/// Below a few milliseconds of writing, the rate says nothing.
+fn tokens_per_second(tokens: u64, writing: Duration) -> Option<f64> {
+    let seconds = writing.as_secs_f64();
+    (tokens > 0 && seconds >= 0.05).then(|| tokens as f64 / seconds)
+}
+
 fn parse_tool_args(raw: &str) -> Result<Value, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -719,6 +833,27 @@ fn should_ask(mode: ApprovalMode, risk: Risk, outside: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn automatic_output_limit_follows_the_window() {
+        use super::output_limit;
+        assert_eq!(output_limit(0, 1_000_000, false), 128_000);
+        assert_eq!(output_limit(0, 80_000, false), 10_240);
+        assert_eq!(output_limit(0, 16_384, false), 4_096);
+        assert_eq!(output_limit(0, 80_000, true), 20_000);
+        assert_eq!(output_limit(0, 8_192, true), 2_048);
+        assert_eq!(output_limit(30_000, 80_000, false), 20_000);
+        assert_eq!(output_limit(4_096, 1_000_000, true), 4_096);
+    }
+
+    #[test]
+    fn tokens_per_second_needs_usage_and_time() {
+        use super::tokens_per_second;
+        use std::time::Duration;
+        assert_eq!(tokens_per_second(100, Duration::from_secs(4)), Some(25.0));
+        assert_eq!(tokens_per_second(0, Duration::from_secs(4)), None);
+        assert_eq!(tokens_per_second(100, Duration::ZERO), None);
+    }
+
     use super::*;
     use std::sync::atomic::Ordering;
     use std::sync::Mutex;
@@ -729,6 +864,8 @@ mod tests {
         events: Mutex<Vec<AgentEvent>>,
         allow: bool,
         cancel: AtomicBool,
+        /// Presses Stop while an approval is pending.
+        cancel_on_ask: bool,
     }
 
     impl TestHost {
@@ -737,6 +874,7 @@ mod tests {
                 events: Mutex::new(Vec::new()),
                 allow,
                 cancel: AtomicBool::new(false),
+                cancel_on_ask: false,
             }
         }
     }
@@ -748,6 +886,9 @@ mod tests {
         }
 
         async fn approve(&self, _request: ApprovalRequest) -> bool {
+            if self.cancel_on_ask {
+                self.cancel.store(true, Ordering::Relaxed);
+            }
             self.allow
         }
 
@@ -773,6 +914,22 @@ mod tests {
         format!("data: {delta}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\ndata: [DONE]")
     }
 
+    /// Streams several tool calls in one turn.
+    fn tool_calls(calls: &[(&str, Value)]) -> String {
+        let calls: Vec<Value> = calls
+            .iter()
+            .enumerate()
+            .map(|(index, (name, args))| json!({
+                "index": index,
+                "id": format!("call_{index}"),
+                "type": "function",
+                "function": {"name": name, "arguments": args.to_string()}
+            }))
+            .collect();
+        let delta = json!({"choices": [{"delta": {"tool_calls": calls}}]});
+        format!("data: {delta}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\ndata: [DONE]")
+    }
+
     fn answer(text: &str) -> String {
         let delta = json!({"choices": [{"delta": {"content": text}}]});
         format!("data: {delta}\n\ndata: [DONE]")
@@ -780,8 +937,18 @@ mod tests {
 
     /// Serves the given SSE bodies, one per request, on a local port.
     async fn mock_model(bodies: Vec<String>) -> (ChatClient, tokio::task::JoinHandle<()>) {
+        let (client, server, _) = recording_model(bodies).await;
+        (client, server)
+    }
+
+    /// Same, and keeps the body of every request the agent sent.
+    async fn recording_model(
+        bodies: Vec<String>,
+    ) -> (ChatClient, tokio::task::JoinHandle<()>, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = requests.clone();
         let server = tokio::spawn(async move {
             for body in bodies {
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -803,6 +970,8 @@ mod tests {
                         .and_then(|value| value.trim().parse::<usize>().ok())
                         .unwrap_or(0);
                     if request.len() >= end + 4 + length {
+                        let body = &request[end + 4..end + 4 + length];
+                        seen.lock().unwrap().push(serde_json::from_slice(body).unwrap_or(Value::Null));
                         break;
                     }
                 }
@@ -814,7 +983,7 @@ mod tests {
             }
         });
         let client = ChatClient::from_url(format!("http://{address}"), reqwest::Client::new());
-        (client, server)
+        (client, server, requests)
     }
 
     fn config(workspace: &Path) -> Config {
@@ -850,6 +1019,131 @@ mod tests {
         assert_eq!(parse_tool_args("").unwrap(), json!({}));
         assert_eq!(parse_tool_args("{\"a\":1}").unwrap()["a"], 1);
         assert!(parse_tool_args("{oops").is_err());
+    }
+
+    /// The fake MCP server needs Python: skipped locally without it, an error in CI.
+    fn mcp_server(dir: &Path, name: &str) -> Option<crate::config::McpServer> {
+        let server = crate::mcp::tests::fake_server(dir, name);
+        assert!(server.is_some() || std::env::var_os("CI").is_none(), "Python requis en CI pour les tests MCP");
+        server
+    }
+
+    /// outline, edit_file with edits and an MCP tool, driven by the loop as a
+    /// model would call them.
+    #[tokio::test]
+    async fn new_tools_run_through_the_agent_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(mcp) = mcp_server(dir.path(), "calc-agent") else {
+            return;
+        };
+        std::fs::write(dir.path().join("a.rs"), "fn main() {\n    let x = 1;\n    let y = 2;\n}\n").unwrap();
+        let (client, server, requests) = recording_model(vec![
+            tool_call("outline", json!({"path": "a.rs"})),
+            tool_call("edit_file", json!({"path": "a.rs", "edits": [
+                {"old_string": "x = 1", "new_string": "x = 10"},
+                {"old_string": "y = 2", "new_string": "y = 20"}
+            ]})),
+            tool_call("mcp__calc-agent__add", json!({"a": 2, "b": 3})),
+            answer("fini"),
+        ])
+        .await;
+        let mut cfg = config(dir.path());
+        cfg.tools.mcp_servers = vec![mcp];
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Travaille"));
+        let host = TestHost::new(true);
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        crate::mcp::stop("calc-agent");
+
+        let outputs = tool_outputs(&session);
+        assert!(outputs[0].contains("1: fn main()"), "{}", outputs[0]);
+        assert!(outputs[1].contains("\"replacements\":2"), "{}", outputs[1]);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.rs")).unwrap(),
+            "fn main() {\n    let x = 10;\n    let y = 20;\n}\n"
+        );
+        assert!(outputs[2].contains("\"content\":\"5\""), "{}", outputs[2]);
+
+        let requests = requests.lock().unwrap();
+        let offered: Vec<&str> = requests[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str())
+            .collect();
+        for name in ["outline", "mcp__calc-agent__add", "mcp__calc-agent__fail"] {
+            assert!(offered.contains(&name), "{name} absent de {offered:?}");
+        }
+    }
+
+    /// view_image with a vision model, no MCP or Python needed.
+    #[tokio::test]
+    async fn viewed_image_travels_with_the_next_request() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("logo.png"), b"\x89PNG fake").unwrap();
+        let (client, server, requests) = recording_model(vec![
+            tool_call("view_image", json!({"path": "logo.png"})),
+            answer("fini"),
+        ])
+        .await;
+        let mut cfg = config(dir.path());
+        cfg.server.mmproj = "mmproj.gguf".into();
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Regarde"));
+        let host = TestHost::new(true);
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        let outputs = tool_outputs(&session);
+        assert!(outputs[0].contains("image_id"), "{}", outputs[0]);
+
+        let requests = requests.lock().unwrap();
+        assert!(requests[0]["tools"].to_string().contains("\"view_image\""));
+        // The image travels with the request that follows view_image.
+        let last = requests.last().unwrap()["messages"].as_array().unwrap();
+        let image = last.last().unwrap();
+        assert_eq!(image["role"], "user");
+        assert!(image["content"][1]["image_url"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+        assert!(!requests[0].to_string().contains("image_url"));
+    }
+
+    #[tokio::test]
+    async fn plan_mode_allows_only_read_only_mcp_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(mcp) = mcp_server(dir.path(), "calc-plan") else {
+            return;
+        };
+        let (client, server) = mock_model(vec![
+            tool_call("mcp__calc-plan__fail", json!({})),
+            tool_call("mcp__calc-plan__add", json!({"a": 1, "b": 1})),
+            answer("fini"),
+        ])
+        .await;
+        let mut cfg = config(dir.path());
+        cfg.tools.mcp_servers = vec![mcp];
+        cfg.agent.plan_mode = true;
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Prévois"));
+        let host = TestHost::new(true);
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        crate::mcp::stop("calc-plan");
+        let outputs = tool_outputs(&session);
+        assert!(outputs[0].contains("mode plan"), "{}", outputs[0]);
+        assert!(outputs[1].contains("\"content\":\"2\""), "{}", outputs[1]);
+        // Without a vision model, view_image is not offered.
+        assert!(!ToolRegistry::definitions(&ToolContext::from_config(&cfg, dir.path(), dir.path()))
+            .iter()
+            .any(|tool| tool["function"]["name"] == "view_image"));
     }
 
     #[tokio::test]
@@ -900,6 +1194,95 @@ mod tests {
         assert!(outputs[0].contains("avant"));
         assert!(outputs[2].contains("après"), "{}", outputs[2]);
         assert!(!outputs[2].contains("déjà fait"));
+    }
+
+    /// Stop while the first of two calls waits for approval: both calls
+    /// still get a result, so the next request stays valid.
+    #[tokio::test]
+    async fn cancelling_mid_turn_answers_every_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, server) = mock_model(vec![tool_calls(&[
+            ("write_file", json!({"path": "a.txt", "content": "x"})),
+            ("write_file", json!({"path": "b.txt", "content": "y"})),
+        ])])
+        .await;
+        let mut cfg = config(dir.path());
+        cfg.agent.approval_mode = ApprovalMode::AlwaysAsk;
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Écris deux fichiers"));
+        let mut host = TestHost::new(true);
+        host.cancel_on_ask = true;
+        let outcome = run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path()).await;
+        server.await.unwrap();
+        assert!(matches!(outcome, Err(AgentError::Cancelled)));
+        let calls = session.messages[1].tool_calls.clone().unwrap();
+        assert_eq!(calls.len(), 2);
+        let results: Vec<&Message> = session.messages[2..].iter().collect();
+        assert_eq!(results.len(), 2);
+        for (call, result) in calls.iter().zip(results) {
+            assert_eq!(result.tool_call_id.as_deref(), Some(call.id.as_str()));
+            assert!(result.content.as_deref().unwrap().contains("annulé"));
+        }
+        assert!(!dir.path().join("a.txt").exists());
+    }
+
+    /// write a, write b, write a... is progress, not a loop.
+    #[tokio::test]
+    async fn alternating_writes_are_not_repeats() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = || tool_call("write_file", json!({"path": "a.txt", "content": "x"}));
+        let b = || tool_call("write_file", json!({"path": "b.txt", "content": "y"}));
+        let (client, server) = mock_model(vec![a(), b(), a(), b(), a(), answer("fait")]).await;
+        let cfg = config(dir.path());
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Écris"));
+        let host = TestHost::new(true);
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        let outputs = tool_outputs(&session);
+        assert_eq!(outputs.len(), 5);
+        assert!(outputs.iter().all(|o| !o.contains("déjà été exécuté")), "{outputs:?}");
+        assert_eq!(session.messages.last().unwrap().content.as_deref(), Some("fait"));
+    }
+
+    /// The same write three times in a row is still refused.
+    #[tokio::test]
+    async fn back_to_back_identical_writes_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = || tool_call("write_file", json!({"path": "a.txt", "content": "x"}));
+        let (client, server) = mock_model(vec![a(), a(), a(), answer("fait")]).await;
+        let cfg = config(dir.path());
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Écris"));
+        let host = TestHost::new(true);
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert!(tool_outputs(&session)[2].contains("déjà été exécuté"));
+    }
+
+    /// Polling a background command is never answered from the cache.
+    #[tokio::test]
+    async fn command_status_is_never_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let poll = || tool_call("command_status", json!({}));
+        let (client, server) = mock_model(vec![poll(), poll(), poll(), answer("fini")]).await;
+        let mut cfg = config(dir.path());
+        cfg.agent.shell_enabled = true;
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Suis la commande"));
+        let host = TestHost::new(true);
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        let outputs = tool_outputs(&session);
+        assert_eq!(outputs.len(), 3);
+        assert!(outputs.iter().all(|o| !o.contains("déjà fait")), "{outputs:?}");
+        assert_eq!(session.messages.last().unwrap().content.as_deref(), Some("fini"));
     }
 
     #[tokio::test]

@@ -4,10 +4,10 @@ use serde_json::{json, Value};
 
 use super::Group::{Agent, Code, Documents, Files, Memory, Search, Web};
 use super::Handler::{Async, Blocking};
-use super::Requires::{Nothing, Python, Shell, Subagents, WebFetch, WebSearch};
+use super::Requires::{Nothing, Python, Shell, Subagents, Vision, WebFetch, WebSearch};
 use super::Risk::{Destructive, Network, Read, Write};
 use super::{
-    artifact, browser, diagnostics, document, files, git, office, patch, project, python, shell,
+    artifact, browser, diagnostics, document, files, git, image, office, outline, patch, project, python, shell,
     str_arg, str_or, test_runner, u64_or, web, Handler, Risk, ToolContext, ToolSpec,
 };
 
@@ -69,7 +69,7 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         subject: Some("path"),
         also: None,
         paths: &["path"],
-        description: "Crée un fichier ou remplace tout son contenu. Les dossiers parents sont créés. Pour changer une partie d'un fichier existant, utilise edit_file.",
+        description: "Crée un fichier ou remplace tout son contenu. Les dossiers parents sont créés. Un long fichier s'écrit en plusieurs appels : le premier crée le fichier, les suivants ajoutent la suite avec append. Pour changer une partie d'un fichier existant, utilise edit_file.",
         parameters: || {
             json!({
                 "type": "object",
@@ -77,7 +77,8 @@ pub(super) static TOOLS: &[ToolSpec] = &[
                     "path": {"type": "string", "description": "Chemin du fichier"},
                     "content": {"type": "string", "description": "Contenu complet du fichier"},
                     "create_parents": {"type": "boolean", "description": "Créer les dossiers manquants, vrai par défaut"},
-                    "overwrite": {"type": "boolean", "description": "Remplacer un fichier existant, vrai par défaut"}
+                    "overwrite": {"type": "boolean", "description": "Remplacer un fichier existant, vrai par défaut"},
+                    "append": {"type": "boolean", "description": "Ajouter content à la fin du fichier au lieu de le remplacer"}
                 },
                 "required": ["path", "content"]
             })
@@ -93,7 +94,7 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         subject: Some("path"),
         also: None,
         paths: &["path"],
-        description: "Remplace un passage exact dans un fichier texte. Lis le fichier avant. old_string doit être copié à l'identique et n'apparaître qu'une fois : ajoute des lignes de contexte s'il est ambigu, ou passe replace_all.",
+        description: "Remplace un passage exact dans un fichier texte. Lis le fichier avant. old_string doit être copié à l'identique et n'apparaître qu'une fois : ajoute des lignes de contexte s'il est ambigu, ou passe replace_all. Pour plusieurs changements dans le même fichier, passe-les tous dans edits en un seul appel : ils s'appliquent dans l'ordre, et rien n'est écrit si l'un échoue.",
         parameters: || {
             json!({
                 "type": "object",
@@ -101,9 +102,22 @@ pub(super) static TOOLS: &[ToolSpec] = &[
                     "path": {"type": "string", "description": "Chemin du fichier"},
                     "old_string": {"type": "string", "description": "Texte exact à remplacer"},
                     "new_string": {"type": "string", "description": "Texte de remplacement"},
-                    "replace_all": {"type": "boolean", "description": "Remplacer toutes les occurrences"}
+                    "replace_all": {"type": "boolean", "description": "Remplacer toutes les occurrences"},
+                    "edits": {
+                        "type": "array",
+                        "description": "Plusieurs remplacements, à la place de old_string et new_string",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old_string": {"type": "string"},
+                                "new_string": {"type": "string"},
+                                "replace_all": {"type": "boolean"}
+                            },
+                            "required": ["old_string", "new_string"]
+                        }
+                    }
                 },
-                "required": ["path", "old_string", "new_string"]
+                "required": ["path"]
             })
         },
         handler: Blocking(files::edit_file),
@@ -117,7 +131,7 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         subject: None,
         also: CWD,
         paths: &["cwd"],
-        description: "Applique un patch au format unifié (---, +++, @@), sur un ou plusieurs fichiers. Le patch est vérifié avant d'être appliqué. Pratique pour modifier plusieurs fichiers d'un coup.",
+        description: "Applique un patch au format unifié (---, +++, @@), sur un ou plusieurs fichiers. Les numéros des en-têtes @@ sont facultatifs : chaque bloc est placé par ses lignes de contexte. Rien n'est écrit si un bloc ne trouve pas sa place. Pratique pour modifier plusieurs fichiers d'un coup.",
         parameters: || {
             json!({
                 "type": "object",
@@ -199,6 +213,27 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         handler: Blocking(files::delete_path),
     },
     ToolSpec {
+        name: "open_path",
+        group: Files,
+        risk: Write,
+        requires: Nothing,
+        title: "Ouvrir",
+        subject: Some("path"),
+        also: None,
+        paths: &["path"],
+        description: "Ouvre un fichier ou un dossier avec l'application par défaut de l'ordinateur, comme un double clic : une page dans le navigateur, un document dans son logiciel, un dossier dans l'explorateur. Les programmes et scripts sont refusés.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Fichier ou dossier à ouvrir"}
+                },
+                "required": ["path"]
+            })
+        },
+        handler: Blocking(files::open_path),
+    },
+    ToolSpec {
         name: "undo_last",
         group: Files,
         risk: Write,
@@ -214,6 +249,27 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         }),
     },
     // ----- Search
+    ToolSpec {
+        name: "outline",
+        group: Search,
+        risk: Read,
+        requires: Nothing,
+        title: "Plan de",
+        subject: Some("path"),
+        also: None,
+        paths: &["path"],
+        description: "Donne le plan d'un fichier de code (fonctions, classes, types, méthodes) ou les titres d'un Markdown, avec leurs numéros de ligne, sans lire tout le fichier. Utilise-le avant read_file sur un long fichier, puis lis seulement les lignes utiles avec offset et limit.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Chemin du fichier"}
+                },
+                "required": ["path"]
+            })
+        },
+        handler: Blocking(outline::outline),
+    },
     ToolSpec {
         name: "find_files",
         group: Search,
@@ -247,7 +303,7 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         subject: Some("query"),
         also: Some(("path", "dans")),
         paths: &["path"],
-        description: "Cherche une expression régulière ou un texte exact dans les fichiers. Renvoie le fichier, la ligne et le texte. Le bon outil quand tu connais le mot ou le nom à trouver.",
+        description: "Cherche dans les fichiers. Par défaut un texte exact ou une expression régulière, avec fichier, ligne et texte : le bon choix quand tu connais le mot. Avec by_meaning: true, classe les passages par pertinence pour une question en langage courant, quand tu ne connais pas le mot exact.",
         parameters: || {
             json!({
                 "type": "object",
@@ -256,35 +312,13 @@ pub(super) static TOOLS: &[ToolSpec] = &[
                     "path": {"type": "string", "description": "Fichier ou dossier de départ. Défaut : l'espace de travail."},
                     "glob": {"type": "string", "description": "Filtre de noms de fichiers, par exemple *.rs"},
                     "case_sensitive": {"type": "boolean", "description": "Respecter la casse"},
-                    "max_results": {"type": "integer", "description": "Nombre maximum de correspondances", "minimum": 1, "maximum": 200}
+                    "max_results": {"type": "integer", "description": "Nombre maximum de correspondances", "minimum": 1, "maximum": 200},
+                    "by_meaning": {"type": "boolean", "description": "Classer par pertinence pour une question en langage courant"}
                 },
                 "required": ["query"]
             })
         },
-        handler: Blocking(files::search_text),
-    },
-    ToolSpec {
-        name: "project_search",
-        group: Search,
-        risk: Read,
-        requires: Nothing,
-        title: "Chercher dans le projet",
-        subject: Some("query"),
-        also: Some(("path", "dans")),
-        paths: &["path"],
-        description: "Classe les passages du projet par pertinence pour une question en langage courant. Le bon outil quand tu ne connais pas le mot exact. Renvoie des extraits avec chemin et ligne.",
-        parameters: || {
-            json!({
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Ce que tu cherches, en quelques mots"},
-                    "path": {"type": "string", "description": "Dossier de départ. Défaut : l'espace de travail."},
-                    "limit": {"type": "integer", "description": "Nombre d'extraits, 8 par défaut", "minimum": 1, "maximum": 20}
-                },
-                "required": ["query"]
-            })
-        },
-        handler: Async(|ctx, args| Box::pin(project::search(ctx, args))),
+        handler: Async(|ctx, args| Box::pin(project::search_text(ctx, args))),
     },
     // ----- Web
     ToolSpec {
@@ -318,7 +352,7 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         subject: Some("url"),
         also: None,
         paths: &[],
-        description: "Télécharge une page web publique et renvoie son texte lisible. Les adresses locales ou privées sont refusées.",
+        description: "Télécharge une page web publique et renvoie son texte lisible. Les adresses locales ou privées sont refusées, sauf http://localhost:PORT d'un serveur que tu as lancé avec run_command et background: true.",
         parameters: || {
             json!({
                 "type": "object",
@@ -357,13 +391,14 @@ pub(super) static TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "browse",
         group: Web,
-        risk: Network,
+        // Chrome follows redirects and iframes to any address unchecked: ask first.
+        risk: Write,
         requires: Nothing,
         title: "Ouvrir dans le navigateur",
         subject: Some("url"),
         also: None,
         paths: &[],
-        description: "Rend une URL ou un fichier HTML local dans un navigateur sans fenêtre. screenshot affiche une capture à l'utilisateur, dom renvoie le HTML après exécution du JavaScript. Sert à vérifier une page que tu viens de produire.",
+        description: "Rend une URL ou un fichier HTML local dans un navigateur sans fenêtre. screenshot affiche une capture à l'utilisateur, dom renvoie le HTML après exécution du JavaScript. Sert à vérifier une page que tu viens de produire, y compris http://localhost:PORT d'un serveur que tu as lancé en arrière-plan.",
         parameters: || {
             json!({
                 "type": "object",
@@ -404,27 +439,6 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         handler: Async(|ctx, args| Box::pin(git::run(ctx, args))),
     },
     ToolSpec {
-        name: "lsp_diagnostics",
-        group: Code,
-        risk: Read,
-        requires: Nothing,
-        title: "Diagnostiquer",
-        subject: Some("path"),
-        also: None,
-        paths: &["path"],
-        description: "Demande au serveur de langage (rust-analyzer, typescript-language-server, pyright, gopls ou clangd) les erreurs et avertissements d'un fichier source. À lancer après avoir modifié du code.",
-        parameters: || {
-            json!({
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Fichier source à analyser"}
-                },
-                "required": ["path"]
-            })
-        },
-        handler: Async(|ctx, args| Box::pin(crate::lsp::diagnostics(ctx, args))),
-    },
-    ToolSpec {
         name: "run_tests",
         group: Code,
         risk: Risk::Shell,
@@ -449,17 +463,20 @@ pub(super) static TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "diagnostics",
         group: Code,
+        // Even for one file: language servers run project code (build.rs,
+        // proc-macros), so this stays a command.
         risk: Risk::Shell,
-        requires: Shell,
-        title: "Vérifier la compilation",
-        subject: Some("command"),
+        requires: Nothing,
+        title: "Diagnostiquer",
+        subject: Some("path"),
         also: CWD,
-        paths: &["cwd"],
-        description: "Compile ou vérifie les types du projet (cargo check, tsc, compileall ou npm run build) et renvoie les erreurs.",
+        paths: &["path", "cwd"],
+        description: "Renvoie les erreurs et avertissements du code. Avec path, interroge le serveur de langage (rust-analyzer, typescript-language-server, pyright, gopls ou clangd) sur ce fichier : à lancer après l'avoir modifié. Sans path, compile ou vérifie les types de tout le projet (cargo check, tsc, compileall ou npm run build).",
         parameters: || {
             json!({
                 "type": "object",
                 "properties": {
+                    "path": {"type": "string", "description": "Fichier source à analyser avec le serveur de langage"},
                     "cwd": {"type": "string", "description": "Dossier du projet. Défaut : l'espace de travail."},
                     "command": {"type": "string", "description": "Commande à utiliser à la place de la détection"},
                     "timeout_secs": {"type": "integer", "description": "Délai maximum, 300 par défaut", "minimum": 1, "maximum": 300}
@@ -477,19 +494,42 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         subject: Some("command"),
         also: CWD,
         paths: &["cwd"],
-        description: "Exécute une commande shell. Réservé à ce qu'aucun autre outil ne sait faire : ne l'utilise pas pour lire, écrire ou chercher des fichiers.",
+        description: "Exécute une commande shell. Réservé à ce qu'aucun autre outil ne sait faire : ne l'utilise pas pour lire, écrire ou chercher des fichiers. Pour un serveur ou une commande qui ne s'arrête pas seule, passe background: true, puis suis-la avec command_status. Son adresse locale devient alors lisible avec fetch_url et browse.",
         parameters: || {
             json!({
                 "type": "object",
                 "properties": {
                     "command": {"type": "string", "description": "Commande à exécuter"},
                     "cwd": {"type": "string", "description": "Dossier d'exécution. Défaut : l'espace de travail."},
-                    "timeout_secs": {"type": "integer", "description": "Délai maximum, 60 par défaut", "minimum": 1, "maximum": 300}
+                    "timeout_secs": {"type": "integer", "description": "Délai maximum, 60 par défaut", "minimum": 1, "maximum": 300},
+                    "background": {"type": "boolean", "description": "Laisser tourner la commande et rendre la main ; renvoie un job_id"},
+                    "wait_secs": {"type": "integer", "description": "Avec background, secondes à attendre avant de rendre la première sortie, 3 par défaut", "minimum": 0, "maximum": 30}
                 },
                 "required": ["command"]
             })
         },
         handler: Async(|ctx, args| Box::pin(shell::run(ctx, args))),
+    },
+    ToolSpec {
+        name: "command_status",
+        group: Code,
+        risk: Read,
+        requires: Shell,
+        title: "Suivre une commande",
+        subject: None,
+        also: None,
+        paths: &[],
+        description: "Suit une commande lancée avec run_command et background: true : renvoie sa sortie récente et si elle tourne encore, ou l'arrête avec action stop. Sans job_id, liste les commandes en arrière-plan.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "integer", "description": "Identifiant renvoyé par run_command"},
+                    "action": {"type": "string", "enum": ["output", "stop"], "description": "output par défaut"}
+                }
+            })
+        },
+        handler: Async(|ctx, args| Box::pin(shell::status(ctx, args))),
     },
     ToolSpec {
         name: "run_python",
@@ -585,7 +625,7 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         subject: Some("path"),
         also: None,
         paths: &["path"],
-        description: "Contrôle un fichier que tu viens de produire (HTML, DOCX, XLSX, PPTX, PDF, image) : contenu, pages, formules, liens, images. Montre aussi un aperçu à l'utilisateur. Tu ne vois pas l'aperçu : ne commente pas l'apparence.",
+        description: "Contrôle un fichier que tu viens de produire (HTML, DOCX, XLSX, PPTX, PDF, image) : contenu, pages, formules, liens, images. Montre aussi un aperçu à l'utilisateur. Tu ne vois pas l'aperçu : ne commente pas l'apparence, sauf après l'avoir regardé avec view_image si cet outil t'est proposé.",
         parameters: || {
             json!({
                 "type": "object",
@@ -599,6 +639,27 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         handler: Async(|ctx, args| Box::pin(artifact::inspect(ctx, args))),
     },
     // ----- Memory
+    ToolSpec {
+        name: "view_image",
+        group: Documents,
+        risk: Read,
+        requires: Vision,
+        title: "Regarder",
+        subject: Some("path"),
+        also: None,
+        paths: &["path"],
+        description: "Te montre une image (png, jpg, webp, gif, bmp) : un fichier de l'espace de travail, ou le chemin d'un aperçu renvoyé par browse ou inspect_artifact. Sert à vérifier le rendu de ce que tu produis ou à lire une capture d'écran.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Chemin de l'image"}
+                },
+                "required": ["path"]
+            })
+        },
+        handler: Blocking(image::view),
+    },
     ToolSpec {
         name: "remember",
         group: Memory,

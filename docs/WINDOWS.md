@@ -1,4 +1,41 @@
-# Construire l'installateur Windows depuis macOS
+# Construire Agion sous Windows
+
+## Build natif (Windows 10/11 x64)
+
+Prérequis : Visual Studio 2022 ou Build Tools (C++ Desktop), CMake 3.20+
+(`pip install cmake` suffit), Rust stable ≥ 1.92, Node.js 20+.
+
+```powershell
+npm ci
+.\scripts\build-llama.ps1 -LlamaRepo C:\src\llama.cpp-olala
+npm run app:build
+```
+
+- `build-llama.ps1` produit `src-tauri\binaries\llama-server-x86_64-pc-windows-msvc.exe`
+  avec le CRT statique et sans OpenMP : seules les DLL système sont importées
+  (`dumpbin /dependents` : KERNEL32, SHELL32, ADVAPI32, WS2_32). Aucun
+  redistribuable VC++ n'est requis.
+- `npm run app:build` (`scripts/app-build.mjs`) télécharge le runtime Python
+  Windows avec `curl.exe`/`tar.exe` de Windows, installe les bibliothèques
+  Office avec son propre pip, puis lance `tauri build`. Sorties :
+  `src-tauri\target\release\bundle\nsis\Agion_<version>_x64-setup.exe` et
+  `src-tauri\target\release\bundle\msi\Agion_<version>_x64_en-US.msi`.
+
+Tests :
+
+```powershell
+npm run build
+npm run test:rust   # inclut tests/windows_sandbox.rs (AppContainer réel)
+```
+
+`tests/windows_sandbox.rs` exécute les vrais outils `shell` et `run_python`
+dans l'AppContainer : sortie, guillemets, dossier courant avec espace et
+accent, code de sortie, écriture refusée hors workspace et dans `config.json`,
+Python embarqué avec python-docx, réseau bloqué. Il utilise `harness = false`
+parce que le probe de `sandboxrs-windows` relance l'exécutable courant avec
+`SANDBOXRS_PROBE_SELF` (géré aussi en tête de `src/main.rs`).
+
+## Cross-build depuis macOS
 
 Agion cross-compile l'installateur Windows sur un Mac Apple Silicon, dans un
 conteneur Linux amd64. Aucune machine Windows ni GitHub Actions n'est nécessaire.
@@ -60,19 +97,22 @@ npm run app:build
   python-pptx, Pillow, PyMuPDF et mammoth. Aucune installation Python séparée
   n'est nécessaire. Le runtime est copié dans `$INSTDIR\python` et correspond
   au `resource_dir()` de Tauri sous Windows.
-- Le sandbox Python/shell utilise **AppContainer / Windows Sandbox API** via
-  `sandboxrs-windows` ; il est compilé mais n'a pas encore été exécuté sur une
-  machine Windows. En cas d'indisponibilité, l'outil échoue explicitement : le
-  sandbox peut être désactivé dans les réglages.
+- Le sandbox Python/shell utilise **AppContainer** via `sandboxrs-windows`
+  (l'API Windows Sandbox n'est pas disponible sur Windows Famille). Validé sur
+  Windows 11 Famille par `tests/windows_sandbox.rs`. Il reste désactivé par
+  défaut. Accès accordés : workspace et dossier courant (lecture/écriture),
+  `<données>\python-runs` (scripts et `TEMP` du sandbox), dossier du
+  programme et son parent (lecture). Le reste des données de l'app
+  (`config.json`, sessions, sauvegardes) n'est pas accessible.
+- Le crate pose les droits par ACE récursives sur chaque fichier et ne les
+  retire pas : un très gros workspace ralentit chaque appel sandboxé.
+- Shell sandboxé : la commande s'exécute depuis un fichier batch (le crate
+  entoure chaque argument de guillemets, ce que `cmd /C` interprète mal).
+  Conséquences : syntaxe batch (`for %%i`), et `dir` / `cd` échouent
+  (« Accès refusé ») car cmd interroge les dossiers parents. Utiliser
+  `list_dir`, `for %%f in (*) do @echo %%f` ou Python.
 - L'installateur et l'application ne sont **pas signés**. SmartScreen peut
   afficher un avertissement.
-- L'installateur a été compilé et son contenu vérifié (app + serveur + WebView2),
-  mais **l'application n'a pas été exécutée sur une machine Windows** dans cet
-  environnement. Un test de fumée sur Windows 10/11 reste recommandé.
-
-## Alternative native Windows
-
-Les scripts historiques restent disponibles pour un build natif :
-`scripts\build-llama.ps1` puis `npm run app:build` (Visual Studio 2022 + CMake +
-WebView2). L'installateur Tauri officiel est alors dans
-`src-tauri\target\release\bundle\nsis\`.
+- Le build natif a été exécuté sur Windows 11 (installateurs NSIS et MSI,
+  `llama-server.exe` statique, tests Rust dont le sandbox). Le cross-build
+  Docker n'a pas été relancé après ces changements.

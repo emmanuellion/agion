@@ -1,20 +1,33 @@
 import { useEffect, useRef } from "react";
-import { ArrowUp, ListChecks, ShieldCheck, Square } from "lucide-react";
-import type {
-  ApiProbe,
-  ApprovalMode,
-  Config,
-  ReasoningEffort,
-  SettingsTab,
-} from "../../lib/types";
-import { activeModelName, activeProfile, cn, modelDisplayName } from "../../lib/format";
+import { ArrowUp, Folder, ListChecks, ShieldCheck, Square } from "lucide-react";
+import type { ApiProbe, ApprovalMode, Config, ReasoningEffort, SettingsTab } from "../../lib/types";
+import {
+  activeModelName,
+  activeProfile,
+  cn,
+  formatNumber,
+  modelDisplayName,
+  plural,
+} from "../../lib/format";
 import { Menu, type MenuItem } from "../ui/Menu";
 
 const EFFORTS: Array<MenuItem<ReasoningEffort>> = [
-  { id: "none", label: "Aucune", description: "Réponse directe, la plus rapide." },
+  {
+    id: "none",
+    label: "Aucune",
+    description: "Réponse directe, la plus rapide.",
+  },
   { id: "low", label: "Légère", description: "Un court temps de réflexion." },
-  { id: "medium", label: "Moyenne", description: "Adaptée aux tâches qui enchaînent des outils." },
-  { id: "high", label: "Poussée", description: "Pour les problèmes difficiles. Plus lent." },
+  {
+    id: "medium",
+    label: "Moyenne",
+    description: "Adaptée aux tâches qui enchaînent des outils.",
+  },
+  {
+    id: "high",
+    label: "Poussée",
+    description: "Pour les problèmes difficiles. Plus lent.",
+  },
 ];
 
 const APPROVALS: Array<MenuItem<ApprovalMode> & { short: string }> = [
@@ -22,7 +35,8 @@ const APPROVALS: Array<MenuItem<ApprovalMode> & { short: string }> = [
     id: "auto_safe",
     short: "Valider les modifications",
     label: "Valider les modifications",
-    description: "Lectures et recherches libres. Écritures, suppressions et commandes attendent ton accord.",
+    description:
+      "Lectures et recherches libres. Écritures, suppressions et commandes attendent ton accord.",
   },
   {
     id: "always_ask",
@@ -44,6 +58,28 @@ export interface ModelChoice {
   contextWindow?: number;
 }
 
+/** Figures of the conversation shown under the input. */
+export interface ConversationStats {
+  turns: number;
+  steps: number;
+  /** Totals of the conversation. Every request resends the prompt, so input adds up fast. */
+  input: number;
+  output: number;
+  cached: number;
+  /** Speeds of the last run, in tokens per second. Prefill excludes the cache. */
+  speed: {
+    prefill: number | null;
+    decode: number | null;
+    estimated: boolean;
+  } | null;
+  /** Prompt size of the last request against the context budget. */
+  context: { tokens: number; budget: number } | null;
+}
+
+const compact = new Intl.NumberFormat("fr-FR", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
 /** Longest list shown for one service. Aggregators publish hundreds of models. */
 const MAX_MODELS_PER_PROFILE = 30;
 
@@ -62,6 +98,13 @@ interface Props {
   /** Null selects the local model. */
   onModelChange: (choice: ModelChoice | null) => void;
   onOpenSettings: (tab: SettingsTab) => void;
+  stats: ConversationStats | null;
+  /** Folder the agent works in for this conversation. */
+  workspace: string;
+  /** Folders offered in the menu, the settings' default first. */
+  workspaces: string[];
+  onWorkspaceChange: (path: string) => void;
+  onPickWorkspace: () => void;
 }
 
 export function Composer({
@@ -76,6 +119,11 @@ export function Composer({
   onAgentChange,
   onModelChange,
   onOpenSettings,
+  stats,
+  workspace,
+  workspaces,
+  onWorkspaceChange,
+  onPickWorkspace,
 }: Props) {
   const input = useRef<HTMLTextAreaElement>(null);
   const agent = config.agent;
@@ -145,76 +193,181 @@ export function Composer({
           }}
         />
         <div className="composer__bar">
-          <Menu
-            label="Modèle"
-            value={selection}
-            items={models}
-            onSelect={(id) => onModelChange(id === "local" ? null : choices[Number(id)])}
-            disabled={running}
-            footer={(close) => (
-              <button
-                type="button"
-                className="link"
-                onClick={() => {
-                  close();
-                  onOpenSettings("models");
-                }}
-              >
-                Connecter une API ou gérer les modèles
-              </button>
-            )}
-          >
-            <span className="composer__model">{activeModelName(config)}</span>
-          </Menu>
-          <Menu
-            label="Réflexion"
-            value={agent.reasoning_effort}
-            items={EFFORTS}
-            onSelect={(reasoning_effort) => onAgentChange({ reasoning_effort })}
-          >
-            Réflexion {effort.label.toLowerCase()}
-          </Menu>
-          <Menu
-            label="Validation des actions"
-            value={agent.approval_mode}
-            items={APPROVALS}
-            onSelect={(approval_mode) => onAgentChange({ approval_mode })}
-            tone={agent.approval_mode === "auto_all" ? "warning" : "default"}
-          >
-            <ShieldCheck size={13} aria-hidden />
-            {approval.short}
-          </Menu>
-          <button
-            type="button"
-            className={cn("menu__trigger", agent.plan_mode && "is-on")}
-            aria-pressed={agent.plan_mode}
-            onClick={() => onAgentChange({ plan_mode: !agent.plan_mode })}
-            title="Mode plan : l'agent lit et propose, sans rien modifier"
-          >
-            <ListChecks size={13} aria-hidden />
-            Plan
-          </button>
-
-          <span className="composer__spacer" />
-          {running ? (
-            <button type="button" className="composer__send is-stop" onClick={onStop}>
-              <Square size={11} fill="currentColor" aria-hidden />
-              Arrêter
-            </button>
-          ) : (
+          <div className="composer__options">
+            <Menu
+              label="Dossier de travail"
+              value={workspace}
+              items={workspaces.map((path, index) => ({
+                id: path,
+                label: index === 0 ? "Espace de travail" : folderName(path),
+                badge: index === 0 ? "Par défaut" : undefined,
+                description: path,
+              }))}
+              onSelect={onWorkspaceChange}
+              disabled={running}
+              footer={(close) => (
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    close();
+                    onPickWorkspace();
+                  }}
+                >
+                  Choisir un autre dossier
+                </button>
+              )}
+            >
+              <Folder size={13} aria-hidden />
+              <span className="composer__folder">
+                {workspace === workspaces[0] ? "Espace de travail" : folderName(workspace)}
+              </span>
+            </Menu>
+            <Menu
+              label="Réflexion"
+              value={agent.reasoning_effort}
+              items={EFFORTS}
+              onSelect={(reasoning_effort) => onAgentChange({ reasoning_effort })}
+            >
+              Réflexion {effort.label.toLowerCase()}
+            </Menu>
+            <Menu
+              label="Validation des actions"
+              value={agent.approval_mode}
+              items={APPROVALS}
+              onSelect={(approval_mode) => onAgentChange({ approval_mode })}
+              tone={agent.approval_mode === "auto_all" ? "warning" : "default"}
+            >
+              <ShieldCheck size={13} aria-hidden />
+              {approval.short}
+            </Menu>
             <button
               type="button"
-              className="composer__send"
-              onClick={onSend}
-              disabled={!canSend}
-              title="Envoyer (Entrée). Maj+Entrée pour une nouvelle ligne."
-              aria-label="Envoyer"
+              className={cn("menu__trigger", agent.plan_mode && "is-on")}
+              aria-pressed={agent.plan_mode}
+              onClick={() => onAgentChange({ plan_mode: !agent.plan_mode })}
+              title="Mode plan : l'agent lit et propose, sans rien modifier"
             >
-              <ArrowUp size={16} aria-hidden />
+              <ListChecks size={13} aria-hidden />
+              Plan
             </button>
-          )}
+          </div>
+          <div className="composer__right">
+            <Menu
+              label="Modèle"
+              value={selection}
+              items={models}
+              onSelect={(id) => onModelChange(id === "local" ? null : choices[Number(id)])}
+              disabled={running}
+              footer={(close) => (
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    close();
+                    onOpenSettings("models");
+                  }}
+                >
+                  Connecter une API ou gérer les modèles
+                </button>
+              )}
+            >
+              <span className="composer__model">{activeModelName(config)}</span>
+            </Menu>
+            {running ? (
+              <button type="button" className="composer__send is-stop" onClick={onStop}>
+                <Square size={11} fill="currentColor" aria-hidden />
+                Arrêter
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="composer__send"
+                onClick={onSend}
+                disabled={!canSend}
+                title="Envoyer (Entrée). Maj+Entrée pour une nouvelle ligne."
+                aria-label="Envoyer"
+              >
+                <ArrowUp size={16} aria-hidden />
+              </button>
+            )}
+          </div>
         </div>
       </div>
+      {stats && <StatsLine stats={stats} />}
+    </div>
+  );
+}
+
+function folderName(path: string) {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
+
+function StatsLine({ stats }: { stats: ConversationStats }) {
+  type Figure = { text: string; title?: string };
+  // Three chunks: activity, speeds of the last run, tokens of the conversation.
+  const activity: Figure[] = [
+    { text: `${plural(stats.turns, "tour")}, ${plural(stats.steps, "étape")}` },
+  ];
+  const speeds: Figure[] = [];
+  const speed = stats.speed;
+  if (speed?.prefill != null) {
+    speeds.push({
+      text: `Lecture ${speed.estimated ? "~" : ""}${compact.format(Math.round(speed.prefill))} t/s`,
+      title: speed.estimated
+        ? "Prefill en tokens par seconde, estimé : prompt hors cache divisé par l'attente du premier token, réseau compris."
+        : "Prefill en tokens par seconde, mesuré par le serveur, cache exclu.",
+    });
+  }
+  if (speed?.decode != null) {
+    speeds.push({
+      text: `Écriture ${compact.format(Math.round(speed.decode))} t/s`,
+      title: "Decode en tokens par seconde, dernière réponse.",
+    });
+  }
+  const tokens: Figure[] =
+    stats.input > 0
+      ? [
+          {
+            text: `Entrée ${compact.format(stats.input)}`,
+            title:
+              "Tokens envoyés au modèle sur toute la conversation. Chaque étape renvoie le prompt.",
+          },
+          { text: `Sortie ${compact.format(stats.output)}`, title: "Tokens écrits par le modèle." },
+          {
+            text: `Cache ${Math.round((stats.cached / stats.input) * 100)} %`,
+            title: `${formatNumber(stats.cached)} tokens d'entrée lus depuis le cache.`,
+          },
+        ]
+      : [];
+  const groups = [activity, speeds, tokens].filter((group) => group.length > 0);
+  const context = stats.context;
+  const used = context ? Math.min(1, context.tokens / context.budget) : 0;
+  return (
+    <div className="composer__stats">
+      <span className="composer__figures">
+        {groups.map((group) => (
+          <span key={group[0].text} className="composer__group">
+            {group.map((figure) => (
+              <span key={figure.text} title={figure.title}>
+                {figure.text}
+              </span>
+            ))}
+          </span>
+        ))}
+      </span>
+      {context && (
+        <span
+          className={cn("ring", used > 0.72 && "is-high")}
+          title={`Contexte : ${formatNumber(context.tokens)} tokens sur ${formatNumber(context.budget)}. Au-delà de 72 %, les anciens échanges sont résumés.`}
+        >
+          <svg viewBox="0 0 16 16" aria-hidden>
+            <circle cx="8" cy="8" r="6" pathLength="100" />
+            <circle cx="8" cy="8" r="6" pathLength="100" strokeDasharray={`${used * 100} 100`} />
+          </svg>
+          Contexte {Math.round(used * 100)} %
+        </span>
+      )}
     </div>
   );
 }

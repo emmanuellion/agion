@@ -25,4 +25,4 @@ jobs:
           New-Item -ItemType File -Force src-tauri/binaries/llama-server-x86_64-pc-windows-msvc.exe | Out-Null
           New-Item -ItemType Directory -Force src-tauri/resources/python | Out-Null
       - name: Run Windows AppContainer test
-        run: cargo test --manifest-path src-tauri/Cargo.toml real_windows_sandbox_runs_echo -- --nocapture
+        run: cargo test --manifest-path src-tauri/Cargo.toml --test windows_sandbox

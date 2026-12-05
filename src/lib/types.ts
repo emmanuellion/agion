@@ -16,6 +16,8 @@ export interface ServerConfig {
   kv_cache_type: string;
   auto_start: boolean;
   extra_args: string[];
+  /** Vision projector (.gguf): lets the local model read images. */
+  mmproj: string;
   startup_timeout_secs: number;
 }
 
@@ -50,11 +52,31 @@ export interface ToolsConfig {
   search_enabled: boolean;
   fetch_enabled: boolean;
   disabled: string[];
+  mcp_servers: McpServer[];
 }
+
+export interface McpServer {
+  name: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  enabled: boolean;
+}
+
+export interface McpTool {
+  server: string;
+  tool: string;
+  name: string;
+  description: string;
+  read_only: boolean;
+}
+
+export type ChatWidth = "narrow" | "medium" | "large";
 
 export interface UiConfig {
   theme: Theme;
   expert_mode: boolean;
+  chat_width: ChatWidth;
 }
 
 export type ModelProvider = "local" | "api";
@@ -67,6 +89,7 @@ export interface ApiProfile {
   model: string;
   context_window: number;
   keep_reasoning: boolean;
+  vision: boolean;
 }
 
 export interface ModelConfig {
@@ -94,6 +117,8 @@ export interface Usage {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  /** Prompt tokens read from the service's cache. Absent in older sessions. */
+  cached_tokens?: number;
 }
 
 export interface ToolCall {
@@ -131,6 +156,9 @@ export interface Session {
   model?: string | null;
   messages: Message[];
   usage: Usage;
+  /** Folder of this conversation. Null uses the workspace of the settings. */
+  workspace?: string | null;
+  collection?: string | null;
 }
 
 export interface SessionSummary {
@@ -140,6 +168,8 @@ export interface SessionSummary {
   updated_at: number;
   message_count: number;
   preview: string;
+  workspace?: string | null;
+  collection?: string | null;
 }
 
 export interface ServerStatus {
@@ -176,7 +206,7 @@ export interface ToolInfo {
   risk: Risk;
   title: string;
   description: string;
-  requires: "nothing" | "web_search" | "web_fetch" | "python" | "shell" | "subagents";
+  requires: "nothing" | "web_search" | "web_fetch" | "python" | "shell" | "subagents" | "vision";
 }
 
 export interface PlanItem {
@@ -268,8 +298,16 @@ export type AgentEvent =
       summary: string;
     } & BaseEvent)
   | ({ type: "context_trimmed"; dropped: number } & BaseEvent)
-  | ({ type: "run_finished"; usage: Usage; steps: number } & BaseEvent)
-  | ({ type: "error"; message: string } & BaseEvent);
+  | ({
+      type: "run_finished";
+      usage: Usage;
+      steps: number;
+      tokens_per_second: number | null;
+      prefill_tokens_per_second: number | null;
+      prefill_estimated: boolean;
+    } & BaseEvent)
+  | ({ type: "error"; message: string } & BaseEvent)
+  | ({ type: "warning"; message: string } & BaseEvent);
 
 export type ToastKind = "info" | "success" | "error" | "warning";
 

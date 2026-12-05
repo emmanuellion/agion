@@ -8,11 +8,12 @@
 /// Arguments are validated against the tool JSON Schema after decoding.
 pub fn tool_envelope(tool_names: &[String]) -> String {
     let names = if tool_names.is_empty() {
-        "\"none\"".to_string()
+        // GBNF literals: the quotes inside are the JSON string's own.
+        r#""\"none\"""#.to_string()
     } else {
         tool_names
             .iter()
-            .map(|name| format!("\"{}\"", escape(name)))
+            .map(|name| format!(r#""\"{}\"""#, escape(name)))
             .collect::<Vec<_>>()
             .join(" | ")
     };
@@ -65,9 +66,15 @@ mod tests {
     #[test]
     fn grammar_contains_tool_names() {
         let grammar = tool_envelope(&["list_dir".into(), "read_file".into()]);
-        assert!(grammar.contains("\"list_dir\""));
-        assert!(grammar.contains("\"read_file\""));
+        // The literal includes the JSON quotes: {"tool":"list_dir",...}.
+        assert!(grammar.contains(r#""\"list_dir\"""#), "{grammar}");
+        assert!(grammar.contains(r#""\"read_file\"""#));
         assert!(grammar.contains("root ::="));
+        assert!(tool_envelope(&[]).contains(r#"toolname ::= "\"none\"""#));
+        assert!(matches!(
+            parse_envelope(r#"{"tool":"list_dir","arguments":{}}"#),
+            Some(Envelope::Tool { name, .. }) if name == "list_dir"
+        ));
     }
 
     #[test]

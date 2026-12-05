@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Check, ChevronRight, FileSearch, Globe, Pencil, Terminal, Trash2, X } from "lucide-react";
 import type { Message, Risk } from "../../lib/types";
 import { api } from "../../lib/api";
-import { cn, formatDuration, prettyJson } from "../../lib/format";
+import { cn, formatDuration, plural, prettyJson } from "../../lib/format";
 
 const RISK_ICONS: Record<Risk, typeof Globe> = {
   read: FileSearch,
@@ -36,10 +36,6 @@ function resultOf(output: unknown): Record<string, unknown> | null {
   if (!output || typeof output !== "object") return null;
   const result = (output as { result?: unknown }).result;
   return result && typeof result === "object" ? (result as Record<string, unknown>) : null;
-}
-
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count > 1 ? "s" : ""}`;
 }
 
 /** Short count shown next to the summary, when the result has one. */

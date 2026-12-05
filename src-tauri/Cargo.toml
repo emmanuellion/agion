@@ -1,6 +1,6 @@
 [package]
 name = "agion"
-version = "0.1.0"
+version = "0.2.0"
 description = "Agion — assistant local Olala (llama.cpp)"
 authors = ["Agion"]
 edition = "2021"
@@ -50,6 +50,10 @@ strip = true
 
 [dev-dependencies]
 tempfile = "3"
+
+[[test]]
+name = "windows_sandbox"
+harness = false
 
 [target.'cfg(windows)'.dependencies]
 sandboxrs-windows = "0.1.1"
