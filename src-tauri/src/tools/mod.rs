@@ -297,14 +297,7 @@ impl ToolRegistry {
     /// Resolves the paths of a call and describes it, before any approval.
     pub fn assess(ctx: &ToolContext, name: &str, args: &Value) -> Assessment {
         if let Some(tool) = ctx.mcp_tool(name) {
-            // Configured by the user, but its effects are unknown: anything
-            // not declared read-only is treated as a write.
-            return Assessment {
-                risk: if tool.read_only { Risk::Network } else { Risk::Write },
-                summary: format!("{} › {}", tool.server, tool.tool),
-                outside: false,
-                invalid: None,
-            };
+            return assess_mcp(tool);
         }
         let Some(spec) = Self::find(name) else {
             return Assessment {
@@ -314,65 +307,12 @@ impl ToolRegistry {
                 invalid: Some(format!("outil inconnu : {name}")),
             };
         };
-
-        let mut risk = spec.risk;
-        let mut outside = false;
-        let mut invalid = None;
-        let mut pretty: Vec<(&str, String)> = Vec::new();
-        for field in spec.paths {
-            let Some(raw) = args.get(*field).and_then(|v| v.as_str()) else {
-                continue;
-            };
-            if raw.trim().is_empty() {
-                continue;
-            }
-            if name == "view_image" {
-                if let Some(path) = image::preview_path(ctx, raw) {
-                    pretty.push((field, path.file_name().unwrap_or_default().to_string_lossy().to_string()));
-                    continue;
-                }
-            }
-            match ctx.guard.resolve(raw) {
-                Ok(resolved) => {
-                    outside |= resolved.outside;
-                    pretty.push((field, ctx.guard.pretty(&resolved.path)));
-                }
-                Err(error) => {
-                    outside |= error.contains("hors de l'espace de travail");
-                    invalid.get_or_insert(error);
-                }
-            }
-        }
-        // A read outside the workspace is shown and gated like a sensitive action.
-        if (outside || invalid.is_some()) && risk == Risk::Read {
-            risk = Risk::Destructive;
-        }
-
-        let quoted = |field: &str| -> Option<String> {
-            if let Some((_, path)) = pretty.iter().find(|(key, _)| *key == field) {
-                return Some(path.clone());
-            }
-            let raw = args.get(field)?.as_str()?.trim();
-            (!raw.is_empty()).then(|| truncate_chars(raw, 140).0.replace('\n', " "))
-        };
-        let mut summary = spec.title.to_string();
-        if let Some(value) = spec.subject.and_then(quoted) {
-            summary.push_str(&format!(" « {value} »"));
-        }
-        if let Some((field, word)) = spec.also {
-            if let Some(value) = quoted(field).filter(|value| value != ".") {
-                summary.push_str(&format!(" {word} « {value} »"));
-            }
-        }
-        if let Some(error) = &invalid {
-            summary.push_str(&format!(" ({error})"));
-        }
-
+        let paths = resolve_paths(ctx, spec, args);
         Assessment {
-            risk,
-            summary,
-            outside,
-            invalid,
+            risk: escalate(spec.risk, &paths),
+            summary: summarize(spec, args, &paths),
+            outside: paths.outside,
+            invalid: paths.invalid,
         }
     }
 
@@ -411,6 +351,100 @@ impl ToolRegistry {
             is_error,
         }
     }
+}
+
+/// Configured by the user, but its effects are unknown: anything not
+/// declared read-only is treated as a write.
+fn assess_mcp(tool: &crate::mcp::McpTool) -> Assessment {
+    Assessment {
+        risk: if tool.read_only { Risk::Network } else { Risk::Write },
+        summary: format!("{} › {}", tool.server, tool.tool),
+        outside: false,
+        invalid: None,
+    }
+}
+
+/// Path arguments of a call, as the guard sees them.
+struct ResolvedPaths {
+    /// Field and path shown to the user.
+    pretty: Vec<(&'static str, String)>,
+    outside: bool,
+    /// First refusal of the guard.
+    invalid: Option<String>,
+}
+
+fn resolve_paths(ctx: &ToolContext, spec: &ToolSpec, args: &Value) -> ResolvedPaths {
+    let mut paths = ResolvedPaths {
+        pretty: Vec::new(),
+        outside: false,
+        invalid: None,
+    };
+    for field in spec.paths {
+        let Some(raw) = args.get(*field).and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if raw.trim().is_empty() {
+            continue;
+        }
+        if let Some(file) = preview_name(ctx, spec.name, raw) {
+            paths.pretty.push((field, file));
+            continue;
+        }
+        match ctx.guard.resolve(raw) {
+            Ok(resolved) => {
+                paths.outside |= resolved.outside;
+                paths.pretty.push((field, ctx.guard.pretty(&resolved.path)));
+            }
+            Err(error) => {
+                paths.outside |= error.contains("hors de l'espace de travail");
+                paths.invalid.get_or_insert(error);
+            }
+        }
+    }
+    paths
+}
+
+/// File name of a capture view_image may read outside the workspace.
+fn preview_name(ctx: &ToolContext, name: &str, raw: &str) -> Option<String> {
+    if name != "view_image" {
+        return None;
+    }
+    let path = image::preview_path(ctx, raw)?;
+    Some(path.file_name().unwrap_or_default().to_string_lossy().to_string())
+}
+
+/// A read outside the workspace is shown and gated like a sensitive action.
+fn escalate(risk: Risk, paths: &ResolvedPaths) -> Risk {
+    if (paths.outside || paths.invalid.is_some()) && risk == Risk::Read {
+        return Risk::Destructive;
+    }
+    risk
+}
+
+fn summarize(spec: &ToolSpec, args: &Value, paths: &ResolvedPaths) -> String {
+    let quoted = |field: &str| quoted_arg(args, &paths.pretty, field);
+    let mut summary = spec.title.to_string();
+    if let Some(value) = spec.subject.and_then(quoted) {
+        summary.push_str(&format!(" « {value} »"));
+    }
+    if let Some((field, word)) = spec.also {
+        if let Some(value) = quoted(field).filter(|value| value != ".") {
+            summary.push_str(&format!(" {word} « {value} »"));
+        }
+    }
+    if let Some(error) = &paths.invalid {
+        summary.push_str(&format!(" ({error})"));
+    }
+    summary
+}
+
+/// An argument as quoted in a summary: its resolved path, or its raw text.
+fn quoted_arg(args: &Value, pretty: &[(&str, String)], field: &str) -> Option<String> {
+    if let Some((_, path)) = pretty.iter().find(|(key, _)| *key == field) {
+        return Some(path.clone());
+    }
+    let raw = args.get(field)?.as_str()?.trim();
+    (!raw.is_empty()).then(|| truncate_chars(raw, 140).0.replace('\n', " "))
 }
 
 pub fn str_arg(args: &Value, key: &str) -> Result<String, String> {
@@ -676,6 +710,80 @@ mod tests {
 
         let recall = ToolRegistry::assess(&ctx, "recall", &json!({"query": "thème"}));
         assert_eq!(recall.risk, Risk::Read);
+    }
+
+    #[test]
+    fn assessment_of_mcp_tools_follows_read_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = test_context(tmp.path());
+        let tool = |name: &str, read_only| crate::mcp::McpTool {
+            server: "srv".into(),
+            tool: name.into(),
+            name: format!("mcp__srv__{name}"),
+            description: String::new(),
+            schema: json!({}),
+            read_only,
+        };
+        ctx.mcp = std::sync::Arc::new(vec![tool("lire", true), tool("ecrire", false)]);
+        let read = ToolRegistry::assess(&ctx, "mcp__srv__lire", &json!({"path": "/etc/hosts"}));
+        assert_eq!(read.risk, Risk::Network);
+        assert_eq!(read.summary, "srv › lire");
+        assert!(!read.outside);
+        assert!(read.invalid.is_none());
+        let write = ToolRegistry::assess(&ctx, "mcp__srv__ecrire", &json!({}));
+        assert_eq!(write.risk, Risk::Write);
+    }
+
+    #[test]
+    fn assessment_keeps_invalid_paths_and_unknown_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = test_context(tmp.path());
+        let write = ToolRegistry::assess(&ctx, "write_file", &json!({"path": "a\0b"}));
+        assert_eq!(write.invalid.as_deref(), Some("chemin invalide"));
+        assert_eq!(write.risk, Risk::Write);
+        assert!(!write.outside);
+        assert_eq!(write.summary, "Écrire « a\0b » (chemin invalide)");
+        // An invalid path on a read is gated like an outside read.
+        let read = ToolRegistry::assess(&ctx, "read_file", &json!({"path": "a\0b"}));
+        assert_eq!(read.risk, Risk::Destructive);
+
+        let unknown = ToolRegistry::assess(&ctx, "nope", &json!({}));
+        assert_eq!(unknown.risk, Risk::Shell);
+        assert_eq!(unknown.summary, "nope");
+        assert!(unknown.invalid.is_some());
+    }
+
+    #[test]
+    fn allowed_outside_read_still_escalates() {
+        let workspace = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let file = elsewhere.path().join("x.txt");
+        std::fs::write(&file, "x").unwrap();
+        let mut ctx = test_context(workspace.path());
+        ctx.guard = PathGuard::new(workspace.path(), true);
+        let read = ToolRegistry::assess(&ctx, "read_file", &json!({"path": file.to_string_lossy()}));
+        assert!(read.outside);
+        assert!(read.invalid.is_none());
+        assert_eq!(read.risk, Risk::Destructive);
+    }
+
+    #[test]
+    fn view_image_accepts_preview_paths() {
+        let workspace = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(data.path().join("previews")).unwrap();
+        let shot = data.path().join("previews").join("shot.png");
+        std::fs::write(&shot, "png").unwrap();
+        let mut ctx = test_context(workspace.path());
+        ctx.data_dir = data.path().to_path_buf();
+        let view = ToolRegistry::assess(&ctx, "view_image", &json!({"path": shot.to_string_lossy()}));
+        assert_eq!(view.risk, Risk::Read);
+        assert!(!view.outside);
+        assert!(view.invalid.is_none());
+        assert_eq!(view.summary, "Regarder « shot.png »");
+        // Any other tool goes through the guard for the same path.
+        let read = ToolRegistry::assess(&ctx, "read_file", &json!({"path": shot.to_string_lossy()}));
+        assert_eq!(read.risk, Risk::Destructive);
     }
 
     #[test]
