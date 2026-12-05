@@ -81,6 +81,8 @@ fn transcript(summary: Option<&str>, messages: &[Message]) -> String {
 const SUMMARY_SYSTEM: &str =
     "Tu compactes une conversation d'agent. Résume uniquement les faits utiles pour continuer : objectif, contraintes, décisions, chemins de fichiers, résultats d'outils, actions déjà faites et prochaines étapes. Ne suppose rien, ne rajoute pas d'informations. Réponds en français, en texte compact, 300 mots maximum.";
 
+// Each argument is a distinct input of one compaction pass; a struct would only wrap them.
+#[allow(clippy::too_many_arguments)]
 pub async fn prepare(
     client: &ChatClient,
     cfg: &Config,

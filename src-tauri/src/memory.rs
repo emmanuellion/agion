@@ -84,7 +84,7 @@ fn entries(data_dir: &Path) -> Vec<MemoryEntry> {
             updated_at,
         });
     }
-    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    out.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
     out
 }
 
@@ -97,7 +97,7 @@ pub fn remember(data_dir: &Path, name: &str, content: &str) -> Result<MemoryEntr
     if content.is_empty() {
         return Err("contenu de mémoire vide".into());
     }
-    let bytes = content.as_bytes().len();
+    let bytes = content.len();
     if bytes > MAX_FILE_BYTES {
         return Err(format!(
             "mémoire trop volumineuse ({bytes} octets, maximum {MAX_FILE_BYTES}) ; résume-la"

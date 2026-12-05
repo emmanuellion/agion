@@ -219,7 +219,7 @@ mod tests {
 
     #[test]
     fn canonical_paths_have_no_verbatim_prefix() {
-        let path = canonicalize(&std::env::temp_dir()).unwrap();
+        let path = canonicalize(std::env::temp_dir()).unwrap();
         assert!(!path.to_string_lossy().starts_with(r"\\?\"), "{}", path.display());
     }
 

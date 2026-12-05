@@ -109,11 +109,7 @@ pub fn repair_json(raw: &str) -> String {
             text = text[start..=end].to_string();
         }
     }
-    text = text
-        .replace('“', "\"")
-        .replace('”', "\"")
-        .replace('‘', "'")
-        .replace('’', "'");
+    text = text.replace(['“', '”'], "\"").replace(['‘', '’'], "'");
     // Remove trailing commas before } or ].
     let mut out = String::with_capacity(text.len());
     let chars: Vec<char> = text.chars().collect();

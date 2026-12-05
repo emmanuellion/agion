@@ -20,7 +20,7 @@ pub async fn create(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         &json!({
             "code": code,
             "purpose": format!("Créer un fichier {format}"),
-            "cwd": ctx.guard.pretty(&resolved.path.parent().unwrap_or(&ctx.workspace))
+            "cwd": ctx.guard.pretty(resolved.path.parent().unwrap_or(&ctx.workspace))
         }),
     )
     .await?;

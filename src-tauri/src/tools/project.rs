@@ -71,10 +71,8 @@ fn tokenize(text: &str) -> Vec<String> {
         let mut current = String::new();
         let mut previous_lower = false;
         for c in word.chars() {
-            if c == '_' || (c.is_uppercase() && previous_lower) {
-                if !current.is_empty() {
-                    parts.push(std::mem::take(&mut current));
-                }
+            if (c == '_' || (c.is_uppercase() && previous_lower)) && !current.is_empty() {
+                parts.push(std::mem::take(&mut current));
             }
             if c != '_' {
                 current.extend(c.to_lowercase());

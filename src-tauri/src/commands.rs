@@ -426,7 +426,7 @@ pub async fn server_restart(
 pub async fn list_sessions(state: State<'_, AppState>) -> Result<Vec<SessionSummary>, String> {
     let sessions = state.sessions.read().await;
     let mut summaries: Vec<SessionSummary> = sessions.values().map(|s| s.summary()).collect();
-    summaries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    summaries.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
     Ok(summaries)
 }
 

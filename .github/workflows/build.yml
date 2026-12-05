@@ -48,6 +48,7 @@ jobs:
         # Pinned by SHA: the toolchain no longer comes from the ref name.
         with:
           toolchain: stable
+          components: clippy
 
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -77,6 +78,9 @@ jobs:
 
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Rust lint
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: Build Tauri app
         run: npm run app:build

@@ -224,58 +224,6 @@ pub fn shell_command(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sandbox_capability_is_explicit() {
-        // Windows reports true and fails closed in run_windows when no backend works.
-        assert_eq!(
-            available(),
-            cfg!(any(target_os = "macos", target_os = "windows"))
-        );
-    }
-
-    #[test]
-    fn output_that_is_not_utf8_is_read_in_the_oem_code_page() {
-        assert_eq!(super::decode_output("café".as_bytes()), "café");
-        // « é » is 0x82 in the OEM code pages of English and French Windows.
-        #[cfg(windows)]
-        if matches!(unsafe { windows_sys::Win32::Globalization::GetOEMCP() }, 437 | 850) {
-            assert_eq!(super::decode_output(&[b'c', b'a', b'f', 0x82]), "café");
-        }
-    }
-
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn cmd_keeps_the_quotes_of_the_command() {
-        let dir = std::env::temp_dir();
-        let output = shell_command(r#"echo "a b""#, &dir, &dir, false)
-            .output()
-            .await
-            .unwrap();
-        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), r#""a b""#);
-    }
-
-    // The real AppContainer run lives in tests/windows_sandbox.rs: its probe
-    // relaunches the current executable, which libtest's harness cannot answer.
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn profile_allows_workspace_and_denies_network() {
-        let text = profile(
-            Path::new("/tmp/agion-workspace"),
-            Path::new("/tmp/agion-data"),
-        );
-        assert!(text.contains("/tmp/agion-workspace"));
-        assert!(text.contains("(subpath \"/tmp/agion-data/python-runs\")"));
-        assert!(!text.contains("(subpath \"/tmp/agion-data\")"));
-        assert!(text.contains("(deny network*)"));
-        assert!(text.contains("(deny file-write*)"));
-    }
-}
-
 #[cfg(target_os = "windows")]
 pub struct WindowsOutput {
     pub status: std::process::ExitStatus,
@@ -419,4 +367,56 @@ pub fn spawn_windows(
     command
         .spawn()
         .map_err(|error| format!("lancement sandbox Windows impossible : {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sandbox_capability_is_explicit() {
+        // Windows reports true and fails closed in run_windows when no backend works.
+        assert_eq!(
+            available(),
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
+    }
+
+    #[test]
+    fn output_that_is_not_utf8_is_read_in_the_oem_code_page() {
+        assert_eq!(super::decode_output("café".as_bytes()), "café");
+        // « é » is 0x82 in the OEM code pages of English and French Windows.
+        #[cfg(windows)]
+        if matches!(unsafe { windows_sys::Win32::Globalization::GetOEMCP() }, 437 | 850) {
+            assert_eq!(super::decode_output(&[b'c', b'a', b'f', 0x82]), "café");
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cmd_keeps_the_quotes_of_the_command() {
+        let dir = std::env::temp_dir();
+        let output = shell_command(r#"echo "a b""#, &dir, &dir, false)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), r#""a b""#);
+    }
+
+    // The real AppContainer run lives in tests/windows_sandbox.rs: its probe
+    // relaunches the current executable, which libtest's harness cannot answer.
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn profile_allows_workspace_and_denies_network() {
+        let text = profile(
+            Path::new("/tmp/agion-workspace"),
+            Path::new("/tmp/agion-data"),
+        );
+        assert!(text.contains("/tmp/agion-workspace"));
+        assert!(text.contains("(subpath \"/tmp/agion-data/python-runs\")"));
+        assert!(!text.contains("(subpath \"/tmp/agion-data\")"));
+        assert!(text.contains("(deny network*)"));
+        assert!(text.contains("(deny file-write*)"));
+    }
 }

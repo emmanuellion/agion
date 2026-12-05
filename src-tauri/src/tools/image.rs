@@ -40,7 +40,7 @@ pub fn preview_path(ctx: &ToolContext, raw: &str) -> Option<PathBuf> {
     if crate::security::is_network_path(raw, &[&ctx.data_dir]) {
         return None;
     }
-    let root = crate::security::canonicalize(&ctx.data_dir.join("previews")).ok()?;
+    let root = crate::security::canonicalize(ctx.data_dir.join("previews")).ok()?;
     let path = crate::security::canonicalize(Path::new(raw.trim())).ok()?;
     (path.starts_with(&root) && path.is_file()).then_some(path)
 }

@@ -111,11 +111,13 @@ impl Drop for Connection {
 
 type Shared = Arc<tokio::sync::Mutex<Connection>>;
 type Guard = tokio::sync::OwnedMutexGuard<Connection>;
+type Connections = Mutex<HashMap<String, (Shared, Option<u32>)>>;
+type Failures = Mutex<HashMap<String, (String, std::time::Instant, String)>>;
 
 /// Each connection with its PID, kept outside the lock: a call in progress
 /// holds the lock, and stop must still be able to end the server.
-fn connections() -> &'static Mutex<HashMap<String, (Shared, Option<u32>)>> {
-    static TABLE: OnceLock<Mutex<HashMap<String, (Shared, Option<u32>)>>> = OnceLock::new();
+fn connections() -> &'static Connections {
+    static TABLE: OnceLock<Connections> = OnceLock::new();
     TABLE.get_or_init(Default::default)
 }
 
@@ -563,8 +565,8 @@ pub async fn list_tools(server: &McpServer) -> Result<Vec<McpTool>, String> {
 }
 
 /// Last discover failure of each server: its signature, when, and why.
-fn failures() -> &'static Mutex<HashMap<String, (String, std::time::Instant, String)>> {
-    static TABLE: OnceLock<Mutex<HashMap<String, (String, std::time::Instant, String)>>> = OnceLock::new();
+fn failures() -> &'static Failures {
+    static TABLE: OnceLock<Failures> = OnceLock::new();
     TABLE.get_or_init(Default::default)
 }
 

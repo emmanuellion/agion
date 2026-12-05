@@ -127,7 +127,7 @@ pub async fn access_token(server: &McpServer, http: &reqwest::Client) -> Result<
     let Some(mut tokens) = tokens(server) else {
         return Ok(None);
     };
-    let fresh = tokens.expires_at.is_none_or(|at| at > now() + 60);
+    let fresh = tokens.expires_at.map_or(true, |at| at > now() + 60);
     let Some(refresh) = tokens.refresh_token.clone().filter(|_| !fresh) else {
         // Expired with nothing to renew it: the server will ask to sign in again.
         return Ok(Some(tokens.access_token));

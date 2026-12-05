@@ -301,21 +301,16 @@ impl Default for ToolsConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalMode {
     /// Ask before every tool call, including reads.
     AlwaysAsk,
     /// Reads and web searches are automatic; writes, deletions and commands require approval.
+    #[default]
     AutoSafe,
     /// Never ask. Only use when you fully trust the model and the workspace.
     AutoAll,
-}
-
-impl Default for ApprovalMode {
-    fn default() -> Self {
-        Self::AutoSafe
-    }
 }
 
 pub fn default_workspace() -> PathBuf {
@@ -570,7 +565,7 @@ pub fn discover_models(extra_dirs: &[PathBuf]) -> Vec<ModelCandidate> {
         }
         scan_models_in(&dir, max_depth, source, &mut seen, &mut out);
     }
-    out.sort_by(|a, b| b.size.cmp(&a.size));
+    out.sort_by_key(|a| std::cmp::Reverse(a.size));
     out
 }
 
@@ -755,7 +750,7 @@ fn total_ram_bytes() -> Option<u64> {
             .args(["-n", "hw.memsize"])
             .output()
             .ok()?;
-        return String::from_utf8_lossy(&output.stdout).trim().parse().ok();
+        String::from_utf8_lossy(&output.stdout).trim().parse().ok()
     }
     #[cfg(target_os = "linux")]
     {
@@ -766,7 +761,7 @@ fn total_ram_bytes() -> Option<u64> {
                 return Some(kb * 1024);
             }
         }
-        return None;
+        None
     }
     #[cfg(target_os = "windows")]
     {
@@ -781,7 +776,7 @@ fn total_ram_bytes() -> Option<u64> {
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW: no console flash from the GUI app
             .output()
             .ok()?;
-        return String::from_utf8_lossy(&output.stdout).trim().parse().ok();
+        String::from_utf8_lossy(&output.stdout).trim().parse().ok()
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {

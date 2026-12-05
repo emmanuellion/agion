@@ -787,9 +787,11 @@ mod tests {
         assert!(parser.finish().is_err());
     }
 
+    type Fed = (SseParser, Vec<(DeltaKind, String)>, Vec<Result<bool, LlmError>>);
+
     /// Feeds lines to a fresh parser; returns it with every (kind, text)
     /// passed to the callback and the result of each line.
-    fn feed(lines: &[&str]) -> (SseParser, Vec<(DeltaKind, String)>, Vec<Result<bool, LlmError>>) {
+    fn feed(lines: &[&str]) -> Fed {
         let mut parser = SseParser::default();
         let mut deltas = Vec::new();
         let mut results = Vec::new();
