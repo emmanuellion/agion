@@ -376,55 +376,14 @@ pub async fn connect(
         .map_err(|e| format!("port local indisponible : {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let redirect = format!("http://127.0.0.1:{port}");
-    let (client_id, client_secret) = if server.auth.client_id.trim().is_empty() {
-        let endpoint = auth_server.registration_endpoint.as_deref().ok_or(
-            "ce service n'attribue pas d'identifiant automatiquement : renseigne l'ID client OAuth (et son secret)",
-        )?;
-        register(http, endpoint, &redirect).await?
-    } else {
-        let secret = server.auth.client_secret.trim();
-        (server.auth.client_id.trim().to_string(), (!secret.is_empty()).then(|| secret.to_string()))
-    };
+    let (client_id, client_secret) = client_for(http, server, &auth_server, &redirect).await?;
     let verifier = random();
     let state = random();
-    let mut url = Url::parse(&auth_server.authorization_endpoint).map_err(|e| format!("adresse d'autorisation invalide : {e}"))?;
-    {
-        let mut query = url.query_pairs_mut();
-        query
-            .append_pair("response_type", "code")
-            .append_pair("client_id", &client_id)
-            .append_pair("redirect_uri", &redirect)
-            .append_pair("state", &state)
-            .append_pair("code_challenge", &challenge(&verifier))
-            .append_pair("code_challenge_method", "S256");
-        let scopes: Vec<&str> = server.auth.scopes.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
-        if !scopes.is_empty() {
-            query.append_pair("scope", &scopes.join(" "));
-        }
-        if let Some(resource) = &resource {
-            query.append_pair("resource", resource);
-        }
-        // Google gives a refresh token only for offline access, and again only with consent.
-        if url_host(&auth_server.authorization_endpoint) == "accounts.google.com" {
-            query.append_pair("access_type", "offline").append_pair("prompt", "consent");
-        }
-    }
+    let url = authorize_url(server, &auth_server.authorization_endpoint, &client_id, &redirect, &state, &verifier, resource.as_deref())?;
     open_browser(url.as_str())?;
     let code = tokio::time::timeout(SIGN_IN_TIMEOUT, wait_for_code(&listener, &state))
         .await
         .map_err(|_| "connexion abandonnée : le navigateur n'est pas revenu en 5 minutes".to_string())??;
-    let mut form = vec![
-        ("grant_type", "authorization_code".to_string()),
-        ("code", code),
-        ("redirect_uri", redirect),
-        ("client_id", client_id.clone()),
-        ("code_verifier", verifier),
-    ];
-    form.extend(client_secret.clone().map(|secret| ("client_secret", secret)));
-    form.extend(resource.clone().map(|resource| ("resource", resource)));
-    let answer = post_form(http, &auth_server.token_endpoint, &form)
-        .await
-        .map_err(|e| format!("échange du code refusé : {e}"))?;
     let mut tokens = Tokens {
         token_endpoint: auth_server.token_endpoint,
         client_id,
@@ -433,7 +392,91 @@ pub async fn connect(
         url: server.url.trim().to_string(),
         ..Default::default()
     };
-    apply(&mut tokens, &answer)?;
+    exchange_code(http, &mut tokens, code, redirect, verifier).await?;
+    save(server, tokens)?;
+    // The open connection still carries the old credentials.
+    crate::mcp::stop(&server.name);
+    Ok(status(server))
+}
+
+/// The client id and secret given in the settings, or registered when none is given.
+async fn client_for(
+    http: &reqwest::Client,
+    server: &McpServer,
+    auth_server: &AuthServer,
+    redirect: &str,
+) -> Result<(String, Option<String>), String> {
+    if !server.auth.client_id.trim().is_empty() {
+        let secret = server.auth.client_secret.trim();
+        return Ok((server.auth.client_id.trim().to_string(), (!secret.is_empty()).then(|| secret.to_string())));
+    }
+    let endpoint = auth_server.registration_endpoint.as_deref().ok_or(
+        "ce service n'attribue pas d'identifiant automatiquement : renseigne l'ID client OAuth (et son secret)",
+    )?;
+    register(http, endpoint, redirect).await
+}
+
+/// The authorization address the browser opens: PKCE S256, scopes, and the
+/// resource only when one was discovered.
+fn authorize_url(
+    server: &McpServer,
+    endpoint: &str,
+    client_id: &str,
+    redirect: &str,
+    state: &str,
+    verifier: &str,
+    resource: Option<&str>,
+) -> Result<Url, String> {
+    let mut url = Url::parse(endpoint).map_err(|e| format!("adresse d'autorisation invalide : {e}"))?;
+    {
+        let mut query = url.query_pairs_mut();
+        query
+            .append_pair("response_type", "code")
+            .append_pair("client_id", client_id)
+            .append_pair("redirect_uri", redirect)
+            .append_pair("state", state)
+            .append_pair("code_challenge", &challenge(verifier))
+            .append_pair("code_challenge_method", "S256");
+        let scopes: Vec<&str> = server.auth.scopes.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        if !scopes.is_empty() {
+            query.append_pair("scope", &scopes.join(" "));
+        }
+        if let Some(resource) = resource {
+            query.append_pair("resource", resource);
+        }
+        // Google gives a refresh token only for offline access, and again only with consent.
+        if url_host(endpoint) == "accounts.google.com" {
+            query.append_pair("access_type", "offline").append_pair("prompt", "consent");
+        }
+    }
+    Ok(url)
+}
+
+/// Trades the code for tokens at the token endpoint of `tokens`.
+async fn exchange_code(
+    http: &reqwest::Client,
+    tokens: &mut Tokens,
+    code: String,
+    redirect: String,
+    verifier: String,
+) -> Result<(), String> {
+    let mut form = vec![
+        ("grant_type", "authorization_code".to_string()),
+        ("code", code),
+        ("redirect_uri", redirect),
+        ("client_id", tokens.client_id.clone()),
+        ("code_verifier", verifier),
+    ];
+    form.extend(tokens.client_secret.clone().map(|secret| ("client_secret", secret)));
+    form.extend(tokens.resource.clone().map(|resource| ("resource", resource)));
+    let answer = post_form(http, &tokens.token_endpoint, &form)
+        .await
+        .map_err(|e| format!("échange du code refusé : {e}"))?;
+    apply(tokens, &answer)
+}
+
+/// Keeps the tokens under the key `server` shares, adding it to their servers.
+fn save(server: &McpServer, mut tokens: Tokens) -> Result<(), String> {
     let key = store_key(server);
     update(|all| {
         tokens.servers = all.get(&key).map(|old| old.servers.clone()).unwrap_or_default();
@@ -441,10 +484,7 @@ pub async fn connect(
             tokens.servers.push(server.name.clone());
         }
         all.insert(key, tokens);
-    })?;
-    // The open connection still carries the old credentials.
-    crate::mcp::stop(&server.name);
-    Ok(status(server))
+    })
 }
 
 fn url_host(url: &str) -> String {
@@ -487,92 +527,111 @@ mod tests {
         let origin = base.clone();
         let task = tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = listener.accept().await else { return };
-                let origin = origin.clone();
-                tokio::spawn(async move {
-                    let mut raw = Vec::new();
-                    let mut buffer = [0u8; 8192];
-                    loop {
-                        let n = socket.read(&mut buffer).await.unwrap_or(0);
-                        if n == 0 {
-                            return;
-                        }
-                        raw.extend_from_slice(&buffer[..n]);
-                        let text = String::from_utf8_lossy(&raw).to_string();
-                        if let Some(end) = text.find("\r\n\r\n") {
-                            let length = text[..end]
-                                .lines()
-                                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
-                                .unwrap_or(0);
-                            if raw.len() >= end + 4 + length {
-                                break;
-                            }
-                        }
-                    }
-                    let text = String::from_utf8_lossy(&raw).to_string();
-                    let (head, body) = text.split_once("\r\n\r\n").unwrap();
-                    let target = head.lines().next().unwrap().split_whitespace().nth(1).unwrap().to_string();
-                    let authorized = head.lines().any(|l| l.eq_ignore_ascii_case("authorization: Bearer jeton-1"));
-                    let (status, kind, reply, location) = match target.split('?').next().unwrap() {
-                        "/.well-known/oauth-protected-resource/mcp" => (
-                            "200 OK", "application/json",
-                            json!({"resource": format!("{origin}/mcp"), "authorization_servers": [origin]}).to_string(), None,
-                        ),
-                        "/.well-known/oauth-authorization-server" => (
-                            "200 OK", "application/json",
-                            json!({
-                                "authorization_endpoint": format!("{origin}/authorize"),
-                                "token_endpoint": format!("{origin}/token"),
-                                "registration_endpoint": format!("{origin}/register")
-                            }).to_string(), None,
-                        ),
-                        "/register" => ("201 Created", "application/json", json!({"client_id": "agion-1"}).to_string(), None),
-                        "/authorize" => {
-                            let query: HashMap<String, String> = Url::parse(&format!("{origin}{target}")).unwrap().query_pairs().into_owned().collect();
-                            assert_eq!(query["code_challenge_method"], "S256");
-                            match query["client_id"].as_str() {
-                                // Registered after discovery: a token for the resource found.
-                                "agion-1" => assert_eq!(query["resource"], format!("{origin}/mcp")),
-                                // Client and issuer given in the settings: no resource.
-                                "client-1" => assert!(!query.contains_key("resource")),
-                                other => panic!("client inconnu : {other}"),
-                            }
-                            let back = format!("{}/?code=code-1&state={}", query["redirect_uri"], query["state"]);
-                            ("302 Found", "text/plain", String::new(), Some(back))
-                        }
-                        "/token" => {
-                            assert!(body.contains("code_verifier="), "{body}");
-                            assert!(body.contains("client_id=agion-1") || body.contains("client_id=client-1"), "{body}");
-                            ("200 OK", "application/json", json!({"access_token": "jeton-1", "refresh_token": "r-1", "expires_in": 3600}).to_string(), None)
-                        }
-                        "/mcp" if !authorized => ("401 Unauthorized", "text/plain", String::new(), None),
-                        "/mcp" => {
-                            let message: Value = serde_json::from_str(body).unwrap();
-                            let result = match message["method"].as_str().unwrap() {
-                                "initialize" => json!({"protocolVersion": "2025-06-18", "capabilities": {}}),
-                                "tools/list" => json!({"tools": [{"name": "whoami", "inputSchema": {"type": "object"}}]}),
-                                "tools/call" => json!({"content": [{"type": "text", "text": "connecté"}]}),
-                                _ => {
-                                    let _ = socket.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n").await;
-                                    return;
-                                }
-                            };
-                            // As a stream of events, the way many servers answer.
-                            let event = format!("event: message\ndata: {}\n\n", json!({"jsonrpc": "2.0", "id": message["id"], "result": result}));
-                            ("200 OK", "text/event-stream", event, None)
-                        }
-                        _ => ("404 Not Found", "text/plain", String::new(), None),
-                    };
-                    let location = location.map(|l| format!("Location: {l}\r\n")).unwrap_or_default();
-                    let response = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                        reply.len()
-                    );
-                    let _ = socket.write_all(response.as_bytes()).await;
-                });
+                let Ok((socket, _)) = listener.accept().await else { return };
+                tokio::spawn(serve(socket, origin.clone()));
             }
         });
         (base, task)
+    }
+
+    /// Status, content type, body and redirect of a fake answer.
+    type Reply = (&'static str, &'static str, String, Option<String>);
+
+    async fn serve(mut socket: tokio::net::TcpStream, origin: String) {
+        let Some(text) = read_request(&mut socket).await else { return };
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        let Some((status, kind, reply, location)) = route(&origin, head, body) else {
+            // A notification: nothing to answer.
+            let _ = socket.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n").await;
+            return;
+        };
+        let location = location.map(|l| format!("Location: {l}\r\n")).unwrap_or_default();
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        );
+        let _ = socket.write_all(response.as_bytes()).await;
+    }
+
+    /// The whole request, once its body has come in; None if the client left.
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<String> {
+        let mut raw = Vec::new();
+        let mut buffer = [0u8; 8192];
+        loop {
+            let n = socket.read(&mut buffer).await.unwrap_or(0);
+            if n == 0 {
+                return None;
+            }
+            raw.extend_from_slice(&buffer[..n]);
+            let text = String::from_utf8_lossy(&raw).to_string();
+            if let Some(end) = text.find("\r\n\r\n") {
+                let length = text[..end]
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                    .unwrap_or(0);
+                if raw.len() >= end + 4 + length {
+                    return Some(text);
+                }
+            }
+        }
+    }
+
+    fn route(origin: &str, head: &str, body: &str) -> Option<Reply> {
+        let target = head.lines().next().unwrap().split_whitespace().nth(1).unwrap().to_string();
+        let authorized = head.lines().any(|l| l.eq_ignore_ascii_case("authorization: Bearer jeton-1"));
+        Some(match target.split('?').next().unwrap() {
+            "/.well-known/oauth-protected-resource/mcp" => (
+                "200 OK", "application/json",
+                json!({"resource": format!("{origin}/mcp"), "authorization_servers": [origin]}).to_string(), None,
+            ),
+            "/.well-known/oauth-authorization-server" => (
+                "200 OK", "application/json",
+                json!({
+                    "authorization_endpoint": format!("{origin}/authorize"),
+                    "token_endpoint": format!("{origin}/token"),
+                    "registration_endpoint": format!("{origin}/register")
+                }).to_string(), None,
+            ),
+            "/register" => ("201 Created", "application/json", json!({"client_id": "agion-1"}).to_string(), None),
+            "/authorize" => authorize(origin, &target),
+            "/token" => {
+                assert!(body.contains("code_verifier="), "{body}");
+                assert!(body.contains("client_id=agion-1") || body.contains("client_id=client-1"), "{body}");
+                ("200 OK", "application/json", json!({"access_token": "jeton-1", "refresh_token": "r-1", "expires_in": 3600}).to_string(), None)
+            }
+            "/mcp" if !authorized => ("401 Unauthorized", "text/plain", String::new(), None),
+            "/mcp" => return mcp(body),
+            _ => ("404 Not Found", "text/plain", String::new(), None),
+        })
+    }
+
+    /// Checks the authorize request, then redirects at once to Agion.
+    fn authorize(origin: &str, target: &str) -> Reply {
+        let query: HashMap<String, String> = Url::parse(&format!("{origin}{target}")).unwrap().query_pairs().into_owned().collect();
+        assert_eq!(query["code_challenge_method"], "S256");
+        match query["client_id"].as_str() {
+            // Registered after discovery: a token for the resource found.
+            "agion-1" => assert_eq!(query["resource"], format!("{origin}/mcp")),
+            // Client and issuer given in the settings: no resource.
+            "client-1" => assert!(!query.contains_key("resource")),
+            other => panic!("client inconnu : {other}"),
+        }
+        let back = format!("{}/?code=code-1&state={}", query["redirect_uri"], query["state"]);
+        ("302 Found", "text/plain", String::new(), Some(back))
+    }
+
+    /// The MCP answer to `body`; None for a notification.
+    fn mcp(body: &str) -> Option<Reply> {
+        let message: Value = serde_json::from_str(body).unwrap();
+        let result = match message["method"].as_str().unwrap() {
+            "initialize" => json!({"protocolVersion": "2025-06-18", "capabilities": {}}),
+            "tools/list" => json!({"tools": [{"name": "whoami", "inputSchema": {"type": "object"}}]}),
+            "tools/call" => json!({"content": [{"type": "text", "text": "connecté"}]}),
+            _ => return None,
+        };
+        // As a stream of events, the way many servers answer.
+        let event = format!("event: message\ndata: {}\n\n", json!({"jsonrpc": "2.0", "id": message["id"], "result": result}));
+        Some(("200 OK", "text/event-stream", event, None))
     }
 
     /// One store for every test: `init` keeps the first folder it is given.
