@@ -402,12 +402,41 @@ pub async fn fetch(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         "text/html,application/xhtml+xml,application/json;q=0.9,text/plain;q=0.8",
     )
     .await?;
-    let content_type = resp
-        .headers()
+    let content_type = content_type_of(&resp);
+    let lower = content_type.to_lowercase();
+    reject_non_text(&content_type)?;
+
+    let (body, truncated) = read_capped(resp).await?;
+    let raw_text = String::from_utf8_lossy(&body);
+
+    let (title, description, text) = if lower.contains("html") || lower.contains("xml") {
+        html_to_text(&raw_text)
+    } else {
+        (String::new(), String::new(), raw_text.to_string())
+    };
+    let (content, cut) = super::truncate_chars(&text, max_chars);
+
+    Ok(json!({
+        "url": final_url.to_string(),
+        "title": page_title(&title, &final_url),
+        "description": normalize_ws(&description),
+        "content": content,
+        "content_type": content_type,
+        "bytes": body.len(),
+        "truncated": truncated || cut
+    }))
+}
+
+fn content_type_of(resp: &reqwest::Response) -> String {
+    resp.headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("application/octet-stream")
-        .to_string();
+        .to_string()
+}
+
+/// fetch reads text only: binary content goes through download_file.
+fn reject_non_text(content_type: &str) -> Result<(), String> {
     let lower = content_type.to_lowercase();
     if lower.contains("application/pdf") {
         return Err("cette URL est un PDF : enregistre-le avec download_file, puis lis-le avec read_document".into());
@@ -417,42 +446,30 @@ pub async fn fetch(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
             "type de contenu non textuel ({content_type}) : utilise download_file pour l'enregistrer"
         ));
     }
+    Ok(())
+}
 
+/// Body up to MAX_BODY_BYTES, and whether it was cut there.
+async fn read_capped(resp: reqwest::Response) -> Result<(Vec<u8>, bool), String> {
     let mut body = Vec::new();
-    let mut truncated = false;
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| format!("lecture du corps : {e}"))?;
         if body.len() + chunk.len() > MAX_BODY_BYTES {
             body.extend_from_slice(&chunk[..MAX_BODY_BYTES.saturating_sub(body.len())]);
-            truncated = true;
-            break;
+            return Ok((body, true));
         }
         body.extend_from_slice(&chunk);
     }
-    let raw_text = String::from_utf8_lossy(&body);
+    Ok((body, false))
+}
 
-    let (title, description, text) = if lower.contains("html") || lower.contains("xml") {
-        html_to_text(&raw_text)
+fn page_title(title: &str, url: &Url) -> String {
+    if title.trim().is_empty() {
+        url.host_str().unwrap_or("page").to_string()
     } else {
-        (String::new(), String::new(), raw_text.to_string())
-    };
-    let (content, cut) = super::truncate_chars(&text, max_chars);
-    let title = if title.trim().is_empty() {
-        final_url.host_str().unwrap_or("page").to_string()
-    } else {
-        normalize_ws(&title)
-    };
-
-    Ok(json!({
-        "url": final_url.to_string(),
-        "title": title,
-        "description": normalize_ws(&description),
-        "content": content,
-        "content_type": content_type,
-        "bytes": body.len(),
-        "truncated": truncated || cut
-    }))
+        normalize_ws(title)
+    }
 }
 
 const MAX_DOWNLOAD_BYTES: u64 = 50 * 1024 * 1024;
@@ -463,6 +480,33 @@ pub async fn download(ctx: &ToolContext, args: &Value) -> Result<Value, String> 
     }
     let url =
         Url::parse(str_arg(args, "url")?.trim()).map_err(|e| format!("URL invalide : {e}"))?;
+    let (target, shown) = download_target(ctx, args)?;
+
+    let (resp, final_url) = get_public(ctx, url, "*/*").await?;
+    if resp
+        .content_length()
+        .is_some_and(|length| length > MAX_DOWNLOAD_BYTES)
+    {
+        return Err("fichier trop volumineux (50 Mo maximum)".into());
+    }
+    let content_type = content_type_of(&resp);
+
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("création du dossier : {e}"))?;
+    }
+    ctx.backup(&[&target], "téléchargement");
+    let bytes = save_atomically(resp, &target).await?;
+
+    Ok(json!({
+        "path": shown,
+        "url": final_url.to_string(),
+        "content_type": content_type,
+        "bytes": bytes
+    }))
+}
+
+/// The file to write, and how to show it: not a folder, and replaced only on request.
+fn download_target(ctx: &ToolContext, args: &Value) -> Result<(std::path::PathBuf, String), String> {
     let target = ctx.guard.resolve(&str_arg(args, "path")?)?.path;
     let shown = ctx.guard.pretty(&target);
     if target.is_dir() {
@@ -475,65 +519,44 @@ pub async fn download(ctx: &ToolContext, args: &Value) -> Result<Value, String> 
             "« {shown} » existe déjà : passe overwrite pour le remplacer"
         ));
     }
+    Ok((target, shown))
+}
 
-    let (resp, final_url) = get_public(ctx, url, "*/*").await?;
-    if resp
-        .content_length()
-        .is_some_and(|length| length > MAX_DOWNLOAD_BYTES)
-    {
-        return Err("fichier trop volumineux (50 Mo maximum)".into());
-    }
-    let content_type = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream")
-        .to_string();
-
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("création du dossier : {e}"))?;
-    }
-    ctx.backup(&[&target], "téléchargement");
+async fn save_atomically(resp: reqwest::Response, target: &std::path::Path) -> Result<u64, String> {
     // Written next to the target, then renamed: a failed download leaves no partial file.
     let partial = target.with_extension("agion-partial");
-    let outcome = async {
-        use tokio::io::AsyncWriteExt;
-        let mut file = tokio::fs::File::create(&partial)
-            .await
-            .map_err(|e| format!("écriture impossible : {e}"))?;
-        let mut bytes = 0u64;
-        let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| format!("téléchargement interrompu : {e}"))?;
-            bytes += chunk.len() as u64;
-            if bytes > MAX_DOWNLOAD_BYTES {
-                return Err("fichier trop volumineux (50 Mo maximum)".to_string());
-            }
-            file.write_all(&chunk)
-                .await
-                .map_err(|e| format!("écriture impossible : {e}"))?;
-        }
-        file.flush()
-            .await
-            .map_err(|e| format!("écriture impossible : {e}"))?;
-        Ok(bytes)
-    }
-    .await;
-    let bytes = match outcome {
+    let bytes = match stream_to_file(resp, &partial).await {
         Ok(bytes) => bytes,
         Err(error) => {
             let _ = std::fs::remove_file(&partial);
             return Err(error);
         }
     };
-    std::fs::rename(&partial, &target).map_err(|e| format!("écriture impossible : {e}"))?;
+    std::fs::rename(&partial, target).map_err(|e| format!("écriture impossible : {e}"))?;
+    Ok(bytes)
+}
 
-    Ok(json!({
-        "path": shown,
-        "url": final_url.to_string(),
-        "content_type": content_type,
-        "bytes": bytes
-    }))
+async fn stream_to_file(resp: reqwest::Response, path: &std::path::Path) -> Result<u64, String> {
+    use tokio::io::AsyncWriteExt;
+    let mut file = tokio::fs::File::create(path)
+        .await
+        .map_err(|e| format!("écriture impossible : {e}"))?;
+    let mut bytes = 0u64;
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("téléchargement interrompu : {e}"))?;
+        bytes += chunk.len() as u64;
+        if bytes > MAX_DOWNLOAD_BYTES {
+            return Err("fichier trop volumineux (50 Mo maximum)".to_string());
+        }
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| format!("écriture impossible : {e}"))?;
+    }
+    file.flush()
+        .await
+        .map_err(|e| format!("écriture impossible : {e}"))?;
+    Ok(bytes)
 }
 
 pub fn check_egress(ctx: &ToolContext, url: &Url) -> Result<(), String> {
@@ -889,5 +912,156 @@ mod tests {
     #[test]
     fn normalizes_whitespace() {
         assert_eq!(normalize_ws("  a \n b  "), "a b");
+    }
+
+    fn test_ctx(dir: &std::path::Path) -> ToolContext {
+        ToolContext {
+            guard: crate::security::PathGuard::new(dir, false),
+            workspace: dir.to_path_buf(),
+            data_dir: dir.to_path_buf(),
+            resource_dir: dir.to_path_buf(),
+            tools: crate::config::ToolsConfig::default(),
+            shell_enabled: false,
+            python_enabled: false,
+            sandbox_enabled: false,
+            subagents: false,
+            vision: false,
+            mcp: Default::default(),
+            http: reqwest::Client::new(),
+        }
+    }
+
+    fn temp_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("agion-web-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn download_checks_the_target_before_any_request() {
+        let dir = temp_dir();
+        let mut ctx = test_ctx(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("old.txt"), "garde").unwrap();
+        // Unroutable on purpose: reaching the network would show as a different error.
+        let url = "http://192.0.2.1/f";
+
+        let err = download(&ctx, &json!({"url": "pas une url", "path": "a.txt"}))
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("URL invalide"), "{err}");
+        let err = download(&ctx, &json!({"url": url, "path": "sub"}))
+            .await
+            .unwrap_err();
+        assert!(err.contains("est un dossier"), "{err}");
+        let err = download(&ctx, &json!({"url": url, "path": "old.txt"}))
+            .await
+            .unwrap_err();
+        assert!(err.contains("existe déjà"), "{err}");
+        assert_eq!(std::fs::read_to_string(dir.join("old.txt")).unwrap(), "garde");
+
+        // A loopback URL without a background job is refused before any request.
+        let err = download(&ctx, &json!({"url": "http://127.0.0.1:9/f", "path": "new.txt"}))
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("adresse locale refusée"), "{err}");
+        assert!(!dir.join("new.txt").exists());
+        assert!(!dir.join("new.agion-partial").exists());
+
+        ctx.tools.fetch_enabled = false;
+        let err = download(&ctx, &json!({"url": url, "path": "a.txt"}))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "le téléchargement est désactivé dans les réglages");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fetch_checks_the_target_before_any_request() {
+        let dir = temp_dir();
+        let mut ctx = test_ctx(&dir);
+        let err = fetch(&ctx, &json!({"url": "pas une url"})).await.unwrap_err();
+        assert!(err.starts_with("URL invalide"), "{err}");
+        let err = fetch(&ctx, &json!({"url": "http://localhost:9/"}))
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("adresse locale refusée"), "{err}");
+        let err = fetch(&ctx, &json!({"url": "file:///etc/passwd"}))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "seules les URL http(s) sont autorisées");
+        ctx.tools.fetch_enabled = false;
+        let err = fetch(&ctx, &json!({"url": "https://example.com"}))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "la lecture de pages web est désactivée dans les réglages");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fetch_refuses_binary_content_types() {
+        assert!(reject_non_text("text/html; charset=utf-8").is_ok());
+        assert!(reject_non_text("application/json").is_ok());
+        assert!(reject_non_text("application/octet-stream").is_ok());
+        assert!(reject_non_text("Application/PDF").unwrap_err().contains("PDF"));
+        let err = reject_non_text("Image/PNG").unwrap_err();
+        assert!(err.contains("non textuel (Image/PNG)"), "{err}");
+        assert!(reject_non_text("video/mp4").is_err());
+        assert!(reject_non_text("audio/mpeg").is_err());
+    }
+
+    #[test]
+    fn page_title_falls_back_to_the_host() {
+        let url = Url::parse("https://example.com/a").unwrap();
+        assert_eq!(page_title("  ", &url), "example.com");
+        assert_eq!(page_title(" Un \n titre ", &url), "Un titre");
+    }
+
+    /// One raw HTTP answer from a loopback server, read with a plain client.
+    async fn raw_response(answer: &'static str) -> reqwest::Response {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            socket.write_all(answer.as_bytes()).await.unwrap();
+        });
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn save_atomically_writes_or_leaves_nothing() {
+        let dir = temp_dir();
+        let target = dir.join("f.bin");
+        let ok = raw_response("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: image/png\r\n\r\nhello").await;
+        assert_eq!(content_type_of(&ok), "image/png");
+        assert_eq!(save_atomically(ok, &target).await.unwrap(), 5);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "hello");
+        assert!(!dir.join("f.agion-partial").exists());
+
+        // The server promises 100 bytes and hangs up after 3.
+        let cut = raw_response("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc").await;
+        let other = dir.join("g.bin");
+        let err = save_atomically(cut, &other).await.unwrap_err();
+        assert!(err.starts_with("téléchargement interrompu"), "{err}");
+        assert!(!other.exists());
+        assert!(!dir.join("g.agion-partial").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn read_capped_keeps_the_whole_small_body() {
+        let resp = raw_response("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntext").await;
+        assert_eq!(content_type_of(&resp), "application/octet-stream");
+        assert_eq!(read_capped(resp).await.unwrap(), (b"text".to_vec(), false));
     }
 }
