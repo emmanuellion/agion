@@ -188,6 +188,10 @@ async fn open(server: &McpServer) -> Result<Connection, String> {
     if server.is_http() {
         return open_http(server).await;
     }
+    open_stdio(server).await
+}
+
+async fn open_stdio(server: &McpServer) -> Result<Connection, String> {
     let command = server.command.trim();
     if command.is_empty() {
         return Err("commande du serveur vide".into());
@@ -197,25 +201,7 @@ async fn open(server: &McpServer) -> Result<Connection, String> {
         .map_err(|e| format!("impossible de lancer « {command} » : {e}"))?;
     let stdin = child.stdin.take().ok_or("entrée du serveur indisponible")?;
     let stdout = BufReader::new(child.stdout.take().ok_or("sortie du serveur indisponible")?);
-    let stderr = Arc::new(Mutex::new(String::new()));
-    if let Some(mut pipe) = child.stderr.take() {
-        let sink = stderr.clone();
-        tokio::spawn(async move {
-            let mut buffer = [0u8; 2048];
-            while let Ok(n) = pipe.read(&mut buffer).await {
-                if n == 0 {
-                    break;
-                }
-                let mut text = sink.lock().unwrap();
-                text.push_str(&String::from_utf8_lossy(&buffer[..n]));
-                if text.len() > 8_000 {
-                    let cut = text.len() - 4_000;
-                    let cut = (cut..text.len()).find(|&i| text.is_char_boundary(i)).unwrap_or(cut);
-                    text.drain(..cut);
-                }
-            }
-        });
-    }
+    let stderr = collect_stderr(&mut child);
     let mut conn = Connection {
         signature: signature(server),
         link: Link::Stdio(Process { child, stdin, stdout, stderr }),
@@ -232,6 +218,34 @@ async fn open(server: &McpServer) -> Result<Connection, String> {
     }
     notify(&mut conn, "notifications/initialized").await?;
     Ok(conn)
+}
+
+/// The last few thousand characters the server wrote to its stderr.
+fn collect_stderr(child: &mut Child) -> Arc<Mutex<String>> {
+    let stderr = Arc::new(Mutex::new(String::new()));
+    if let Some(mut pipe) = child.stderr.take() {
+        let sink = stderr.clone();
+        tokio::spawn(async move {
+            let mut buffer = [0u8; 2048];
+            while let Ok(n) = pipe.read(&mut buffer).await {
+                if n == 0 {
+                    break;
+                }
+                keep_tail(&mut sink.lock().unwrap(), &String::from_utf8_lossy(&buffer[..n]));
+            }
+        });
+    }
+    stderr
+}
+
+/// Appends `more` to `text`, cut back to its last 4 000 bytes past 8 000.
+fn keep_tail(text: &mut String, more: &str) {
+    text.push_str(more);
+    if text.len() > 8_000 {
+        let cut = text.len() - 4_000;
+        let cut = (cut..text.len()).find(|&i| text.is_char_boundary(i)).unwrap_or(cut);
+        text.drain(..cut);
+    }
 }
 
 fn initialize_params() -> Value {
@@ -366,6 +380,16 @@ async fn stdio_exchange(process: &mut Process, message: &Value, id: u64) -> Exch
 
 /// One POST to an http server, with its session, version and credentials.
 async fn http_post(http: &mut Http, message: &Value) -> Result<reqwest::Response, String> {
+    let request = http_request(http, message).await?;
+    let response = request.send().await.map_err(|e| format!("serveur injoignable : {e}"))?;
+    if let Some(session) = response.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+        http.session = Some(session.to_string());
+    }
+    checked(http, response).await
+}
+
+/// The POST of `message`, with the server's headers, session, version and credentials.
+async fn http_request(http: &Http, message: &Value) -> Result<reqwest::RequestBuilder, String> {
     let server = &http.server;
     let mut request = http
         .client
@@ -392,20 +416,15 @@ async fn http_post(http: &mut Http, message: &Value) -> Result<reqwest::Response
         }
         _ => {}
     }
-    let response = request.send().await.map_err(|e| format!("serveur injoignable : {e}"))?;
-    if let Some(session) = response.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
-        http.session = Some(session.to_string());
-    }
+    Ok(request)
+}
+
+/// The response if the server accepted the request, else why not. A 404 on a
+/// session marks the link broken.
+async fn checked(http: &mut Http, response: reqwest::Response) -> Result<reqwest::Response, String> {
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return Err(match server.auth.kind.as_str() {
-            "oauth" => format!(
-                "connexion requise ({status}) : clique sur « Se connecter » pour {} dans Réglages > Outils > Serveurs MCP",
-                server.name
-            ),
-            "bearer" => format!("jeton refusé ({status}) : vérifie le jeton de {} dans les réglages", server.name),
-            _ => format!("ce serveur demande une connexion ({status}) : choisis une authentification dans les réglages"),
-        });
+        return Err(auth_refused(&http.server, status));
     }
     if status == reqwest::StatusCode::NOT_FOUND && http.session.is_some() {
         http.broken = true;
@@ -419,6 +438,17 @@ async fn http_post(http: &mut Http, message: &Value) -> Result<reqwest::Response
     Ok(response)
 }
 
+fn auth_refused(server: &McpServer, status: reqwest::StatusCode) -> String {
+    match server.auth.kind.as_str() {
+        "oauth" => format!(
+            "connexion requise ({status}) : clique sur « Se connecter » pour {} dans Réglages > Outils > Serveurs MCP",
+            server.name
+        ),
+        "bearer" => format!("jeton refusé ({status}) : vérifie le jeton de {} dans les réglages", server.name),
+        _ => format!("ce serveur demande une connexion ({status}) : choisis une authentification dans les réglages"),
+    }
+}
+
 /// Sends a request over HTTP and reads its answer, as JSON or as a stream of
 /// server-sent events.
 async fn http_exchange(http: &mut Http, message: &Value, id: u64) -> Exchange {
@@ -429,12 +459,7 @@ async fn http_exchange(http: &mut Http, message: &Value, id: u64) -> Exchange {
         .and_then(|v| v.to_str().ok())
         .is_some_and(|kind| kind.starts_with("text/event-stream"));
     if !is_stream {
-        let body: Value = response.json().await.map_err(|e| format!("réponse illisible : {e}"))?;
-        let found = match &body {
-            Value::Array(items) => items.iter().find(|item| item["id"].as_u64() == Some(id)).cloned(),
-            other => Some(other.clone()),
-        };
-        return Ok(outcome(&found.ok_or("réponse sans résultat")?));
+        return json_answer(response, id).await;
     }
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
@@ -443,12 +468,7 @@ async fn http_exchange(http: &mut Http, message: &Value, id: u64) -> Exchange {
         buffer.push_str(&String::from_utf8_lossy(&chunk).replace("\r\n", "\n"));
         while let Some(end) = buffer.find("\n\n") {
             let event: String = buffer.drain(..end + 2).collect();
-            let data: Vec<&str> = event
-                .lines()
-                .filter_map(|line| line.strip_prefix("data:"))
-                .map(|data| data.strip_prefix(' ').unwrap_or(data))
-                .collect();
-            let Ok(message) = serde_json::from_str::<Value>(&data.join("\n")) else {
+            let Some(message) = event_message(&event) else {
                 continue;
             };
             if message.get("method").is_some() {
@@ -463,6 +483,26 @@ async fn http_exchange(http: &mut Http, message: &Value, id: u64) -> Exchange {
         }
     }
     Err("le flux s'est terminé sans réponse".into())
+}
+
+/// The answer to request `id` in a JSON body, alone or in a batch.
+async fn json_answer(response: reqwest::Response, id: u64) -> Exchange {
+    let body: Value = response.json().await.map_err(|e| format!("réponse illisible : {e}"))?;
+    let found = match &body {
+        Value::Array(items) => items.iter().find(|item| item["id"].as_u64() == Some(id)).cloned(),
+        other => Some(other.clone()),
+    };
+    Ok(outcome(&found.ok_or("réponse sans résultat")?))
+}
+
+/// The JSON message in the data lines of one server-sent event.
+fn event_message(event: &str) -> Option<Value> {
+    let data: Vec<&str> = event
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(|data| data.strip_prefix(' ').unwrap_or(data))
+        .collect();
+    serde_json::from_str::<Value>(&data.join("\n")).ok()
 }
 
 fn kill(conn: &mut Connection) {
@@ -673,6 +713,20 @@ pub async fn call(servers: &[McpServer], tool: &McpTool, args: &Value) -> Result
         CALL_TIMEOUT,
     )
     .await?;
+    let text = content_text(&result);
+    if result["isError"].as_bool() == Some(true) {
+        return Err(if text.is_empty() { "l'outil MCP a échoué".into() } else { text });
+    }
+    if text.is_empty() {
+        if let Some(structured) = result.get("structuredContent").filter(|v| !v.is_null()) {
+            return Ok(structured.clone());
+        }
+    }
+    Ok(json!({"content": text}))
+}
+
+/// The content of a tool result as text, one line per part.
+fn content_text(result: &Value) -> String {
     let mut parts = Vec::new();
     for item in result["content"].as_array().into_iter().flatten() {
         match item["type"].as_str() {
@@ -688,16 +742,7 @@ pub async fn call(servers: &[McpServer], tool: &McpTool, args: &Value) -> Result
             None => {}
         }
     }
-    let text = parts.join("\n");
-    if result["isError"].as_bool() == Some(true) {
-        return Err(if text.is_empty() { "l'outil MCP a échoué".into() } else { text });
-    }
-    if text.is_empty() {
-        if let Some(structured) = result.get("structuredContent").filter(|v| !v.is_null()) {
-            return Ok(structured.clone());
-        }
-    }
-    Ok(json!({"content": text}))
+    parts.join("\n")
 }
 
 /// Stops one server. Its pipes close, which also ends the reads a tokio
@@ -862,5 +907,152 @@ for line in sys.stdin:
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert!(exited, "le serveur occupé a survécu à stop");
+    }
+
+    /// One raw HTTP answer that closes the connection.
+    fn answer(status: &str, headers: &str, body: &str) -> String {
+        format!("HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    }
+
+    /// The whole request on `socket`, once its body has come in.
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
+        let mut raw = Vec::new();
+        let mut buffer = [0u8; 4096];
+        loop {
+            let n = socket.read(&mut buffer).await.unwrap_or(0);
+            raw.extend_from_slice(&buffer[..n]);
+            let text = String::from_utf8_lossy(&raw).to_string();
+            let complete = text.find("\r\n\r\n").is_some_and(|end| {
+                let length = text[..end]
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap_or(0)))
+                    .unwrap_or(0);
+                raw.len() >= end + 4 + length
+            });
+            if n == 0 || complete {
+                return text;
+            }
+        }
+    }
+
+    /// An http server answering its requests, in order, with `replies`; gives
+    /// its address and the requests it got.
+    async fn scripted_server(replies: Vec<String>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        tokio::spawn(async move {
+            for reply in replies {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_request(&mut socket).await;
+                seen.lock().unwrap().push(request.to_ascii_lowercase());
+                socket.write_all(reply.as_bytes()).await.unwrap();
+                let _ = socket.shutdown().await;
+            }
+        });
+        (url, requests)
+    }
+
+    #[tokio::test]
+    async fn http_post_sends_session_version_and_credentials_and_maps_errors() {
+        let replies = vec![
+            answer("200 OK", "Mcp-Session-Id: s1\r\n", ""),
+            answer("401 Unauthorized", "", ""),
+            answer("403 Forbidden", "", ""),
+            answer("401 Unauthorized", "", ""),
+            answer("404 Not Found", "", ""),
+            answer("404 Not Found", "", "  absent  "),
+            answer("500 Internal Server Error", "", &format!(" {} ", "e".repeat(400))),
+        ];
+        let (url, requests) = scripted_server(replies).await;
+        let mut server = McpServer { name: "srv".into(), transport: "http".into(), url, ..Default::default() };
+        server.headers.insert("X-A".into(), "1".into());
+        server.auth.kind = "bearer".into();
+        server.auth.token = " t ".into();
+        let mut http = Http { client: reqwest::Client::new(), server, session: None, protocol: Some("p".into()), broken: false };
+        let message = json!({"jsonrpc": "2.0", "method": "x"});
+        http_post(&mut http, &message).await.unwrap();
+        assert_eq!(http.session.as_deref(), Some("s1"));
+        let error = http_post(&mut http, &message).await.unwrap_err();
+        assert_eq!(error, "jeton refusé (401 Unauthorized) : vérifie le jeton de srv dans les réglages");
+        http.server.auth.kind = "none".into();
+        let error = http_post(&mut http, &message).await.unwrap_err();
+        assert_eq!(error, "ce serveur demande une connexion (403 Forbidden) : choisis une authentification dans les réglages");
+        http.server.auth.kind = "oauth".into();
+        let error = http_post(&mut http, &message).await.unwrap_err();
+        assert_eq!(error, "connexion requise (401 Unauthorized) : clique sur « Se connecter » pour srv dans Réglages > Outils > Serveurs MCP");
+        let error = http_post(&mut http, &message).await.unwrap_err();
+        assert_eq!(error, "session MCP expirée : elle sera rouverte au prochain appel");
+        assert!(http.broken);
+        http.session = None;
+        let error = http_post(&mut http, &message).await.unwrap_err();
+        assert_eq!(error, "le serveur a répondu 404 Not Found : absent");
+        let error = http_post(&mut http, &message).await.unwrap_err();
+        assert_eq!(error, format!("le serveur a répondu 500 Internal Server Error : {}", "e".repeat(299)));
+
+        let requests = requests.lock().unwrap();
+        let first = &requests[0];
+        for line in ["authorization: bearer t\r\n", "x-a: 1\r\n", "mcp-protocol-version: p\r\n", "accept: application/json, text/event-stream\r\n"] {
+            assert!(first.contains(line), "{line} absent de {first}");
+        }
+        assert!(!first.contains("mcp-session-id"), "{first}");
+        assert!(requests[1].contains("mcp-session-id: s1\r\n"), "{}", requests[1]);
+        assert!(requests[2..4].iter().all(|r| !r.contains("authorization")), "{requests:?}");
+        assert!(!requests[5].contains("mcp-session-id"), "{}", requests[5]);
+    }
+
+    #[tokio::test]
+    async fn an_http_server_answers_in_json_or_as_a_stream() {
+        let event = "application/json\r\n";
+        let stream = "data: {\"jsonrpc\": \"2.0\", \"id\": 9, \"method\": \"ping\"}\r\n\r\ndata: pas du json\n\n\
+event: message\ndata: {\"jsonrpc\": \"2.0\", \"id\": 2,\ndata:\"result\": {\"content\": [{\"type\": \"text\", \"text\": \"a\"}, \
+{\"type\": \"resource\", \"resource\": {\"text\": \"r\"}}, {\"type\": \"resource\", \"resource\": {\"uri\": \"u\"}}, \
+{\"type\": \"resource_link\", \"uri\": \"l\"}, {\"type\": \"image\"}, {\"x\": 1}]}}\n\n";
+        let replies = vec![
+            answer("200 OK", &format!("Content-Type: {event}Mcp-Session-Id: s2\r\n"), r#"{"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-03-26"}}"#),
+            answer("202 Accepted", "", ""),
+            answer("200 OK", "Content-Type: text/event-stream\r\n", stream),
+            answer("202 Accepted", "", ""),
+            answer("200 OK", &format!("Content-Type: {event}"), r#"[{"id": 99}, {"jsonrpc": "2.0", "id": 3, "result": {"content": [], "structuredContent": {"k": 1}}}]"#),
+            answer("200 OK", &format!("Content-Type: {event}"), r#"{"jsonrpc": "2.0", "id": 4, "result": {"content": [], "isError": true}}"#),
+            answer("200 OK", &format!("Content-Type: {event}"), r#"{"jsonrpc": "2.0", "id": 5, "error": {"message": "non"}}"#),
+        ];
+        let (url, requests) = scripted_server(replies).await;
+        let server = McpServer { name: "http-test".into(), transport: "http".into(), url, enabled: true, ..Default::default() };
+        let tool = McpTool {
+            server: server.name.clone(),
+            tool: "t".into(),
+            name: exposed_name(&server.name, "t"),
+            description: String::new(),
+            schema: json!({}),
+            read_only: false,
+        };
+        let servers = std::slice::from_ref(&server);
+        let text = call(servers, &tool, &json!(null)).await.unwrap();
+        assert_eq!(text, json!({"content": "a\nr\n[ressource u]\n[lien l]\n[contenu image non affiché]"}));
+        assert_eq!(call(servers, &tool, &json!({})).await.unwrap(), json!({"k": 1}));
+        assert_eq!(call(servers, &tool, &json!({})).await.unwrap_err(), "l'outil MCP a échoué");
+        assert_eq!(call(servers, &tool, &json!({})).await.unwrap_err(), "le serveur a refusé tools/call : non");
+        stop("http-test");
+
+        let requests = requests.lock().unwrap();
+        assert!(requests[1].contains("notifications/initialized"), "{}", requests[1]);
+        assert!(requests[2].contains("\"arguments\":{}"), "{}", requests[2]);
+        assert!(requests[3].contains("\"id\":9") && requests[3].contains("\"result\":{}"), "{}", requests[3]);
+        for request in &requests[1..] {
+            assert!(request.contains("mcp-session-id: s2\r\n") && request.contains("mcp-protocol-version: 2025-03-26\r\n"), "{request}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stdio_server_that_fails_to_start_shows_its_stderr() {
+        assert_eq!(open(&McpServer { command: "  ".into(), ..Default::default() }).await.err().unwrap(), "commande du serveur vide");
+        let dir = tempfile::tempdir().unwrap();
+        let Some(mut server) = fake_server(dir.path(), "calc-stderr") else {
+            return;
+        };
+        server.args = vec!["-c".into(), "import sys, time; sys.stderr.write('oups'); sys.stderr.flush(); time.sleep(1)".into()];
+        assert_eq!(open(&server).await.err().unwrap(), "le serveur s'est arrêté — oups");
     }
 }
