@@ -156,13 +156,7 @@ pub fn read_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
 pub fn write_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let raw = str_arg(args, "path")?;
     let content = str_arg(args, "content")?;
-    if content.len() > MAX_WRITE_BYTES {
-        return Err(format!(
-            "contenu trop volumineux ({} octets, limite {})",
-            content.len(),
-            MAX_WRITE_BYTES
-        ));
-    }
+    check_write_size(&content, "contenu trop volumineux")?;
     let create_parents = bool_or(args, "create_parents", true);
     let overwrite = bool_or(args, "overwrite", true);
     // A long file is written in several calls: each one stays under the
@@ -171,29 +165,9 @@ pub fn write_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let resolved = ctx.guard.resolve(&raw)?;
     let path = &resolved.path;
     let existed = path.exists();
-    if path.exists() {
-        if path.is_dir() {
-            return Err("la destination est un dossier".into());
-        }
-        if !overwrite && !append {
-            return Err("le fichier existe déjà (overwrite=false)".into());
-        }
-    }
-    let content = if append && existed {
-        let mut previous =
-            fs::read_to_string(path).map_err(|e| format!("lecture avant ajout : {e}"))?;
-        previous.push_str(&content);
-        previous
-    } else {
-        content
-    };
-    if content.len() > MAX_WRITE_BYTES {
-        return Err(format!(
-            "fichier trop volumineux après ajout ({} octets, limite {})",
-            content.len(),
-            MAX_WRITE_BYTES
-        ));
-    }
+    check_destination(path, overwrite || append)?;
+    let content = after_previous(path, content, append && existed)?;
+    check_write_size(&content, "fichier trop volumineux après ajout")?;
     if create_parents {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
@@ -209,6 +183,37 @@ pub fn write_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         "created": !existed,
         "appended": append && existed
     }))
+}
+
+fn check_write_size(content: &str, what: &str) -> Result<(), String> {
+    if content.len() > MAX_WRITE_BYTES {
+        return Err(format!("{what} ({} octets, limite {})", content.len(), MAX_WRITE_BYTES));
+    }
+    Ok(())
+}
+
+/// An existing destination must be a file that may be replaced or appended to.
+fn check_destination(path: &Path, replaceable: bool) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    if path.is_dir() {
+        return Err("la destination est un dossier".into());
+    }
+    if !replaceable {
+        return Err("le fichier existe déjà (overwrite=false)".into());
+    }
+    Ok(())
+}
+
+/// `content` after the file's current text when it appends to it.
+fn after_previous(path: &Path, content: String, append: bool) -> Result<String, String> {
+    if !append {
+        return Ok(content);
+    }
+    let mut previous = fs::read_to_string(path).map_err(|e| format!("lecture avant ajout : {e}"))?;
+    previous.push_str(&content);
+    Ok(previous)
 }
 
 /// Opens a file or folder with its default application, as a double click
@@ -375,20 +380,7 @@ pub fn move_path(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         &[&src.path, &dst.path]
     };
     ctx.backup(touched, if copy { "copie" } else { "déplacement" });
-    if dst.path.exists() {
-        remove_any(&dst.path).map_err(|e| format!("destination : {e}"))?;
-    }
-    if let Some(parent) = dst.path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("dossier de destination : {e}"))?;
-    }
-
-    if copy {
-        copy_recursive(&src.path, &dst.path).map_err(|e| format!("copie : {e}"))?;
-    } else if fs::rename(&src.path, &dst.path).is_err() {
-        // Cross-device move: copy then delete.
-        copy_recursive(&src.path, &dst.path).map_err(|e| format!("déplacement : {e}"))?;
-        remove_any(&src.path).map_err(|e| format!("nettoyage source : {e}"))?;
-    }
+    replace_with(&src.path, &dst.path, copy)?;
     Ok(json!({
         "source": display_path(ctx, &src.path),
         "destination": display_path(ctx, &dst.path),
@@ -417,6 +409,26 @@ fn check_move(ctx: &ToolContext, src: &Path, dst: &Path, overwrite: bool) -> Res
             return Err("la destination existe déjà (overwrite=false)".into());
         }
         ctx.guard.assert_deletable(dst)?;
+    }
+    Ok(())
+}
+
+/// Replaces `dst` by a copy of `src`, or by `src` itself; checked and backed
+/// up by move_path.
+fn replace_with(src: &Path, dst: &Path, copy: bool) -> Result<(), String> {
+    if dst.exists() {
+        remove_any(dst).map_err(|e| format!("destination : {e}"))?;
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("dossier de destination : {e}"))?;
+    }
+
+    if copy {
+        copy_recursive(src, dst).map_err(|e| format!("copie : {e}"))?;
+    } else if fs::rename(src, dst).is_err() {
+        // Cross-device move: copy then delete.
+        copy_recursive(src, dst).map_err(|e| format!("déplacement : {e}"))?;
+        remove_any(src).map_err(|e| format!("nettoyage source : {e}"))?;
     }
     Ok(())
 }
@@ -497,26 +509,7 @@ pub fn find_files(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
                 if matches.len() >= max {
                     break;
                 }
-                let Ok(resolved) = ctx.guard.resolve(&path.to_string_lossy()) else {
-                    continue;
-                };
-                let Ok(meta) = fs::symlink_metadata(&resolved.path) else {
-                    continue;
-                };
-                if kind_filter == "file" && !meta.is_file() {
-                    continue;
-                }
-                if kind_filter == "dir" && !meta.is_dir() {
-                    continue;
-                }
-                matches.push(json!({
-                    "path": display_path(ctx, &resolved.path),
-                    "parent": resolved.path.parent().map(|p| display_path(ctx, p)),
-                    "name": resolved.path.file_name().map(|s| s.to_string_lossy().to_string()),
-                    "kind": kind_of(&meta),
-                    "size": meta.len(),
-                    "modified_ms": modified_ms(&meta)
-                }));
+                matches.extend(found_entry(ctx, &path, &kind_filter));
             }
         }
         Err(e) => return Err(format!("motif glob invalide : {e}")),
@@ -528,6 +521,26 @@ pub fn find_files(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         "count": matches.len(),
         "truncated": matches.len() >= max,
         "errors": errors
+    }))
+}
+
+/// One find_files match, unless it leaves the workspace or is not of `kind_filter`.
+fn found_entry(ctx: &ToolContext, path: &Path, kind_filter: &str) -> Option<Value> {
+    let resolved = ctx.guard.resolve(&path.to_string_lossy()).ok()?;
+    let meta = fs::symlink_metadata(&resolved.path).ok()?;
+    if kind_filter == "file" && !meta.is_file() {
+        return None;
+    }
+    if kind_filter == "dir" && !meta.is_dir() {
+        return None;
+    }
+    Some(json!({
+        "path": display_path(ctx, &resolved.path),
+        "parent": resolved.path.parent().map(|p| display_path(ctx, p)),
+        "name": resolved.path.file_name().map(|s| s.to_string_lossy().to_string()),
+        "kind": kind_of(&meta),
+        "size": meta.len(),
+        "modified_ms": modified_ms(&meta)
     }))
 }
 
@@ -602,6 +615,24 @@ fn walk_files(dir: &Path, mut visit: impl FnMut(&Path) -> bool) {
     }
 }
 
+/// What a glob filter is matched against: the path under `base` when the
+/// filter names folders, else the file name.
+fn glob_target(filter: &str, base: &Path, path: &Path) -> String {
+    if filter.contains('/') || filter.contains('\\') {
+        let relative = path.strip_prefix(base).unwrap_or(path);
+        relative.to_string_lossy().replace('\\', "/")
+    } else {
+        path.file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default()
+    }
+}
+
+/// A regular file of 2 Mo at most.
+fn is_small_file(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= 2 * 1024 * 1024)
+}
+
 pub fn search_text(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let query = str_arg(args, "query")?;
     if query.trim().is_empty() {
@@ -627,24 +658,7 @@ pub fn search_text(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
             truncated = true;
             return false;
         }
-        let relative = path.strip_prefix(&base.path).unwrap_or(path);
-        let relative_str = relative.to_string_lossy().replace('\\', "/");
-        let name = path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let filter_target = if glob_filter.contains('/') || glob_filter.contains('\\') {
-            relative_str.as_str()
-        } else {
-            name.as_str()
-        };
-        if !glob_pattern.matches(filter_target) {
-            return true;
-        }
-        let Ok(meta) = fs::metadata(path) else {
-            return true;
-        };
-        if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+        if !glob_pattern.matches(&glob_target(&glob_filter, &base.path, path)) || !is_small_file(path) {
             return true;
         }
         scanned += 1;
@@ -1008,6 +1022,55 @@ b
         let found = search_text(&ctx, &json!({"query": "cible (", "path": "a.md"})).unwrap();
         assert_eq!(found["literal_fallback"], true);
         assert_eq!(found["count"], 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn write_file_refusals_and_limits() {
+        let (dir, ctx) = setup();
+        let out = write_file(&ctx, &json!({"path": "a.txt", "content": "x\ny"})).unwrap();
+        assert_eq!((out["created"].as_bool(), out["bytes"].as_u64(), out["lines"].as_u64()), (Some(true), Some(3), Some(2)));
+        let out = write_file(&ctx, &json!({"path": "a.txt", "content": "z"})).unwrap();
+        assert_eq!((out["created"].as_bool(), out["appended"].as_bool()), (Some(false), Some(false)));
+        let err = write_file(&ctx, &json!({"path": "a.txt", "content": "w", "overwrite": false})).unwrap_err();
+        assert_eq!(err, "le fichier existe déjà (overwrite=false)");
+        write_file(&ctx, &json!({"path": "a.txt", "content": "w", "overwrite": false, "append": true})).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "zw");
+        write_file(&ctx, &json!({"path": "neuf.txt", "content": "n", "overwrite": false})).unwrap();
+        fs::create_dir(dir.join("d")).unwrap();
+        let err = write_file(&ctx, &json!({"path": "d", "content": "x", "append": true})).unwrap_err();
+        assert_eq!(err, "la destination est un dossier");
+        // write_atomic creates the parents anyway.
+        write_file(&ctx, &json!({"path": "absent/a.txt", "content": "x", "create_parents": false})).unwrap();
+        assert!(dir.join("absent/a.txt").exists());
+        let big = "x".repeat(MAX_WRITE_BYTES);
+        let err = write_file(&ctx, &json!({"path": "big.txt", "content": format!("{big}x")})).unwrap_err();
+        assert!(err.starts_with("contenu trop volumineux"), "{err}");
+        write_file(&ctx, &json!({"path": "big.txt", "content": big})).unwrap();
+        let err = write_file(&ctx, &json!({"path": "big.txt", "content": "x", "append": true})).unwrap_err();
+        assert!(err.starts_with("fichier trop volumineux après ajout"), "{err}");
+        assert_eq!(fs::metadata(dir.join("big.txt")).unwrap().len(), MAX_WRITE_BYTES as u64);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn search_text_refusals_path_globs_and_large_files() {
+        let (dir, ctx) = setup();
+        assert_eq!(search_text(&ctx, &json!({"query": "  "})).unwrap_err(), "requête vide");
+        assert_eq!(search_text(&ctx, &json!({"query": "x", "path": "absent"})).unwrap_err(), "chemin introuvable");
+        assert!(search_text(&ctx, &json!({"query": "x", "glob": "["})).unwrap_err().starts_with("filtre glob invalide"));
+        write_file(&ctx, &json!({"path": "sub/a.md", "content": "cible\n"})).unwrap();
+        write_file(&ctx, &json!({"path": "a.md", "content": "cible\n"})).unwrap();
+        fs::write(dir.join("gros.md"), format!("cible\n{}", "y".repeat(2 * 1024 * 1024))).unwrap();
+        let found = search_text(&ctx, &json!({"query": "cible", "glob": "sub/*.md"})).unwrap();
+        assert_eq!((found["count"].as_u64(), found["scanned_files"].as_u64()), (Some(1), Some(1)), "{found}");
+        assert_eq!(found["matches"][0]["path"], display_path(&ctx, &dir.join("sub").join("a.md")));
+        let found = search_text(&ctx, &json!({"query": "cible", "glob": "*.md"})).unwrap();
+        assert_eq!((found["count"].as_u64(), found["scanned_files"].as_u64()), (Some(2), Some(2)), "{found}");
+        // The limit is reached by the last match of a file: nothing else is read.
+        let found = search_text(&ctx, &json!({"query": "cible", "max_results": 1})).unwrap();
+        assert_eq!((found["count"].as_u64(), found["truncated"].as_bool()), (Some(1), Some(true)));
+        assert_eq!(found["scanned_files"], 1);
         fs::remove_dir_all(dir).unwrap();
     }
 
