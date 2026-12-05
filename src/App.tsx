@@ -1,19 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AppInfo,
   Config,
   ModelCandidate,
   ServerStatus,
-  Session,
-  SessionSummary,
   SettingsTab,
 } from "./lib/types";
 import { api, errorMessage } from "./lib/api";
 import { activeModelName, activeProfile, cn } from "./lib/format";
-import { useAgentRun } from "./hooks/useAgentRun";
 import { useApiModels } from "./hooks/useApiModels";
+import { useSessions } from "./hooks/useSessions";
+import { useShortcuts } from "./hooks/useShortcuts";
 import { useTheme } from "./hooks/useTheme";
 import { useToasts } from "./hooks/useToasts";
 import { Composer, type ConversationStats, type ModelChoice } from "./components/chat/Composer";
@@ -31,10 +29,37 @@ import { ToastStack } from "./components/overlays/Toast";
 import { SettingsDialog } from "./components/settings/SettingsDialog";
 import { ConfirmDialog, type Confirmation } from "./components/ui/ConfirmDialog";
 
+type AgentRun = ReturnType<typeof useSessions>["run"];
+
+/** Counters shown under the composer, or null before the first message. */
+function conversationStats(run: AgentRun): ConversationStats | null {
+  const { session } = run;
+  const turns = run.messages.filter((message) => message.role === "user").length;
+  return turns > 0
+    ? {
+        turns,
+        steps: run.messages.filter((message) => message.role === "assistant").length,
+        input: session?.usage.prompt_tokens ?? 0,
+        output: session?.usage.completion_tokens ?? 0,
+        cached: session?.usage.cached_tokens ?? 0,
+        speed: run.speed,
+        context: run.context,
+      }
+    : null;
+}
+
+/** True when the chosen provider has no usable model to talk to. */
+function isModelMissing(config: Config | null, appInfo: AppInfo | null): boolean {
+  const usesApi = config?.model.provider === "api";
+  const profile = config ? activeProfile(config) : undefined;
+  return usesApi
+    ? !(profile?.base_url && profile.model)
+    : !config?.model_path || appInfo?.model?.exists === false;
+}
+
 export default function App() {
   const [config, setConfig] = useState<Config | null>(null);
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [server, setServer] = useState<ServerStatus | null>(null);
   const [models, setModels] = useState<ModelCandidate[]>([]);
   const [fatal, setFatal] = useState<string | null>(null);
@@ -47,34 +72,29 @@ export default function App() {
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const [panel, setPanel] = useState<SidePanelKind | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
-  const [revision, setRevision] = useState(0);
 
   const { toasts, push: toast, dismiss: dismissToast } = useToasts();
-  const refreshSessions = useCallback(() => {
-    setRevision((value) => value + 1);
-    void api.listSessions().then(setSessions).catch(() => undefined);
-  }, []);
-  const run = useAgentRun(toast, refreshSessions);
-  const { session, running, show } = run;
-  const currentId = session?.id ?? null;
-  const turns = run.messages.filter((message) => message.role === "user").length;
-  const stats: ConversationStats | null =
-    turns > 0
-      ? {
-          turns,
-          steps: run.messages.filter((message) => message.role === "assistant").length,
-          input: session?.usage.prompt_tokens ?? 0,
-          output: session?.usage.completion_tokens ?? 0,
-          cached: session?.usage.cached_tokens ?? 0,
-          speed: run.speed,
-          context: run.context,
-        }
-      : null;
+  const {
+    run,
+    sessions,
+    currentId,
+    revision,
+    setRevision,
+    start,
+    newChat,
+    selectSession,
+    deleteSession,
+    rename,
+    workspaces,
+    changeWorkspace,
+    pickWorkspace,
+    editSessions,
+  } = useSessions(toast, config?.agent.workspace);
+  const { session, running } = run;
+  const stats = conversationStats(run);
 
   useTheme(config?.ui.theme ?? "system");
   const apiModels = useApiModels(config?.model.profiles ?? []);
-
-  const openSession = useCallback(async (id: string) => show(await api.getSession(id)), [show]);
 
   useEffect(() => {
     let cancelled = false;
@@ -92,13 +112,7 @@ export default function App() {
         setAppInfo(info);
         setServer(status);
         setModels(detected);
-        if (list.length > 0) {
-          setSessions(list);
-          await openSession(list[0].id);
-        } else {
-          show(await api.createSession());
-          setSessions(await api.listSessions());
-        }
+        await start(list);
       } catch (cause) {
         if (!cancelled) setFatal(errorMessage(cause));
       }
@@ -106,7 +120,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [openSession, show]);
+  }, [start]);
 
   // Server events are the fast path, the poll catches a missed one.
   useEffect(() => {
@@ -175,99 +189,6 @@ export default function App() {
     [applyConfig],
   );
 
-  const newChat = useCallback(async () => {
-    if (running) return;
-    try {
-      // A new conversation stays in the folder of the one on screen.
-      let created = await api.createSession();
-      if (session?.workspace) created = await api.setSessionWorkspace(created.id, session.workspace);
-      show(created);
-      setSessions(await api.listSessions());
-    } catch (cause) {
-      toast("error", errorMessage(cause));
-    }
-  }, [running, session?.workspace, show, toast]);
-
-  const selectSession = useCallback(
-    (id: string) => {
-      if (id !== currentId) {
-        openSession(id).catch((cause) => toast("error", errorMessage(cause)));
-      }
-    },
-    [currentId, openSession, toast],
-  );
-
-  const deleteSession = useCallback(
-    async (id: string) => {
-      try {
-        await api.deleteSession(id);
-        const list = await api.listSessions();
-        if (list.length === 0) {
-          show(await api.createSession());
-          setSessions(await api.listSessions());
-          return;
-        }
-        setSessions(list);
-        if (id === currentId) await openSession(list[0].id);
-      } catch (cause) {
-        toast("error", errorMessage(cause));
-      }
-    },
-    [currentId, openSession, show, toast],
-  );
-
-  const rename = useCallback(
-    async (title: string) => {
-      if (!currentId) return;
-      try {
-        run.setSession(await api.renameSession(currentId, title));
-        setSessions(await api.listSessions());
-      } catch (cause) {
-        toast("error", errorMessage(cause));
-      }
-    },
-    [currentId, run, toast],
-  );
-
-  // The settings' folder, then the folders of the latest conversations.
-  const workspaces = useMemo(() => {
-    const own = sessions.flatMap((item) => (item.workspace ? [item.workspace] : []));
-    return [...new Set([config?.agent.workspace ?? "", ...own])].filter(Boolean).slice(0, 9);
-  }, [sessions, config?.agent.workspace]);
-
-  const changeWorkspace = useCallback(
-    async (path: string) => {
-      if (!currentId) return;
-      try {
-        // The settings' folder is stored as no choice, so it follows the settings.
-        const own = path === config?.agent.workspace ? null : path;
-        run.setSession(await api.setSessionWorkspace(currentId, own));
-        setSessions(await api.listSessions());
-      } catch (cause) {
-        toast("error", errorMessage(cause));
-      }
-    },
-    [currentId, config?.agent.workspace, run, toast],
-  );
-
-  const pickWorkspace = useCallback(async () => {
-    const picked = await openDialog({ directory: true, multiple: false });
-    if (typeof picked === "string") await changeWorkspace(picked);
-  }, [changeWorkspace]);
-
-  const editSessions = useCallback(
-    async (change: Promise<Session | void>) => {
-      try {
-        const updated = await change;
-        if (updated && updated.id === currentId) run.setSession(updated);
-        setSessions(await api.listSessions());
-      } catch (cause) {
-        toast("error", errorMessage(cause));
-      }
-    },
-    [currentId, run, toast],
-  );
-
   const openPath = useCallback(
     async (path: string) => {
       try {
@@ -320,26 +241,15 @@ export default function App() {
     });
   };
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey)) return;
-      const key = event.key.toLowerCase();
-      if (key === "k") setPaletteOpen((value) => !value);
-      else if (key === "n") void newChat();
-      else if (key === ",") setSettingsTab("models");
-      else if (key === "b") setSidebarHidden((value) => !value);
-      else return;
-      event.preventDefault();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [newChat]);
+  useShortcuts({
+    k: () => setPaletteOpen((value) => !value),
+    n: () => void newChat(),
+    ",": () => setSettingsTab("models"),
+    b: () => setSidebarHidden((value) => !value),
+  });
 
   const usesApi = config?.model.provider === "api";
-  const profile = config ? activeProfile(config) : undefined;
-  const missingModel = usesApi
-    ? !(profile?.base_url && profile.model)
-    : !config?.model_path || appInfo?.model?.exists === false;
+  const missingModel = isModelMissing(config, appInfo);
 
   /** Reason the composer cannot send, or null when everything is ready. */
   const blocked = useMemo(() => {
