@@ -221,34 +221,40 @@ pub async fn test_api_connection(
     }
     let value: Value = serde_json::from_str(&body)
         .map_err(|error| format!("réponse /models invalide : {error}"))?;
-    let mut models = Vec::new();
-    let mut context_windows = std::collections::HashMap::new();
-    for list in ["data", "models"] {
-        if let Some(items) = value.get(list).and_then(|value| value.as_array()) {
-            for item in items {
-                let id = item
-                    .get("id")
-                    .or_else(|| item.get("name"))
-                    .and_then(|value| value.as_str());
-                if let Some(id) = id {
-                    if !models.iter().any(|existing| existing == id) {
-                        models.push(id.to_string());
-                    }
-                    let window = ["context_window", "context_length"]
-                        .iter()
-                        .find_map(|key| item.get(*key).and_then(|value| value.as_u64()));
-                    if let Some(window) = window {
-                        context_windows.insert(id.to_string(), window);
-                    }
-                }
-            }
-        }
-    }
+    let (models, context_windows) = parse_models(&value);
     Ok(ApiProbe {
         models,
         context_windows,
         latency_ms: started.elapsed().as_millis() as u64,
     })
+}
+
+/// Model ids of a /models answer, with the context window of those that
+/// publish it.
+fn parse_models(value: &Value) -> (Vec<String>, std::collections::HashMap<String, u64>) {
+    let mut models = Vec::new();
+    let mut context_windows = std::collections::HashMap::new();
+    let items = ["data", "models"]
+        .iter()
+        .filter_map(|list| value.get(*list).and_then(|value| value.as_array()))
+        .flatten();
+    for item in items {
+        let id = item
+            .get("id")
+            .or_else(|| item.get("name"))
+            .and_then(|value| value.as_str());
+        let Some(id) = id else { continue };
+        if !models.iter().any(|existing| existing == id) {
+            models.push(id.to_string());
+        }
+        let window = ["context_window", "context_length"]
+            .iter()
+            .find_map(|key| item.get(*key).and_then(|value| value.as_u64()));
+        if let Some(window) = window {
+            context_windows.insert(id.to_string(), window);
+        }
+    }
+    (models, context_windows)
 }
 
 /// Every tool the app ships, with the capability each one needs.
@@ -676,61 +682,9 @@ async fn prepare_and_spawn(
         cfg.agent.workspace = workspace.clone();
     }
 
-    let client = match cfg.model.provider {
-        ModelProvider::Local => {
-            let (status, api_key) = {
-                let server = state.server.lock().await;
-                (server.status(), server.api_key())
-            };
-            if status.state != "running" {
-                if status.state == "starting" {
-                    return Err("Le modèle local est encore en train de charger.".into());
-                }
-                return Err(
-                    "Le serveur local est arrêté. Démarre-le pour envoyer un message.".into(),
-                );
-            }
-            let client = ChatClient::new(status.port, state.http.clone())
-                .with_api_key(api_key);
-            if !client.health().await {
-                return Err("Le serveur local ne répond pas. Redémarre-le.".into());
-            }
-            client
-        }
-        ModelProvider::Api => {
-            let profile = cfg
-                .model
-                .active()
-                .filter(|profile| !profile.base_url.is_empty() && !profile.model.is_empty())
-                .ok_or(
-                    "Le profil API est incomplet : renseigne l'URL et le modèle dans les réglages.",
-                )?;
-            let api_key = if profile.api_key.is_empty() {
-                std::env::var("AGION_API_KEY").ok()
-            } else {
-                Some(profile.api_key.clone())
-            };
-            ChatClient::from_url(profile.base_url.clone(), state.http.clone())
-                .with_api_key(api_key)
-                .with_model(Some(profile.model.clone()))
-        }
-    };
+    let client = chat_client(state, &cfg).await?;
 
-    match content {
-        Some(content) => {
-            session.maybe_set_title(&content);
-            session.messages.push(Message::user(content));
-        }
-        None => {
-            let last_user = session
-                .messages
-                .iter()
-                .rposition(|message| message.role == "user")
-                .ok_or("aucun message à relancer")?;
-            session.messages.truncate(last_user + 1);
-        }
-    }
-    session.touch();
+    record_message(&mut session, content)?;
     // Memory changes only once the disk has the message: a failed save
     // leaves nothing behind, so resending the draft does not duplicate it.
     edit_session(state, &session_id, |stored| {
@@ -746,6 +700,84 @@ async fn prepare_and_spawn(
         },
     );
 
+    spawn_run(app, state, cfg, client, session).await;
+    Ok(())
+}
+
+/// Client for the provider of the settings: the local server or the API.
+async fn chat_client(state: &AppState, cfg: &Config) -> Result<ChatClient, String> {
+    match cfg.model.provider {
+        ModelProvider::Local => local_client(state).await,
+        ModelProvider::Api => api_client(cfg, state.http.clone()),
+    }
+}
+
+async fn local_client(state: &AppState) -> Result<ChatClient, String> {
+    let (status, api_key) = {
+        let server = state.server.lock().await;
+        (server.status(), server.api_key())
+    };
+    check_server_ready(&status)?;
+    let client = ChatClient::new(status.port, state.http.clone()).with_api_key(api_key);
+    if !client.health().await {
+        return Err("Le serveur local ne répond pas. Redémarre-le.".into());
+    }
+    Ok(client)
+}
+
+fn check_server_ready(status: &ServerStatus) -> Result<(), String> {
+    match status.state.as_str() {
+        "running" => Ok(()),
+        "starting" => Err("Le modèle local est encore en train de charger.".into()),
+        _ => Err("Le serveur local est arrêté. Démarre-le pour envoyer un message.".into()),
+    }
+}
+
+fn api_client(cfg: &Config, http: reqwest::Client) -> Result<ChatClient, String> {
+    let profile = cfg
+        .model
+        .active()
+        .filter(|profile| !profile.base_url.is_empty() && !profile.model.is_empty())
+        .ok_or("Le profil API est incomplet : renseigne l'URL et le modèle dans les réglages.")?;
+    let api_key = if profile.api_key.is_empty() {
+        std::env::var("AGION_API_KEY").ok()
+    } else {
+        Some(profile.api_key.clone())
+    };
+    Ok(ChatClient::from_url(profile.base_url.clone(), http)
+        .with_api_key(api_key)
+        .with_model(Some(profile.model.clone())))
+}
+
+/// Appends the user message, or with None drops everything after the last
+/// user message so it is answered again.
+fn record_message(session: &mut Session, content: Option<String>) -> Result<(), String> {
+    match content {
+        Some(content) => {
+            session.maybe_set_title(&content);
+            session.messages.push(Message::user(content));
+        }
+        None => {
+            let last_user = session
+                .messages
+                .iter()
+                .rposition(|message| message.role == "user")
+                .ok_or("aucun message à relancer")?;
+            session.messages.truncate(last_user + 1);
+        }
+    }
+    session.touch();
+    Ok(())
+}
+
+async fn spawn_run(
+    app: &AppHandle,
+    state: &AppState,
+    cfg: Config,
+    client: ChatClient,
+    mut session: Session,
+) {
+    let session_id = session.id.clone();
     let cancel = Arc::new(AtomicBool::new(false));
     state
         .cancels
@@ -756,7 +788,7 @@ async fn prepare_and_spawn(
 
     let app_clone = app.clone();
     let state_clone = state.clone();
-    let cancel_id = session_id.clone();
+    let cancel_id = session_id;
     tauri::async_runtime::spawn(async move {
         let outcome = run_agent(
             &host,
@@ -786,8 +818,6 @@ async fn prepare_and_spawn(
             *running = None;
         }
     });
-
-    Ok(())
 }
 
 #[tauri::command]
@@ -1012,5 +1042,67 @@ mod tests {
         .unwrap();
         assert_eq!(state.sessions.read().await[&session.id].messages.len(), 1);
         assert!(dir.path().join("sessions").join(format!("{}.json", session.id)).exists());
+    }
+
+    #[test]
+    fn a_new_message_is_appended_and_names_the_session() {
+        let mut session = Session::new(None);
+        record_message(&mut session, Some("Bonjour".into())).unwrap();
+        assert_eq!(session.title, "Bonjour");
+        assert_eq!(session.messages.len(), 1);
+        assert_eq!(session.messages[0].role, "user");
+    }
+
+    #[test]
+    fn regenerating_drops_what_follows_the_last_user_message() {
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("un"));
+        session.messages.push(Message::assistant(Some("a".into()), None, Vec::new()));
+        session.messages.push(Message::user("deux"));
+        session.messages.push(Message::assistant(Some("b".into()), None, Vec::new()));
+        record_message(&mut session, None).unwrap();
+        assert_eq!(session.messages.len(), 3);
+        assert_eq!(session.messages[2].content.as_deref(), Some("deux"));
+
+        let mut empty = Session::new(None);
+        assert_eq!(
+            record_message(&mut empty, None).unwrap_err(),
+            "aucun message à relancer"
+        );
+    }
+
+    #[test]
+    fn only_a_running_server_is_ready() {
+        let mut status = ServerStatus {
+            state: "running".into(),
+            ..Default::default()
+        };
+        assert!(check_server_ready(&status).is_ok());
+        status.state = "starting".into();
+        assert_eq!(
+            check_server_ready(&status).unwrap_err(),
+            "Le modèle local est encore en train de charger."
+        );
+        for state in ["stopped", "error"] {
+            status.state = state.into();
+            assert_eq!(
+                check_server_ready(&status).unwrap_err(),
+                "Le serveur local est arrêté. Démarre-le pour envoyer un message."
+            );
+        }
+    }
+
+    #[test]
+    fn models_are_read_from_data_and_models_lists() {
+        let value = json!({
+            "data": [{"id": "a", "context_window": 8192}, {"name": "b"}, {"id": "a"}],
+            "models": [{"name": "c", "context_length": 4096}, {"id": "b"}, {}]
+        });
+        let (models, windows) = parse_models(&value);
+        assert_eq!(models, ["a", "b", "c"]);
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows["a"], 8192);
+        assert_eq!(windows["c"], 4096);
+        assert!(parse_models(&json!({})).0.is_empty());
     }
 }
