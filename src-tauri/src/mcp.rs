@@ -275,7 +275,7 @@ async fn open_http(server: &McpServer) -> Result<Connection, String> {
     conn.next_id += 1;
     let Link::Http(http) = &mut conn.link else { unreachable!() };
     let message = json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": initialize_params()});
-    let answer = tokio::time::timeout(START_TIMEOUT, http_exchange(http, &message, id))
+    let answer = tokio::time::timeout(START_TIMEOUT, http_exchange(http, &message, id, &mut conn.tools))
         .await
         .map_err(|_| format!("pas de réponse à initialize après {} s", START_TIMEOUT.as_secs()))??;
     match answer {
@@ -290,8 +290,12 @@ async fn open_http(server: &McpServer) -> Result<Connection, String> {
 }
 
 /// Reply to a request the server sends us: only ping and roots are known.
-fn reply_to(message: &Value) -> Option<Value> {
+/// A changed tool list makes the cached one stale.
+fn reply_to(message: &Value, tools: &mut Option<Vec<McpTool>>) -> Option<Value> {
     let asked = message.get("method").and_then(Value::as_str)?;
+    if asked == "notifications/tools/list_changed" {
+        *tools = None;
+    }
     let their_id = message.get("id")?;
     Some(match asked {
         "ping" => json!({"jsonrpc": "2.0", "id": their_id, "result": {}}),
@@ -339,8 +343,8 @@ async fn request(
     conn.next_id += 1;
     let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
     let answer = match &mut conn.link {
-        Link::Stdio(process) => tokio::time::timeout(timeout, stdio_exchange(process, &message, id)).await,
-        Link::Http(http) => tokio::time::timeout(timeout, http_exchange(http, &message, id)).await,
+        Link::Stdio(process) => tokio::time::timeout(timeout, stdio_exchange(process, &message, id, &mut conn.tools)).await,
+        Link::Http(http) => tokio::time::timeout(timeout, http_exchange(http, &message, id, &mut conn.tools)).await,
     };
     answer
         .map_err(|_| format!("pas de réponse à {method} après {} s", timeout.as_secs()))??
@@ -350,7 +354,7 @@ async fn request(
 /// Outer error: the exchange failed. Inner: the server answered with an error.
 type Exchange = Result<Result<Value, String>, String>;
 
-async fn stdio_exchange(process: &mut Process, message: &Value, id: u64) -> Exchange {
+async fn stdio_exchange(process: &mut Process, message: &Value, id: u64, tools: &mut Option<Vec<McpTool>>) -> Exchange {
     send(process, message).await?;
     let mut line = String::new();
     loop {
@@ -367,7 +371,7 @@ async fn stdio_exchange(process: &mut Process, message: &Value, id: u64) -> Exch
             continue;
         };
         if message.get("method").is_some() {
-            if let Some(reply) = reply_to(&message) {
+            if let Some(reply) = reply_to(&message, tools) {
                 send(process, &reply).await?;
             }
             continue;
@@ -451,7 +455,7 @@ fn auth_refused(server: &McpServer, status: reqwest::StatusCode) -> String {
 
 /// Sends a request over HTTP and reads its answer, as JSON or as a stream of
 /// server-sent events.
-async fn http_exchange(http: &mut Http, message: &Value, id: u64) -> Exchange {
+async fn http_exchange(http: &mut Http, message: &Value, id: u64, tools: &mut Option<Vec<McpTool>>) -> Exchange {
     let response = http_post(http, message).await?;
     let is_stream = response
         .headers()
@@ -472,7 +476,7 @@ async fn http_exchange(http: &mut Http, message: &Value, id: u64) -> Exchange {
                 continue;
             };
             if message.get("method").is_some() {
-                if let Some(reply) = reply_to(&message) {
+                if let Some(reply) = reply_to(&message, tools) {
                     http_post(http, &reply).await?;
                 }
                 continue;
@@ -553,7 +557,8 @@ async fn connection(server: &McpServer) -> Result<Guard, String> {
     Ok(guard)
 }
 
-/// Tools of one server (listed once per connection).
+/// Tools of one server, listed once per connection and again after the
+/// server says they changed.
 pub async fn list_tools(server: &McpServer) -> Result<Vec<McpTool>, String> {
     let mut conn = connection(server).await?;
     if let Some(tools) = &conn.tools {
@@ -1043,6 +1048,32 @@ event: message\ndata: {\"jsonrpc\": \"2.0\", \"id\": 2,\ndata:\"result\": {\"con
         for request in &requests[1..] {
             assert!(request.contains("mcp-session-id: s2\r\n") && request.contains("mcp-protocol-version: 2025-03-26\r\n"), "{request}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_list_change_reloads_the_tools() {
+        let json = "Content-Type: application/json\r\n";
+        let changed = "data: {\"jsonrpc\": \"2.0\", \"method\": \"notifications/tools/list_changed\"}\n\n\
+data: {\"jsonrpc\": \"2.0\", \"id\": 3, \"result\": {\"content\": [{\"type\": \"text\", \"text\": \"ok\"}]}}\n\n";
+        let replies = vec![
+            answer("200 OK", json, r#"{"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}"#),
+            answer("202 Accepted", "", ""),
+            answer("200 OK", json, r#"{"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "a"}]}}"#),
+            answer("200 OK", "Content-Type: text/event-stream\r\n", changed),
+            answer("200 OK", json, r#"{"jsonrpc": "2.0", "id": 4, "result": {"tools": [{"name": "a"}, {"name": "b"}]}}"#),
+        ];
+        let (url, requests) = scripted_server(replies).await;
+        let server = McpServer { name: "list-change-test".into(), transport: "http".into(), url, enabled: true, ..Default::default() };
+        let first = list_tools(&server).await.unwrap();
+        assert_eq!(first.len(), 1);
+        // Cached: no new request.
+        assert_eq!(list_tools(&server).await.unwrap().len(), 1);
+        assert_eq!(requests.lock().unwrap().len(), 3);
+        let answer = call(std::slice::from_ref(&server), &first[0], &json!({})).await.unwrap();
+        assert_eq!(answer["content"], "ok");
+        let again = list_tools(&server).await.unwrap();
+        assert_eq!(again.iter().map(|tool| tool.tool.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        stop("list-change-test");
     }
 
     #[tokio::test]
