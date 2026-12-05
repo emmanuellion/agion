@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use super::{str_arg, str_or, u64_or, ToolContext};
 
-/// The command goes in a batch found through PATH; see the comment in `run`.
+/// The command goes in a batch found through PATH; see the comment in `run_sandboxed`.
 #[cfg(windows)]
 fn sandbox_batch(
     ctx: &ToolContext,
@@ -51,59 +51,66 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
 
     #[cfg(windows)]
     if ctx.sandbox_enabled && crate::sandbox::available() {
-        let cwd_path = cwd.path.clone();
-        let workspace = ctx.workspace.clone();
-        let data_dir = ctx.data_dir.clone();
-        let pretty_cwd = ctx.guard.pretty(&cwd.path);
-        // sandboxrs quotes every argument (`"/C" "<command>"`), which cmd.exe
-        // misparses; a batch launched directly, `cd` and `dir` are denied in an
-        // AppContainer (cmd probes parent folders). So the command goes in a
-        // batch found through PATH (no quoting, spaces in the profile are fine)
-        // and `call`ed from the real cwd; cmd ignores the crate's trailing quote
-        // and keeps the exit code. Batch syntax applies: `for` needs %%i. chcp 65001
-        // first, so the UTF-8 file and cmd's own output decode right.
-        let (name, batch, path) = sandbox_batch(ctx, &command)?;
-        let output = tokio::task::spawn_blocking(move || {
-            crate::sandbox::run_windows(
-                std::path::Path::new("cmd.exe"),
-                &[format!("/D /C call {name}")],
-                &cwd_path,
-                &workspace,
-                &data_dir,
-                timeout_secs,
-                &[
-                    (
-                        "AGION_WORKSPACE".to_string(),
-                        workspace.to_string_lossy().to_string(),
-                    ),
-                    ("PATH".to_string(), path.to_string_lossy().to_string()),
-                ],
-            )
-        })
-        .await;
-        let _ = std::fs::remove_file(&batch);
-        let output = output.map_err(|error| format!("tâche sandbox interrompue : {error}"))??;
-        let (stdout, cut_out) =
-            super::truncate_chars(&crate::sandbox::decode_output(&output.stdout), 20_000);
-        let (stderr, cut_err) =
-            super::truncate_chars(&crate::sandbox::decode_output(&output.stderr), 20_000);
-        return Ok(json!({
-            "command": command,
-            "cwd": pretty_cwd,
-            "exit_code": output.status.code(),
-            "success": output.status.success(),
-            "stdout": stdout,
-            "stderr": stderr,
-            "truncated": cut_out || cut_err,
-            "duration_ms": output.duration_ms,
-            "sandbox": output.backend
-        }));
+        return run_sandboxed(ctx, &command, &cwd.path, timeout_secs).await;
     }
+    run_plain(ctx, &command, &cwd.path, timeout_secs).await
+}
 
+/// `run` in the Windows AppContainer.
+#[cfg(windows)]
+async fn run_sandboxed(ctx: &ToolContext, command: &str, cwd: &std::path::Path, timeout_secs: u64) -> Result<Value, String> {
+    let cwd_path = cwd.to_path_buf();
+    let workspace = ctx.workspace.clone();
+    let data_dir = ctx.data_dir.clone();
+    let pretty_cwd = ctx.guard.pretty(cwd);
+    // sandboxrs quotes every argument (`"/C" "<command>"`), which cmd.exe
+    // misparses; a batch launched directly, `cd` and `dir` are denied in an
+    // AppContainer (cmd probes parent folders). So the command goes in a
+    // batch found through PATH (no quoting, spaces in the profile are fine)
+    // and `call`ed from the real cwd; cmd ignores the crate's trailing quote
+    // and keeps the exit code. Batch syntax applies: `for` needs %%i. chcp 65001
+    // first, so the UTF-8 file and cmd's own output decode right.
+    let (name, batch, path) = sandbox_batch(ctx, command)?;
+    let output = tokio::task::spawn_blocking(move || {
+        crate::sandbox::run_windows(
+            std::path::Path::new("cmd.exe"),
+            &[format!("/D /C call {name}")],
+            &cwd_path,
+            &workspace,
+            &data_dir,
+            timeout_secs,
+            &[
+                (
+                    "AGION_WORKSPACE".to_string(),
+                    workspace.to_string_lossy().to_string(),
+                ),
+                ("PATH".to_string(), path.to_string_lossy().to_string()),
+            ],
+        )
+    })
+    .await;
+    let _ = std::fs::remove_file(&batch);
+    let output = output.map_err(|error| format!("tâche sandbox interrompue : {error}"))??;
+    let (stdout, stderr, truncated) = decoded(&output.stdout, &output.stderr);
+    Ok(json!({
+        "command": command,
+        "cwd": pretty_cwd,
+        "exit_code": output.status.code(),
+        "success": output.status.success(),
+        "stdout": stdout,
+        "stderr": stderr,
+        "truncated": truncated,
+        "duration_ms": output.duration_ms,
+        "sandbox": output.backend
+    }))
+}
+
+/// `run` through `sandbox::shell_command`, within the timeout.
+async fn run_plain(ctx: &ToolContext, command: &str, cwd: &std::path::Path, timeout_secs: u64) -> Result<Value, String> {
     let mut cmd =
-        crate::sandbox::shell_command(&command, &cwd.path, &ctx.data_dir, ctx.sandbox_enabled);
+        crate::sandbox::shell_command(command, cwd, &ctx.data_dir, ctx.sandbox_enabled);
 
-    cmd.current_dir(&cwd.path)
+    cmd.current_dir(cwd)
         .env("AGION_WORKSPACE", &ctx.workspace);
 
     #[cfg(windows)]
@@ -119,22 +126,27 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         Ok(None) => Err(format!("commande interrompue après {timeout_secs}s")),
         Err(e) => Err(format!("impossible de lancer la commande : {e}")),
         Ok(Some(out)) => {
-            let (stdout, cut_out) =
-                super::truncate_chars(&crate::sandbox::decode_output(&out.stdout), 20_000);
-            let (stderr, cut_err) =
-                super::truncate_chars(&crate::sandbox::decode_output(&out.stderr), 20_000);
+            let (stdout, stderr, truncated) = decoded(&out.stdout, &out.stderr);
             Ok(json!({
                 "command": command,
-                "cwd": ctx.guard.pretty(&cwd.path),
+                "cwd": ctx.guard.pretty(cwd),
                 "exit_code": out.status.code(),
                 "success": out.status.success(),
                 "stdout": stdout,
                 "stderr": stderr,
-                "truncated": cut_out || cut_err,
+                "truncated": truncated,
                 "duration_ms": duration_ms
             }))
         }
     }
+}
+
+/// stdout and stderr decoded and cut to 20 000 characters each, and whether
+/// either was cut.
+fn decoded(stdout: &[u8], stderr: &[u8]) -> (String, String, bool) {
+    let (stdout, cut_out) = super::truncate_chars(&crate::sandbox::decode_output(stdout), 20_000);
+    let (stderr, cut_err) = super::truncate_chars(&crate::sandbox::decode_output(stderr), 20_000);
+    (stdout, stderr, cut_out || cut_err)
 }
 
 /// `command_status`: reads or stops a command started with background: true.
@@ -663,6 +675,27 @@ mod tests {
         let out = run(&c, &json!({"command": "exit 3"})).await.unwrap();
         assert_eq!(out["exit_code"], 3);
         assert_eq!(out["success"], false);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn refuses_what_cannot_run_and_cuts_long_output() {
+        let (dir, mut c) = ctx();
+        assert_eq!(run(&c, &json!({"command": "  "})).await.unwrap_err(), "commande vide");
+        let error = run(&c, &json!({"command": "echo x", "cwd": "absent"})).await.unwrap_err();
+        assert_eq!(error, "le dossier d'exécution n'existe pas");
+        let long = if cfg!(windows) { "for /L %i in (1,1,3000) do @echo 0123456789" } else { "seq 1 6000" };
+        let out = run(&c, &json!({"command": long})).await.unwrap();
+        assert_eq!((out["truncated"].as_bool(), out["success"].as_bool()), (Some(true), Some(true)));
+        assert!(out["stdout"].as_str().unwrap().chars().count() < 20_100);
+        assert_eq!(out["command"], long);
+        assert_eq!(out["cwd"], c.guard.pretty(&c.guard.resolve(".").unwrap().path));
+        assert!(out["duration_ms"].is_u64() && out.get("sandbox").is_none(), "{out}");
+        let short = run(&c, &json!({"command": "echo x"})).await.unwrap();
+        assert_eq!(short["truncated"], false);
+        c.shell_enabled = false;
+        let error = run(&c, &json!({"command": "echo x"})).await.unwrap_err();
+        assert_eq!(error, "l'exécution de commandes est désactivée dans les réglages");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
