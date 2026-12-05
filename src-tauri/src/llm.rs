@@ -241,18 +241,8 @@ impl ChatClient {
             }
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            // A 400 naming an optional parameter: drop it and ask again.
-            if status == 400 && !self.local {
-                if let Some(param) = rejected_param(&body) {
-                    let newly = self
-                        .rejected
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(param);
-                    if newly {
-                        continue;
-                    }
-                }
+            if self.drop_rejected(status, &body) {
+                continue;
             }
             let (body, _) = crate::tools::truncate_chars(body.trim(), 1200);
             return Err(LlmError::Api { status, body });
@@ -266,6 +256,19 @@ impl ChatClient {
             .map(|content| content.trim().to_string())
             .filter(|content| !content.is_empty())
             .ok_or_else(|| LlmError::Parse("réponse de résumé vide".into()))
+    }
+
+    /// A 400 naming an optional parameter: drop it and ask again. True when
+    /// the parameter was newly left out, so the request is worth sending again.
+    fn drop_rejected(&self, status: u16, body: &str) -> bool {
+        status == 400
+            && !self.local
+            && rejected_param(body).is_some_and(|param| {
+                self.rejected
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(param)
+            })
     }
 
     fn chat_body(&self, messages: &[Value], tools: &[Value], params: &ChatParams) -> Value {
@@ -316,7 +319,40 @@ impl ChatClient {
         cancel: &AtomicBool,
         on_delta: &mut (dyn FnMut(DeltaKind, &str) + Send),
     ) -> Result<AssistantTurn, LlmError> {
-        let resp = loop {
+        let resp = self.open_stream(messages, tools, params, cancel).await?;
+        let mut stream = resp.bytes_stream();
+        let mut parser = SseParser::default();
+
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(LlmError::Cancelled);
+            }
+            let next = tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.next()).await;
+            match next {
+                Err(_) => return Err(LlmError::Stream("délai dépassé sans nouveau token".into())),
+                Ok(None) => break,
+                Ok(Some(Err(e))) => return Err(LlmError::Stream(e.to_string())),
+                Ok(Some(Ok(chunk))) => {
+                    if parser.push_bytes(&chunk, on_delta)? {
+                        break;
+                    }
+                }
+            }
+        }
+
+        parser.finish()
+    }
+
+    /// Sends the chat request until the endpoint accepts it, leaving out the
+    /// optional parameters it refuses.
+    async fn open_stream(
+        &self,
+        messages: &[Value],
+        tools: &[Value],
+        params: &ChatParams,
+        cancel: &AtomicBool,
+    ) -> Result<reqwest::Response, LlmError> {
+        loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(LlmError::Cancelled);
             }
@@ -336,22 +372,12 @@ impl ChatClient {
                     }
                 })?;
             if resp.status().is_success() {
-                break resp;
+                return Ok(resp);
             }
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            // A 400 naming an optional parameter: drop it and ask again.
-            if status == 400 && !self.local {
-                if let Some(param) = rejected_param(&body) {
-                    let newly = self
-                        .rejected
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(param);
-                    if newly {
-                        continue;
-                    }
-                }
+            if self.drop_rejected(status, &body) {
+                continue;
             }
             let (mut body, _) = crate::tools::truncate_chars(body.trim(), 1200);
             if status == 400 && body.contains("reasoning_content") {
@@ -360,36 +386,7 @@ impl ChatClient {
                 );
             }
             return Err(LlmError::Api { status, body });
-        };
-
-        let mut stream = resp.bytes_stream();
-        let mut buffer: Vec<u8> = Vec::new();
-        let mut parser = SseParser::default();
-
-        'outer: loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(LlmError::Cancelled);
-            }
-            let next = tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.next()).await;
-            match next {
-                Err(_) => return Err(LlmError::Stream("délai dépassé sans nouveau token".into())),
-                Ok(None) => break,
-                Ok(Some(Err(e))) => return Err(LlmError::Stream(e.to_string())),
-                Ok(Some(Ok(chunk))) => {
-                    buffer.extend_from_slice(&chunk);
-                    while let Some(pos) = buffer.iter().position(|b| *b == b'\n') {
-                        let line: Vec<u8> = buffer.drain(..=pos).collect();
-                        let line = String::from_utf8_lossy(&line[..line.len().saturating_sub(1)]);
-                        let line = line.trim_end_matches('\r');
-                        if parser.push_line(line, on_delta)? {
-                            break 'outer;
-                        }
-                    }
-                }
-            }
         }
-
-        parser.finish()
     }
 }
 
@@ -402,6 +399,8 @@ struct PartialCall {
 
 #[derive(Default)]
 struct SseParser {
+    /// Bytes received after the last complete line.
+    buffer: Vec<u8>,
     content: String,
     reasoning: String,
     calls: BTreeMap<usize, PartialCall>,
@@ -411,19 +410,38 @@ struct SseParser {
 }
 
 impl SseParser {
+    /// Feeds a chunk of the response body, line by line. Returns true when
+    /// the `[DONE]` sentinel was received.
+    fn push_bytes(
+        &mut self,
+        chunk: &[u8],
+        on_delta: &mut (dyn FnMut(DeltaKind, &str) + Send),
+    ) -> Result<bool, LlmError> {
+        self.buffer.extend_from_slice(chunk);
+        while let Some(pos) = self.buffer.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = self.buffer.drain(..=pos).collect();
+            let line = String::from_utf8_lossy(&line[..line.len().saturating_sub(1)]);
+            let line = line.trim_end_matches('\r');
+            if self.push_line(line, on_delta)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Returns true when the `[DONE]` sentinel was received.
     fn push_line(
         &mut self,
         line: &str,
         on_delta: &mut (dyn FnMut(DeltaKind, &str) + Send),
     ) -> Result<bool, LlmError> {
-        let Some(data) = line.strip_prefix("data:") else {
+        let Some(data) = line
+            .strip_prefix("data:")
+            .map(str::trim)
+            .filter(|data| !data.is_empty())
+        else {
             return Ok(false);
         };
-        let data = data.trim();
-        if data.is_empty() {
-            return Ok(false);
-        }
         if data == "[DONE]" {
             return Ok(true);
         }
@@ -431,84 +449,74 @@ impl SseParser {
             serde_json::from_str(data).map_err(|e| LlmError::Parse(format!("{e} — {data}")))?;
 
         if let Some(error) = value.get("error") {
-            let msg = error["message"]
-                .as_str()
-                .or_else(|| error.as_str())
-                .unwrap_or("erreur inconnue")
-                .to_string();
-            return Err(LlmError::Stream(msg));
+            return Err(stream_error(error));
         }
-
         if let Some(usage) = value.get("usage").filter(|u| !u.is_null()) {
-            self.usage = Usage {
-                prompt_tokens: usage["prompt_tokens"].as_u64().unwrap_or(0),
-                completion_tokens: usage["completion_tokens"].as_u64().unwrap_or(0),
-                total_tokens: usage["total_tokens"].as_u64().unwrap_or(0),
-                // DeepSeek names it apart; OpenAI and llama.cpp nest it.
-                cached_tokens: usage["prompt_cache_hit_tokens"]
-                    .as_u64()
-                    .or_else(|| usage["prompt_tokens_details"]["cached_tokens"].as_u64())
-                    .unwrap_or(0),
-            };
+            self.usage = parse_usage(usage);
         }
         if let Some(timings) = value.get("timings").filter(|t| t.is_object()) {
-            self.timings = Some(Timings {
-                cache_n: timings["cache_n"].as_u64().unwrap_or(0),
-                prompt_n: timings["prompt_n"].as_u64().unwrap_or(0),
-                prompt_ms: timings["prompt_ms"].as_f64().unwrap_or(0.0),
-                predicted_n: timings["predicted_n"].as_u64().unwrap_or(0),
-                predicted_ms: timings["predicted_ms"].as_f64().unwrap_or(0.0),
-            });
+            self.timings = Some(parse_timings(timings));
         }
+        if let Some(choice) = value["choices"].get(0) {
+            self.push_choice(choice, on_delta);
+        }
+        Ok(false)
+    }
 
-        let Some(choice) = value["choices"].get(0) else {
-            return Ok(false);
-        };
+    fn push_choice(
+        &mut self,
+        choice: &Value,
+        on_delta: &mut (dyn FnMut(DeltaKind, &str) + Send),
+    ) {
         if let Some(reason) = choice["finish_reason"].as_str() {
             self.finish_reason = Some(reason.to_string());
         }
         let Some(delta) = choice.get("delta") else {
-            return Ok(false);
+            return;
         };
-
-        if let Some(text) = delta["content"].as_str() {
-            if !text.is_empty() {
-                self.content.push_str(text);
-                on_delta(DeltaKind::Content, text);
-            }
-        }
-        if let Some(text) = delta["reasoning_content"].as_str() {
-            if !text.is_empty() {
-                self.reasoning.push_str(text);
-                on_delta(DeltaKind::Reasoning, text);
-            }
-        }
+        push_text(&mut self.content, DeltaKind::Content, &delta["content"], on_delta);
+        push_text(
+            &mut self.reasoning,
+            DeltaKind::Reasoning,
+            &delta["reasoning_content"],
+            on_delta,
+        );
         if let Some(calls) = delta["tool_calls"].as_array() {
             for (position, call) in calls.iter().enumerate() {
-                let index = call["index"]
-                    .as_u64()
-                    .map(|i| i as usize)
-                    .unwrap_or(position);
-                let entry = self.calls.entry(index).or_default();
-                if let Some(id) = call["id"].as_str() {
-                    if !id.is_empty() && entry.id.is_none() {
-                        entry.id = Some(id.to_string());
-                    }
-                }
-                if let Some(name) = call["function"]["name"].as_str() {
-                    if !name.is_empty() {
-                        if entry.name.is_empty() {
-                            on_delta(DeltaKind::ToolCall, name);
-                        }
-                        entry.name = name.to_string();
-                    }
-                }
-                if let Some(args) = call["function"]["arguments"].as_str() {
-                    entry.args.push_str(args);
-                }
+                self.push_tool_call(position, call, on_delta);
             }
         }
-        Ok(false)
+    }
+
+    /// Merges one tool call fragment; its position in the array stands in for
+    /// a missing index.
+    fn push_tool_call(
+        &mut self,
+        position: usize,
+        call: &Value,
+        on_delta: &mut (dyn FnMut(DeltaKind, &str) + Send),
+    ) {
+        let index = call["index"]
+            .as_u64()
+            .map(|i| i as usize)
+            .unwrap_or(position);
+        let entry = self.calls.entry(index).or_default();
+        if let Some(id) = call["id"].as_str() {
+            if !id.is_empty() && entry.id.is_none() {
+                entry.id = Some(id.to_string());
+            }
+        }
+        if let Some(name) = call["function"]["name"].as_str() {
+            if !name.is_empty() {
+                if entry.name.is_empty() {
+                    on_delta(DeltaKind::ToolCall, name);
+                }
+                entry.name = name.to_string();
+            }
+        }
+        if let Some(args) = call["function"]["arguments"].as_str() {
+            entry.args.push_str(args);
+        }
     }
 
     fn finish(self) -> Result<AssistantTurn, LlmError> {
@@ -558,6 +566,51 @@ impl SseParser {
             finish_reason: self.finish_reason,
             timings: self.timings,
         })
+    }
+}
+
+/// Appends a non-empty text delta and reports it.
+fn push_text(
+    buffer: &mut String,
+    kind: DeltaKind,
+    text: &Value,
+    on_delta: &mut (dyn FnMut(DeltaKind, &str) + Send),
+) {
+    if let Some(text) = text.as_str().filter(|text| !text.is_empty()) {
+        buffer.push_str(text);
+        on_delta(kind, text);
+    }
+}
+
+fn stream_error(error: &Value) -> LlmError {
+    let msg = error["message"]
+        .as_str()
+        .or_else(|| error.as_str())
+        .unwrap_or("erreur inconnue")
+        .to_string();
+    LlmError::Stream(msg)
+}
+
+fn parse_usage(usage: &Value) -> Usage {
+    Usage {
+        prompt_tokens: usage["prompt_tokens"].as_u64().unwrap_or(0),
+        completion_tokens: usage["completion_tokens"].as_u64().unwrap_or(0),
+        total_tokens: usage["total_tokens"].as_u64().unwrap_or(0),
+        // DeepSeek names it apart; OpenAI and llama.cpp nest it.
+        cached_tokens: usage["prompt_cache_hit_tokens"]
+            .as_u64()
+            .or_else(|| usage["prompt_tokens_details"]["cached_tokens"].as_u64())
+            .unwrap_or(0),
+    }
+}
+
+fn parse_timings(timings: &Value) -> Timings {
+    Timings {
+        cache_n: timings["cache_n"].as_u64().unwrap_or(0),
+        prompt_n: timings["prompt_n"].as_u64().unwrap_or(0),
+        prompt_ms: timings["prompt_ms"].as_f64().unwrap_or(0.0),
+        predicted_n: timings["predicted_n"].as_u64().unwrap_or(0),
+        predicted_ms: timings["predicted_ms"].as_f64().unwrap_or(0.0),
     }
 }
 
@@ -732,5 +785,306 @@ mod tests {
     fn rejects_empty_turn() {
         let parser = SseParser::default();
         assert!(parser.finish().is_err());
+    }
+
+    /// Feeds lines to a fresh parser; returns it with every (kind, text)
+    /// passed to the callback and the result of each line.
+    fn feed(lines: &[&str]) -> (SseParser, Vec<(DeltaKind, String)>, Vec<Result<bool, LlmError>>) {
+        let mut parser = SseParser::default();
+        let mut deltas = Vec::new();
+        let mut results = Vec::new();
+        {
+            let mut cb = |kind: DeltaKind, text: &str| deltas.push((kind, text.to_string()));
+            for line in lines {
+                results.push(parser.push_line(line, &mut cb));
+            }
+        }
+        (parser, deltas, results)
+    }
+
+    #[test]
+    fn ignores_lines_without_data() {
+        let (parser, deltas, results) = feed(&[
+            "",
+            ": keep-alive",
+            "event: message",
+            "id: 3",
+            "data:",
+            "data:    ",
+            r#"{"choices":[{"delta":{"content":"x"}}]}"#,
+        ]);
+        assert!(results.iter().all(|r| matches!(r, Ok(false))));
+        assert!(deltas.is_empty());
+        assert!(parser.finish().is_err());
+    }
+
+    #[test]
+    fn done_sentinel_ends_the_stream() {
+        let (_, _, results) = feed(&["data: [DONE]", "data:[DONE]", "data:  [DONE]  "]);
+        assert!(results.iter().all(|r| matches!(r, Ok(true))));
+        // Only the exact sentinel counts.
+        let (_, _, results) = feed(&["data: [done]"]);
+        assert!(matches!(results[0], Err(LlmError::Parse(_))));
+    }
+
+    #[test]
+    fn malformed_json_is_a_parse_error_naming_the_data() {
+        let (_, deltas, results) = feed(&["data: {\"choices\": [", "data: not json"]);
+        match &results[0] {
+            Err(LlmError::Parse(msg)) => assert!(msg.ends_with(" — {\"choices\": ["), "{msg}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(&results[1], Err(LlmError::Parse(msg)) if msg.ends_with(" — not json")));
+        assert!(deltas.is_empty());
+    }
+
+    #[test]
+    fn error_payloads_become_stream_errors() {
+        let (_, deltas, results) = feed(&[
+            r#"data: {"error":{"message":"quota dépassé","code":429}}"#,
+            r#"data: {"error":"surchargé"}"#,
+            r#"data: {"error":{"code":500}}"#,
+            r#"data: {"error":null,"choices":[{"delta":{"content":"x"}}]}"#,
+            r#"data: {"error":{"message":"m"},"choices":[{"delta":{"content":"y"}}]}"#,
+        ]);
+        let messages: Vec<String> = results
+            .iter()
+            .map(|r| match r {
+                Err(LlmError::Stream(msg)) => msg.clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            messages,
+            ["quota dépassé", "surchargé", "erreur inconnue", "erreur inconnue", "m"]
+        );
+        // An error line stops before any delta is read.
+        assert!(deltas.is_empty());
+    }
+
+    #[test]
+    fn reads_usage_from_every_provider_shape() {
+        // OpenAI and llama.cpp nest the cached count.
+        let (parser, _, _) = feed(&[
+            r#"data: {"choices":[{"delta":{"content":"a"}}]}"#,
+            r#"data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120,"prompt_tokens_details":{"cached_tokens":64}}}"#,
+        ]);
+        let turn = parser.finish().unwrap();
+        assert_eq!(turn.usage.prompt_tokens, 100);
+        assert_eq!(turn.usage.completion_tokens, 20);
+        assert_eq!(turn.usage.total_tokens, 120);
+        assert_eq!(turn.usage.cached_tokens, 64);
+        assert_eq!(turn.timings, None);
+        assert_eq!(turn.finish_reason, None);
+
+        // DeepSeek names it apart, and wins over the nested count.
+        let (parser, _, _) = feed(&[
+            r#"data: {"choices":[{"delta":{"content":"a"}}]}"#,
+            r#"data: {"usage":{"prompt_tokens":7,"prompt_cache_hit_tokens":5,"prompt_tokens_details":{"cached_tokens":1}}}"#,
+        ]);
+        let turn = parser.finish().unwrap();
+        assert_eq!(turn.usage.prompt_tokens, 7);
+        assert_eq!(turn.usage.completion_tokens, 0);
+        assert_eq!(turn.usage.total_tokens, 0);
+        assert_eq!(turn.usage.cached_tokens, 5);
+
+        // A null usage keeps the last one; a later usage replaces it whole.
+        let (parser, _, _) = feed(&[
+            r#"data: {"choices":[{"delta":{"content":"a"}}],"usage":{"total_tokens":9,"prompt_cache_hit_tokens":2}}"#,
+            r#"data: {"choices":[{"delta":{"content":"b"}}],"usage":null}"#,
+        ]);
+        let turn = parser.finish().unwrap();
+        assert_eq!(turn.usage.total_tokens, 9);
+        assert_eq!(turn.usage.cached_tokens, 2);
+        let (parser, _, _) = feed(&[
+            r#"data: {"choices":[{"delta":{"content":"a"}}],"usage":{"total_tokens":9,"prompt_cache_hit_tokens":2}}"#,
+            r#"data: {"usage":{"prompt_tokens":3}}"#,
+        ]);
+        let turn = parser.finish().unwrap();
+        assert_eq!(turn.usage.prompt_tokens, 3);
+        assert_eq!(turn.usage.total_tokens, 0);
+        assert_eq!(turn.usage.cached_tokens, 0);
+    }
+
+    #[test]
+    fn reads_llama_cpp_timings() {
+        let (parser, _, results) = feed(&[
+            r#"data: {"choices":[{"delta":{"content":"a"}}],"timings":{"prompt_n":3,"predicted_ms":7}}"#,
+            r#"data: {"choices":[],"timings":"oops"}"#,
+            r#"data: {"timings":null}"#,
+        ]);
+        assert!(results.iter().all(|r| matches!(r, Ok(false))));
+        let turn = parser.finish().unwrap();
+        assert_eq!(
+            turn.timings,
+            Some(Timings {
+                cache_n: 0,
+                prompt_n: 3,
+                prompt_ms: 0.0,
+                predicted_n: 0,
+                predicted_ms: 7.0
+            })
+        );
+        // No usage cached count: the timings' cache_n (0 here) fills it.
+        assert_eq!(turn.usage.cached_tokens, 0);
+
+        // usage.cached_tokens wins over timings.cache_n when non-zero.
+        let (parser, _, _) = feed(&[
+            r#"data: {"choices":[{"delta":{"content":"a"}}],"usage":{"prompt_cache_hit_tokens":2},"timings":{"cache_n":8}}"#,
+        ]);
+        assert_eq!(parser.finish().unwrap().usage.cached_tokens, 2);
+    }
+
+    #[test]
+    fn records_the_last_finish_reason() {
+        let (parser, deltas, results) = feed(&[
+            r#"data: {"choices":[{"delta":{"content":"a"},"finish_reason":null}]}"#,
+            r#"data: {"choices":[{"finish_reason":"length"}]}"#,
+            r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+            r#"data: {"choices":[{"delta":{"content":"b"}}]}"#,
+            r#"data: {"choices":[{"finish_reason":42}]}"#,
+            r#"data: {"choices":{"0":{"finish_reason":"x"}}}"#,
+            r#"data: {"object":"chat.completion.chunk"}"#,
+        ]);
+        assert!(results.iter().all(|r| matches!(r, Ok(false))));
+        assert_eq!(
+            deltas,
+            [
+                (DeltaKind::Content, "a".to_string()),
+                (DeltaKind::Content, "b".to_string())
+            ]
+        );
+        let turn = parser.finish().unwrap();
+        assert_eq!(turn.finish_reason.as_deref(), Some("stop"));
+        assert_eq!(turn.content.as_deref(), Some("ab"));
+    }
+
+    #[test]
+    fn streams_content_and_reasoning_in_order() {
+        let (parser, deltas, _) = feed(&[
+            r#"data: {"choices":[{"delta":{"role":"assistant","content":""}}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning_content":"pen"}}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning_content":"sons","content":null}}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning_content":"","content":"Ré"}}]}"#,
+            // Content then reasoning within one delta.
+            r#"data: {"choices":[{"delta":{"content":"ponse","reasoning_content":"!"}}]}"#,
+            // Only the first choice is read.
+            r#"data: {"choices":[{"delta":{"content":"."}},{"delta":{"content":"ignoré"}}]}"#,
+            // `reasoning` (OpenRouter's name) is not read.
+            r#"data: {"choices":[{"delta":{"reasoning":"caché"}}]}"#,
+            r#"data:{"choices":[{"delta":{"content":7}}]}"#,
+        ]);
+        assert_eq!(
+            deltas,
+            [
+                (DeltaKind::Reasoning, "pen".to_string()),
+                (DeltaKind::Reasoning, "sons".to_string()),
+                (DeltaKind::Content, "Ré".to_string()),
+                (DeltaKind::Content, "ponse".to_string()),
+                (DeltaKind::Reasoning, "!".to_string()),
+                (DeltaKind::Content, ".".to_string()),
+            ]
+        );
+        let turn = parser.finish().unwrap();
+        assert_eq!(turn.content.as_deref(), Some("Réponse."));
+        assert_eq!(turn.reasoning.as_deref(), Some("pensons!"));
+        assert!(turn.tool_calls.is_empty());
+    }
+
+    #[test]
+    fn reasoning_alone_is_a_turn() {
+        let (parser, _, _) = feed(&[r#"data: {"choices":[{"delta":{"reasoning_content":"r"}}]}"#]);
+        let turn = parser.finish().unwrap();
+        assert_eq!(turn.content, None);
+        assert_eq!(turn.reasoning.as_deref(), Some("r"));
+    }
+
+    #[test]
+    fn assembles_interleaved_tool_calls() {
+        let (parser, deltas, results) = feed(&[
+            r#"data: {"choices":[{"delta":{"content":"Je regarde."}}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"read_file","arguments":""}}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"list_dir"}}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"autre","function":{"arguments":"{\"path\":"}},{"index":0,"function":{"arguments":"{}"}}]}}]}"#,
+            // A repeated name is not reported again but still replaces the stored one.
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"name":"read_file2","arguments":"\"a.rs\"}"}}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"","function":{"name":""}}]}}]}"#,
+            r#"data: {"choices":[{"finish_reason":"tool_calls","delta":{}}]}"#,
+            "data: [DONE]",
+        ]);
+        assert!(matches!(results.last(), Some(Ok(true))));
+        assert_eq!(
+            deltas,
+            [
+                (DeltaKind::Content, "Je regarde.".to_string()),
+                (DeltaKind::ToolCall, "read_file".to_string()),
+                (DeltaKind::ToolCall, "list_dir".to_string()),
+            ]
+        );
+        let turn = parser.finish().unwrap();
+        assert_eq!(turn.content.as_deref(), Some("Je regarde."));
+        // Ordered by index, not by arrival.
+        let calls: Vec<(&str, &str, &str)> = turn
+            .tool_calls
+            .iter()
+            .map(|c| (c.id.as_str(), c.function.name.as_str(), c.function.arguments.as_str()))
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                ("call_a", "list_dir", "{}"),
+                ("call_b", "read_file2", "{\"path\":\"a.rs\"}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn tool_calls_without_index_or_id_or_arguments() {
+        let (parser, deltas, _) = feed(&[
+            // No index: the position in the array stands in for it.
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"function":{"name":"a"}},{"function":{"name":"b","arguments":"  "}}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":"x","function":{"arguments":"{\"k\":1}"}}]}}]}"#,
+        ]);
+        assert_eq!(
+            deltas,
+            [
+                (DeltaKind::ToolCall, "a".to_string()),
+                (DeltaKind::ToolCall, "b".to_string()),
+            ]
+        );
+        let turn = parser.finish().unwrap();
+        let calls: Vec<(&str, &str, &str)> = turn
+            .tool_calls
+            .iter()
+            .map(|c| (c.id.as_str(), c.function.name.as_str(), c.function.arguments.as_str()))
+            .collect();
+        // Missing id: call_<index>. Blank arguments: an empty object.
+        assert_eq!(calls, [("call_0", "a", "{\"k\":1}"), ("call_1", "b", "{}")]);
+        assert_eq!(turn.content, None);
+    }
+
+    #[test]
+    fn tool_call_without_name_fails_the_turn() {
+        let (parser, deltas, results) = feed(&[
+            r#"data: {"choices":[{"delta":{"content":"a","tool_calls":[{"index":2,"id":"c","function":{"arguments":"{}"}}]}}]}"#,
+        ]);
+        assert!(matches!(results[0], Ok(false)));
+        assert_eq!(deltas, [(DeltaKind::Content, "a".to_string())]);
+        match parser.finish() {
+            Err(LlmError::Parse(msg)) => {
+                assert_eq!(msg, "appel d'outil 2 sans nom (réponse tronquée ?)")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn non_array_tool_calls_are_ignored() {
+        let (parser, deltas, _) = feed(&[
+            r#"data: {"choices":[{"delta":{"content":"a","tool_calls":null}}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":{"index":0,"function":{"name":"x"}}}}]}"#,
+        ]);
+        assert_eq!(deltas, [(DeltaKind::Content, "a".to_string())]);
+        assert!(parser.finish().unwrap().tool_calls.is_empty());
     }
 }
