@@ -1,12 +1,21 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
-import type { Session } from "../lib/types";
+import type { AgentEvent, Session } from "../lib/types";
 import { useAgentRun } from "./useAgentRun";
 
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+let emit: (event: AgentEvent) => void = () => {};
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (_name: string, callback: (event: { payload: AgentEvent }) => void) => {
+    emit = (payload) => callback({ payload });
+    return () => {};
+  }),
+}));
 vi.mock("../lib/api", () => ({
-  api: { sendMessage: vi.fn(async () => Promise.reject("message trop long")) },
+  api: {
+    sendMessage: vi.fn(async () => Promise.reject("message trop long")),
+    getSession: vi.fn(async () => new Promise(() => {})),
+  },
   errorMessage: String,
 }));
 
@@ -22,4 +31,30 @@ test("a refused send reports false and shows a toast, not the run error box", as
   expect(toast).toHaveBeenCalledWith("error", "message trop long");
   expect(result.current.error).toBeNull();
   expect(result.current.running).toBe(false);
+});
+
+test("a run on another conversation keeps going, keeps its text and is marked until seen", async () => {
+  const settled = vi.fn();
+  const { result } = renderHook(() => useAgentRun(vi.fn(), settled));
+  const other = { id: "b", messages: [] } as unknown as Session;
+  act(() => result.current.show({ id: "a", messages: [] } as unknown as Session));
+  await act(async () => {});
+  act(() => {
+    emit({ type: "run_started", session_id: "b", messages: [] } as unknown as AgentEvent);
+    emit({ type: "delta", session_id: "b", kind: "content", text: "Bonjour" } as AgentEvent);
+  });
+  expect(result.current.runs.b).toEqual({ state: "running" });
+  expect(result.current.running).toBe(false);
+  expect(result.current.live).toBeNull();
+
+  act(() => result.current.show(other));
+  expect(result.current.running).toBe(true);
+  expect(result.current.live?.content).toBe("Bonjour");
+
+  act(() => result.current.show({ id: "a", messages: [] } as unknown as Session));
+  act(() => emit({ type: "run_finished", session_id: "b" } as unknown as AgentEvent));
+  expect(result.current.runs.b).toEqual({ state: "done" });
+  expect(settled).toHaveBeenCalled();
+  act(() => result.current.show(other));
+  expect(result.current.runs.b).toBeUndefined();
 });

@@ -10,13 +10,15 @@ import {
   X,
 } from "lucide-react";
 import type { ServerStatus, SessionSummary } from "../../lib/types";
+import type { RunMark } from "../../hooks/useAgentRun";
 import { cn, dayBucket } from "../../lib/format";
 import { useDismiss } from "../../hooks/useDismiss";
 
 interface Props {
   sessions: SessionSummary[];
   currentId: string | null;
-  running: boolean;
+  /** Runs in progress, or finished and not seen yet, by conversation. */
+  runs: Record<string, RunMark>;
   /** Null when a remote API is used: there is no local server to report on. */
   server: ServerStatus | null;
   modelName: string;
@@ -50,7 +52,7 @@ const SERVER_LABELS: Record<string, string> = {
 export function Sidebar({
   sessions,
   currentId,
-  running,
+  runs,
   server,
   modelName,
   serviceName,
@@ -114,7 +116,7 @@ export function Sidebar({
       key={session.id}
       session={session}
       current={session.id === currentId}
-      running={running}
+      mark={runs[session.id]}
       collections={names}
       editing={editing}
       setEditing={setEditing}
@@ -138,7 +140,6 @@ export function Sidebar({
         type="button"
         className="sidebar__new"
         onClick={onNew}
-        disabled={running}
         title="Nouvelle conversation (⌘N)"
       >
         <span className="sidebar__new-icon" aria-hidden>
@@ -258,7 +259,7 @@ export function Sidebar({
 function SessionRow({
   session,
   current,
-  running,
+  mark,
   collections,
   editing,
   setEditing,
@@ -269,7 +270,7 @@ function SessionRow({
 }: {
   session: SessionSummary;
   current: boolean;
-  running: boolean;
+  mark: RunMark | undefined;
   collections: string[];
   editing: Editing | null;
   setEditing: (editing: Editing | null) => void;
@@ -280,6 +281,8 @@ function SessionRow({
 }) {
   const [menu, setMenu] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const busy = mark?.state === "running";
+  const status = markStatus(mark);
   useDismiss(root, menu, () => setMenu(false));
   const act = (action: () => void) => () => {
     setMenu(false);
@@ -301,22 +304,25 @@ function SessionRow({
 
   return (
     <>
-      <div ref={root} className={cn("session", current && "is-current", menu && "is-menu-open")}>
+      <div
+        ref={root}
+        className={cn("session", current && "is-current", menu && "is-menu-open", status && "has-status")}
+      >
         <button
           type="button"
           className="session__open"
           onClick={() => onSelect(session.id)}
-          disabled={running && !current}
           title={session.preview || session.title}
           aria-current={current}
+          aria-label={status ? `${session.title}, ${status.label}` : undefined}
         >
           {session.title}
         </button>
+        {status && <span className={cn("dot session__dot", status.className)} aria-hidden />}
         <button
           type="button"
           className="session__more"
           onClick={() => setMenu((value) => !value)}
-          disabled={running}
           aria-haspopup="menu"
           aria-expanded={menu}
           title="Renommer, classer ou supprimer"
@@ -376,6 +382,8 @@ function SessionRow({
               role="menuitem"
               className="menu__item is-danger"
               onClick={act(() => onDelete(session))}
+              disabled={busy}
+              title={busy ? "Arrête d'abord la génération en cours" : undefined}
             >
               Supprimer
             </button>
@@ -394,6 +402,14 @@ function SessionRow({
       )}
     </>
   );
+}
+
+function markStatus(mark: RunMark | undefined): { label: string; className: string } | null {
+  if (!mark) return null;
+  if (mark.approval) return { label: "attend ta validation", className: "is-waiting" };
+  if (mark.state === "running") return { label: "en cours", className: "is-working" };
+  if (mark.state === "failed") return { label: "terminée sur une erreur", className: "is-error" };
+  return { label: "réponse prête", className: "is-done" };
 }
 
 /** Inline text field: Enter or leaving it saves, Escape cancels with an empty value. */

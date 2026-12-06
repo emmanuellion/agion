@@ -18,7 +18,7 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
     void api.listSessions().then(setSessions).catch(() => undefined);
   }, []);
   const run = useAgentRun(toast, refreshSessions);
-  const { session, running, show } = run;
+  const { session, show } = run;
   const currentId = session?.id ?? null;
 
   const openSession = useCallback(async (id: string) => show(await api.getSession(id)), [show]);
@@ -38,7 +38,6 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
   );
 
   const newChat = useCallback(async () => {
-    if (running) return;
     try {
       // A new conversation stays in the folder of the one on screen.
       let created = await api.createSession();
@@ -48,7 +47,7 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
     } catch (cause) {
       toast("error", errorMessage(cause));
     }
-  }, [running, session?.workspace, show, toast]);
+  }, [session?.workspace, show, toast]);
 
   const selectSession = useCallback(
     (id: string) => {

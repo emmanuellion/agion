@@ -26,21 +26,28 @@ interface ContextUsage {
   budget: number;
 }
 
+/** Where a conversation's run stands, shown as a dot in the list. */
+export interface RunMark {
+  state: "running" | "done" | "failed";
+  /** A step waiting for the user's decision. */
+  approval?: ApprovalRequest;
+}
+
 /**
  * State of the conversation on screen and of the run in progress on it.
- * Subscribes to the agent events of the current session only.
+ * Runs go on when another conversation is shown: `runs` tracks every one, and
+ * their streamed text is kept so it is back when their conversation is.
  */
 export function useAgentRun(toast: PushToast, onSettled: () => void) {
   const [session, setSession] = useState<Session | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [live, setLive] = useState<LiveTurn | null>(null);
-  const [running, setRunning] = useState(false);
+  const [runs, setRuns] = useState<Record<string, RunMark>>({});
   const [progress, setProgress] = useState<Progress | null>(null);
   const [context, setContext] = useState<ContextUsage | null>(null);
   /** Speeds of the last run, in tokens per second. */
   const [speed, setSpeed] = useState<Speed | null>(null);
   const [activity, setActivity] = useState<string | null>(null);
-  const [approval, setApproval] = useState<ApprovalRequest | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const sessionId = session?.id ?? null;
@@ -49,64 +56,118 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
   const settledRef = useRef(onSettled);
   settledRef.current = onSettled;
 
+  const mark = sessionId ? runs[sessionId] : undefined;
+  const running = mark?.state === "running";
+  const approval = mark?.approval ?? null;
+
+  const setMark = useCallback((id: string, next: RunMark | null) => {
+    setRuns((previous) => {
+      const { [id]: _old, ...rest } = previous;
+      return next ? { ...rest, [id]: next } : rest;
+    });
+  }, []);
+
+  // Text of the answer being written, per conversation.
+  const buffers = useRef<Record<string, LiveTurn>>({});
   // Tokens arrive faster than the screen refreshes: paint once per frame.
-  const pending = useRef<LiveTurn>({ content: "", reasoning: "" });
   const frame = useRef(0);
   const flush = useCallback(() => {
     frame.current = 0;
-    const chunk = pending.current;
-    pending.current = { content: "", reasoning: "" };
-    setLive((previous) => ({
-      content: (previous?.content ?? "") + chunk.content,
-      reasoning: (previous?.reasoning ?? "") + chunk.reasoning,
-    }));
+    const buffer = idRef.current ? buffers.current[idRef.current] : undefined;
+    setLive(buffer ? { ...buffer } : null);
   }, []);
-  const clearLive = useCallback(() => {
+  const clearLive = useCallback((id: string) => {
+    delete buffers.current[id];
+    if (id !== idRef.current) return;
     cancelAnimationFrame(frame.current);
     frame.current = 0;
-    pending.current = { content: "", reasoning: "" };
     setLive(null);
   }, []);
 
   const idle = useCallback(() => {
-    setRunning(false);
-    clearLive();
     setActivity(null);
     setProgress(null);
-    setApproval(null);
-  }, [clearLive]);
+  }, []);
 
   const show = useCallback(
     (next: Session) => {
+      cancelAnimationFrame(frame.current);
+      frame.current = 0;
+      idRef.current = next.id;
       setSession(next);
       setMessages(next.messages);
+      const buffer = buffers.current[next.id];
+      setLive(buffer ? { ...buffer } : null);
       setContext(null);
       setSpeed(null);
       setError(null);
       idle();
+      // Seen: a finished run no longer needs its dot.
+      setRuns((previous) => {
+        if (!previous[next.id] || previous[next.id].state === "running") return previous;
+        const { [next.id]: _seen, ...rest } = previous;
+        return rest;
+      });
     },
     [idle],
   );
 
   useEffect(() => {
+    /** Updates the dot of the event's conversation, shown or not. */
+    const track = (event: AgentEvent) => {
+      const id = event.session_id;
+      const shown = id === idRef.current;
+      switch (event.type) {
+        case "run_started":
+          setMark(id, { state: "running" });
+          clearLive(id);
+          break;
+        case "delta":
+          if (event.kind === "tool_call") break;
+          buffers.current[id] ??= { content: "", reasoning: "" };
+          buffers.current[id][event.kind] += event.text;
+          if (shown && !frame.current) frame.current = requestAnimationFrame(flush);
+          break;
+        case "message":
+          if (event.message.role === "assistant") clearLive(id);
+          break;
+        case "approval_request":
+          setRuns((previous) => ({ ...previous, [id]: { state: "running", approval: event } }));
+          break;
+        case "approval_resolved":
+          setRuns((previous) => {
+            const current = previous[id];
+            if (current?.approval?.call_id !== event.call_id) return previous;
+            return { ...previous, [id]: { state: current.state } };
+          });
+          break;
+        case "run_finished":
+          clearLive(id);
+          setMark(id, shown ? null : { state: "done" });
+          settledRef.current();
+          break;
+        case "error": {
+          clearLive(id);
+          const cancelled = event.message.toLowerCase().includes("annulée");
+          setMark(id, shown || cancelled ? null : { state: "failed" });
+          settledRef.current();
+          break;
+        }
+      }
+    };
+
     const handle = (event: AgentEvent) => {
+      track(event);
       if (event.session_id !== idRef.current) return;
       switch (event.type) {
         case "run_started":
-          setRunning(true);
-          clearLive();
           setMessages(event.messages);
           break;
         case "step":
           setProgress({ step: event.step, maxSteps: event.max_steps });
           break;
         case "delta":
-          if (event.kind === "tool_call") {
-            setActivity(`Prépare l'appel ${event.text}`);
-            break;
-          }
-          pending.current[event.kind] += event.text;
-          if (!frame.current) frame.current = requestAnimationFrame(flush);
+          if (event.kind === "tool_call") setActivity(`Prépare l'appel ${event.text}`);
           break;
         case "message":
           setMessages((previous) =>
@@ -114,7 +175,6 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
               ? previous
               : [...previous, event.message],
           );
-          if (event.message.role === "assistant") clearLive();
           if (event.message.role === "tool") setActivity(null);
           break;
         case "tool_started":
@@ -122,12 +182,6 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
           break;
         case "activity":
           setActivity(event.text);
-          break;
-        case "approval_request":
-          setApproval(event);
-          break;
-        case "approval_resolved":
-          setApproval((previous) => (previous?.call_id === event.call_id ? null : previous));
           break;
         case "context":
           setContext({ tokens: event.tokens, budget: event.budget });
@@ -157,7 +211,6 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
               setMessages(fresh.messages);
             })
             .catch(() => undefined);
-          settledRef.current();
           break;
         case "warning":
           toast("error", event.message);
@@ -166,7 +219,6 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
           idle();
           if (event.message.toLowerCase().includes("annulée")) toast("info", event.message);
           else setError(event.message);
-          settledRef.current();
           break;
       }
     };
@@ -176,26 +228,26 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
       void subscription.then((unlisten) => unlisten());
       cancelAnimationFrame(frame.current);
     };
-  }, [toast, flush, clearLive, idle]);
+  }, [toast, flush, clearLive, idle, setMark]);
 
   /** Starts a run. False when the backend refused it: nothing was sent. */
   const start = useCallback(
     async (request: (id: string) => Promise<void>): Promise<boolean> => {
       if (!sessionId || running) return false;
-      setRunning(true);
+      setMark(sessionId, { state: "running" });
       setError(null);
       try {
         await request(sessionId);
         return true;
       } catch (cause) {
-        setRunning(false);
+        setMark(sessionId, null);
         // A toast, not the run error box: its "Relancer" would regenerate
         // the previous answer, since this message never reached the history.
         toast("error", errorMessage(cause));
         return false;
       }
     },
-    [sessionId, running, toast],
+    [sessionId, running, toast, setMark],
   );
 
   const send = useCallback(
@@ -216,7 +268,8 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
   const decide = useCallback(
     async (allow: boolean) => {
       if (!approval) return;
-      setApproval(null);
+      const id = approval.session_id;
+      setRuns((previous) => (previous[id] ? { ...previous, [id]: { state: previous[id].state } } : previous));
       try {
         await api.resolveApproval(approval.call_id, allow);
       } catch (cause) {
@@ -232,6 +285,7 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
     messages,
     live,
     running,
+    runs,
     progress,
     context,
     speed,

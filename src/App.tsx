@@ -346,7 +346,7 @@ export default function App() {
       <Sidebar
         sessions={sessions}
         currentId={currentId}
-        running={running}
+        runs={run.runs}
         server={usesApi ? null : server}
         modelName={activeModelName(config)}
         serviceName={usesApi ? (activeProfile(config)?.name ?? null) : null}

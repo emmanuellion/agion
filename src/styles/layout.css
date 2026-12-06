@@ -561,3 +561,43 @@
     box-shadow: var(--shadow);
   }
 }
+
+/* Run state of a conversation, hidden under the actions button on hover. */
+.session.has-status .session__open {
+  padding-right: 28px;
+}
+
+.session__dot {
+  position: absolute;
+  top: 13px;
+  right: 13px;
+  pointer-events: none;
+  transition: opacity var(--dur-fast);
+}
+
+.session:hover .session__dot,
+.session.is-menu-open .session__dot,
+.session:has(.session__more:focus-visible) .session__dot {
+  opacity: 0;
+}
+
+.dot.is-working {
+  background: var(--accent);
+  animation: breathe 0.9s var(--ease-in-out) infinite alternate;
+}
+
+.dot.is-waiting {
+  background: var(--warn);
+  animation: breathe 0.9s var(--ease-in-out) infinite alternate;
+}
+
+.dot.is-done {
+  background: var(--ok);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot.is-working,
+  .dot.is-waiting {
+    animation: none;
+  }
+}

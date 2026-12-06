@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { SessionSummary } from "../../lib/types";
+import type { RunMark } from "../../hooks/useAgentRun";
 import { Sidebar } from "./Sidebar";
 
 const session = (id: string, title: string, collection: string | null = null): SessionSummary => ({
@@ -14,13 +15,13 @@ const session = (id: string, title: string, collection: string | null = null): S
   collection,
 });
 
-function setup() {
+function setup(runs: Record<string, RunMark> = {}) {
   const handlers = { onMove: vi.fn(), onRename: vi.fn(), onRenameCollection: vi.fn() };
   render(
     <Sidebar
       sessions={[session("a", "Site perso", "Web"), session("b", "Budget")]}
       currentId="a"
-      running={false}
+      runs={runs}
       server={null}
       modelName="local"
       serviceName={null}
@@ -66,4 +67,15 @@ test("renaming from the menu edits the title in place", () => {
   fireEvent.change(input, { target: { value: "Budget 2027" } });
   fireEvent.keyDown(input, { key: "Enter" });
   expect(onRename).toHaveBeenCalledWith("b", "Budget 2027");
+});
+
+test("a conversation at work stays reachable, shows its state and cannot be deleted", () => {
+  setup({ b: { state: "running" } });
+  const open = screen.getByRole("button", { name: "Budget, en cours" }) as HTMLButtonElement;
+  expect(open.disabled).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Actions pour « Budget »" }));
+  expect((screen.getByRole("menuitem", { name: "Supprimer" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Actions pour « Budget »" }));
+  fireEvent.click(screen.getByRole("button", { name: "Actions pour « Site perso »" }));
+  expect((screen.getByRole("menuitem", { name: "Supprimer" }) as HTMLButtonElement).disabled).toBe(false);
 });

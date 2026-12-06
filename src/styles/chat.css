@@ -959,6 +959,11 @@
   outline: none;
 }
 
+.menu__item:disabled {
+  background: none;
+  opacity: 0.45;
+}
+
 .menu__text {
   display: grid;
   flex: 1;
