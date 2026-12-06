@@ -1,0 +1,108 @@
+// @vitest-environment jsdom
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { ApprovalRequest, SessionSummary } from "../lib/types";
+import type { RunMark } from "./useAgentRun";
+import { useRunNotifications } from "./useRunNotifications";
+
+const plugin = vi.hoisted(() => ({
+  granted: true,
+  answer: "granted",
+  tap: (_event: unknown) => {},
+}));
+const isPermissionGranted = vi.fn(async () => plugin.granted);
+const requestPermission = vi.fn(async () => plugin.answer);
+const sendNotification = vi.fn();
+vi.mock("@tauri-apps/plugin-notification", () => ({
+  isPermissionGranted: () => isPermissionGranted(),
+  requestPermission: () => requestPermission(),
+  sendNotification: (options: unknown) => sendNotification(options),
+  onAction: async (callback: (event: unknown) => void) => {
+    plugin.tap = callback;
+    return { unregister: async () => {} };
+  },
+}));
+const setFocus = vi.fn(async () => {});
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({ unminimize: async () => {}, setFocus }),
+}));
+
+const sessions = [
+  { id: "a", title: "Courses" },
+  { id: "b", title: "Rapport" },
+] as SessionSummary[];
+const approval = { session_id: "b", call_id: "c1", summary: "Envoyer le mail" } as ApprovalRequest;
+
+let focused = false;
+beforeEach(() => {
+  focused = false;
+  plugin.granted = true;
+  plugin.answer = "granted";
+  vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+  vi.clearAllMocks();
+});
+afterEach(() => vi.restoreAllMocks());
+
+function setup(onOpen = vi.fn()) {
+  return renderHook(
+    ({ runs, failed }: { runs: Record<string, RunMark>; failed: boolean }) =>
+      useRunNotifications(runs, sessions, failed, onOpen),
+    { initialProps: { runs: {}, failed: false } },
+  );
+}
+
+test("in the background, a waiting approval and a finished run each notify once", async () => {
+  const { rerender } = setup();
+  rerender({ runs: { b: { state: "running" } }, failed: false });
+  rerender({ runs: { b: { state: "running", approval } }, failed: false });
+  rerender({ runs: { b: { state: "running", approval } }, failed: false });
+  rerender({ runs: { b: { state: "running" } }, failed: false });
+  rerender({ runs: { b: { state: "failed" } }, failed: false });
+  await act(async () => {});
+  expect(sendNotification.mock.calls.map(([options]) => options)).toEqual([
+    { title: "Rapport", body: "Attend ta validation : Envoyer le mail", extra: { session: "b" } },
+    { title: "Rapport", body: "Terminée sur une erreur.", extra: { session: "b" } },
+  ]);
+});
+
+test("the conversation on screen finishing notifies too, with its outcome", async () => {
+  const { rerender } = setup();
+  rerender({ runs: { a: { state: "running" } }, failed: false });
+  rerender({ runs: {}, failed: false });
+  rerender({ runs: { a: { state: "running" } }, failed: false });
+  rerender({ runs: {}, failed: true });
+  await act(async () => {});
+  expect(sendNotification.mock.calls.map(([options]) => (options as { body: string }).body)).toEqual([
+    "Réponse prête.",
+    "Terminée sur une erreur.",
+  ]);
+});
+
+test("nothing is sent while the window has the focus, and permission waits for a first notification", async () => {
+  plugin.granted = false;
+  const { rerender } = setup();
+  focused = true;
+  rerender({ runs: { b: { state: "running" } }, failed: false });
+  rerender({ runs: { b: { state: "done" } }, failed: false });
+  await act(async () => {});
+  expect(isPermissionGranted).not.toHaveBeenCalled();
+  expect(sendNotification).not.toHaveBeenCalled();
+
+  focused = false;
+  plugin.answer = "denied";
+  rerender({ runs: { b: { state: "running" } }, failed: false });
+  rerender({ runs: { b: { state: "done" } }, failed: false });
+  await act(async () => {});
+  expect(requestPermission).toHaveBeenCalledTimes(1);
+  expect(sendNotification).not.toHaveBeenCalled();
+});
+
+test("a click on a notification opens its conversation and brings the window back", async () => {
+  const onOpen = vi.fn();
+  setup(onOpen);
+  await act(async () => {});
+  act(() => plugin.tap({ actionId: "tap", notification: { extra: { session: "b" } } }));
+  expect(onOpen).toHaveBeenCalledWith("b");
+  await act(async () => {});
+  expect(setFocus).toHaveBeenCalled();
+});

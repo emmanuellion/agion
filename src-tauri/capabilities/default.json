@@ -6,7 +6,10 @@
   "permissions": [
     "core:default",
     "dialog:default",
+    "notification:default",
     "opener:default",
-    "opener:allow-reveal-item-in-dir"
+    "opener:allow-reveal-item-in-dir",
+    "core:window:allow-unminimize",
+    "core:window:allow-set-focus"
   ]
 }

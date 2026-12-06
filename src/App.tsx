@@ -11,6 +11,7 @@ import type {
 import { api, errorMessage } from "./lib/api";
 import { activeModelName, activeProfile, cn } from "./lib/format";
 import { useApiModels } from "./hooks/useApiModels";
+import { useRunNotifications } from "./hooks/useRunNotifications";
 import { useSessions } from "./hooks/useSessions";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { useTheme } from "./hooks/useTheme";
@@ -107,6 +108,7 @@ export default function App() {
 
   useTheme(config?.ui.theme ?? "system");
   const apiModels = useApiModels(config?.model.profiles ?? []);
+  useRunNotifications(run.runs, sessions, run.error !== null, selectSession);
 
   useEffect(() => {
     let cancelled = false;
