@@ -809,6 +809,7 @@ async fn spawn_run(
                 AgentEvent::Error {
                     session_id: cancel_id.clone(),
                     message,
+                    cancelled: matches!(error, AgentError::Cancelled),
                 },
             );
         }

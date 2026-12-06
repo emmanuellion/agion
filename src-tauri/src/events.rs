@@ -95,6 +95,8 @@ pub enum AgentEvent {
     Error {
         session_id: String,
         message: String,
+        /// The user stopped the run: not a failure to report.
+        cancelled: bool,
     },
     /// A problem worth showing that does not end the run (a failed save).
     Warning {

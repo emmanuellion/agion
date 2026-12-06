@@ -316,6 +316,7 @@ impl<'a> Run<'a> {
         self.host.emit(AgentEvent::Error {
             session_id: session.id.clone(),
             message,
+            cancelled: false,
         });
     }
 

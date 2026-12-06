@@ -148,8 +148,7 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
           break;
         case "error": {
           clearLive(id);
-          const cancelled = event.message.toLowerCase().includes("annulée");
-          setMark(id, shown || cancelled ? null : { state: "failed" });
+          setMark(id, shown || event.cancelled ? null : { state: "failed" });
           settledRef.current();
           break;
         }
@@ -217,7 +216,7 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
           break;
         case "error":
           idle();
-          if (event.message.toLowerCase().includes("annulée")) toast("info", event.message);
+          if (event.cancelled) toast("info", event.message);
           else setError(event.message);
           break;
       }

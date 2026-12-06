@@ -328,7 +328,7 @@ export type AgentEvent =
       prefill_tokens_per_second: number | null;
       prefill_estimated: boolean;
     } & BaseEvent)
-  | ({ type: "error"; message: string } & BaseEvent)
+  | ({ type: "error"; message: string; cancelled: boolean } & BaseEvent)
   | ({ type: "warning"; message: string } & BaseEvent);
 
 export type ToastKind = "info" | "success" | "error" | "warning";

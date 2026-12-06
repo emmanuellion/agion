@@ -58,3 +58,33 @@ test("a run on another conversation keeps going, keeps its text and is marked un
   act(() => result.current.show(other));
   expect(result.current.runs.b).toBeUndefined();
 });
+
+test("a cancelled run is told by its flag, not by its text", async () => {
+  const toast = vi.fn();
+  const { result } = renderHook(() => useAgentRun(toast, () => {}));
+  act(() => result.current.show({ id: "a", messages: [] } as unknown as Session));
+  await act(async () => {});
+  act(() => {
+    emit({ type: "run_started", session_id: "a", messages: [] } as unknown as AgentEvent);
+    emit({ type: "error", session_id: "a", message: "Arrêté.", cancelled: true } as AgentEvent);
+  });
+  expect(toast).toHaveBeenCalledWith("info", "Arrêté.");
+  expect(result.current.error).toBeNull();
+
+  act(() => {
+    emit({ type: "run_started", session_id: "b", messages: [] } as unknown as AgentEvent);
+    emit({ type: "error", session_id: "b", message: "Arrêté.", cancelled: true } as AgentEvent);
+  });
+  expect(result.current.runs.b).toBeUndefined();
+
+  act(() => {
+    emit({ type: "run_started", session_id: "a", messages: [] } as unknown as AgentEvent);
+    emit({
+      type: "error",
+      session_id: "a",
+      message: "Requête annulée par le serveur",
+      cancelled: false,
+    });
+  });
+  expect(result.current.error).toBe("Requête annulée par le serveur");
+});
