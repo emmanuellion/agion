@@ -1,7 +1,8 @@
 use serde_json::{json, Value};
+use std::sync::atomic::AtomicBool;
 
 use crate::config::Config;
-use crate::llm::ChatClient;
+use crate::llm::{ChatClient, LlmError};
 use crate::sessions::{Message, Session};
 
 const KEEP_USER_TURNS: usize = 4;
@@ -36,6 +37,27 @@ pub fn split_for_summary(history: &[Message], summary_through: usize, keep: usiz
         return history.len();
     }
     user_indices[user_indices.len() - keep].max(summary_through)
+}
+
+/// Recule `split` sur un début de tour utilisateur jusqu'à ce que le texte à
+/// résumer tienne dans `limit` tokens : la compaction avance par morceaux au
+/// lieu de renvoyer à chaque étape une demande trop longue pour la fenêtre.
+/// shortcut: un seul tour plus long que `limit` n'est jamais résumé (le
+/// découpage reste par tour utilisateur), le trim le retire de la requête ;
+/// couper aussi au milieu d'un tour si de longues sessions d'outils en souffrent.
+fn fit_split(history: &[Message], summary: Option<&str>, from: usize, split: usize, limit: usize) -> usize {
+    let mut used = estimate_text_tokens(&transcript(summary, &[]));
+    let mut fit = from;
+    for index in from..split {
+        used += transcript(None, &history[index..=index]).chars().count() / 3;
+        if used > limit {
+            break;
+        }
+        if index + 1 == split || history[index + 1].role == "user" {
+            fit = index + 1;
+        }
+    }
+    fit
 }
 
 fn transcript(summary: Option<&str>, messages: &[Message]) -> String {
@@ -93,6 +115,7 @@ pub async fn prepare(
     structured: bool,
     // App data folder when the model reads images: view_image results get their image.
     images: Option<&std::path::Path>,
+    cancel: &AtomicBool,
 ) -> PreparedContext {
     let build = |session: &Session, recent: &[Message]| {
         let system = match &session.compacted_summary {
@@ -119,12 +142,23 @@ pub async fn prepare(
 
     if tokens > text_budget(session) * COMPACT_RATIO / 100 {
         let split = split_for_summary(&session.messages, session.summary_through, KEEP_USER_TURNS);
+        let split = fit_split(
+            &session.messages,
+            session.compacted_summary.as_deref(),
+            session.summary_through,
+            split,
+            text_budget(session) / 2,
+        );
         if split > session.summary_through && split < session.messages.len() {
             let input = transcript(
                 session.compacted_summary.as_deref(),
                 &session.messages[session.summary_through..split],
             );
-            match client.complete(SUMMARY_SYSTEM, &input, 700).await {
+            let summary = tokio::select! {
+                summary = client.complete(SUMMARY_SYSTEM, &input, 700) => summary,
+                _ = crate::llm::cancelled(cancel) => Err(LlmError::Cancelled),
+            };
+            match summary {
                 Ok(summary) => {
                     summarized_messages = split - session.summary_through;
                     session.compacted_summary =
@@ -215,6 +249,77 @@ mod tests {
     fn summary_index_is_respected() {
         let history = vec![user("u0"), user("u1"), user("u2")];
         assert_eq!(split_for_summary(&history, 1, 1), 2);
+    }
+
+    /// Répond toujours la même chose à chaque requête, comme un modèle factice.
+    async fn fake_model(status: &'static str, reply: &'static str) -> ChatClient {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = Vec::new();
+                let mut buffer = vec![0u8; 65536];
+                loop {
+                    let read = socket.read(&mut buffer).await.unwrap_or(0);
+                    request.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&request).to_string();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        if read == 0 { break; }
+                        continue;
+                    };
+                    let length = head
+                        .to_lowercase()
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                        .unwrap_or(0);
+                    if body.len() >= length || read == 0 {
+                        break;
+                    }
+                }
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        ChatClient::from_url(format!("http://{address}"), reqwest::Client::new())
+    }
+
+    /// Dix tours d'environ 400 tokens chacun.
+    fn long_session() -> Session {
+        let mut session = Session::new(None);
+        for index in 0..10 {
+            session.messages.push(user(&format!("u{index} {}", "x".repeat(600))));
+            session.messages.push(Message::assistant(Some("a".repeat(600)), None, vec![]));
+        }
+        session
+    }
+
+    #[tokio::test]
+    async fn compaction_summarizes_what_fits_in_half_the_budget() {
+        let client = fake_model("200 OK", r#"{"choices":[{"message":{"content":"résumé"}}]}"#).await;
+        let mut session = long_session();
+        let cancel = AtomicBool::new(false);
+        let prepared = prepare(&client, &Config::default(), &mut session, "s", &[], 3000, false, None, &cancel).await;
+        assert_eq!(session.compacted_summary.as_deref(), Some("résumé"));
+        // Six tours sont éligibles, seuls trois tiennent dans 1500 tokens.
+        assert_eq!(prepared.summarized_messages, 6);
+        assert_eq!(session.summary_through, 6);
+        assert_eq!(session.messages[6].role, "user");
+    }
+
+    #[tokio::test]
+    async fn a_failed_summary_falls_back_to_trimming() {
+        let client = fake_model("500 Internal Server Error", r#"{"error":"panne"}"#).await;
+        let mut session = long_session();
+        let cancel = AtomicBool::new(false);
+        let prepared = prepare(&client, &Config::default(), &mut session, "s", &[], 3000, false, None, &cancel).await;
+        assert_eq!(prepared.summarized_messages, 0);
+        assert!(session.compacted_summary.is_none());
+        assert_eq!(session.summary_through, 0);
+        assert!(prepared.dropped > 0);
     }
 
     #[test]

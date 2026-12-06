@@ -46,7 +46,7 @@ pub async fn inspect(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         .env("PYTHONUTF8", "1")
         .env("MPLBACKEND", "Agg");
     #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
+    command.creation_flags(crate::server::CREATE_NO_WINDOW);
 
     let output = tokio::time::timeout(Duration::from_secs(150), command.output()).await;
     let _ = std::fs::remove_file(&script);

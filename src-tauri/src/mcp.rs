@@ -193,7 +193,7 @@ fn server_command(server: &McpServer) -> tokio::process::Command {
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    cmd.creation_flags(crate::server::CREATE_NO_WINDOW);
     // Own process group, so kill_tree also ends what npx or uvx started.
     #[cfg(unix)]
     cmd.process_group(0);
@@ -757,6 +757,7 @@ pub async fn discover(servers: &[McpServer]) -> (Tools, Vec<String>) {
 
 /// Runs a tool and returns its text, or its structured content. A question
 /// the server asks on the way gets a refusal: nobody is there to answer.
+#[cfg(test)]
 pub async fn call(servers: &[McpServer], tool: &McpTool, args: &Value) -> Result<Value, String> {
     call_asking(servers, tool, args, &|_: String, _: Vec<Choice>| -> BoxFuture<'static, Option<String>> {
         Box::pin(async { None })

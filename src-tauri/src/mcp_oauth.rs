@@ -274,11 +274,17 @@ async fn find_auth_server(http: &reqwest::Client, server: &McpServer) -> Result<
             meta["authorization_endpoint"].as_str(),
             meta["token_endpoint"].as_str(),
         ) {
+            // Agion y envoie le code, le vérificateur PKCE et le secret client.
+            secure_endpoint(token, "du jeton")?;
+            let registration = meta["registration_endpoint"].as_str();
+            if let Some(registration) = registration {
+                secure_endpoint(registration, "d'enregistrement")?;
+            }
             return Ok((
                 AuthServer {
                     authorization_endpoint: authorize.to_string(),
                     token_endpoint: token.to_string(),
-                    registration_endpoint: meta["registration_endpoint"].as_str().map(str::to_string),
+                    registration_endpoint: registration.map(str::to_string),
                 },
                 resource,
             ));
@@ -430,12 +436,8 @@ fn authorize_url(
     verifier: &str,
     resource: Option<&str>,
 ) -> Result<Url, String> {
-    let mut url = Url::parse(endpoint).map_err(|e| format!("adresse d'autorisation invalide : {e}"))?;
     // The system opens it: another scheme could launch a program.
-    let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
-    if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
-        return Err(format!("adresse d'autorisation refusée : {endpoint} n'est pas en https"));
-    }
+    let mut url = secure_endpoint(endpoint, "d'autorisation")?;
     {
         let mut query = url.query_pairs_mut();
         query
@@ -456,6 +458,16 @@ fn authorize_url(
         if url_host(endpoint) == "accounts.google.com" {
             query.append_pair("access_type", "offline").append_pair("prompt", "consent");
         }
+    }
+    Ok(url)
+}
+
+/// `endpoint` lu, seulement en https ou sur cette machine.
+fn secure_endpoint(endpoint: &str, what: &str) -> Result<Url, String> {
+    let url = Url::parse(endpoint).map_err(|e| format!("adresse {what} invalide : {e}"))?;
+    let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
+        return Err(format!("adresse {what} refusée : {endpoint} n'est pas en https"));
     }
     Ok(url)
 }
@@ -524,6 +536,37 @@ mod tests {
             challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
+    }
+
+    /// L'adresse du jeton reçoit le code et le secret : https, comme la page d'autorisation.
+    #[tokio::test]
+    async fn metadata_endpoints_must_be_https() {
+        assert!(secure_endpoint("https://auth.example.com/token", "du jeton").is_ok());
+        assert!(secure_endpoint("http://127.0.0.1:9/token", "du jeton").is_ok());
+        assert!(secure_endpoint("http://auth.example.com/token", "du jeton").is_err());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let meta = json!({
+            "authorization_endpoint": format!("{issuer}/authorize"),
+            "token_endpoint": "http://auth.example.com/token"
+        })
+        .to_string();
+        let task = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let _ = read_request(&mut socket).await;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{meta}",
+                    meta.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        let mut server = McpServer::default();
+        server.auth.issuer = issuer;
+        let error = find_auth_server(&reqwest::Client::new(), &server).await.unwrap_err();
+        assert!(error.contains("auth.example.com"), "{error}");
+        task.abort();
     }
 
     /// A small authorization server and MCP server in one: metadata,

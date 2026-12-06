@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
-import type { Config } from "../../lib/types";
+import type { ApiProbe, Config } from "../../lib/types";
+import { api } from "../../lib/api";
 import { ModelsTab } from "./ModelsTab";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("../../lib/api", () => ({ api: { testApiConnection: vi.fn() }, errorMessage: String }));
 
 const deepseek = {
   id: "p1",
@@ -48,4 +51,30 @@ test("advanced settings show the technical fields", () => {
   show(true);
   expect(screen.getByText("Adresse de l'API")).toBeTruthy();
   expect(screen.getByText("Fenêtre de contexte")).toBeTruthy();
+});
+
+test("a key typed during the connection test is kept when the test ends", async () => {
+  let finish: (probe: ApiProbe) => void = () => {};
+  vi.mocked(api.testApiConnection).mockReturnValue(new Promise((resolve) => (finish = resolve)));
+  function Stateful() {
+    const [config, setConfig] = useState(draft);
+    return (
+      <ModelsTab
+        draft={config}
+        update={setConfig}
+        expert={false}
+        models={[]}
+        onRefreshModels={async () => {}}
+        onOpenServer={() => {}}
+      />
+    );
+  }
+  render(<Stateful />);
+  fireEvent.click(screen.getByRole("button", { name: "Vérifier la connexion" }));
+  const key = screen.getByPlaceholderText("sk-…") as HTMLInputElement;
+  fireEvent.change(key, { target: { value: "sk-nouvelle" } });
+  await act(async () =>
+    finish({ models: ["deepseek-flash"], context_windows: { "deepseek-flash": 64_000 } } as unknown as ApiProbe),
+  );
+  expect(key.value).toBe("sk-nouvelle");
 });

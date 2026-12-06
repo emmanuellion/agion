@@ -67,7 +67,7 @@ pub(crate) async fn interpreter(
 
 #[cfg(windows)]
 fn no_window(command: &mut tokio::process::Command) {
-    command.creation_flags(0x0800_0000);
+    command.creation_flags(crate::server::CREATE_NO_WINDOW);
 }
 
 #[cfg(not(windows))]

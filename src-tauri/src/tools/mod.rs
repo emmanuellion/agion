@@ -307,7 +307,7 @@ impl ToolRegistry {
         };
         let paths = resolve_paths(ctx, spec, args);
         Assessment {
-            risk: html_page(spec, args, escalate(spec.risk, &paths)),
+            risk: html_page(spec, args, &paths, escalate(spec.risk, &paths)),
             summary: summarize(spec, args, &paths),
             outside: paths.outside,
             invalid: paths.invalid,
@@ -320,9 +320,6 @@ impl ToolRegistry {
         args: &Value,
         max_chars: usize,
     ) -> ToolResult {
-        if let Some(tool) = ctx.mcp_tool(name) {
-            return Self::wrap(crate::mcp::call(&ctx.tools.mcp_servers, tool, args).await, max_chars);
-        }
         let result = match Self::find(name).map(|spec| &spec.handler) {
             Some(Handler::Blocking(run)) => {
                 let (run, ctx, args) = (*run, ctx.clone(), args.clone());
@@ -420,11 +417,14 @@ fn escalate(risk: Risk, paths: &ResolvedPaths) -> Risk {
 }
 
 /// inspect_artifact runs an HTML page's scripts in Chrome: it asks first, like browse.
-fn html_page(spec: &ToolSpec, args: &Value, risk: Risk) -> Risk {
-    let html = opt_str(args, "path").is_some_and(|path| {
+fn html_page(spec: &ToolSpec, args: &Value, paths: &ResolvedPaths, risk: Risk) -> Risk {
+    let is_html = |path: &str| {
         let path = path.trim().to_ascii_lowercase();
         path.ends_with(".html") || path.ends_with(".htm")
-    });
+    };
+    // Le chemin résolu compte aussi : « index.html. » sous Windows, ou un lien vers une page.
+    let html = opt_str(args, "path").is_some_and(|path| is_html(&path))
+        || paths.pretty.iter().any(|(_, path)| is_html(path));
     if spec.name == "inspect_artifact" && html && risk == Risk::Read {
         return Risk::Write;
     }
@@ -647,6 +647,28 @@ mod tests {
         let doc = ToolRegistry::assess(&ctx, "inspect_artifact", &json!({"path": "rapport.docx"}));
         assert_eq!(doc.risk, Risk::Read);
         assert!(!ToolRegistry::mutates(&ctx, "inspect_artifact"));
+    }
+
+    /// Windows ouvre « page.html. » comme « page.html » : le chemin résolu décide.
+    #[cfg(windows)]
+    #[test]
+    fn a_trailing_dot_does_not_hide_an_html_page() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("page.html"), "<script></script>").unwrap();
+        let ctx = test_context(tmp.path());
+        let page = ToolRegistry::assess(&ctx, "inspect_artifact", &json!({"path": "page.html."}));
+        assert_eq!(page.risk, Risk::Write);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_an_html_page_asks_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("page.html"), "<script></script>").unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("page.html"), tmp.path().join("page.txt")).unwrap();
+        let ctx = test_context(tmp.path());
+        let page = ToolRegistry::assess(&ctx, "inspect_artifact", &json!({"path": "page.txt"}));
+        assert_eq!(page.risk, Risk::Write);
     }
 
     #[test]

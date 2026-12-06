@@ -210,7 +210,7 @@ pub async fn diagnostics(ctx: &ToolContext, args: &Value) -> Result<Value, Strin
         .stderr(Stdio::null())
         .kill_on_drop(true);
     #[cfg(windows)]
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    command.creation_flags(crate::server::CREATE_NO_WINDOW);
     let mut child = command
         .spawn()
         .map_err(|e| format!("lancement LSP impossible : {e}"))?;

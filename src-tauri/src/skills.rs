@@ -88,9 +88,9 @@ pub fn list(data_dir: &Path) -> Vec<Skill> {
     skills
 }
 
-pub fn save(data_dir: &Path, mut skill: Skill) -> Result<Skill, String> {
-    skill.id = skill
-        .id
+/// Identifiant sûr comme nom de fichier : minuscules, chiffres, - et _.
+fn clean_id(id: &str) -> String {
+    let id: String = id
         .trim()
         .to_lowercase()
         .chars()
@@ -102,7 +102,11 @@ pub fn save(data_dir: &Path, mut skill: Skill) -> Result<Skill, String> {
             }
         })
         .collect();
-    skill.id = skill.id.trim_matches('-').to_string();
+    id.trim_matches('-').to_string()
+}
+
+pub fn save(data_dir: &Path, mut skill: Skill) -> Result<Skill, String> {
+    skill.id = clean_id(&skill.id);
     skill.name = skill.name.trim().to_string();
     skill.description = skill.description.trim().to_string();
     skill.instructions = skill.instructions.trim().to_string();
@@ -120,19 +124,7 @@ pub fn save(data_dir: &Path, mut skill: Skill) -> Result<Skill, String> {
 }
 
 pub fn delete(data_dir: &Path, id: &str) -> Result<(), String> {
-    let id: String = id
-        .trim()
-        .to_lowercase()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let path = file_for(data_dir, id.trim_matches('-'));
+    let path = file_for(data_dir, &clean_id(id));
     if path.exists() {
         std::fs::remove_file(path).map_err(|e| e.to_string())?;
     }

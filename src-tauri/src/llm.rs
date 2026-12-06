@@ -8,6 +8,17 @@ use std::time::Duration;
 use crate::sessions::{ToolCall, Usage};
 
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// Durée maximale d'une réponse en flux. Le délai de 900 s du client partagé
+/// couperait une longue génération locale ; STREAM_IDLE_TIMEOUT attrape un flux bloqué.
+const STREAM_MAX_DURATION: Duration = Duration::from_secs(86_400);
+
+/// Se termine quand l'utilisateur appuie sur Stop : à mettre en course avec une
+/// attente pour qu'elle ne retienne pas l'arrêt.
+pub async fn cancelled(flag: &AtomicBool) {
+    while !flag.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum LlmError {
@@ -327,7 +338,10 @@ impl ChatClient {
             if cancel.load(Ordering::Relaxed) {
                 return Err(LlmError::Cancelled);
             }
-            let next = tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.next()).await;
+            let next = tokio::select! {
+                next = tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.next()) => next,
+                _ = cancelled(cancel) => return Err(LlmError::Cancelled),
+            };
             match next {
                 Err(_) => return Err(LlmError::Stream("délai dépassé sans nouveau token".into())),
                 Ok(None) => break,
@@ -356,21 +370,19 @@ impl ChatClient {
             if cancel.load(Ordering::Relaxed) {
                 return Err(LlmError::Cancelled);
             }
-            let resp = self
+            let send = self
                 .auth(
                     self.http
                         .post(&self.chat_url)
+                        .timeout(STREAM_MAX_DURATION)
                         .json(&self.chat_body(messages, tools, params)),
                 )
-                .send()
-                .await
-                .map_err(|e| {
-                    if cancel.load(Ordering::Relaxed) {
-                        LlmError::Cancelled
-                    } else {
-                        LlmError::Http(e.to_string())
-                    }
-                })?;
+                .send();
+            // Abandonner l'envoi coupe la requête : Stop n'attend pas le premier octet.
+            let resp = tokio::select! {
+                resp = send => resp.map_err(|e| LlmError::Http(e.to_string()))?,
+                _ = cancelled(cancel) => return Err(LlmError::Cancelled),
+            };
             if resp.status().is_success() {
                 return Ok(resp);
             }
@@ -746,6 +758,46 @@ mod tests {
         assert_eq!(bodies[2]["max_completion_tokens"], 50);
         assert!(bodies[2].get("max_tokens").is_none());
         assert!(bodies[2].get("temperature").is_none());
+    }
+
+    /// Stop doit couper une requête sans réponse, puis un flux sans premier token.
+    #[tokio::test]
+    async fn stop_interrupts_a_silent_server() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for headers in [None, Some("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buffer = vec![0u8; 8192];
+                let _ = socket.read(&mut buffer).await;
+                if let Some(headers) = headers {
+                    socket.write_all(headers.as_bytes()).await.unwrap();
+                }
+                std::future::pending::<()>().await;
+            });
+            let client = ChatClient::from_url(format!("http://{address}"), reqwest::Client::new());
+            let cancel = Arc::new(AtomicBool::new(false));
+            let flag = cancel.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                flag.store(true, Ordering::Relaxed);
+            });
+            let params = ChatParams {
+                temperature: 0.3,
+                top_p: 0.9,
+                max_tokens: 100,
+                reasoning_effort: "none".into(),
+                grammar: None,
+            };
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(5),
+                client.stream_chat(&[], &[], &params, &cancel, &mut |_, _| {}),
+            )
+            .await;
+            assert!(matches!(outcome, Ok(Err(LlmError::Cancelled))), "{outcome:?}");
+            server.abort();
+        }
     }
 
     #[test]

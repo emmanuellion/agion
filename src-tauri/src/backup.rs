@@ -100,8 +100,9 @@ fn read_manifest(dir: &Path) -> Option<Manifest> {
 }
 
 /// Records the state of `paths` before one operation, so a single undo puts
-/// them all back. Paths too large to copy are recorded without content: undo
-/// then reports the operation as not undoable instead of skipping it.
+/// them all back. Paths too large or impossible to copy are recorded without
+/// content: undo then reports the operation as not undoable instead of
+/// skipping it and reverting an older one.
 pub fn snapshot(data_dir: &Path, paths: &[&Path], label: &str) -> std::io::Result<()> {
     let too_large = paths.iter().fold(0u64, |total, path| {
         total.saturating_add(dir_size(path, MAX_BACKUP_BYTES.saturating_sub(total)))
@@ -116,12 +117,10 @@ pub fn snapshot(data_dir: &Path, paths: &[&Path], label: &str) -> std::io::Resul
         let target = root.join(format!("data-{index}"));
         let backup = match &metadata {
             Some(metadata) if !too_large && metadata.is_dir() => {
-                copy_dir(path, &target)?;
-                Some(target)
+                copy_dir(path, &target).ok().map(|_| target)
             }
             Some(metadata) if !too_large && metadata.is_file() => {
-                std::fs::copy(path, &target)?;
-                Some(target)
+                std::fs::copy(path, &target).ok().map(|_| target)
             }
             _ => None,
         };
@@ -180,7 +179,7 @@ pub fn undo_last(data_dir: &Path) -> Result<String, String> {
         // (A restore that fails below stays pending: its backup is kept for a retry.)
         mark_restored(&mut manifest)?;
         return Err(format!(
-            "« {} » touchait trop de données pour être sauvegardé : cette modification ne peut pas être annulée. Le prochain essai annulera la précédente.",
+            "« {} » n'a pas pu être sauvegardé (trop de données ou fichier illisible) : cette modification ne peut pas être annulée. Le prochain essai annulera la précédente.",
             manifest.label
         ));
     }
@@ -317,6 +316,28 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&small).unwrap(), "après");
         undo_last(&data).unwrap();
         assert_eq!(std::fs::read_to_string(&small).unwrap(), "avant");
+    }
+
+    /// Un fichier verrouillé ne se copie pas : l'opération reste enregistrée,
+    /// sinon l'annulation suivante défait la précédente.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_cannot_be_copied_is_reported_then_skipped() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let small = dir.path().join("petit.txt");
+        let locked = dir.path().join("verrou.txt");
+        std::fs::write(&small, "avant").unwrap();
+        snapshot(&data, &[&small], "modifier petit").unwrap();
+        std::fs::write(&small, "après").unwrap();
+        std::fs::write(&locked, "x").unwrap();
+        let _lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&locked).unwrap();
+        snapshot(&data, &[&locked], "écrire verrou").unwrap();
+
+        let error = undo_last(&data).unwrap_err();
+        assert!(error.contains("écrire verrou"), "{error}");
+        assert_eq!(std::fs::read_to_string(&small).unwrap(), "après");
     }
 
     #[test]

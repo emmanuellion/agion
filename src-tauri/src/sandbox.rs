@@ -50,7 +50,7 @@ pub fn kill_tree(pid: u32) {
         use std::os::windows::process::CommandExt;
         let _ = std::process::Command::new("taskkill")
             .args(["/T", "/F", "/PID", &pid.to_string()])
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .creation_flags(crate::server::CREATE_NO_WINDOW)
             .output();
     }
     #[cfg(unix)]
@@ -306,6 +306,10 @@ fn windows_sandbox(
     };
     // Grants are ACEs set recursively on every file and left behind, so keep
     // them narrow: no %TEMP% or whole data_dir (config, sessions, backups).
+    // shortcut: chaque run laisse une ACE d'un SID AppContainer neuf sur chaque
+    // fichier accordé ; le crate ne réutilise jamais une identité et ne retire
+    // pas ses grants, et n'expose pas le SID. À reprendre quand sandboxrs-windows
+    // retirera ses ACE au Drop (ou offrira une identité stable).
     let scratch = scratch_dir(data_dir);
     std::fs::create_dir_all(&scratch)
         .map_err(|error| format!("dossier temporaire du sandbox impossible : {error}"))?;
@@ -319,11 +323,19 @@ fn windows_sandbox(
     let mut builder = Sandbox::builder(workspace)
         .read_write(workspace)
         .read_write(&scratch)
-        .read_write(cwd)
         .timeout(Duration::from_secs(timeout_secs.clamp(1, 300)))
         .max_memory(2 * 1024 * 1024 * 1024)
         .max_processes(32)
         .identity("agion");
+    // Un cwd dans l'espace de travail est déjà couvert : un second grant
+    // reparcourrait son arbre et doublerait les ACE.
+    let canonical = |path: &Path| crate::security::canonicalize(path).ok();
+    let cwd_inside = canonical(cwd)
+        .zip(canonical(workspace))
+        .is_some_and(|(cwd, workspace)| cwd.starts_with(workspace));
+    if !cwd_inside {
+        builder = builder.read_write(cwd);
+    }
     // Program folder and its parent (the bundled python/ and the resource dir);
     // a batch in scratch is already covered and must not open data_dir.
     if !program.starts_with(&scratch) {

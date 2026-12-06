@@ -26,12 +26,14 @@ pub async fn read(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         .arg("-c")
         .arg(include_str!("read_document.py"))
         .arg(request.to_string())
+        // Avec -c, Python importe d'abord depuis son dossier courant : pas celui de l'app.
+        .current_dir(&ctx.data_dir)
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUTF8", "1");
     #[cfg(windows)]
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    command.creation_flags(crate::server::CREATE_NO_WINDOW);
 
     let output = tokio::time::timeout(TIMEOUT, command.output())
         .await

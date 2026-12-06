@@ -14,7 +14,7 @@ use crate::state::{AppPaths, AppState};
 use std::os::windows::process::CommandExt;
 /// Child consoles would flash over the GUI app.
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub struct ServerManager {
     paths: AppPaths,
@@ -42,7 +42,13 @@ impl ServerManager {
         }
     }
 
-    pub fn status(&self) -> ServerStatus {
+    pub fn status(&mut self) -> ServerStatus {
+        // Une fois prêt, plus rien ne surveille le processus : sa mort se voit ici.
+        if self.status.state == "running"
+            && matches!(self.poll_child(self.generation), ChildPoll::Exited(_))
+        {
+            return self.finish(self.generation, Err("llama-server s'est arrêté".into()));
+        }
         self.status.clone()
     }
 
@@ -97,7 +103,7 @@ impl ServerManager {
             .kill_on_drop(true);
         #[cfg(windows)]
         {
-            cmd.creation_flags(0x0800_0000);
+            cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
         let child = cmd.spawn().map_err(|e| {
@@ -558,5 +564,20 @@ mod tests {
     fn finds_a_free_port() {
         let port = choose_port(18080);
         assert!(port >= 18080);
+    }
+
+    #[tokio::test]
+    async fn a_dead_server_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = ServerManager::new(AppPaths::from_data_dir(dir.path().to_path_buf()));
+        let (program, args) = if cfg!(windows) { ("cmd", ["/C", "exit 3"]) } else { ("sh", ["-c", "exit 3"]) };
+        let mut child = Command::new(program).args(args).spawn().unwrap();
+        child.wait().await.unwrap();
+        server.child = Some(child);
+        server.status.state = "running".into();
+
+        let status = server.status();
+        assert_eq!(status.state, "error");
+        assert!(status.error.unwrap().starts_with("llama-server s'est arrêté"));
     }
 }

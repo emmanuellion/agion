@@ -52,6 +52,9 @@ pub enum AgentEvent {
         session_id: String,
         call_id: String,
         allowed: bool,
+        /// Valeur choisie parmi celles d'un serveur (DENY_ONCE refuse, même avec allowed à true).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        choice: Option<String>,
     },
     ToolFinished {
         session_id: String,

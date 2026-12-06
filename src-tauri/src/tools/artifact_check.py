@@ -1,3 +1,4 @@
+import html
 import json
 import os
 import re
@@ -140,7 +141,7 @@ def html_document(title, body):
     return f"""<!doctype html>
 <html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title>
+<title>{html.escape(str(title))}</title>
 <style>
 @page {{ margin: 18mm; }}
 body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; color: #1c2430; line-height: 1.55; }}
@@ -193,9 +194,9 @@ def office_preview(path, out_dir, max_pages):
             workbook = load_workbook(path, data_only=False, read_only=True)
             parts = []
             for sheet in workbook.worksheets:
-                parts.append(f"<h2>{sheet.title}</h2><table>")
+                parts.append(f"<h2>{html.escape(str(sheet.title))}</h2><table>")
                 for row in sheet.iter_rows(min_row=1, max_row=min(sheet.max_row, 80), max_col=min(sheet.max_column, 16), values_only=True):
-                    parts.append("<tr>" + "".join(f"<td>{'' if cell is None else cell}</td>" for cell in row) + "</tr>")
+                    parts.append("<tr>" + "".join(f"<td>{'' if cell is None else html.escape(str(cell))}</td>" for cell in row) + "</tr>")
                 parts.append("</table>")
             body = "".join(parts)
         elif suffix == ".pptx":
@@ -206,7 +207,7 @@ def office_preview(path, out_dir, max_pages):
                 texts = []
                 for shape in slide.shapes:
                     if hasattr(shape, "text") and shape.text.strip():
-                        texts.append(f"<p>{shape.text}</p>")
+                        texts.append(f"<p>{html.escape(str(shape.text))}</p>")
                 parts.append(f"<section class='slide'><h2>Diapositive {index}</h2>{''.join(texts) or '<p class=muted>(vide)</p>'}</section>")
             body = "".join(parts)
     except Exception as error:

@@ -88,3 +88,19 @@ test("shortcuts are ignored while a dialog is open", () => {
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }));
   expect(palette).toHaveBeenCalledTimes(1);
 });
+
+test("a slow conversation opened before a fast one does not replace it", async () => {
+  mocked.getSession.mockResolvedValueOnce(session("c"));
+  const { result } = renderHook(() => useSessions(vi.fn(), undefined));
+  await act(() => result.current.start([summary("c")]));
+
+  let slow: (value: Session) => void = () => {};
+  mocked.getSession.mockReturnValueOnce(new Promise((resolve) => (slow = resolve)));
+  mocked.getSession.mockResolvedValueOnce(session("b"));
+  act(() => result.current.selectSession("a"));
+  act(() => result.current.selectSession("b"));
+  await act(async () => {});
+  expect(result.current.currentId).toBe("b");
+  await act(async () => slow(session("a")));
+  expect(result.current.currentId).toBe("b");
+});

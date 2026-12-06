@@ -115,7 +115,7 @@ async fn run_plain(ctx: &ToolContext, command: &str, cwd: &std::path::Path, time
 
     #[cfg(windows)]
     {
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        cmd.creation_flags(crate::server::CREATE_NO_WINDOW);
     }
 
     let started = Instant::now();
@@ -405,7 +405,7 @@ pub mod jobs {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            std_cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            std_cmd.creation_flags(crate::server::CREATE_NO_WINDOW);
         }
         // Own process group, so stop can kill what sh started.
         #[cfg(unix)]

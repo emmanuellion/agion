@@ -66,7 +66,7 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         .env("PAGER", "cat")
         .env("GIT_OPTIONAL_LOCKS", "0");
     #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
+    command.creation_flags(crate::server::CREATE_NO_WINDOW);
 
     let output = tokio::time::timeout(GIT_TIMEOUT, command.output())
         .await
@@ -102,7 +102,7 @@ async fn repo_filters(cwd: &std::path::Path) -> Result<Vec<String>, String> {
         .stdin(Stdio::null())
         .kill_on_drop(true);
     #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
+    command.creation_flags(crate::server::CREATE_NO_WINDOW);
     let Ok(Ok(output)) = tokio::time::timeout(GIT_TIMEOUT, command.output()).await else {
         return Err("git introuvable ou impossible à lancer".into());
     };

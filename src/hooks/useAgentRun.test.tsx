@@ -88,3 +88,27 @@ test("a cancelled run is told by its flag, not by its text", async () => {
   });
   expect(result.current.error).toBe("Requête annulée par le serveur");
 });
+
+const failInBackground = async (thenFinish: boolean) => {
+  const { result } = renderHook(() => useAgentRun(vi.fn(), () => {}));
+  act(() => result.current.show({ id: "a", messages: [] } as unknown as Session));
+  await act(async () => {});
+  act(() => {
+    emit({ type: "run_started", session_id: "b", messages: [] } as unknown as AgentEvent);
+    emit({ type: "error", session_id: "b", message: "Réponse tronquée", cancelled: false });
+    if (thenFinish) emit({ type: "run_finished", session_id: "b" } as unknown as AgentEvent);
+  });
+  return result;
+};
+
+test("a run that failed on another conversation stays failed after run_finished", async () => {
+  const result = await failInBackground(true);
+  expect(result.current.runs.b?.state).toBe("failed");
+});
+
+test("opening a conversation whose run failed in the background shows the error", async () => {
+  const result = await failInBackground(false);
+  act(() => result.current.show({ id: "b", messages: [] } as unknown as Session));
+  expect(result.current.error).toBe("Réponse tronquée");
+  expect(result.current.runs.b).toBeUndefined();
+});

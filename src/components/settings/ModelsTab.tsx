@@ -194,12 +194,17 @@ export function ModelsTab({ draft, update, expert, models, onRefreshModels, onOp
           key={current.id}
           profile={current}
           expert={expert}
+          // From the latest config: a connection test ends after edits made meanwhile.
           onChange={(patch) =>
-            setModel({
-              profiles: profiles.map((item) =>
-                item.id === current.id ? { ...item, ...patch } : item,
-              ),
-            })
+            update((config) => ({
+              ...config,
+              model: {
+                ...config.model,
+                profiles: config.model.profiles.map((item) =>
+                  item.id === current.id ? { ...item, ...patch } : item,
+                ),
+              },
+            }))
           }
         />
       ) : (

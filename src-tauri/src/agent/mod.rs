@@ -288,7 +288,6 @@ impl<'a> Run<'a> {
         reasoning: Option<String>,
         tool_calls: Vec<ToolCall>,
     ) {
-        let no_calls = tool_calls.is_empty();
         let message = Message::assistant(content, reasoning, tool_calls);
         session.messages.push(message.clone());
         session.touch();
@@ -296,10 +295,9 @@ impl<'a> Run<'a> {
             session_id: session.id.clone(),
             message,
         });
-        // With tool calls, the first result saves the session anyway.
-        if no_calls {
-            self.host.persist(session).await;
-        }
+        // Enregistré même avec des appels : pendant qu'une validation attend,
+        // la session rouverte doit déjà montrer ce tour.
+        self.host.persist(session).await;
     }
 
     /// The run ends on a turn with nothing to run: says so when that turn is
@@ -404,6 +402,7 @@ impl<'a> Run<'a> {
             self.budget,
             structured,
             self.tools.vision.then_some(self.data_dir),
+            self.host.cancel_token(),
         )
         .await;
         self.report_context(session, &prepared).await;
@@ -606,7 +605,13 @@ impl<'a> Run<'a> {
         };
 
         let started = Instant::now();
-        let result = self.run_tool(session, &name, &args, &assessment, denied).await;
+        // Stop n'attend pas la fin de l'outil : l'abandonner l'arrête, et
+        // run_calls lui donne le résultat « appel annulé ».
+        let host = self.host;
+        let result = tokio::select! {
+            result = self.run_tool(session, &name, &args, &assessment, denied) => result,
+            _ = crate::llm::cancelled(host.cancel_token()) => return Err(AgentError::Cancelled),
+        };
         if !denied && assessment.invalid.is_none() {
             self.remember(signature, mutates, cacheable, &result);
         }
@@ -794,12 +799,17 @@ impl<'a> Run<'a> {
         let answer = if choices.is_empty() {
             self.host.approve(request).await.then(String::new)
         } else {
-            self.host.choose(request, &choices).await
+            // Seule une valeur proposée par le serveur compte, pour lui comme pour le journal.
+            self.host
+                .choose(request, &choices)
+                .await
+                .filter(|value| choices.iter().any(|choice| choice.value == *value))
         };
         self.host.emit(AgentEvent::ApprovalResolved {
             session_id,
             call_id,
             allowed: answer.is_some(),
+            choice: answer.clone().filter(|value| !value.is_empty()),
         });
         answer
     }
@@ -1097,6 +1107,8 @@ mod tests {
         cancel: AtomicBool,
         /// Presses Stop while an approval is pending.
         cancel_on_ask: bool,
+        /// Valeur choisie parmi celles d'un serveur, proposée ou non.
+        pick: Option<&'static str>,
     }
 
     impl TestHost {
@@ -1106,6 +1118,7 @@ mod tests {
                 allow,
                 cancel: AtomicBool::new(false),
                 cancel_on_ask: false,
+                pick: None,
             }
         }
     }
@@ -1121,6 +1134,14 @@ mod tests {
                 self.cancel.store(true, Ordering::Relaxed);
             }
             self.allow
+        }
+
+        async fn choose(&self, request: ApprovalRequest, choices: &[Choice]) -> Option<String> {
+            match self.pick {
+                Some(pick) => Some(pick.to_string()),
+                None if self.approve(request).await => crate::mcp::allow_once(choices),
+                None => None,
+            }
         }
 
         fn is_cancelled(&self) -> bool {
@@ -1233,6 +1254,40 @@ mod tests {
             .filter(|message| message.role == "tool")
             .filter_map(|message| message.content.clone())
             .collect()
+    }
+
+    /// Le journal reçoit le choix fait, et seulement s'il a été proposé.
+    #[tokio::test]
+    async fn an_approval_logs_only_an_offered_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = config(dir.path());
+        let client = ChatClient::from_url("http://127.0.0.1:9".into(), reqwest::Client::new());
+        let choices = vec![
+            Choice { value: "DENY_ONCE".into(), label: "Refuser".into() },
+            Choice { value: "ALLOW_ONCE".into(), label: "Autoriser une fois".into() },
+        ];
+        for (pick, expected) in [("DENY_ONCE", Some("DENY_ONCE")), ("PAS_PROPOSE", None)] {
+            let mut host = TestHost::new(true);
+            host.pick = Some(pick);
+            let run = Run::new(&host, &client, &cfg, dir.path(), dir.path(), Mode::Normal, Default::default());
+            let request = ApprovalRequest {
+                session_id: "s".into(),
+                call_id: "c".into(),
+                name: "mcp__agenda__envoyer".into(),
+                args: json!({}),
+                risk: Risk::Write,
+                summary: "Envoyer".into(),
+                reason: "Le serveur demande ton accord.".into(),
+            };
+            let answer = run.ask(request, choices.clone()).await;
+            assert_eq!(answer.as_deref(), expected);
+            let events = host.events.lock().unwrap();
+            let resolved = events.iter().find_map(|event| match event {
+                AgentEvent::ApprovalResolved { allowed, choice, .. } => Some((*allowed, choice.clone())),
+                _ => None,
+            });
+            assert_eq!(resolved, Some((expected.is_some(), expected.map(str::to_string))));
+        }
     }
 
     #[test]

@@ -121,7 +121,7 @@ impl AppState {
         // A previous run may have been force-quit, leaving llama-server alive.
         crate::server::cleanup_stale_server(&paths);
 
-        let mut cfg = config::load(&paths.settings_file);
+        let (mut cfg, safe_to_save) = config::load(&paths.settings_file);
         // A distribution zip keeps the .gguf next to the installer. Import it
         // (hard link when possible) so the app is self-contained after first run.
         if let Some(imported) = config::auto_import_model(&paths.models_dir, &mut cfg) {
@@ -135,7 +135,9 @@ impl AppState {
             let _ = std::fs::create_dir_all(&workspace);
             cfg.agent.workspace = workspace.to_string_lossy().to_string();
         }
-        if let Err(error) = config::save(&paths.settings_file, &cfg) {
+        if !safe_to_save {
+            eprintln!("agion: configuration illisible, réglages par défaut sans écraser le fichier");
+        } else if let Err(error) = config::save(&paths.settings_file, &cfg) {
             eprintln!("agion: impossible d'enregistrer la configuration : {error}");
         }
 
