@@ -137,7 +137,12 @@ export function Composer({
   }, [value]);
 
   useEffect(() => {
-    if (!running) input.current?.focus();
+    if (running) return;
+    // Never steal the focus from another field or from an open dialog.
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    if (document.querySelector('[role="dialog"]')) return;
+    input.current?.focus();
   }, [running, blocked]);
 
   // One entry per model the account can use. The model set in the profile
