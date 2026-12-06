@@ -23,6 +23,11 @@ const EXTENSION_PATH_RE = new RegExp(
   "gi",
 );
 const RELATIVE_DIRECTORY_RE = /(?<![\w./])((?:[\w.@+-]+\/)+[\w.@+-]+)/g;
+// Outside code, a bare "Node.js" or "config.json" is prose: a file needs a folder separator.
+const RELATIVE_FILE_RE = new RegExp(
+  `(?<![\\w./\\\\])((?:[\\w.@+-]+[\\\\/])+[\\w.@+-]+\\.(?:${EXTENSIONS}))(?![A-Za-z0-9])`,
+  "gi",
+);
 
 function trimTrailingPunctuation(value: string): string {
   return value.replace(/[.,;:!?]+$/, "").replace(/[)\]}>]+$/, "");
@@ -48,8 +53,9 @@ function findPaths(text: string, inCode: boolean): Array<{ start: number; end: n
   }
 
   const found: Array<{ start: number; end: number; path: string }> = [];
-  const patterns = [ABSOLUTE_RE, EXTENSION_PATH_RE];
-  if (inCode) patterns.push(RELATIVE_DIRECTORY_RE);
+  const patterns = inCode
+    ? [ABSOLUTE_RE, EXTENSION_PATH_RE, RELATIVE_DIRECTORY_RE]
+    : [ABSOLUTE_RE, RELATIVE_FILE_RE];
 
   for (const pattern of patterns) {
     for (const match of text.matchAll(pattern)) {
