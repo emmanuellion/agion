@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useState } from "react";
 import { Check, ChevronRight, FileSearch, Globe, Pencil, Terminal, Trash2, X } from "lucide-react";
-import type { Message, Risk } from "../../lib/types";
+import type { Message, MessageMeta, Risk } from "../../lib/types";
 import { api } from "../../lib/api";
 import { cn, formatDuration, plural, prettyJson } from "../../lib/format";
 
@@ -74,45 +74,78 @@ export const ToolRow = memo(function ToolRow({
   const failed = Boolean(meta.is_error);
   const output = useMemo(() => parseJson(message.content ?? ""), [message.content]);
   const result = resultOf(output);
-  const Icon = RISK_ICONS[meta.risk ?? "read"] ?? FileSearch;
-  const summary = meta.summary ?? meta.tool ?? message.name ?? "Outil";
-  const count = failed ? null : outcome(result);
+  const name = meta.tool ?? message.name;
 
   return (
     <div className={cn("tool", failed && "is-failed")}>
-      <button
-        type="button"
-        className="tool__head"
-        onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
-      >
-        <Icon size={14} className={cn("tool__icon", `risk-${meta.risk ?? "read"}`)} aria-hidden />
-        <span className="tool__summary" title={summary}>
-          {summary}
-        </span>
-        {count && <span className="tool__count">{count}</span>}
-        {failed && <span className="tool__failed">Échec</span>}
-        {Boolean(meta.duration_ms) && (
-          <span className="tool__duration">{formatDuration(meta.duration_ms ?? 0)}</span>
-        )}
-        <ChevronRight size={14} className={cn("tool__chevron", open && "is-open")} aria-hidden />
-      </button>
+      <ToolHead
+        meta={meta}
+        summary={meta.summary ?? name ?? "Outil"}
+        count={failed ? null : outcome(result)}
+        open={open}
+        onToggle={() => setOpen((value) => !value)}
+      />
 
       {failed && !open && <p className="tool__error">{errorOf(output)}</p>}
 
       <Artifact result={result} onOpenPath={onOpenPath} />
 
-      {open && (
-        <div className="tool__body">
-          <div className="tool__label">Arguments de {meta.tool ?? message.name}</div>
-          <pre>{prettyJson(parseJson(meta.args ?? {}))}</pre>
-          <div className="tool__label">Résultat</div>
-          <pre>{prettyJson(output)}</pre>
-        </div>
-      )}
+      {open && <ToolDetail name={name} args={meta.args} output={output} />}
     </div>
   );
 });
+
+/** The line always shown: kind of action, summary, count, state and duration. */
+function ToolHead({
+  meta,
+  summary,
+  count,
+  open,
+  onToggle,
+}: {
+  meta: MessageMeta;
+  summary: string;
+  count: string | null;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const risk = meta.risk ?? "read";
+  const Icon = RISK_ICONS[risk] ?? FileSearch;
+  return (
+    <button type="button" className="tool__head" onClick={onToggle} aria-expanded={open}>
+      <Icon size={14} className={cn("tool__icon", `risk-${risk}`)} aria-hidden />
+      <span className="tool__summary" title={summary}>
+        {summary}
+      </span>
+      {count && <span className="tool__count">{count}</span>}
+      {meta.is_error && <span className="tool__failed">Échec</span>}
+      {Boolean(meta.duration_ms) && (
+        <span className="tool__duration">{formatDuration(meta.duration_ms ?? 0)}</span>
+      )}
+      <ChevronRight size={14} className={cn("tool__chevron", open && "is-open")} aria-hidden />
+    </button>
+  );
+}
+
+/** Raw arguments and result, shown once the row is opened. */
+function ToolDetail({
+  name,
+  args,
+  output,
+}: {
+  name?: string | null;
+  args: unknown;
+  output: unknown;
+}) {
+  return (
+    <div className="tool__body">
+      <div className="tool__label">Arguments de {name}</div>
+      <pre>{prettyJson(parseJson(args ?? {}))}</pre>
+      <div className="tool__label">Résultat</div>
+      <pre>{prettyJson(output)}</pre>
+    </div>
+  );
+}
 
 /** Checks and page previews returned by inspect_artifact and browse. */
 function Artifact({
