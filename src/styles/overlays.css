@@ -133,6 +133,16 @@
   background: var(--removed);
 }
 
+.approval__note {
+  margin-top: var(--s3);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.approval__note + .approval__code {
+  margin-top: var(--s2);
+}
+
 .approval__warning {
   margin-top: var(--s3);
   color: var(--danger);
