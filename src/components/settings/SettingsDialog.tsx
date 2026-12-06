@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { X } from "lucide-react";
 import type { AppInfo, Config, ModelCandidate, SettingsTab } from "../../lib/types";
-import { errorMessage } from "../../lib/api";
 import { cn } from "../../lib/format";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
@@ -11,7 +10,8 @@ import { ModelsTab } from "./ModelsTab";
 import { SkillsTab } from "./SkillsTab";
 import { ToolsTab } from "./ToolsTab";
 import { WebTab } from "./WebTab";
-import { Toggle } from "./fields";
+import { Toggle, type TabProps } from "./fields";
+import { useSettingsDraft } from "./useSettingsDraft";
 
 const TABS: Array<[SettingsTab, string]> = [
   ["models", "Modèles"],
@@ -47,70 +47,14 @@ export function SettingsDialog({
   onOpenServer,
   onRestartServer,
 }: Props) {
-  const [draft, setDraft] = useState<Config>(() => structuredClone(config));
+  const settings = useSettingsDraft(config, onSave, onRestartServer);
+  const { draft, setDraft, dirty, saving, error, restart, restarting } = settings;
   const [tab, setTab] = useState(initialTab);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const expert = draft.ui.expert_mode;
-  const dirty = JSON.stringify(draft) !== JSON.stringify(config);
   const props = { draft, update: setDraft, expert };
-  const [restart, setRestart] = useState(false);
-  const [restarting, setRestarting] = useState(false);
-  const [savedTick, setSavedTick] = useState(0);
   const [confirmClose, setConfirmClose] = useState(false);
 
-  // "Enregistré" stays two seconds, or until the next edit.
-  useEffect(() => {
-    if (savedTick === 0) return;
-    const timer = window.setTimeout(() => setSavedTick(0), 2000);
-    return () => window.clearTimeout(timer);
-  }, [savedTick]);
-
-  const save = async () => {
-    if (saving || !dirty) return;
-    const sent = JSON.stringify(draft);
-    setSaving(true);
-    setError(null);
-    try {
-      const result = await onSave(draft);
-      // Take the stored values only if nothing was typed while saving.
-      setDraft((current) =>
-        JSON.stringify(current) === sent ? structuredClone(result.config) : current,
-      );
-      setRestart((value) => value || result.restart);
-      setSavedTick((value) => value + 1);
-    } catch (cause) {
-      setError(errorMessage(cause));
-    }
-    setSaving(false);
-  };
-
-  const restartServer = async () => {
-    setRestarting(true);
-    setError(null);
-    try {
-      await onRestartServer();
-      setRestart(false);
-    } catch (cause) {
-      setError(errorMessage(cause));
-    }
-    setRestarting(false);
-  };
-
   const requestClose = () => (dirty ? setConfirmClose(true) : onClose());
-
-  const saveRef = useRef(save);
-  saveRef.current = save;
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-        event.preventDefault();
-        void saveRef.current();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
 
   return (
     <>
@@ -150,19 +94,14 @@ export function SettingsDialog({
           </button>
           <div className="settings__content" key={tab}>
             <h2 className="settings__title">{TABS.find(([id]) => id === tab)?.[1]}</h2>
-            {tab === "models" && (
-              <ModelsTab
-                {...props}
-                models={models}
-                onRefreshModels={onRefreshModels}
-                onOpenServer={onOpenServer}
-              />
-            )}
-            {tab === "agent" && <AgentTab {...props} />}
-            {tab === "tools" && <ToolsTab {...props} />}
-            {tab === "web" && <WebTab {...props} />}
-            {tab === "skills" && <SkillsTab {...props} />}
-            {tab === "general" && <GeneralTab {...props} appInfo={appInfo} />}
+            <TabContent
+              tab={tab}
+              props={props}
+              models={models}
+              appInfo={appInfo}
+              onRefreshModels={onRefreshModels}
+              onOpenServer={onOpenServer}
+            />
           </div>
           <footer className="settings__footer">
             {error ? (
@@ -178,14 +117,14 @@ export function SettingsDialog({
               <button
                 type="button"
                 className="button"
-                onClick={() => void restartServer()}
+                onClick={() => void settings.restartServer()}
                 disabled={restarting}
               >
                 {restarting ? "Redémarrage" : "Redémarrer le serveur"}
               </button>
             )}
             <span className="settings__saved" role="status">
-              {savedTick > 0 && !dirty && "Enregistré"}
+              {settings.saved && "Enregistré"}
             </span>
             <button type="button" className="button" onClick={requestClose}>
               {dirty ? "Annuler" : "Fermer"}
@@ -193,7 +132,7 @@ export function SettingsDialog({
             <button
               type="button"
               className="button button--primary"
-              onClick={() => void save()}
+              onClick={() => void settings.save()}
               disabled={saving || !dirty}
               title="Ctrl+S"
             >
@@ -216,4 +155,43 @@ export function SettingsDialog({
       )}
     </>
   );
+}
+
+/** The fields of the section on screen. */
+function TabContent({
+  tab,
+  props,
+  models,
+  appInfo,
+  onRefreshModels,
+  onOpenServer,
+}: {
+  tab: SettingsTab;
+  props: TabProps;
+  models: ModelCandidate[];
+  appInfo: AppInfo | null;
+  onRefreshModels: () => Promise<void>;
+  onOpenServer: () => void;
+}) {
+  switch (tab) {
+    case "models":
+      return (
+        <ModelsTab
+          {...props}
+          models={models}
+          onRefreshModels={onRefreshModels}
+          onOpenServer={onOpenServer}
+        />
+      );
+    case "agent":
+      return <AgentTab {...props} />;
+    case "tools":
+      return <ToolsTab {...props} />;
+    case "web":
+      return <WebTab {...props} />;
+    case "skills":
+      return <SkillsTab {...props} />;
+    case "general":
+      return <GeneralTab {...props} appInfo={appInfo} />;
+  }
 }
