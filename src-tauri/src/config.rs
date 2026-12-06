@@ -416,6 +416,25 @@ impl Config {
         }
     }
 
+    /// Tools, tokens and connections go by name: a repeat becomes name-2, name-3..., like fromPreset.
+    fn rename_duplicate_mcp_servers(&mut self) {
+        let all: std::collections::HashSet<String> =
+            self.tools.mcp_servers.iter().map(|server| server.name.clone()).collect();
+        let mut taken = std::collections::HashSet::new();
+        for server in &mut self.tools.mcp_servers {
+            if server.name.is_empty() || taken.insert(server.name.clone()) {
+                continue;
+            }
+            let base = server.name.clone();
+            let mut n = 2;
+            while all.contains(&format!("{base}-{n}")) || taken.contains(&format!("{base}-{n}")) {
+                n += 1;
+            }
+            server.name = format!("{base}-{n}");
+            taken.insert(server.name.clone());
+        }
+    }
+
     /// Clamp user-provided values and make paths absolute.
     pub fn normalize(&mut self) {
         self.server.ctx = self.server.ctx.clamp(512, 262_144);
@@ -471,6 +490,7 @@ impl Config {
         self.tools.disabled.retain(|name| !name.trim().is_empty());
         self.tools.disabled.sort();
         self.tools.disabled.dedup();
+        self.rename_duplicate_mcp_servers();
         if !matches!(self.ui.theme.as_str(), "system" | "dark" | "light") {
             self.ui.theme = "system".to_string();
         }
@@ -890,6 +910,16 @@ pub fn save(path: &std::path::Path, cfg: &Config) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_mcp_server_names_get_a_number() {
+        let mut cfg = Config::default();
+        let named = |name: &str| McpServer { name: name.into(), ..Default::default() };
+        cfg.tools.mcp_servers = ["gmail", "gmail", "gmail-2", "gmail", "", ""].map(named).to_vec();
+        cfg.normalize();
+        let names: Vec<&str> = cfg.tools.mcp_servers.iter().map(|server| server.name.as_str()).collect();
+        assert_eq!(names, ["gmail", "gmail-3", "gmail-2", "gmail-4", "", ""]);
+    }
 
     #[test]
     fn loads_a_bom_config_and_keeps_an_unreadable_one() {

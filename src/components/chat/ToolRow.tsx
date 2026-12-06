@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { Check, ChevronRight, FileSearch, Globe, Pencil, Terminal, Trash2, X } from "lucide-react";
 import type { Message, Risk } from "../../lib/types";
 import { api } from "../../lib/api";
@@ -62,7 +62,7 @@ function errorOf(output: unknown): string {
   return typeof output === "string" ? output : "Erreur inconnue";
 }
 
-export function ToolRow({
+export const ToolRow = memo(function ToolRow({
   message,
   onOpenPath,
 }: {
@@ -112,7 +112,7 @@ export function ToolRow({
       )}
     </div>
   );
-}
+});
 
 /** Checks and page previews returned by inspect_artifact and browse. */
 function Artifact({

@@ -82,12 +82,14 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     if !matches!(action.as_str(), "screenshot" | "dom") {
         return Err("action navigateur inconnue (screenshot ou dom)".into());
     }
-    let url = target_url(ctx, &raw)?;
+    let mut url = target_url(ctx, &raw)?;
     if url.starts_with("http://") || url.starts_with("https://") {
         let parsed = url::Url::parse(&url).map_err(|e| format!("URL invalide : {e}"))?;
         // Same rule as fetch_url: no local or private network address, except
-        // a server the agent started in the background.
-        crate::tools::web::check_target(ctx, &parsed).await?;
+        // a server the agent started in the background. Chrome gets the end of
+        // the redirect chain, so it never follows a 302 to the local network.
+        // shortcut: JS or meta-refresh navigation inside the page is not checked; block Chrome's network (proxy) if that matters.
+        url = crate::tools::web::follow_redirects(ctx, parsed, "text/html,*/*;q=0.8").await?.1.to_string();
     }
     let chrome = find_chrome().ok_or_else(|| {
         "Chrome/Edge/Chromium introuvable. Installe un navigateur Chromium pour utiliser browse.".to_string()
@@ -194,23 +196,39 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn refuses_a_redirect_to_the_local_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext { shell_enabled: true, ..crate::tools::test_context(dir.path()) };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let _ = socket.read(&mut [0u8; 1024]).await;
+                let reply = "HTTP/1.1 302 Found\r\nLocation: http://192.168.1.1/admin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        // A background job announcing the port opens it, as for a dev server.
+        let command = if cfg!(windows) {
+            format!(r"echo http://127.0.0.1:^{port} && %SystemRoot%\System32\PING.EXE -n 30 127.0.0.1 >NUL")
+        } else {
+            format!("printf 'http://127.0.0.1:%s\\n' {port} && sleep 30")
+        };
+        let job = crate::tools::shell::run(&ctx, &json!({"command": command, "background": true, "wait_secs": 1}))
+            .await
+            .unwrap();
+        let url = format!("http://127.0.0.1:{port}/");
+        let error = run(&ctx, &json!({"url": url, "action": "dom"})).await.unwrap_err();
+        crate::tools::shell::status(&ctx, &json!({"job_id": job["job_id"], "action": "stop"})).await.unwrap();
+        assert!(error.contains("192.168.1.1"), "{error}");
+    }
+
     #[test]
     fn local_url_is_file_scheme() {
         let ctx_dir = tempfile::tempdir().unwrap();
-        let ctx = ToolContext {
-            guard: crate::security::PathGuard::new(ctx_dir.path(), false),
-            workspace: ctx_dir.path().to_path_buf(),
-            data_dir: ctx_dir.path().to_path_buf(),
-            resource_dir: ctx_dir.path().to_path_buf(),
-            tools: crate::config::ToolsConfig::default(),
-            shell_enabled: false,
-            python_enabled: false,
-            sandbox_enabled: false,
-            subagents: false,
-            vision: false,
-            mcp: Default::default(),
-            http: reqwest::Client::new(),
-        };
+        let ctx = crate::tools::test_context(ctx_dir.path());
         std::fs::write(ctx_dir.path().join("page.html"), "<h1>x</h1>").unwrap();
         let url = target_url(&ctx, "page.html").unwrap();
         assert!(url.starts_with("file://"));

@@ -311,25 +311,8 @@ fn write_all(ctx: &ToolContext, writes: &[Write]) -> Result<Vec<String>, String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ToolsConfig;
-    use crate::security::PathGuard;
 
-    fn ctx(dir: &std::path::Path) -> ToolContext {
-        ToolContext {
-            guard: PathGuard::new(dir, false),
-            workspace: dir.to_path_buf(),
-            data_dir: dir.to_path_buf(),
-            resource_dir: dir.to_path_buf(),
-            tools: ToolsConfig::default(),
-            shell_enabled: false,
-            python_enabled: false,
-            sandbox_enabled: false,
-            subagents: false,
-            vision: false,
-            mcp: Default::default(),
-            http: reqwest::Client::new(),
-        }
-    }
+    use crate::tools::test_context as ctx;
 
     #[tokio::test]
     async fn places_hunks_without_line_numbers_by_context() {

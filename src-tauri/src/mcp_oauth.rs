@@ -43,10 +43,8 @@ pub struct Tokens {
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
     pub connected: bool,
-    pub expires_at: Option<i64>,
     /// Can renew itself without a new sign-in.
     pub renewable: bool,
-    pub scope: Option<String>,
 }
 
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -85,6 +83,11 @@ fn update(change: impl FnOnce(&mut HashMap<String, Tokens>)) -> Result<(), Strin
     let data = serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     std::fs::write(&tmp, data).map_err(|e| format!("enregistrement des jetons : {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
     std::fs::rename(&tmp, &path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("enregistrement des jetons : {e}")
@@ -113,20 +116,17 @@ pub fn tokens(server: &McpServer) -> Option<Tokens> {
 
 pub fn status(server: &McpServer) -> Status {
     match tokens(server) {
-        Some(tokens) => Status {
-            connected: true,
-            expires_at: tokens.expires_at,
-            renewable: tokens.refresh_token.is_some(),
-            scope: tokens.scope,
-        },
-        None => Status { connected: false, expires_at: None, renewable: false, scope: None },
+        Some(tokens) => Status { connected: true, renewable: tokens.refresh_token.is_some() },
+        None => Status { connected: false, renewable: false },
     }
 }
 
-/// Signs `name` out, with every server sharing its sign-in.
-pub fn disconnect(name: &str) -> Result<(), String> {
+/// Signs `server` out, with every server sharing its sign-in.
+pub fn disconnect(server: &McpServer) -> Result<(), String> {
+    // By key too: a renamed server is no longer in the servers list.
+    let key = store_key(server);
     update(|all| {
-        all.retain(|key, tokens| key != name && !tokens.servers.iter().any(|server| server == name));
+        all.retain(|stored, tokens| *stored != key && !tokens.servers.contains(&server.name));
     })
 }
 
@@ -150,7 +150,7 @@ pub async fn access_token(server: &McpServer, http: &reqwest::Client) -> Result<
     };
     let mut form = vec![
         ("grant_type", "refresh_token".to_string()),
-        ("refresh_token", refresh),
+        ("refresh_token", refresh.clone()),
         ("client_id", tokens.client_id.clone()),
     ];
     form.extend(tokens.client_secret.clone().map(|secret| ("client_secret", secret)));
@@ -159,9 +159,12 @@ pub async fn access_token(server: &McpServer, http: &reqwest::Client) -> Result<
         .await
         .map_err(|e| format!("renouvellement de la connexion à {} impossible ({e}) : reconnecte-toi", server.name))?;
     apply(&mut tokens, &answer)?;
-    let saved = tokens.clone();
+    let (key, saved) = (store_key(server), tokens.clone());
     update(|all| {
-        all.insert(store_key(server), saved);
+        // A sign-out or a new sign-in during the call wins over this refresh.
+        if all.get(&key).and_then(|old| old.refresh_token.as_ref()) == Some(&refresh) {
+            all.insert(key, saved);
+        }
     })?;
     Ok(Some(tokens.access_token))
 }
@@ -428,6 +431,11 @@ fn authorize_url(
     resource: Option<&str>,
 ) -> Result<Url, String> {
     let mut url = Url::parse(endpoint).map_err(|e| format!("adresse d'autorisation invalide : {e}"))?;
+    // The system opens it: another scheme could launch a program.
+    let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
+        return Err(format!("adresse d'autorisation refusée : {endpoint} n'est pas en https"));
+    }
     {
         let mut query = url.query_pairs_mut();
         query
@@ -594,6 +602,7 @@ mod tests {
             ),
             "/register" => ("201 Created", "application/json", json!({"client_id": "agion-1"}).to_string(), None),
             "/authorize" => authorize(origin, &target),
+            "/token" if body.contains("grant_type=refresh_token") => refreshed(body),
             "/token" => {
                 assert!(body.contains("code_verifier="), "{body}");
                 assert!(body.contains("client_id=agion-1") || body.contains("client_id=client-1"), "{body}");
@@ -618,6 +627,17 @@ mod tests {
         }
         let back = format!("{}/?code=code-1&state={}", query["redirect_uri"], query["state"]);
         ("302 Found", "text/plain", String::new(), Some(back))
+    }
+
+    /// A refresh; "r-out" stands for a sign-out while the call is under way.
+    fn refreshed(body: &str) -> Reply {
+        if body.contains("refresh_token=r-out") {
+            update(|all| {
+                all.remove("refresh-test");
+            })
+            .unwrap();
+        }
+        ("200 OK", "application/json", json!({"access_token": "jeton-2", "expires_in": 3600}).to_string(), None)
     }
 
     /// The MCP answer to `body`; None for a notification.
@@ -678,7 +698,7 @@ mod tests {
         let answer = crate::mcp::call(std::slice::from_ref(&server), &tools[0], &json!({})).await.unwrap();
         assert_eq!(answer["content"], "connecté");
 
-        disconnect("oauth-test").unwrap();
+        disconnect(&server).unwrap();
         assert!(!status(&server).connected);
         crate::mcp::stop("oauth-test");
         service.abort();
@@ -714,11 +734,55 @@ mod tests {
         let answer = crate::mcp::call(std::slice::from_ref(&agenda), &tools[0], &json!({})).await.unwrap();
         assert_eq!(answer["content"], "connecté");
 
-        // Signing out of one signs out of all of them.
-        disconnect("gmail-test").unwrap();
+        // Signing out of one signs out of all of them, even once renamed.
+        disconnect(&McpServer { name: "gmail-renamed".into(), ..gmail.clone() }).unwrap();
         assert!(!status(&gmail).connected && !status(&agenda).connected);
         crate::mcp::stop("agenda-test");
         service.abort();
+    }
+
+    #[tokio::test]
+    async fn an_expired_token_is_renewed_unless_signed_out_meanwhile() {
+        init_store();
+        let (base, service) = fake_service().await;
+        let server = McpServer {
+            name: "refresh-test".into(),
+            transport: "http".into(),
+            url: format!("{base}/mcp"),
+            auth: McpAuth { kind: "oauth".into(), ..Default::default() },
+            ..Default::default()
+        };
+        let expired = |refresh: &str| Tokens {
+            access_token: "jeton-0".into(),
+            refresh_token: Some(refresh.into()),
+            expires_at: Some(now() - 10),
+            token_endpoint: format!("{base}/token"),
+            client_id: "agion-1".into(),
+            url: server.url.clone(),
+            ..Default::default()
+        };
+        let http = reqwest::Client::new();
+        save(&server, expired("r-1")).unwrap();
+        assert_eq!(access_token(&server, &http).await.unwrap().as_deref(), Some("jeton-2"));
+        assert_eq!(tokens(&server).unwrap().access_token, "jeton-2");
+
+        save(&server, expired("r-out")).unwrap();
+        access_token(&server, &http).await.unwrap();
+        assert!(!status(&server).connected, "le renouvellement a ressuscité les jetons");
+        service.abort();
+    }
+
+    #[test]
+    fn the_browser_opens_only_https_or_a_loopback_address() {
+        let server = McpServer::default();
+        let url = |endpoint: &str| authorize_url(&server, endpoint, "c", "http://127.0.0.1:1", "s", "v", None);
+        for refused in ["search-ms:query=x", "file:///C:/x.exe", "http://example.com/authorize", "javascript:alert(1)"] {
+            let error = url(refused).unwrap_err();
+            assert!(error.contains("refusée"), "{refused} : {error}");
+        }
+        for allowed in ["https://example.com/authorize", "http://localhost:8080/a", "http://127.0.0.1/a", "http://[::1]:9/a"] {
+            assert!(url(allowed).is_ok(), "{allowed}");
+        }
     }
 
     #[test]

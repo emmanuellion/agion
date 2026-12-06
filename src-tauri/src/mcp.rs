@@ -503,13 +503,13 @@ async fn http_exchange(http: &mut Http, message: &Value, id: u64, tools: &mut Op
         return json_answer(response, id).await;
     }
     let mut stream = response.bytes_stream();
-    let mut buffer = String::new();
+    // Bytes: a chunk can end inside a character or between \r and \n.
+    let mut buffer: Vec<u8> = Vec::new();
     while let Some(chunk) = futures_util::StreamExt::next(&mut stream).await {
-        let chunk = chunk.map_err(|e| format!("flux interrompu : {e}"))?;
-        buffer.push_str(&String::from_utf8_lossy(&chunk).replace("\r\n", "\n"));
-        while let Some(end) = buffer.find("\n\n") {
-            let event: String = buffer.drain(..end + 2).collect();
-            let Some(message) = event_message(&event) else {
+        buffer.extend_from_slice(&chunk.map_err(|e| format!("flux interrompu : {e}"))?);
+        while let Some(end) = event_end(&buffer) {
+            let event: Vec<u8> = buffer.drain(..end).collect();
+            let Some(message) = event_message(&String::from_utf8_lossy(&event).replace("\r\n", "\n")) else {
                 continue;
             };
             if message.get("method").is_some() {
@@ -524,6 +524,13 @@ async fn http_exchange(http: &mut Http, message: &Value, id: u64, tools: &mut Op
         }
     }
     Err("le flux s'est terminé sans réponse".into())
+}
+
+/// Length of the first complete event in `buffer`, up to its blank line.
+fn event_end(buffer: &[u8]) -> Option<usize> {
+    let lf = buffer.windows(2).position(|w| w == b"\n\n").map(|at| at + 2);
+    let crlf = buffer.windows(4).position(|w| w == b"\r\n\r\n").map(|at| at + 4);
+    lf.into_iter().chain(crlf).min()
 }
 
 /// The answer to request `id` in a JSON body, alone or in a batch.
@@ -844,6 +851,8 @@ fn content_text(result: &Value) -> String {
 /// Stops one server. Its pipes close, which also ends the reads a tokio
 /// runtime would otherwise wait for when it shuts down.
 pub fn stop(name: &str) {
+    // Sign-in and sign-out call this: old failures no longer hold, shared sign-ins included.
+    failures().lock().unwrap().clear();
     let removed = connections().lock().unwrap().remove(name);
     if let Some(entry) = removed {
         end(entry);
@@ -1034,6 +1043,11 @@ for line in sys.stdin:
     /// An http server answering its requests, in order, with `replies`; gives
     /// its address and the requests it got.
     async fn scripted_server(replies: Vec<String>) -> (String, Arc<Mutex<Vec<String>>>) {
+        scripted_chunks(replies.into_iter().map(|reply| vec![reply.into_bytes()]).collect()).await
+    }
+
+    /// `scripted_server`, each reply sent in pieces a moment apart.
+    async fn scripted_chunks(replies: Vec<Vec<Vec<u8>>>) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -1043,7 +1057,12 @@ for line in sys.stdin:
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let request = read_request(&mut socket).await;
                 seen.lock().unwrap().push(request.to_ascii_lowercase());
-                socket.write_all(reply.as_bytes()).await.unwrap();
+                socket.set_nodelay(true).unwrap();
+                for piece in reply {
+                    socket.write_all(&piece).await.unwrap();
+                    socket.flush().await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
                 let _ = socket.shutdown().await;
             }
         });
@@ -1142,6 +1161,46 @@ event: message\ndata: {\"jsonrpc\": \"2.0\", \"id\": 3,\ndata:\"result\": {\"con
         for request in &requests[2..] {
             assert!(request.contains("mcp-session-id: s2\r\n") && request.contains("mcp-protocol-version: 2025-03-26\r\n"), "{request}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_stream_split_inside_a_character_or_a_line_end_is_read_whole() {
+        let json = "Content-Type: application/json\r\n";
+        let event = "data: {\"jsonrpc\": \"2.0\", \"id\": 3, \"result\": {\"content\": [{\"type\": \"text\", \"text\": \"é\"}]}}\r\n\r\n";
+        let whole = answer("200 OK", "Content-Type: text/event-stream\r\n", event).into_bytes();
+        // Cut between the two bytes of "é", then between the last \r and \n.
+        let accent = whole.iter().position(|&b| b == 0xC3).unwrap() + 1;
+        let last_lf = whole.len() - 1;
+        let pieces = vec![whole[..accent].to_vec(), whole[accent..last_lf].to_vec(), whole[last_lf..].to_vec()];
+        let replies = vec![
+            vec![answer("400 Bad Request", "", "").into_bytes()],
+            vec![answer("200 OK", json, r#"{"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}"#).into_bytes()],
+            vec![answer("202 Accepted", "", "").into_bytes()],
+            pieces,
+        ];
+        let (url, _) = scripted_chunks(replies).await;
+        let server = McpServer { name: "split-test".into(), transport: "http".into(), url, enabled: true, ..Default::default() };
+        let tool = McpTool {
+            server: server.name.clone(),
+            tool: "t".into(),
+            name: exposed_name(&server.name, "t"),
+            description: String::new(),
+            schema: json!({}),
+            read_only: false,
+        };
+        let text = call(std::slice::from_ref(&server), &tool, &json!({})).await.unwrap();
+        stop("split-test");
+        assert_eq!(text["content"], "é");
+    }
+
+    #[test]
+    fn stop_forgets_past_failures() {
+        failures()
+            .lock()
+            .unwrap()
+            .insert("stop-test".into(), (String::new(), std::time::Instant::now(), "x".into()));
+        stop("stop-test");
+        assert!(!failures().lock().unwrap().contains_key("stop-test"));
     }
 
     #[tokio::test]

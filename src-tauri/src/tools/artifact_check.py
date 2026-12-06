@@ -106,7 +106,10 @@ def chrome_print(html_path, out_dir):
         chrome,
         "--headless",
         "--disable-gpu",
-        "--no-sandbox",
+        # The page is untrusted: a dead proxy fails every remote and loopback fetch, file:// still loads.
+        "--proxy-server=http://127.0.0.1:9",
+        "--proxy-bypass-list=<-loopback>",
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--no-pdf-header-footer",
         "--virtual-time-budget=3000",
         f"--print-to-pdf={pdf_path}",

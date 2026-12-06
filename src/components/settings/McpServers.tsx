@@ -7,8 +7,6 @@ import { Section, patchTools, type TabProps } from "./fields";
 import { MCP_PRESETS, fromPreset } from "./mcpPresets";
 import { McpServerForm, isHttp, joinCommand, sharingOf, type Probe, type SignIn } from "./McpServerForm";
 
-export { splitCommand } from "./McpServerForm";
-
 function host(url: string): string {
   try {
     return new URL(url).host;
@@ -174,7 +172,7 @@ export function McpServers({ draft, update, expert }: TabProps) {
   };
   const disconnect = async () => {
     if (!current) return;
-    await api.mcpDisconnect(current.name).catch(() => undefined);
+    await api.mcpDisconnect(current).catch(() => undefined);
     void refreshStatuses();
   };
 

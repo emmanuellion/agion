@@ -13,8 +13,10 @@ export function useShortcuts(actions: Record<string, () => void>) {
       if (!(event.metaKey || event.ctrlKey)) return;
       const key = event.key.toLowerCase();
       if (!Object.hasOwn(latest.current, key)) return;
-      latest.current[key]();
       event.preventDefault();
+      // An open dialog owns the keyboard: a shortcut behind it would change state it then overwrites.
+      if (document.querySelector('[role="dialog"]')) return;
+      latest.current[key]();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

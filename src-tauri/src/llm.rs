@@ -496,10 +496,10 @@ impl SseParser {
         call: &Value,
         on_delta: &mut (dyn FnMut(DeltaKind, &str) + Send),
     ) {
-        let index = call["index"]
-            .as_u64()
-            .map(|i| i as usize)
-            .unwrap_or(position);
+        let index = match call["index"].as_u64() {
+            Some(index) => index as usize,
+            None => self.unindexed_slot(position, call["id"].as_str().unwrap_or_default()),
+        };
         let entry = self.calls.entry(index).or_default();
         if let Some(id) = call["id"].as_str() {
             if !id.is_empty() && entry.id.is_none() {
@@ -517,6 +517,16 @@ impl SseParser {
         if let Some(args) = call["function"]["arguments"].as_str() {
             entry.args.push_str(args);
         }
+    }
+
+    /// Slot of a fragment without index: the call with its id, a new call for
+    /// a new id (one complete call per chunk), else its position in the array.
+    fn unindexed_slot(&self, position: usize, id: &str) -> usize {
+        if id.is_empty() {
+            return position;
+        }
+        let known = self.calls.iter().find(|(_, call)| call.id.as_deref() == Some(id));
+        known.map_or_else(|| self.calls.keys().next_back().map_or(0, |last| last + 1), |(slot, _)| *slot)
     }
 
     fn finish(self) -> Result<AssistantTurn, LlmError> {
@@ -1063,6 +1073,22 @@ mod tests {
         // Missing id: call_<index>. Blank arguments: an empty object.
         assert_eq!(calls, [("call_0", "a", "{\"k\":1}"), ("call_1", "b", "{}")]);
         assert_eq!(turn.content, None);
+    }
+
+    #[test]
+    fn tool_calls_without_index_are_told_apart_by_id() {
+        let (parser, _, _) = feed(&[
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"x","arguments":"{\"n\":"}}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"arguments":"1}"}}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"id":"b","function":{"name":"y","arguments":"{}"}}]}}]}"#,
+        ]);
+        let turn = parser.finish().unwrap();
+        let calls: Vec<(&str, &str, &str)> = turn
+            .tool_calls
+            .iter()
+            .map(|c| (c.id.as_str(), c.function.name.as_str(), c.function.arguments.as_str()))
+            .collect();
+        assert_eq!(calls, [("a", "x", "{\"n\":1}"), ("b", "y", "{}")]);
     }
 
     #[test]

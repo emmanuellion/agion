@@ -3,13 +3,14 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Config } from "../../lib/types";
-import { McpServers, splitCommand } from "./McpServers";
+import { McpServers } from "./McpServers";
+import { splitCommand } from "./McpServerForm";
 
 vi.mock("../../lib/api", () => ({
   api: {
     mcpListTools: vi.fn(async () => [{ server: "fs", tool: "read", name: "mcp__fs__read", description: "", read_only: true }]),
     mcpAuthStatus: vi.fn(async () => ({})),
-    mcpConnect: vi.fn(async () => ({ connected: true, expires_at: null, renewable: true, scope: null })),
+    mcpConnect: vi.fn(async () => ({ connected: true, renewable: true })),
   },
   errorMessage: String,
 }));

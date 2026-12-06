@@ -82,10 +82,7 @@ export interface McpAuth {
 
 export interface McpAuthStatus {
   connected: boolean;
-  /** Unix time, in seconds. */
-  expires_at: number | null;
   renewable: boolean;
-  scope: string | null;
 }
 
 export interface McpTool {

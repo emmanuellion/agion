@@ -34,7 +34,6 @@ mod windows {
             subagents: false,
             vision: false,
             mcp: Default::default(),
-            http: reqwest::Client::new(),
         }
     }
 

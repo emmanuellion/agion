@@ -176,6 +176,8 @@ pub mod jobs {
     /// Output kept per job: the latest characters, enough for logs and errors.
     const KEEP: usize = 20_000;
     const MAX_RUNNING: usize = 6;
+    /// Finished jobs kept for command_status; older ones are dropped.
+    const KEEP_FINISHED: usize = 20;
 
     enum Handle {
         Plain(std::process::Child),
@@ -326,6 +328,7 @@ pub mod jobs {
     ) -> Result<Value, String> {
         {
             let mut jobs = table().lock().unwrap();
+            prune(&mut jobs, KEEP_FINISHED);
             if jobs.values_mut().map(running).filter(|alive| *alive).count() >= MAX_RUNNING {
                 return Err(format!(
                     "déjà {MAX_RUNNING} commandes en arrière-plan : arrête-en une avec command_status"
@@ -446,6 +449,18 @@ pub mod jobs {
         }
     }
 
+    /// Drops the finished jobs beyond the `keep` most recent ones.
+    fn prune(jobs: &mut HashMap<u32, Job>, keep: usize) {
+        let mut finished: Vec<u32> = jobs.iter_mut().filter_map(|(id, job)| (!running(job)).then_some(*id)).collect();
+        finished.sort_unstable();
+        for id in &finished[..finished.len().saturating_sub(keep)] {
+            if let Some(mut job) = jobs.remove(id) {
+                // As stop does: what the shell left behind goes too.
+                kill(&mut job);
+            }
+        }
+    }
+
     pub fn stop(id: u32) -> Result<Value, String> {
         let mut jobs = table().lock().unwrap();
         let mut job = jobs.remove(&id).ok_or_else(|| format!("aucune commande avec le job_id {id}"))?;
@@ -471,6 +486,32 @@ pub mod jobs {
         for (_, mut job) in jobs.drain() {
             kill(&mut job);
         }
+    }
+
+    #[test]
+    fn prune_keeps_the_recent_finished_jobs() {
+        let job = |exit_code| {
+            let mut command = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" });
+            if cfg!(windows) {
+                command.args(["/C", "exit"]);
+            }
+            Job {
+                command: String::new(),
+                started: Instant::now(),
+                output: Default::default(),
+                ports: Default::default(),
+                handle: Handle::Plain(command.spawn().unwrap()),
+                sandboxed: false,
+                exit_code,
+                script: None,
+            }
+        };
+        // A set exit code marks a finished job.
+        let mut jobs = HashMap::from([(1, job(Some(0))), (2, job(Some(1))), (3, job(Some(0))), (4, job(Some(0)))]);
+        prune(&mut jobs, 2);
+        let mut left: Vec<u32> = jobs.keys().copied().collect();
+        left.sort_unstable();
+        assert_eq!(left, [3, 4]);
     }
 
     #[test]
@@ -505,26 +546,11 @@ pub mod jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ToolsConfig;
-    use crate::security::PathGuard;
 
     fn ctx() -> (std::path::PathBuf, ToolContext) {
         let dir = std::env::temp_dir().join(format!("agion-shell-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let c = ToolContext {
-            guard: PathGuard::new(&dir, false),
-            workspace: dir.clone(),
-            data_dir: dir.clone(),
-            resource_dir: dir.clone(),
-            tools: ToolsConfig::default(),
-            shell_enabled: true,
-            python_enabled: false,
-            sandbox_enabled: false,
-            subagents: false,
-            vision: false,
-            mcp: Default::default(),
-            http: reqwest::Client::new(),
-        };
+        let c = ToolContext { shell_enabled: true, ..crate::tools::test_context(&dir) };
         (dir, c)
     }
 

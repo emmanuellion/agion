@@ -184,7 +184,7 @@ pub fn recall(
         } else {
             let lower = content.to_lowercase();
             let position = lower.find(&query.to_lowercase()).unwrap_or(0);
-            let start = position.saturating_sub(250);
+            let start = char_index_of_lower(&content, position).saturating_sub(250);
             content.chars().skip(start).take(900).collect::<String>()
         };
         results.push(serde_json::json!({
@@ -199,6 +199,18 @@ pub fn recall(
         }
     }
     Ok(results)
+}
+
+/// Char index in `text` of the byte `offset` of `text.to_lowercase()`, whose
+/// byte lengths may differ (é is 2 bytes, İ lowercases to 3).
+fn char_index_of_lower(text: &str, offset: usize) -> usize {
+    let mut bytes = 0;
+    text.chars()
+        .take_while(|c| {
+            bytes += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+            bytes <= offset
+        })
+        .count()
 }
 
 /// Compact index included in the system prompt.
@@ -233,6 +245,18 @@ mod tests {
         assert!(prompt_index(dir.path(), 200).contains("projet"));
         forget(dir.path(), "projet").unwrap();
         assert!(recall(dir.path(), "", 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn snippet_reaches_a_match_after_multibyte_text() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, letter) in [("e", "é"), ("i", "İ")] {
+            remember(dir.path(), name, &format!("{}cible", letter.repeat(400))).unwrap();
+            let found = recall(dir.path(), "CIBLE", 5).unwrap();
+            let snippet = found.iter().find(|m| m["name"] == name).unwrap()["snippet"].as_str().unwrap();
+            assert!(snippet.ends_with("cible"), "{name}");
+            assert_eq!(snippet.chars().count(), 255, "{name}");
+        }
     }
 
     #[test]

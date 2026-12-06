@@ -77,3 +77,14 @@ test("shortcuts run on Ctrl or Cmd only, and leave other keys to the page", () =
   expect(press({ key: "x", metaKey: true })).toBe(false);
   expect(palette).toHaveBeenCalledTimes(1);
 });
+
+test("shortcuts are ignored while a dialog is open", () => {
+  const palette = vi.fn();
+  renderHook(() => useShortcuts({ k: palette }));
+  const dialog = document.body.appendChild(document.createElement("div"));
+  dialog.setAttribute("role", "dialog");
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }));
+  dialog.remove();
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }));
+  expect(palette).toHaveBeenCalledTimes(1);
+});

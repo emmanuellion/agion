@@ -165,9 +165,9 @@ pub async fn mcp_connect(
 }
 
 #[tauri::command]
-pub async fn mcp_disconnect(name: String) -> Result<(), String> {
-    crate::mcp_oauth::disconnect(&name)?;
-    crate::mcp::stop(&name);
+pub async fn mcp_disconnect(server: crate::config::McpServer) -> Result<(), String> {
+    crate::mcp_oauth::disconnect(&server)?;
+    crate::mcp::stop(&server.name);
     Ok(())
 }
 

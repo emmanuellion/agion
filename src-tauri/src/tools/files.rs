@@ -237,6 +237,11 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .parent()
         .ok_or_else(|| "destination sans dossier parent".to_string())?;
     fs::create_dir_all(parent).map_err(|e| format!("dossier parent : {e}"))?;
+    let permissions = fs::metadata(path).ok().map(|meta| meta.permissions());
+    // Refused on every OS: Windows cannot rename over a read-only file anyway.
+    if permissions.as_ref().is_some_and(|p| p.readonly()) {
+        return Err("le fichier est en lecture seule".into());
+    }
     let tmp = parent.join(format!(".agion-tmp-{}", uuid::Uuid::new_v4()));
     {
         let mut file =
@@ -244,6 +249,10 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         file.write_all(bytes)
             .map_err(|e| format!("écriture : {e}"))?;
         file.sync_all().ok();
+    }
+    // Keeps the exec bit and the mode of the file it replaces.
+    if let Some(permissions) = permissions {
+        fs::set_permissions(&tmp, permissions).ok();
     }
     // rename replaces an existing file, on Windows too.
     fs::rename(&tmp, path).map_err(|e| {
@@ -427,7 +436,11 @@ fn replace_with(src: &Path, dst: &Path, copy: bool) -> Result<(), String> {
         copy_recursive(src, dst).map_err(|e| format!("copie : {e}"))?;
     } else if fs::rename(src, dst).is_err() {
         // Cross-device move: copy then delete.
-        copy_recursive(src, dst).map_err(|e| format!("déplacement : {e}"))?;
+        let skipped = copy_recursive(src, dst).map_err(|e| format!("déplacement : {e}"))?;
+        // Deleting the source would lose the links the copy left out.
+        if skipped > 0 {
+            return Err(format!("déplacement : {skipped} lien(s) symbolique(s) non copié(s), la source est conservée"));
+        }
         remove_any(src).map_err(|e| format!("nettoyage source : {e}"))?;
     }
     Ok(())
@@ -441,17 +454,23 @@ fn remove_any(path: &Path) -> std::io::Result<()> {
     }
 }
 
-fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
-    if src.is_dir() {
-        fs::create_dir_all(dst)?;
-        for entry in fs::read_dir(src)? {
-            let entry = entry?;
-            copy_recursive(&entry.path(), &dst.join(entry.file_name()))?;
-        }
-        Ok(())
-    } else {
-        fs::copy(src, dst).map(|_| ())
+/// Copies `src` without following symlinks: a link could pull outside data
+/// into the workspace. Returns the number of links left out.
+fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<usize> {
+    let meta = fs::symlink_metadata(src)?;
+    if meta.file_type().is_symlink() {
+        return Ok(1);
     }
+    if !meta.is_dir() {
+        return fs::copy(src, dst).map(|_| 0);
+    }
+    fs::create_dir_all(dst)?;
+    let mut skipped = 0;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        skipped += copy_recursive(&entry.path(), &dst.join(entry.file_name()))?;
+    }
+    Ok(skipped)
 }
 
 pub fn make_dir(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
@@ -489,31 +508,25 @@ pub fn find_files(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     if !base.path.is_dir() {
         return Err("le chemin de départ n'est pas un dossier".into());
     }
-    // The base is a real folder name: "Projets [2024]" is not a glob class.
-    let base_glob = glob::Pattern::escape(&base.path.to_string_lossy().replace('\\', "/"));
-    let glob_pattern = format!(
-        "{}/{}",
-        base_glob.trim_end_matches('/'),
-        pattern.replace('\\', "/")
-    );
+    let glob_pattern = glob::Pattern::new(&pattern.replace('\\', "/"))
+        .map_err(|e| format!("motif glob invalide : {e}"))?;
+    // As glob::glob did: `*` stays within one folder, case and dot files as is.
+    let options = glob::MatchOptions {
+        require_literal_separator: true,
+        ..glob::MatchOptions::new()
+    };
 
     let mut matches = Vec::new();
-    let mut errors = 0usize;
-    match glob::glob(&glob_pattern) {
-        Ok(paths) => {
-            for entry in paths {
-                let Ok(path) = entry else {
-                    errors += 1;
-                    continue;
-                };
-                if matches.len() >= max {
-                    break;
-                }
-                matches.extend(found_entry(ctx, &path, &kind_filter));
-            }
+    // walkdir does not follow symlinked folders (a link to `.` never ends) and skips IGNORED_DIRS.
+    // Without `**`, nothing deeper than the pattern can match.
+    let depth = if pattern.contains("**") { usize::MAX } else { pattern.split(['/', '\\']).count() };
+    let errors = walk_entries(&base.path, depth, |entry| {
+        let relative = entry.path().strip_prefix(&base.path).unwrap_or(entry.path());
+        if glob_pattern.matches_with(&relative.to_string_lossy().replace('\\', "/"), options) {
+            matches.extend(found_entry(ctx, entry.path(), &kind_filter));
         }
-        Err(e) => return Err(format!("motif glob invalide : {e}")),
-    }
+        matches.len() < max
+    });
 
     Ok(json!({
         "pattern": pattern,
@@ -594,8 +607,16 @@ fn matching_lines(bytes: &[u8], regex: &regex::Regex, limit: usize) -> Vec<(usiz
 /// Calls `visit` on every file under `dir`, skipping IGNORED_DIRS, until it
 /// returns false.
 fn walk_files(dir: &Path, mut visit: impl FnMut(&Path) -> bool) {
+    walk_entries(dir, usize::MAX, |entry| !entry.file_type().is_file() || visit(entry.path()));
+}
+
+/// Calls `visit` on every entry under `dir` (not `dir` itself), skipping
+/// IGNORED_DIRS, until it returns false. Returns the unreadable entries.
+fn walk_entries(dir: &Path, max_depth: usize, mut visit: impl FnMut(&walkdir::DirEntry) -> bool) -> usize {
     let walker = walkdir::WalkDir::new(dir)
         .follow_links(false)
+        .max_depth(max_depth)
+        .sort_by_file_name()
         .into_iter()
         .filter_entry(|e| {
             if e.depth() == 0 {
@@ -608,11 +629,19 @@ fn walk_files(dir: &Path, mut visit: impl FnMut(&Path) -> bool) {
                 true
             }
         });
-    for entry in walker.flatten() {
-        if entry.file_type().is_file() && !visit(entry.path()) {
-            break;
+    let mut errors = 0;
+    for entry in walker {
+        match entry {
+            Ok(entry) if entry.depth() == 0 => {}
+            Ok(entry) => {
+                if !visit(&entry) {
+                    break;
+                }
+            }
+            Err(_) => errors += 1,
         }
     }
+    errors
 }
 
 /// What a glob filter is matched against: the path under `base` when the
@@ -706,26 +735,11 @@ pub fn search_text(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ToolsConfig;
-    use crate::security::PathGuard;
 
     fn setup() -> (PathBuf, ToolContext) {
         let dir = std::env::temp_dir().join(format!("agion-files-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
-        let ctx = ToolContext {
-            guard: PathGuard::new(&dir, false),
-            workspace: dir.clone(),
-            data_dir: dir.clone(),
-            resource_dir: dir.clone(),
-            tools: ToolsConfig::default(),
-            shell_enabled: false,
-            python_enabled: false,
-            sandbox_enabled: false,
-            subagents: false,
-            vision: false,
-            mcp: Default::default(),
-            http: reqwest::Client::new(),
-        };
+        let ctx = crate::tools::test_context(&dir);
         (dir, ctx)
     }
 
@@ -1101,6 +1115,62 @@ b
         let long = format!("x{}  \n", "y".repeat(500));
         let (_, text) = &matching_lines(long.as_bytes(), &re, 1)[0];
         assert!(text.starts_with(&format!("x{}", "y".repeat(399))) && text.ends_with("[tronqué]"), "{text}");
+    }
+
+    /// False where the OS refuses symlinks (Windows without developer mode).
+    fn link_dir(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, link).is_ok();
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_dir(target, link).is_ok();
+    }
+
+    #[test]
+    fn copy_and_find_do_not_follow_symlinks() {
+        let (dir, ctx) = setup();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("secret.txt"), "s").unwrap();
+        write_file(&ctx, &json!({"path": "src/a.txt", "content": "a"})).unwrap();
+        if !link_dir(outside.path(), &dir.join("src/lien")) || !link_dir(&dir, &dir.join("src/boucle")) {
+            return;
+        }
+        move_path(&ctx, &json!({"source": "src", "destination": "dst", "copy": true})).unwrap();
+        assert!(dir.join("dst/a.txt").exists());
+        assert!(fs::symlink_metadata(dir.join("dst/lien")).is_err());
+        let found = find_files(&ctx, &json!({"pattern": "**/*.txt"})).unwrap();
+        let names: Vec<&str> = found["matches"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
+        assert_eq!(names, ["a.txt", "a.txt"], "{found}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn write_refuses_a_read_only_file() {
+        let (dir, ctx) = setup();
+        let file = dir.join("a.txt");
+        fs::write(&file, "avant").unwrap();
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions.clone()).unwrap();
+        let err = write_file(&ctx, &json!({"path": "a.txt", "content": "après"})).unwrap_err();
+        assert!(err.contains("lecture seule"), "{err}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "avant");
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&file, permissions).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_keeps_the_exec_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, ctx) = setup();
+        let script = dir.join("run.sh");
+        fs::write(&script, "echo 1").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o750)).unwrap();
+        write_file(&ctx, &json!({"path": "run.sh", "content": "echo 2"})).unwrap();
+        assert_eq!(fs::metadata(&script).unwrap().permissions().mode() & 0o777, 0o750);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -325,7 +325,6 @@ mod tests {
             subagents: false,
             vision: false,
             mcp: Default::default(),
-            http: reqwest::Client::new(),
         };
         let result = diagnostics(&ctx, &json!({"path": "bad.cpp"})).await;
         if let Ok(value) = result {

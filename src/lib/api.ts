@@ -34,7 +34,7 @@ export const api = {
   listTools: () => invoke<ToolInfo[]>("list_tools"),
   mcpListTools: (server: McpServer) => invoke<McpTool[]>("mcp_list_tools", { server }),
   mcpConnect: (server: McpServer) => invoke<McpAuthStatus>("mcp_connect", { server }),
-  mcpDisconnect: (name: string) => invoke<void>("mcp_disconnect", { name }),
+  mcpDisconnect: (server: McpServer) => invoke<void>("mcp_disconnect", { server }),
   mcpAuthStatus: (servers: McpServer[]) =>
     invoke<Record<string, McpAuthStatus>>("mcp_auth_status", { servers }),
   listSkills: () => invoke<Skill[]>("list_skills"),

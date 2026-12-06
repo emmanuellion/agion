@@ -121,7 +121,6 @@ impl AppState {
         crate::server::cleanup_stale_server(&paths);
 
         let mut cfg = config::load(&paths.settings_file);
-        cfg.normalize();
         // A distribution zip keeps the .gguf next to the installer. Import it
         // (hard link when possible) so the app is self-contained after first run.
         if let Some(imported) = config::auto_import_model(&paths.models_dir, &mut cfg) {

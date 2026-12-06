@@ -123,7 +123,6 @@ pub struct ToolContext {
     pub vision: bool,
     /// Tools of the MCP servers, discovered at the start of a run.
     pub mcp: crate::mcp::Tools,
-    pub http: reqwest::Client,
 }
 
 impl ToolContext {
@@ -151,7 +150,6 @@ impl ToolContext {
             subagents: cfg.agent.subagents_enabled,
             vision: cfg.vision(),
             mcp: Default::default(),
-            http: reqwest::Client::new(),
         }
     }
 
@@ -309,7 +307,7 @@ impl ToolRegistry {
         };
         let paths = resolve_paths(ctx, spec, args);
         Assessment {
-            risk: escalate(spec.risk, &paths),
+            risk: html_page(spec, args, escalate(spec.risk, &paths)),
             summary: summarize(spec, args, &paths),
             outside: paths.outside,
             invalid: paths.invalid,
@@ -421,6 +419,18 @@ fn escalate(risk: Risk, paths: &ResolvedPaths) -> Risk {
     risk
 }
 
+/// inspect_artifact runs an HTML page's scripts in Chrome: it asks first, like browse.
+fn html_page(spec: &ToolSpec, args: &Value, risk: Risk) -> Risk {
+    let html = opt_str(args, "path").is_some_and(|path| {
+        let path = path.trim().to_ascii_lowercase();
+        path.ends_with(".html") || path.ends_with(".htm")
+    });
+    if spec.name == "inspect_artifact" && html && risk == Risk::Read {
+        return Risk::Write;
+    }
+    risk
+}
+
 fn summarize(spec: &ToolSpec, args: &Value, paths: &ResolvedPaths) -> String {
     let quoted = |field: &str| quoted_arg(args, &paths.pretty, field);
     let mut summary = spec.title.to_string();
@@ -492,13 +502,16 @@ fn cap_json(content: String, max_chars: usize) -> String {
         return content;
     }
 
+    // An error stays an error once cut; content that is not JSON reads as a success.
+    let parsed = serde_json::from_str::<Value>(&content).ok();
+    let ok = parsed.as_ref().and_then(|value| value.get("ok")).cloned().unwrap_or(Value::Bool(true));
     // Keep the shape of the result (path, counts, errors...) and shrink the
     // largest fields instead of replacing everything with an opaque preview.
-    if let Ok(mut value) = serde_json::from_str::<Value>(&content) {
+    if let Some(mut value) = parsed {
         if let Some(result) = value.get_mut("result") {
             *result = shrink_value(result.clone(), max_chars.saturating_sub(300));
             let shaped = json!({
-                "ok": true,
+                "ok": ok,
                 "result": result,
                 "truncated": true,
                 "note": "Sortie trop volumineuse : champs volumineux tronqués. Utilise offset/limit, max_results ou un chemin plus précis."
@@ -519,7 +532,7 @@ fn cap_json(content: String, max_chars: usize) -> String {
         .skip(total.saturating_sub(tail_len))
         .collect();
     json!({
-        "ok": true,
+        "ok": ok,
         "result": {
             "truncated": true,
             "total_chars": total,
@@ -585,7 +598,6 @@ pub(crate) fn test_context(dir: &std::path::Path) -> ToolContext {
         subagents: false,
         vision: false,
         mcp: Default::default(),
-        http: reqwest::Client::new(),
     }
 }
 
@@ -612,6 +624,29 @@ mod tests {
         assert_eq!(parsed["result"]["path"], "rapport.md");
         assert_eq!(parsed["result"]["count"], 3);
         assert_eq!(parsed["truncated"], true);
+    }
+
+    #[test]
+    fn a_long_error_stays_an_error_once_capped() {
+        let wrapped = ToolRegistry::wrap(Err("e".repeat(10_000)), 2_000);
+        assert!(wrapped.is_error);
+        let parsed: Value = serde_json::from_str(&wrapped.content).unwrap();
+        assert_eq!(parsed["ok"], false);
+        assert_eq!(parsed["result"]["truncated"], true);
+        // Plain text keeps reading as a success.
+        let parsed: Value = serde_json::from_str(&cap_json("x".repeat(5_000), 1_000)).unwrap();
+        assert_eq!(parsed["ok"], true);
+    }
+
+    #[test]
+    fn inspecting_an_html_page_asks_first_but_changes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = test_context(tmp.path());
+        let page = ToolRegistry::assess(&ctx, "inspect_artifact", &json!({"path": "site/Index.HTML"}));
+        assert_eq!(page.risk, Risk::Write);
+        let doc = ToolRegistry::assess(&ctx, "inspect_artifact", &json!({"path": "rapport.docx"}));
+        assert_eq!(doc.risk, Risk::Read);
+        assert!(!ToolRegistry::mutates(&ctx, "inspect_artifact"));
     }
 
     #[test]

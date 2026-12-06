@@ -308,15 +308,20 @@ export default function App() {
     },
     { id: "files", label: "Afficher les fichiers de l'espace de travail", run: () => setPanel("files") },
     { id: "activity", label: "Afficher l'historique des actions", run: () => setPanel("activity") },
-    {
-      id: "plan",
-      label: config.agent.plan_mode ? "Quitter le mode plan" : "Passer en mode plan",
-      run: () =>
-        void applyConfig((current) => ({
-          ...current,
-          agent: { ...current.agent, plan_mode: !current.agent.plan_mode },
-        })),
-    },
+    // A run keeps the settings it started with: switching plan mode mid-run would only look applied.
+    ...(running
+      ? []
+      : [
+          {
+            id: "plan",
+            label: config.agent.plan_mode ? "Quitter le mode plan" : "Passer en mode plan",
+            run: () =>
+              void applyConfig((current) => ({
+                ...current,
+                agent: { ...current.agent, plan_mode: !current.agent.plan_mode },
+              })),
+          },
+        ]),
     { id: "undo", label: "Annuler la dernière modification de fichier", run: () => void undo() },
     {
       id: "workspace",
@@ -391,8 +396,8 @@ export default function App() {
           running={running}
           activity={run.activity}
           error={run.error}
-          onOpenPath={(path) => void openPath(path)}
-          onRegenerate={() => void run.regenerate()}
+          onOpenPath={openPath}
+          onRegenerate={run.regenerate}
           onDismissError={() => run.setError(null)}
           empty={
             <EmptyState workspace={config.agent.workspace} />

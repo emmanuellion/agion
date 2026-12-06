@@ -357,6 +357,19 @@ impl reqwest::dns::Resolve for PublicResolver {
 /// policy and the private-address check.
 async fn get_public(
     ctx: &ToolContext,
+    url: Url,
+    accept: &str,
+) -> Result<(reqwest::Response, Url), String> {
+    let (resp, url) = follow_redirects(ctx, url, accept).await?;
+    if !resp.status().is_success() {
+        return Err(format!("le serveur a répondu {}", resp.status()));
+    }
+    Ok((resp, url))
+}
+
+/// The first answer that is not a redirect, every hop checked by check_target.
+pub(crate) async fn follow_redirects(
+    ctx: &ToolContext,
     mut url: Url,
     accept: &str,
 ) -> Result<(reqwest::Response, Url), String> {
@@ -380,9 +393,6 @@ async fn get_public(
                 .join(location)
                 .map_err(|e| format!("redirection invalide : {e}"))?;
             continue;
-        }
-        if !resp.status().is_success() {
-            return Err(format!("le serveur a répondu {}", resp.status()));
         }
         return Ok((resp, url));
     }
@@ -524,7 +534,8 @@ fn download_target(ctx: &ToolContext, args: &Value) -> Result<(std::path::PathBu
 
 async fn save_atomically(resp: reqwest::Response, target: &std::path::Path) -> Result<u64, String> {
     // Written next to the target, then renamed: a failed download leaves no partial file.
-    let partial = target.with_extension("agion-partial");
+    let parent = target.parent().unwrap_or(std::path::Path::new("."));
+    let partial = parent.join(format!(".agion-partial-{}", uuid::Uuid::new_v4()));
     let bytes = match stream_to_file(resp, &partial).await {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -538,7 +549,11 @@ async fn save_atomically(resp: reqwest::Response, target: &std::path::Path) -> R
 
 async fn stream_to_file(resp: reqwest::Response, path: &std::path::Path) -> Result<u64, String> {
     use tokio::io::AsyncWriteExt;
-    let mut file = tokio::fs::File::create(path)
+    // create_new refuses an existing name, so a planted symlink is never followed.
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
         .await
         .map_err(|e| format!("écriture impossible : {e}"))?;
     let mut bytes = 0u64;
@@ -879,20 +894,7 @@ mod tests {
     async fn live_search_and_fetch() {
         let dir = std::env::temp_dir().join(format!("agion-web-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let ctx = ToolContext {
-            guard: crate::security::PathGuard::new(&dir, false),
-            workspace: dir.clone(),
-            data_dir: dir.clone(),
-            resource_dir: dir.clone(),
-            tools: crate::config::ToolsConfig::default(),
-            shell_enabled: false,
-            python_enabled: false,
-            sandbox_enabled: false,
-            subagents: false,
-            vision: false,
-            mcp: Default::default(),
-            http: reqwest::Client::new(),
-        };
+        let ctx = test_ctx(&dir);
         let results = search(
             &ctx,
             &json!({"query": "OVHcloud Olala mini LLM", "max_results": 3}),
@@ -914,22 +916,7 @@ mod tests {
         assert_eq!(normalize_ws("  a \n b  "), "a b");
     }
 
-    fn test_ctx(dir: &std::path::Path) -> ToolContext {
-        ToolContext {
-            guard: crate::security::PathGuard::new(dir, false),
-            workspace: dir.to_path_buf(),
-            data_dir: dir.to_path_buf(),
-            resource_dir: dir.to_path_buf(),
-            tools: crate::config::ToolsConfig::default(),
-            shell_enabled: false,
-            python_enabled: false,
-            sandbox_enabled: false,
-            subagents: false,
-            vision: false,
-            mcp: Default::default(),
-            http: reqwest::Client::new(),
-        }
-    }
+    use crate::tools::test_context as test_ctx;
 
     fn temp_dir() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("agion-web-{}", uuid::Uuid::new_v4()));
@@ -966,7 +953,7 @@ mod tests {
             .unwrap_err();
         assert!(err.starts_with("adresse locale refusée"), "{err}");
         assert!(!dir.join("new.txt").exists());
-        assert!(!dir.join("new.agion-partial").exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "rien de plus que sub et old.txt");
 
         ctx.tools.fetch_enabled = false;
         let err = download(&ctx, &json!({"url": url, "path": "a.txt"}))
@@ -1046,7 +1033,7 @@ mod tests {
         assert_eq!(content_type_of(&ok), "image/png");
         assert_eq!(save_atomically(ok, &target).await.unwrap(), 5);
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "hello");
-        assert!(!dir.join("f.agion-partial").exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "pas de fichier partiel");
 
         // The server promises 100 bytes and hangs up after 3.
         let cut = raw_response("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc").await;
@@ -1054,7 +1041,7 @@ mod tests {
         let err = save_atomically(cut, &other).await.unwrap_err();
         assert!(err.starts_with("téléchargement interrompu"), "{err}");
         assert!(!other.exists());
-        assert!(!dir.join("g.agion-partial").exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "pas de fichier partiel");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -277,25 +277,8 @@ pub async fn search(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ToolsConfig;
-    use crate::security::PathGuard;
 
-    fn ctx(dir: &Path) -> ToolContext {
-        ToolContext {
-            guard: PathGuard::new(dir, false),
-            workspace: dir.to_path_buf(),
-            data_dir: dir.to_path_buf(),
-            resource_dir: dir.to_path_buf(),
-            tools: ToolsConfig::default(),
-            shell_enabled: false,
-            python_enabled: false,
-            sandbox_enabled: false,
-            subagents: false,
-            vision: false,
-            mcp: Default::default(),
-            http: reqwest::Client::new(),
-        }
-    }
+    use crate::tools::test_context as ctx;
 
     #[tokio::test]
     async fn ranks_relevant_chunks() {

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, Check, Copy, RotateCw } from "lucide-react";
 import type { Message } from "../../lib/types";
 import type { LiveTurn } from "../../hooks/useAgentRun";
@@ -214,7 +214,8 @@ function Reasoning({ text, open, label }: { text: string; open?: boolean; label:
   );
 }
 
-function AssistantTurn({
+// Memoised so a streamed token does not re-parse the Markdown of finished answers.
+const AssistantTurn = memo(function AssistantTurn({
   message,
   onOpenPath,
   onRegenerate,
@@ -258,4 +259,4 @@ function AssistantTurn({
       )}
     </div>
   );
-}
+});

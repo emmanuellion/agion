@@ -385,24 +385,9 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ToolsConfig;
-    use crate::security::PathGuard;
 
     fn ctx(dir: &Path) -> ToolContext {
-        ToolContext {
-            guard: PathGuard::new(dir, false),
-            workspace: dir.to_path_buf(),
-            data_dir: dir.to_path_buf(),
-            resource_dir: dir.to_path_buf(),
-            tools: ToolsConfig::default(),
-            shell_enabled: false,
-            python_enabled: true,
-            sandbox_enabled: false,
-            subagents: false,
-            vision: false,
-            mcp: Default::default(),
-            http: reqwest::Client::new(),
-        }
+        ToolContext { python_enabled: true, ..crate::tools::test_context(dir) }
     }
 
     #[tokio::test]

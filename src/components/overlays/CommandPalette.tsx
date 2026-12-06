@@ -55,6 +55,10 @@ export function CommandPalette({
               setIndex((value) => Math.max(value - 1, 0));
             } else if (event.key === "Enter") {
               run(matches[index]);
+            } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+              // The global shortcut is off while a dialog is open, so the palette closes itself.
+              event.preventDefault();
+              onClose();
             }
           }}
         />

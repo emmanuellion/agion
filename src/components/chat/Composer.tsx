@@ -228,6 +228,7 @@ export function Composer({
               value={agent.reasoning_effort}
               items={EFFORTS}
               onSelect={(reasoning_effort) => onAgentChange({ reasoning_effort })}
+              disabled={running}
             >
               Réflexion {effort.label.toLowerCase()}
             </Menu>
@@ -237,6 +238,7 @@ export function Composer({
               items={APPROVALS}
               onSelect={(approval_mode) => onAgentChange({ approval_mode })}
               tone={agent.approval_mode === "auto_all" ? "warning" : "default"}
+              disabled={running}
             >
               <ShieldCheck size={13} aria-hidden />
               {approval.short}
@@ -246,6 +248,7 @@ export function Composer({
               className={cn("menu__trigger", agent.plan_mode && "is-on")}
               aria-pressed={agent.plan_mode}
               onClick={() => onAgentChange({ plan_mode: !agent.plan_mode })}
+              disabled={running}
               title="Mode plan : l'agent lit et propose, sans rien modifier"
             >
               <ListChecks size={13} aria-hidden />
