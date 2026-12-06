@@ -575,11 +575,17 @@
   background: var(--bg-raised);
 }
 
+.plan__top {
+  display: flex;
+  align-items: center;
+}
+
 .plan__head {
   display: flex;
   align-items: center;
   gap: var(--s2);
   width: 100%;
+  min-width: 0;
   height: 36px;
   padding: 0 var(--s3);
   border: 0;
@@ -638,6 +644,10 @@
   transform: rotate(180deg);
 }
 
+.plan__close {
+  margin: 0 var(--s1);
+}
+
 .plan__items {
   display: grid;
   gap: 2px;
@@ -659,13 +669,18 @@
   align-self: center;
 }
 
-.plan__items .is-in_progress {
+.plan__items .is-in_progress,
+.plan__items .is-interrupted {
   color: var(--text);
   font-weight: 500;
 }
 
 .plan__items .is-done svg {
   color: var(--ok);
+}
+
+.plan__items .is-interrupted svg {
+  color: var(--warn);
 }
 
 /* ----- Composer */
