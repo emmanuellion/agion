@@ -5,6 +5,7 @@ import type {
   Config,
   ModelCandidate,
   ServerStatus,
+  SessionSummary,
   SettingsTab,
 } from "./lib/types";
 import { api, errorMessage } from "./lib/api";
@@ -46,6 +47,17 @@ function conversationStats(run: AgentRun): ConversationStats | null {
         context: run.context,
       }
     : null;
+}
+
+/** The other conversation generating now, if any: the backend runs one at a time. */
+function runningElsewhere(
+  runs: AgentRun["runs"],
+  sessions: SessionSummary[],
+  currentId: string | null,
+): { id: string; title: string } | null {
+  const id = Object.keys(runs).find((key) => key !== currentId && runs[key].state === "running");
+  if (!id) return null;
+  return { id, title: sessions.find((item) => item.id === id)?.title ?? "une autre conversation" };
 }
 
 /** True when the chosen provider has no usable model to talk to. */
@@ -426,6 +438,8 @@ export default function App() {
           workspaces={workspaces}
           onWorkspaceChange={(path) => void changeWorkspace(path)}
           onPickWorkspace={() => void pickWorkspace()}
+          elsewhere={runningElsewhere(run.runs, sessions, currentId)}
+          onOpenSession={selectSession}
         />
         {run.messages.length === 0 && !running && !run.error && (
           <Starters

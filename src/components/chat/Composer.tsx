@@ -52,6 +52,11 @@ const APPROVALS: Array<MenuItem<ApprovalMode> & { short: string }> = [
   },
 ];
 
+const approvalOf = (mode: ApprovalMode) =>
+  APPROVALS.find((item) => item.id === mode) ?? APPROVALS[0];
+const effortOf = (effort: ReasoningEffort) =>
+  EFFORTS.find((item) => item.id === effort) ?? EFFORTS[2];
+
 export interface ModelChoice {
   profile: string;
   model: string;
@@ -105,6 +110,9 @@ interface Props {
   workspaces: string[];
   onWorkspaceChange: (path: string) => void;
   onPickWorkspace: () => void;
+  /** Conversation generating elsewhere. One run at a time: sending waits for it. */
+  elsewhere: { id: string; title: string } | null;
+  onOpenSession: (id: string) => void;
 }
 
 export function Composer({
@@ -124,10 +132,12 @@ export function Composer({
   workspaces,
   onWorkspaceChange,
   onPickWorkspace,
+  elsewhere,
+  onOpenSession,
 }: Props) {
   const input = useRef<HTMLTextAreaElement>(null);
   const agent = config.agent;
-  const canSend = !blocked && !running && value.trim().length > 0;
+  const canSend = !blocked && !running && !elsewhere && value.trim().length > 0;
 
   useEffect(() => {
     const el = input.current;
@@ -145,43 +155,20 @@ export function Composer({
     input.current?.focus();
   }, [running, blocked]);
 
-  // One entry per model the account can use. The model set in the profile
-  // is always listed, even when the service could not be reached.
-  const choices: ModelChoice[] = config.model.profiles.flatMap((profile) => {
-    const probe = apiModels[profile.id];
-    const names = new Set([
-      ...(profile.model ? [profile.model] : []),
-      ...(probe?.models.slice(0, MAX_MODELS_PER_PROFILE) ?? []),
-    ]);
-    return [...names].map((model) => ({
-      profile: profile.id,
-      model,
-      contextWindow: probe?.context_windows[model],
-    }));
-  });
-  const models: Array<MenuItem<string>> = [
-    {
-      id: "local",
-      label: config.model_path ? modelDisplayName(config.model_path) : "Aucun modèle local",
-      description: "Sur cet ordinateur, avec llama.cpp",
-    },
-    ...choices.map((choice, index) => ({
-      id: String(index),
-      label: choice.model,
-      description: config.model.profiles.find((profile) => profile.id === choice.profile)?.name,
-    })),
-  ];
-  const current = choices.findIndex(
-    (choice) =>
-      choice.profile === config.model.active_profile &&
-      choice.model === activeProfile(config)?.model,
-  );
-  const selection = config.model.provider === "api" && current >= 0 ? String(current) : "local";
-  const approval = APPROVALS.find((item) => item.id === agent.approval_mode) ?? APPROVALS[0];
-  const effort = EFFORTS.find((item) => item.id === agent.reasoning_effort) ?? EFFORTS[2];
+  const { choices, models, selection } = modelMenu(config, apiModels);
+  const approval = approvalOf(agent.approval_mode);
+  const effort = effortOf(agent.reasoning_effort);
 
   return (
     <div className="composer">
+      {elsewhere && (
+        <p className="composer__elsewhere" role="status">
+          Une réponse est en cours dans « {elsewhere.title} ».
+          <button type="button" className="link" onClick={() => onOpenSession(elsewhere.id)}>
+            Voir la conversation
+          </button>
+        </p>
+      )}
       <div className={cn("composer__box", blocked && "is-blocked")}>
         <textarea
           ref={input}
@@ -305,6 +292,43 @@ export function Composer({
       {stats && <StatsLine stats={stats} />}
     </div>
   );
+}
+
+/** Entries of the model menu, and the one in use. */
+function modelMenu(config: Config, apiModels: Record<string, ApiProbe>) {
+  // One entry per model the account can use. The model set in the profile
+  // is always listed, even when the service could not be reached.
+  const choices: ModelChoice[] = config.model.profiles.flatMap((profile) => {
+    const probe = apiModels[profile.id];
+    const names = new Set([
+      ...(profile.model ? [profile.model] : []),
+      ...(probe?.models.slice(0, MAX_MODELS_PER_PROFILE) ?? []),
+    ]);
+    return [...names].map((model) => ({
+      profile: profile.id,
+      model,
+      contextWindow: probe?.context_windows[model],
+    }));
+  });
+  const models: Array<MenuItem<string>> = [
+    {
+      id: "local",
+      label: config.model_path ? modelDisplayName(config.model_path) : "Aucun modèle local",
+      description: "Sur cet ordinateur, avec llama.cpp",
+    },
+    ...choices.map((choice, index) => ({
+      id: String(index),
+      label: choice.model,
+      description: config.model.profiles.find((profile) => profile.id === choice.profile)?.name,
+    })),
+  ];
+  const current = choices.findIndex(
+    (choice) =>
+      choice.profile === config.model.active_profile &&
+      choice.model === activeProfile(config)?.model,
+  );
+  const selection = config.model.provider === "api" && current >= 0 ? String(current) : "local";
+  return { choices, models, selection };
 }
 
 function folderName(path: string) {

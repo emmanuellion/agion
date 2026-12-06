@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
 import type { Config } from "../../lib/types";
 import { Composer } from "./Composer";
 
@@ -59,7 +59,7 @@ const CONFIG: Config = {
   ui: { theme: "system", expert_mode: false, chat_width: "medium" },
 };
 
-function composer(running: boolean) {
+function composer(running: boolean, extra: Partial<Parameters<typeof Composer>[0]> = {}) {
   return (
     <Composer
       value=""
@@ -78,6 +78,9 @@ function composer(running: boolean) {
       workspaces={["/ws"]}
       onWorkspaceChange={() => {}}
       onPickWorkspace={() => {}}
+      elsewhere={null}
+      onOpenSession={() => {}}
+      {...extra}
     />
   );
 }
@@ -108,4 +111,19 @@ test("the composer does not take the focus while a dialog is open", () => {
   rerender(composer(false));
   expect(document.activeElement).not.toBe(screen.getByLabelText("Message"));
   dialog.remove();
+});
+
+test("a run in another conversation is named, with a way to go there, and blocks sending", () => {
+  const onOpenSession = vi.fn();
+  render(
+    composer(false, {
+      value: "Bonjour",
+      elsewhere: { id: "s2", title: "Rapport mensuel" },
+      onOpenSession,
+    }),
+  );
+  expect(screen.getByRole("status").textContent).toContain("« Rapport mensuel »");
+  expect((screen.getByLabelText("Envoyer") as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Voir la conversation" }));
+  expect(onOpenSession).toHaveBeenCalledWith("s2");
 });

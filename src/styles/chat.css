@@ -674,6 +674,16 @@
   padding-bottom: var(--s4);
 }
 
+.composer__elsewhere {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s2);
+  margin-bottom: var(--s2);
+  padding: 0 var(--s2);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
 .composer__stats {
   display: flex;
   /* A wrapped line keeps the context gauge on the first row. */
