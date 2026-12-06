@@ -30,9 +30,12 @@
   line-height: 1.6;
 }
 
+/* Joined files above the bubble, both against the right edge. */
 .turn--user {
   display: flex;
-  justify-content: flex-end;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--s2);
 }
 
 .bubble {
@@ -177,17 +180,6 @@
   letter-spacing: -0.01em;
 }
 
-.empty p {
-  max-width: 52ch;
-  margin: var(--s3) auto 0;
-  color: var(--text-2);
-  line-height: 1.55;
-}
-
-.empty code {
-  color: var(--text);
-  overflow-wrap: anywhere;
-}
 
 .starters {
   flex: 1 1 0;
@@ -384,6 +376,11 @@
 
 .tool__head:hover {
   background: var(--surface);
+}
+
+/* The one line a folded group keeps: how many actions, how many failed, how long. */
+.tools__head {
+  color: var(--text-2);
 }
 
 .tool__icon,
@@ -603,7 +600,9 @@
 }
 
 .plan__count {
+  flex: none;
   color: var(--text-2);
+  white-space: nowrap;
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
 }
@@ -699,37 +698,16 @@
   font-size: var(--text-xs);
 }
 
-.composer__stats {
-  display: flex;
-  /* A wrapped line keeps the context gauge on the first row. */
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--s3);
-  margin-top: var(--s3);
-  padding: 0 var(--s2);
-  color: var(--text-2);
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-}
-
-.composer__figures {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s1) var(--s6);
-}
-
-/* Figures of one chunk sit closer than the chunks themselves. */
-.composer__group {
-  display: inline-flex;
-  gap: var(--s3);
-  white-space: nowrap;
-}
-
+/* Context gauge, left of the model it belongs to. */
 .ring {
   display: inline-flex;
   flex: none;
   align-items: center;
   gap: var(--s1);
+  padding: 0 var(--s1);
+  color: var(--text-3);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .ring svg {
@@ -756,6 +734,86 @@
 
 .ring.is-high circle + circle {
   stroke: var(--warn);
+}
+
+/* ----- Attachments: under the draft, and above a sent message */
+
+.attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: var(--s3) var(--s3) 0;
+}
+
+.attachments--sent {
+  justify-content: flex-end;
+  max-width: 80%;
+  padding: 0;
+}
+
+.attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  height: 30px;
+  padding: 0 var(--s1) 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.attachments--sent .attachment {
+  padding-right: 10px;
+}
+
+.attachments--sent .attachment:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.attachment__name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment__size {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.attachment__remove {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-3);
+}
+
+.attachment__remove:hover {
+  background: var(--surface-strong);
+  color: var(--text);
+}
+
+/* Files dragged over the window land in the composer. */
+.composer__box.is-dropping {
+  border-color: var(--accent);
+}
+
+.composer__drop {
+  padding: var(--s3) var(--s4) 0;
+  color: var(--accent);
+  font-size: var(--text-xs);
+  font-weight: 550;
 }
 
 .composer__box {
@@ -787,40 +845,29 @@
   color: var(--text-2);
 }
 
+/* In a narrow column, model and send drop under the options as one block instead of each option taking a row. */
 .composer__bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 6px;
   padding: var(--s1) 10px 10px;
 }
 
-/* The options wrap among themselves; model and send stay at the right of the first row's level. */
 .composer__options {
   display: flex;
-  flex: 1;
+  flex: 1 1 auto;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   min-width: 0;
 }
 
-/* Options of the next message, as pills. */
-.composer__bar > .menu > .menu__trigger,
-.composer__bar > .menu__trigger {
-  height: 30px;
-  padding: 0 var(--s3);
-  border: 1px solid var(--line);
-  border-radius: 15px;
-}
-
-.composer__bar > .menu__trigger.is-on {
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-}
-
 .composer__right {
   display: flex;
   flex: none;
   align-items: center;
+  margin-left: auto;
   gap: 6px;
 }
 
@@ -833,13 +880,6 @@
   right: 0;
   left: auto;
   transform-origin: bottom right;
-}
-
-.composer__folder {
-  max-width: 160px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .composer__model {

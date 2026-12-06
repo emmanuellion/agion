@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { FolderTree, History, PanelLeft } from "lucide-react";
+import { ChevronRight, Folder, FolderTree, History, PanelLeft } from "lucide-react";
 import { cn } from "../../lib/format";
+import { Menu } from "../ui/Menu";
 
 export type SidePanelKind = "files" | "activity";
 
@@ -13,6 +14,12 @@ interface Props {
   panel: SidePanelKind | null;
   onPanel: (panel: SidePanelKind | null) => void;
   progress: { step: number; maxSteps: number } | null;
+  /** Folder the agent works in for this conversation. */
+  workspace: string;
+  /** Folders offered in the menu, the settings' default first. */
+  workspaces: string[];
+  onWorkspaceChange: (path: string) => void;
+  onPickWorkspace: () => void;
 }
 
 export function Topbar({
@@ -23,6 +30,10 @@ export function Topbar({
   panel,
   onPanel,
   progress,
+  workspace,
+  workspaces,
+  onWorkspaceChange,
+  onPickWorkspace,
 }: Props) {
   const [draft, setDraft] = useState<string | null>(null);
   useEffect(() => setDraft(null), [title]);
@@ -45,6 +56,36 @@ export function Topbar({
       >
         <PanelLeft size={16} aria-hidden />
       </button>
+
+      {/* The folder belongs to the conversation, so it leads its title. */}
+      <Menu
+        label="Dossier de travail"
+        value={workspace}
+        items={workspaces.map((path, index) => ({
+          id: path,
+          label: index === 0 ? "Espace de travail" : folderName(path),
+          badge: index === 0 ? "Par défaut" : undefined,
+          description: path,
+        }))}
+        onSelect={onWorkspaceChange}
+        disabled={renameDisabled}
+        footer={(close) => (
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              close();
+              onPickWorkspace();
+            }}
+          >
+            Choisir un autre dossier
+          </button>
+        )}
+      >
+        <Folder size={14} aria-hidden />
+        <span className="topbar__folder">{folderName(workspace)}</span>
+      </Menu>
+      <ChevronRight size={14} className="topbar__crumb" aria-hidden />
 
       {draft === null ? (
         <button
@@ -95,11 +136,15 @@ export function Topbar({
         className={cn("icon-button", panel === "activity" && "is-on")}
         onClick={() => toggle("activity")}
         aria-pressed={panel === "activity"}
-        title="Historique des actions"
-        aria-label="Historique des actions"
+        title="Activité de la conversation"
+        aria-label="Activité de la conversation"
       >
         <History size={16} aria-hidden />
       </button>
     </header>
   );
+}
+
+function folderName(path: string) {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }

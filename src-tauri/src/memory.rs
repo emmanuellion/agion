@@ -42,7 +42,7 @@ fn path_for(data_dir: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(directory(data_dir).join(sanitize_name(name)?))
 }
 
-fn entries(data_dir: &Path) -> Vec<MemoryEntry> {
+pub fn entries(data_dir: &Path) -> Vec<MemoryEntry> {
     let dir = directory(data_dir);
     let Ok(read) = std::fs::read_dir(&dir) else {
         return Vec::new();
@@ -152,6 +152,12 @@ pub fn remember(data_dir: &Path, name: &str, content: &str) -> Result<MemoryEntr
     })
 }
 
+/// Whole text of one memory, for the user to read or edit.
+pub fn read(data_dir: &Path, name: &str) -> Result<String, String> {
+    std::fs::read_to_string(path_for(data_dir, name)?)
+        .map_err(|_| format!("mémoire introuvable : {name}"))
+}
+
 pub fn forget(data_dir: &Path, name: &str) -> Result<String, String> {
     let path = path_for(data_dir, name)?;
     if !path.exists() {
@@ -203,7 +209,7 @@ pub fn recall(
 
 /// Char index in `text` of the byte `offset` of `text.to_lowercase()`, whose
 /// byte lengths may differ (é is 2 bytes, İ lowercases to 3).
-fn char_index_of_lower(text: &str, offset: usize) -> usize {
+pub(crate) fn char_index_of_lower(text: &str, offset: usize) -> usize {
     let mut bytes = 0;
     text.chars()
         .take_while(|c| {

@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Message } from "../../lib/types";
-import { ToolRow } from "./ToolRow";
+import { ToolGroup, ToolRow } from "./ToolRow";
 
 vi.mock("../../lib/api", () => ({
   api: { readPreview: vi.fn(async () => null) },
@@ -108,4 +108,35 @@ test("an exit code other than zero is the count", () => {
   const { container } = render(<ToolRow message={message} onOpenPath={() => {}} />);
   expect(head(container).textContent).toBe("npm testcode 2");
   expect(container.querySelector(".tool__icon")?.getAttribute("class")).toContain("risk-shell");
+});
+
+function calls(count: number, failedAt = -1): Message[] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `m${index}`,
+    role: "tool" as const,
+    content: index === failedAt ? "introuvable" : "{}",
+    created_at: 0,
+    meta: { tool: "read_file", summary: `Lire ${index}`, duration_ms: 100, is_error: index === failedAt },
+  }));
+}
+
+test("a finished group of three calls or more folds to its summary and keeps the failed call", () => {
+  const { container } = render(<ToolGroup messages={calls(4, 2)} live={false} onOpenPath={() => {}} />);
+  const head = container.querySelector(".tools__head") as HTMLButtonElement;
+  expect(head.textContent).toBe("4 actions1 échec400 ms");
+  expect(head.getAttribute("aria-expanded")).toBe("false");
+  expect([...container.querySelectorAll(".tool .tool__summary")].map((el) => el.textContent)).toEqual(["Lire 2"]);
+
+  fireEvent.click(head);
+  expect(container.querySelectorAll(".tool")).toHaveLength(4);
+});
+
+test("a group stays open while the agent works, and a short group never folds", () => {
+  const live = render(<ToolGroup messages={calls(4)} live onOpenPath={() => {}} />);
+  expect(live.container.querySelectorAll(".tool")).toHaveLength(4);
+  live.unmount();
+
+  const short = render(<ToolGroup messages={calls(2)} live={false} onOpenPath={() => {}} />);
+  expect(short.container.querySelector(".tools__head")).toBeNull();
+  expect(short.container.querySelectorAll(".tool")).toHaveLength(2);
 });

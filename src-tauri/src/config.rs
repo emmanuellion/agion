@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Longest user or project instructions kept, so they cannot crowd out the context.
+const INSTRUCTIONS_CHARS: usize = 8_000;
+
 /// Config persisted in the app data directory (`config.json`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -12,6 +15,23 @@ pub struct Config {
     pub tools: ToolsConfig,
     pub ui: UiConfig,
     pub model: ModelConfig,
+    /// Settings of the collections used as projects, keyed by collection name.
+    pub projects: Vec<ProjectConfig>,
+    /// Project of the conversation being run, set for one run and never saved.
+    #[serde(skip)]
+    pub run_project: Option<ProjectConfig>,
+}
+
+/// A collection of conversations that shares instructions and a folder.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectConfig {
+    /// Name of the collection it applies to.
+    pub name: String,
+    /// Added to the system prompt of its conversations.
+    pub instructions: String,
+    /// Default folder of its conversations; empty uses the settings' workspace.
+    pub workspace: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -168,6 +188,8 @@ pub struct AgentConfig {
     pub preserve_reasoning: bool,
     /// Hard cap on a single tool output returned to the model.
     pub max_tool_output_chars: usize,
+    /// What the user wants every conversation to know: who they are, how to answer.
+    pub custom_instructions: String,
 }
 
 impl Default for AgentConfig {
@@ -196,6 +218,7 @@ impl Default for AgentConfig {
             enabled_skills: Vec::new(),
             preserve_reasoning: false,
             max_tool_output_chars: 16_000,
+            custom_instructions: String::new(),
         }
     }
 }
@@ -450,6 +473,17 @@ impl Config {
         }
 
         self.normalize_profiles();
+        self.agent.custom_instructions =
+            crate::tools::truncate_chars(self.agent.custom_instructions.trim(), INSTRUCTIONS_CHARS).0;
+        // One entry per name: an empty or repeated one would be ambiguous.
+        let mut names = std::collections::HashSet::new();
+        self.projects.retain_mut(|project| {
+            project.name = project.name.trim().to_string();
+            project.instructions =
+                crate::tools::truncate_chars(project.instructions.trim(), INSTRUCTIONS_CHARS).0;
+            project.workspace = project.workspace.trim().to_string();
+            !project.name.is_empty() && names.insert(project.name.clone())
+        });
         self.agent.max_steps = self.agent.max_steps.clamp(1, 100);
         self.agent.temperature = self.agent.temperature.clamp(0.0, 2.0);
         self.agent.top_p = self.agent.top_p.clamp(0.01, 1.0);
@@ -793,7 +827,7 @@ fn total_ram_bytes() -> Option<u64> {
                 "-Command",
                 "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory",
             ])
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW: no console flash from the GUI app
+            .creation_flags(crate::server::CREATE_NO_WINDOW) // no console flash from the GUI app
             .output()
             .ok()?;
         String::from_utf8_lossy(&output.stdout).trim().parse().ok()
@@ -871,9 +905,23 @@ pub fn auto_import_model(models_dir: &std::path::Path, cfg: &mut Config) -> Opti
     Some(imported)
 }
 
-/// Loads the configuration, falling back to defaults on error.
-pub fn load(path: &std::path::Path) -> Config {
-    let mut cfg = match std::fs::read(path) {
+/// Loads the configuration, falling back to defaults on error. The flag is
+/// false when the file exists but could not be read (sharing violation,
+/// rights): saving the defaults then would erase the user's settings.
+pub fn load(path: &std::path::Path) -> (Config, bool) {
+    let mut safe_to_save = true;
+    // Another program (antivirus, sync) may hold the file for a moment: try again before giving up.
+    let mut read = std::fs::read(path);
+    for _ in 0..4 {
+        match &read {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                read = std::fs::read(path);
+            }
+            _ => break,
+        }
+    }
+    let mut cfg = match read {
         Ok(data) => {
             // Notepad and PowerShell 5.1 write a UTF-8 BOM that serde_json rejects.
             let json = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&data);
@@ -883,10 +931,13 @@ pub fn load(path: &std::path::Path) -> Config {
                 Config::default()
             })
         }
-        Err(_) => Config::default(),
+        Err(error) => {
+            safe_to_save = error.kind() == std::io::ErrorKind::NotFound;
+            Config::default()
+        }
     };
     cfg.normalize();
-    cfg
+    (cfg, safe_to_save)
 }
 
 /// Persists the configuration with owner-only permissions (Unix).
@@ -930,14 +981,26 @@ mod tests {
         let mut data = b"\xEF\xBB\xBF".to_vec();
         data.extend(serde_json::to_vec(&cfg).unwrap());
         std::fs::write(&path, data).unwrap();
-        assert_eq!(load(&path).agent.max_steps, 7);
+        assert_eq!(load(&path).0.agent.max_steps, 7);
 
         std::fs::write(&path, "{ broken").unwrap();
-        assert_eq!(load(&path).agent.max_steps, Config::default().agent.max_steps);
+        let (loaded, safe_to_save) = load(&path);
+        assert_eq!(loaded.agent.max_steps, Config::default().agent.max_steps);
+        assert!(safe_to_save);
         assert_eq!(
             std::fs::read_to_string(path.with_extension("json.invalid")).unwrap(),
             "{ broken"
         );
+    }
+
+    #[test]
+    fn only_a_missing_config_may_be_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load(&dir.path().join("absent.json")).1);
+        // Un dossier à la place du fichier : la lecture échoue sans NotFound.
+        let unreadable = dir.path().join("config.json");
+        std::fs::create_dir(&unreadable).unwrap();
+        assert!(!load(&unreadable).1);
     }
 
     #[test]

@@ -39,11 +39,16 @@ function StepIcon({ status }: { status: ReturnType<typeof stepStatus> }) {
 export function PlanPanel({
   messages,
   running,
+  waiting = false,
 }: {
   messages: Message[];
   running: boolean;
+  /** A call waits for approval: the card below needs the room more than the steps. */
+  waiting?: boolean;
 }) {
-  const [open, setOpen] = useState(true);
+  // Unfolded while the agent works through it; afterwards one line is enough, until asked.
+  const [unfolded, setOpen] = useState<boolean | null>(null);
+  const open = unfolded ?? (running && !waiting);
   // The plan closed by the user, until a new one comes.
   const [dismissed, setDismissed] = useState<string | null>(null);
   const { id, items } = useMemo(() => latestPlan(messages), [messages]);
@@ -60,7 +65,7 @@ export function PlanPanel({
           <button
             type="button"
             className="plan__head"
-            onClick={() => setOpen((value) => !value)}
+            onClick={() => setOpen(!open)}
             aria-expanded={open}
           >
             <span className="plan__title">Plan</span>

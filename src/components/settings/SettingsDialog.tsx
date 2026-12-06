@@ -7,6 +7,7 @@ import { Dialog } from "../ui/Dialog";
 import { AgentTab } from "./AgentTab";
 import { GeneralTab } from "./GeneralTab";
 import { ModelsTab } from "./ModelsTab";
+import { MemoryTab } from "./MemoryTab";
 import { SkillsTab } from "./SkillsTab";
 import { ToolsTab } from "./ToolsTab";
 import { WebTab } from "./WebTab";
@@ -19,6 +20,7 @@ const TABS: Array<[SettingsTab, string]> = [
   ["tools", "Outils"],
   ["web", "Web"],
   ["skills", "Compétences"],
+  ["memory", "Mémoire"],
   ["general", "Général"],
 ];
 
@@ -191,6 +193,8 @@ function TabContent({
       return <WebTab {...props} />;
     case "skills":
       return <SkillsTab {...props} />;
+    case "memory":
+      return <MemoryTab />;
     case "general":
       return <GeneralTab {...props} appInfo={appInfo} />;
   }

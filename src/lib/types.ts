@@ -40,6 +40,45 @@ export interface AgentConfig {
   enabled_skills: string[];
   preserve_reasoning: boolean;
   max_tool_output_chars: number;
+  /** Added to every conversation: who the user is, how to answer. */
+  custom_instructions: string;
+}
+
+/** Settings of a collection used as a project, keyed by its name. */
+export interface ProjectConfig {
+  name: string;
+  instructions: string;
+  /** Default folder of its conversations; empty uses the settings' workspace. */
+  workspace: string;
+}
+
+/** A file joined to a message, copied next to the conversation. */
+export interface Attachment {
+  name: string;
+  path: string;
+  size: number;
+  image: boolean;
+}
+
+export interface SearchHit {
+  id: string;
+  snippet: string;
+}
+
+export interface MemoryEntry {
+  name: string;
+  title: string;
+  size: number;
+  updated_at: number;
+}
+
+export interface FilePreview {
+  name: string;
+  path: string;
+  kind: "text" | "markdown" | "image" | "other";
+  content: string;
+  size: number;
+  truncated: boolean;
 }
 
 export interface ToolsConfig {
@@ -133,6 +172,7 @@ export interface Config {
   agent: AgentConfig;
   tools: ToolsConfig;
   ui: UiConfig;
+  projects: ProjectConfig[];
 }
 
 export interface Usage {
@@ -156,6 +196,8 @@ export interface MessageMeta {
   args?: unknown;
   duration_ms?: number;
   is_error?: boolean;
+  /** Files the user joined to the message. */
+  attachments?: Attachment[];
 }
 
 export interface Message {
@@ -341,7 +383,7 @@ export interface Toast {
   message: string;
 }
 
-export type SettingsTab = "models" | "agent" | "tools" | "web" | "skills" | "general";
+export type SettingsTab = "models" | "agent" | "tools" | "web" | "skills" | "memory" | "general";
 
 export interface WorkspaceTreeEntry {
   name: string;

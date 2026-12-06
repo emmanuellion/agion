@@ -86,6 +86,7 @@ impl AgentHost for TauriHost {
         if let AgentEvent::ApprovalResolved {
             session_id,
             allowed,
+            choice,
             ..
         } = &event
         {
@@ -93,7 +94,8 @@ impl AgentHost for TauriHost {
                 "ts": sessions::now_ms(),
                 "kind": "approval",
                 "session_id": session_id,
-                "allowed": allowed
+                "allowed": allowed,
+                "choice": choice
             });
             let path = self.state.paths.audit_log.clone();
             tauri::async_runtime::spawn(async move { audit::append(&path, entry).await });
@@ -488,7 +490,11 @@ pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<()
     state.sessions.write().await.remove(&id);
     sessions::delete(&state.paths.sessions_dir, &id)
         .await
-        .map_err(|e| format!("suppression : {e}"))
+        .map_err(|e| format!("suppression : {e}"))?;
+    if let Ok(dir) = crate::attachments::dir(&state.paths.data_dir, &id) {
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+    Ok(())
 }
 
 /// Applies `change` to a stored session and saves it.
@@ -601,25 +607,39 @@ pub async fn rename_collection(
         })
         .await?;
     }
+    // The project settings follow the name; a dissolved collection drops them.
+    let mut cfg = state.config.read().await.clone();
+    if let Some(index) = cfg.projects.iter().position(|project| project.name == from) {
+        match to {
+            Some(to) => cfg.projects[index].name = to,
+            None => {
+                cfg.projects.remove(index);
+            }
+        }
+        state.update_config(cfg).await?;
+    }
     Ok(())
 }
 
 /// Folder the agent works in for a conversation: its own, or the settings'.
 async fn workspace_of(state: &AppState, session_id: Option<&str>) -> std::path::PathBuf {
-    let own = match session_id {
-        Some(id) => state
-            .sessions
-            .read()
-            .await
-            .get(id)
-            .and_then(|session| session.workspace.clone()),
+    let session = match session_id {
+        Some(id) => state.sessions.read().await.get(id).cloned(),
         None => None,
     };
-    let path = match own {
-        Some(path) => path,
-        None => state.config.read().await.agent.workspace.clone(),
-    };
+    let cfg = state.config.read().await;
+    let project = session.as_ref().and_then(|session| project_of(&cfg, session));
+    let path = session
+        .and_then(|session| session.workspace)
+        .or_else(|| project.map(|project| project.workspace).filter(|path| !path.is_empty()))
+        .unwrap_or_else(|| cfg.agent.workspace.clone());
     crate::config::expand_tilde(&path)
+}
+
+/// Settings of the project a conversation is filed under, if it has some.
+fn project_of(cfg: &Config, session: &Session) -> Option<config::ProjectConfig> {
+    let name = session.collection.as_deref()?;
+    cfg.projects.iter().find(|project| project.name == name).cloned()
 }
 
 #[tauri::command]
@@ -628,15 +648,23 @@ pub async fn send_message(
     state: State<'_, AppState>,
     session_id: String,
     content: String,
+    attachments: Option<Vec<crate::attachments::Attachment>>,
 ) -> Result<(), String> {
     let content = content.trim().to_string();
-    if content.is_empty() {
+    let attachments = match attachments.filter(|list| !list.is_empty()) {
+        Some(list) => {
+            let dir = crate::attachments::dir(&state.paths.data_dir, &session_id)?;
+            crate::attachments::validate(&dir, list)?
+        }
+        None => Vec::new(),
+    };
+    if content.is_empty() && attachments.is_empty() {
         return Err("message vide".into());
     }
     if content.chars().count() > 100_000 {
         return Err("message trop long (100 000 caractères maximum)".into());
     }
-    start_run(&app, state.inner(), session_id, Some(content)).await
+    start_run(&app, state.inner(), session_id, Some(content), attachments).await
 }
 
 /// Drops everything after the last user message and answers it again.
@@ -646,7 +674,7 @@ pub async fn regenerate(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<(), String> {
-    start_run(&app, state.inner(), session_id, None).await
+    start_run(&app, state.inner(), session_id, None, Vec::new()).await
 }
 
 /// Starts a run on a session. With `content` it appends a user message,
@@ -656,6 +684,7 @@ async fn start_run(
     state: &AppState,
     session_id: String,
     content: Option<String>,
+    attachments: Vec<crate::attachments::Attachment>,
 ) -> Result<(), String> {
     {
         let mut running = state.running.lock().await;
@@ -664,7 +693,7 @@ async fn start_run(
         }
         *running = Some(session_id.clone());
     }
-    let result = prepare_and_spawn(app, state, session_id.clone(), content).await;
+    let result = prepare_and_spawn(app, state, session_id.clone(), content, attachments).await;
     if result.is_err() {
         let mut running = state.running.lock().await;
         if running.as_deref() == Some(session_id.as_str()) {
@@ -679,6 +708,7 @@ async fn prepare_and_spawn(
     state: &AppState,
     session_id: String,
     content: Option<String>,
+    attachments: Vec<crate::attachments::Attachment>,
 ) -> Result<(), String> {
     let mut session = {
         let sessions = state.sessions.read().await;
@@ -688,13 +718,35 @@ async fn prepare_and_spawn(
             .ok_or_else(|| "session introuvable".to_string())?
     };
     let mut cfg = state.config.read().await.clone();
-    if let Some(workspace) = &session.workspace {
-        cfg.agent.workspace = workspace.clone();
+    // Folder: the conversation's own, else its project's, else the settings'.
+    let project = project_of(&cfg, &session);
+    if let Some(workspace) = session.workspace.clone().or_else(|| {
+        project
+            .as_ref()
+            .map(|project| project.workspace.clone())
+            .filter(|path| !path.is_empty())
+    }) {
+        cfg.agent.workspace = workspace;
     }
+    cfg.run_project = project;
+    // Joined files live outside the workspace: the agent may read them anyway.
+    let attachments_dir = crate::attachments::dir(&state.paths.data_dir, &session_id)?;
+    cfg.agent
+        .extra_allowed_paths
+        .push(attachments_dir.to_string_lossy().to_string());
 
     let client = chat_client(state, &cfg).await?;
 
+    let added = content.is_some();
     record_message(&mut session, content)?;
+    if added && !attachments.is_empty() {
+        if let Some(first) = attachments.first() {
+            session.maybe_set_title(&first.name);
+        }
+        if let Some(message) = session.messages.last_mut() {
+            message.meta = Some(json!({ "attachments": attachments }));
+        }
+    }
     // Memory changes only once the disk has the message: a failed save
     // leaves nothing behind, so resending the draft does not duplicate it.
     edit_session(state, &session_id, |stored| {
@@ -724,7 +776,7 @@ async fn chat_client(state: &AppState, cfg: &Config) -> Result<ChatClient, Strin
 
 async fn local_client(state: &AppState) -> Result<ChatClient, String> {
     let (status, api_key) = {
-        let server = state.server.lock().await;
+        let mut server = state.server.lock().await;
         (server.status(), server.api_key())
     };
     check_server_ready(&status)?;
@@ -878,6 +930,114 @@ pub async fn open_local_path(
 ) -> Result<(), String> {
     let workspace = workspace_of(state.inner(), session_id.as_deref()).await;
     crate::local_path::open(&path, &workspace, force.unwrap_or(false))
+}
+
+/// A conversation whose messages contain the searched words.
+#[derive(serde::Serialize)]
+pub struct SearchHit {
+    id: String,
+    snippet: String,
+}
+
+/// Searches the words of every conversation, the newest first.
+#[tauri::command]
+pub async fn search_sessions(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<SearchHit>, String> {
+    const MAX_HITS: usize = 50;
+    let needle = query.trim().to_lowercase();
+    if needle.chars().count() < 2 {
+        return Ok(Vec::new());
+    }
+    let sessions = state.sessions.read().await;
+    let mut found: Vec<(&Session, String)> = sessions
+        .values()
+        .filter_map(|session| session.find_text(&needle).map(|snippet| (session, snippet)))
+        .collect();
+    found.sort_by_key(|(session, _)| std::cmp::Reverse(session.updated_at));
+    Ok(found
+        .into_iter()
+        .take(MAX_HITS)
+        .map(|(session, snippet)| SearchHit {
+            id: session.id.clone(),
+            snippet,
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn list_memories(state: State<'_, AppState>) -> Result<Vec<crate::memory::MemoryEntry>, String> {
+    Ok(crate::memory::entries(&state.paths.data_dir))
+}
+
+#[tauri::command]
+pub async fn read_memory(state: State<'_, AppState>, name: String) -> Result<String, String> {
+    crate::memory::read(&state.paths.data_dir, &name)
+}
+
+/// Creates or replaces a memory, with the limits the agent has.
+#[tauri::command]
+pub async fn save_memory(
+    state: State<'_, AppState>,
+    name: String,
+    content: String,
+) -> Result<crate::memory::MemoryEntry, String> {
+    crate::memory::remember(&state.paths.data_dir, &name, &content)
+}
+
+#[tauri::command]
+pub async fn delete_memory(state: State<'_, AppState>, name: String) -> Result<(), String> {
+    crate::memory::forget(&state.paths.data_dir, &name).map(|_| ())
+}
+
+/// A file of the conversation's folder, read for the side panel.
+#[tauri::command]
+pub async fn preview_file(
+    state: State<'_, AppState>,
+    path: String,
+    session_id: Option<String>,
+) -> Result<crate::local_path::FilePreview, String> {
+    let allow_outside = state.config.read().await.agent.allow_outside_workspace;
+    let workspace = workspace_of(state.inner(), session_id.as_deref()).await;
+    // The same limit as the agent's: the panel reads what the agent could read.
+    let resolved = crate::security::PathGuard::new(&workspace, allow_outside).resolve(&path)?;
+    tokio::task::spawn_blocking(move || crate::local_path::preview(&resolved.path))
+        .await
+        .map_err(|e| format!("lecture interrompue : {e}"))?
+}
+
+/// Copies files chosen or dropped by the user next to the conversation.
+#[tauri::command]
+pub async fn add_attachments(
+    state: State<'_, AppState>,
+    session_id: String,
+    paths: Vec<String>,
+) -> Result<Vec<crate::attachments::Attachment>, String> {
+    let dir = crate::attachments::dir(&state.paths.data_dir, &session_id)?;
+    tokio::task::spawn_blocking(move || {
+        paths
+            .iter()
+            .map(|path| crate::attachments::add_file(&dir, std::path::Path::new(path)))
+            .collect()
+    })
+    .await
+    .map_err(|e| format!("copie interrompue : {e}"))?
+}
+
+/// Saves pasted content, a screenshot for example, given in base64.
+#[tauri::command]
+pub async fn add_attachment_data(
+    state: State<'_, AppState>,
+    session_id: String,
+    name: String,
+    data: String,
+) -> Result<crate::attachments::Attachment, String> {
+    let dir = crate::attachments::dir(&state.paths.data_dir, &session_id)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .map_err(|_| "contenu collé illisible".to_string())?;
+    crate::attachments::add_data(&dir, &name, &bytes)
 }
 
 #[tauri::command]

@@ -49,8 +49,22 @@ export function AgentTab({ draft, update, expert }: TabProps) {
   return (
     <>
       <Section
+        title="Consignes personnelles"
+        description="Ajoutées à chaque conversation : qui tu es, ce que tu fais, comment tu veux qu'on te réponde. Un projet peut en ajouter d'autres."
+      >
+        <textarea
+          rows={5}
+          maxLength={8000}
+          value={agent.custom_instructions}
+          aria-label="Consignes personnelles"
+          placeholder="Je suis comptable dans une PME. Réponds en français, court, avec des tableaux quand il y a des chiffres."
+          onChange={(event) => set({ custom_instructions: event.target.value })}
+        />
+      </Section>
+
+      <Section
         title="Espace de travail"
-        description="Dossier par défaut des nouvelles conversations. Chacune peut choisir le sien sous la zone de saisie."
+        description="Dossier par défaut des nouvelles conversations. Chacune peut choisir le sien dans la barre du haut."
       >
         <div className="field-row">
           <input

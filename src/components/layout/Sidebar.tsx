@@ -1,17 +1,18 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronRight,
-  Folder,
+  FolderKanban,
   MoreHorizontal,
-  Pencil,
   Plus,
   Search,
   Settings,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
 import type { ServerStatus, SessionSummary } from "../../lib/types";
+import { api } from "../../lib/api";
 import type { RunMark } from "../../hooks/useAgentRun";
-import { cn, dayBucket } from "../../lib/format";
+import { cn, dayBucket, shortcut } from "../../lib/format";
 import { useDismiss } from "../../hooks/useDismiss";
 
 interface Props {
@@ -28,19 +29,17 @@ interface Props {
   onSelect: (id: string) => void;
   onDelete: (session: SessionSummary) => void;
   onRename: (id: string, title: string) => void;
-  /** Null takes the conversation out of its collection. */
+  /** Null takes the conversation out of its project. */
   onMove: (id: string, collection: string | null) => void;
-  /** Null dissolves the collection; its conversations stay. */
-  onRenameCollection: (from: string, to: string | null) => void;
+  /** Opens the settings of a project: name, instructions, folder. */
+  onOpenProject: (name: string) => void;
+  onNewInProject: (name: string) => void;
   onOpenSettings: () => void;
   onOpenServer: () => void;
 }
 
-/** What is being typed in the list: a title, a collection name, or a new collection. */
-type Editing =
-  | { kind: "session"; id: string }
-  | { kind: "collection"; name: string }
-  | { kind: "new"; id: string };
+/** What is being typed in the list: a title, or the name of a new project. */
+type Editing = { kind: "session"; id: string } | { kind: "new"; id: string };
 
 const SERVER_LABELS: Record<string, string> = {
   running: "Prêt sur cet ordinateur",
@@ -61,13 +60,38 @@ export function Sidebar({
   onDelete,
   onRename,
   onMove,
-  onRenameCollection,
+  onOpenProject,
+  onNewInProject,
   onOpenSettings,
   onOpenServer,
 }: Props) {
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<Editing | null>(null);
   const [folded, setFolded] = useState<Set<string>>(new Set());
+  // Conversations whose messages hold the query, with the passage that matched.
+  const [hits, setHits] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const needle = query.trim();
+    if (needle.length < 2) {
+      setHits({});
+      return;
+    }
+    let cancelled = false;
+    // Waits for a pause in the typing: each search reads every conversation.
+    const timer = window.setTimeout(() => {
+      api
+        .searchSessions(needle)
+        .then((found) => {
+          if (!cancelled) setHits(Object.fromEntries(found.map((hit) => [hit.id, hit.snippet])));
+        })
+        .catch(() => undefined);
+    }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query]);
 
   const names = useMemo(
     () =>
@@ -80,10 +104,12 @@ export function Sidebar({
   const { collections, days } = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const visible = needle
-      ? sessions.filter((session) =>
-          `${session.title} ${session.preview} ${session.collection ?? ""}`
-            .toLowerCase()
-            .includes(needle),
+      ? sessions.filter(
+          (session) =>
+            session.id in hits ||
+            `${session.title} ${session.preview} ${session.collection ?? ""}`
+              .toLowerCase()
+              .includes(needle),
         )
       : sessions;
     const collections = new Map<string, SessionSummary[]>(names.map((name) => [name, []]));
@@ -100,7 +126,7 @@ export function Sidebar({
       collections: [...collections].filter(([, items]) => items.length > 0),
       days: [...days],
     };
-  }, [sessions, query, names]);
+  }, [sessions, query, names, hits]);
 
   const state = server?.state ?? "running";
   const toggle = (name: string) =>
@@ -115,6 +141,7 @@ export function Sidebar({
     <SessionRow
       key={session.id}
       session={session}
+      snippet={query.trim() ? hits[session.id] : undefined}
       current={session.id === currentId}
       mark={runs[session.id]}
       collections={names}
@@ -140,7 +167,7 @@ export function Sidebar({
         type="button"
         className="sidebar__new"
         onClick={onNew}
-        title="Nouvelle conversation (⌘N)"
+        title={`Nouvelle conversation (${shortcut("N")})`}
       >
         <span className="sidebar__new-icon" aria-hidden>
           <Plus size={14} strokeWidth={2.5} />
@@ -154,7 +181,7 @@ export function Sidebar({
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder="Rechercher"
-          aria-label="Rechercher une conversation"
+          aria-label="Rechercher dans les conversations"
         />
       </label>
 
@@ -168,52 +195,41 @@ export function Sidebar({
           const open = !folded.has(name) || query.trim() !== "";
           return (
             <section key={name} className="collection">
-              {editing?.kind === "collection" && editing.name === name ? (
-                <NameInput
-                  initial={name}
-                  label="Nom de la collection"
-                  onDone={(value) => {
-                    setEditing(null);
-                    if (value && value !== name) onRenameCollection(name, value);
-                  }}
-                />
-              ) : (
-                <div className="collection__head">
-                  <button
-                    type="button"
-                    className="collection__toggle"
-                    onClick={() => toggle(name)}
-                    aria-expanded={open}
-                  >
-                    <ChevronRight
-                      size={13}
-                      className={cn("collection__chevron", open && "is-open")}
-                      aria-hidden
-                    />
-                    <Folder size={13} aria-hidden />
-                    <span className="collection__name">{name}</span>
-                    <span className="collection__count">{items.length}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="row-action"
-                    onClick={() => setEditing({ kind: "collection", name })}
-                    title="Renommer la collection"
-                    aria-label={`Renommer la collection « ${name} »`}
-                  >
-                    <Pencil size={12} aria-hidden />
-                  </button>
-                  <button
-                    type="button"
-                    className="row-action"
-                    onClick={() => onRenameCollection(name, null)}
-                    title="Défaire la collection. Ses conversations restent."
-                    aria-label={`Défaire la collection « ${name} »`}
-                  >
-                    <X size={13} aria-hidden />
-                  </button>
-                </div>
-              )}
+              <div className="collection__head">
+                <button
+                  type="button"
+                  className="collection__toggle"
+                  onClick={() => toggle(name)}
+                  aria-expanded={open}
+                >
+                  <ChevronRight
+                    size={13}
+                    className={cn("collection__chevron", open && "is-open")}
+                    aria-hidden
+                  />
+                  <FolderKanban size={13} aria-hidden />
+                  <span className="collection__name">{name}</span>
+                  <span className="collection__count">{items.length}</span>
+                </button>
+                <button
+                  type="button"
+                  className="row-action"
+                  onClick={() => onNewInProject(name)}
+                  title="Nouvelle conversation dans ce projet"
+                  aria-label={`Nouvelle conversation dans « ${name} »`}
+                >
+                  <Plus size={13} aria-hidden />
+                </button>
+                <button
+                  type="button"
+                  className="row-action"
+                  onClick={() => onOpenProject(name)}
+                  title="Consignes et dossier du projet"
+                  aria-label={`Réglages du projet « ${name} »`}
+                >
+                  <SlidersHorizontal size={13} aria-hidden />
+                </button>
+              </div>
               {open && <div className="collection__items">{items.map(row)}</div>}
             </section>
           );
@@ -246,7 +262,7 @@ export function Sidebar({
           type="button"
           className="icon-button"
           onClick={onOpenSettings}
-          title="Réglages (⌘,)"
+          title={`Réglages (${shortcut(",")})`}
           aria-label="Réglages"
         >
           <Settings size={16} aria-hidden />
@@ -258,6 +274,7 @@ export function Sidebar({
 
 function SessionRow({
   session,
+  snippet,
   current,
   mark,
   collections,
@@ -269,6 +286,8 @@ function SessionRow({
   onMove,
 }: {
   session: SessionSummary;
+  /** Passage of its messages that matches the search. */
+  snippet?: string;
   current: boolean;
   mark: RunMark | undefined;
   collections: string[];
@@ -316,7 +335,8 @@ function SessionRow({
           aria-current={current}
           aria-label={status ? `${session.title}, ${status.label}` : undefined}
         >
-          {session.title}
+          <span className="session__title">{session.title}</span>
+          {snippet && <span className="session__snippet">{snippet}</span>}
         </button>
         {status && <span className={cn("dot session__dot", status.className)} aria-hidden />}
         <button
@@ -341,7 +361,7 @@ function SessionRow({
             >
               Renommer
             </button>
-            <div className="menu__heading">Ranger dans une collection</div>
+            <div className="menu__heading">Ranger dans un projet</div>
             {collections
               .filter((name) => name !== session.collection)
               .map((name) => (
@@ -352,7 +372,7 @@ function SessionRow({
                   className="menu__item"
                   onClick={act(() => onMove(session.id, name))}
                 >
-                  <Folder size={13} aria-hidden />
+                  <FolderKanban size={13} aria-hidden />
                   <span className="menu__label">{name}</span>
                 </button>
               ))}
@@ -363,7 +383,7 @@ function SessionRow({
               onClick={act(() => setEditing({ kind: "new", id: session.id }))}
             >
               <Plus size={13} aria-hidden />
-              Nouvelle collection
+              Nouveau projet
             </button>
             {session.collection && (
               <button
@@ -393,7 +413,7 @@ function SessionRow({
       {editing?.kind === "new" && editing.id === session.id && (
         <NameInput
           initial=""
-          label="Nom de la nouvelle collection"
+          label="Nom du nouveau projet"
           onDone={(value) => {
             setEditing(null);
             if (value) onMove(session.id, value);

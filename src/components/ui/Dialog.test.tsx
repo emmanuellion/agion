@@ -66,3 +66,20 @@ test("only the topmost dialog keeps the focus", () => {
   fireEvent.keyDown(window, { key: "Tab" });
   expect(document.activeElement).toBe(screen.getByText("Annuler"));
 });
+
+test("Tab skips buttons taken out of the tab order", () => {
+  render(
+    <Dialog label="Palette" onClose={() => {}}>
+      <input data-autofocus aria-label="Recherche" />
+      <button type="button" tabIndex={-1}>
+        Résultat
+      </button>
+    </Dialog>,
+  );
+  const input = screen.getByLabelText("Recherche");
+  expect(document.activeElement).toBe(input);
+  const event = new KeyboardEvent("keydown", { key: "Tab", cancelable: true });
+  window.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(input);
+});

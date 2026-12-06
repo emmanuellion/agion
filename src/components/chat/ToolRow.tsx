@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState } from "react";
-import { Check, ChevronRight, FileSearch, Globe, Pencil, Terminal, Trash2, X } from "lucide-react";
+import { Check, ChevronRight, FileSearch, Globe, ListTree, Pencil, Terminal, Trash2, X } from "lucide-react";
 import type { Message, MessageMeta, Risk } from "../../lib/types";
 import { api } from "../../lib/api";
 import { cn, formatDuration, plural, prettyJson } from "../../lib/format";
@@ -60,6 +60,60 @@ function errorOf(output: unknown): string {
     return String((output as { error: unknown }).error);
   }
   return typeof output === "string" ? output : "Erreur inconnue";
+}
+
+/** A call worth seeing in a folded group: it failed, or it shows checks or previews. */
+function isNotable(message: Message): boolean {
+  if (message.meta?.is_error) return true;
+  const result = resultOf(parseJson(message.content ?? ""));
+  return Array.isArray(result?.previews) || Array.isArray(result?.checks);
+}
+
+/** Shortest group folded once done: one or two calls read faster than their summary. */
+const FOLD_FROM = 3;
+
+/**
+ * The calls of one step. While the agent works they all show; once done, a long group folds
+ * to one line and keeps only the calls that failed or produced something to look at.
+ */
+export function ToolGroup({
+  messages,
+  live,
+  onOpenPath,
+}: {
+  messages: Message[];
+  live: boolean;
+  onOpenPath: (path: string) => void;
+}) {
+  const [unfolded, setUnfolded] = useState<boolean | null>(null);
+  const foldable = messages.length >= FOLD_FROM;
+  const open = !foldable || (unfolded ?? live);
+  const notable = useMemo(() => messages.filter(isNotable), [messages]);
+  const failed = messages.filter((message) => message.meta?.is_error).length;
+  const duration = messages.reduce((total, message) => total + (message.meta?.duration_ms ?? 0), 0);
+  const shown = open ? messages : notable;
+
+  return (
+    <div className="tools">
+      {foldable && (
+        <button
+          type="button"
+          className="tool__head tools__head"
+          onClick={() => setUnfolded(!open)}
+          aria-expanded={open}
+        >
+          <ListTree size={14} className="tool__icon" aria-hidden />
+          <span className="tool__summary">{plural(messages.length, "action")}</span>
+          {failed > 0 && <span className="tool__failed">{plural(failed, "échec")}</span>}
+          {duration > 0 && <span className="tool__duration">{formatDuration(duration)}</span>}
+          <ChevronRight size={14} className={cn("tool__chevron", open && "is-open")} aria-hidden />
+        </button>
+      )}
+      {shown.map((message) => (
+        <ToolRow key={message.id} message={message} onOpenPath={onOpenPath} />
+      ))}
+    </div>
+  );
 }
 
 export const ToolRow = memo(function ToolRow({

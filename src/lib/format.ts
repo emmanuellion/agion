@@ -20,6 +20,13 @@ export function formatBytes(bytes: number): string {
 }
 
 /** « 1 étape », « 3 étapes ». */
+const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
+
+/** Shortcut as the platform writes it: ⌘N on a Mac, Ctrl+N elsewhere. */
+export function shortcut(key: string): string {
+  return MAC ? `⌘${key}` : `Ctrl+${key}`;
+}
+
 export function plural(count: number, word: string): string {
   return `${count} ${word}${count > 1 ? "s" : ""}`;
 }

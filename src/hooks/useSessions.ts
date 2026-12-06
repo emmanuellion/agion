@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { Session, SessionSummary } from "../lib/types";
 import { api, errorMessage } from "../lib/api";
@@ -21,7 +21,16 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
   const { session, show } = run;
   const currentId = session?.id ?? null;
 
-  const openSession = useCallback(async (id: string) => show(await api.getSession(id)), [show]);
+  // Only the latest click wins: a slow reply for an earlier one is dropped.
+  const latestOpen = useRef(0);
+  const openSession = useCallback(
+    async (id: string) => {
+      const request = ++latestOpen.current;
+      const next = await api.getSession(id);
+      if (request === latestOpen.current) show(next);
+    },
+    [show],
+  );
 
   /** Shows the latest conversation of the list loaded at start, or a new one. */
   const start = useCallback(
@@ -37,11 +46,14 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
     [openSession, show],
   );
 
-  const newChat = useCallback(async () => {
+  /** With a collection, the conversation starts in that project and takes its folder. */
+  const newChat = useCallback(async (collection?: string) => {
+    latestOpen.current += 1;
     try {
-      // A new conversation stays in the folder of the one on screen.
       let created = await api.createSession();
-      if (session?.workspace) created = await api.setSessionWorkspace(created.id, session.workspace);
+      if (collection) created = await api.setSessionCollection(created.id, collection);
+      // Otherwise it stays in the folder of the one on screen.
+      else if (session?.workspace) created = await api.setSessionWorkspace(created.id, session.workspace);
       show(created);
       setSessions(await api.listSessions());
     } catch (cause) {
@@ -64,6 +76,7 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
         await api.deleteSession(id);
         const list = await api.listSessions();
         if (list.length === 0) {
+          latestOpen.current += 1;
           show(await api.createSession());
           setSessions(await api.listSessions());
           return;

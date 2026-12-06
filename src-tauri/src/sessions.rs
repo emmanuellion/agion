@@ -133,11 +133,29 @@ impl Message {
         self
     }
 
+    /// Files the user joined to this message, kept in its meta.
+    pub fn attachments(&self) -> Vec<crate::attachments::Attachment> {
+        if self.role != "user" {
+            return Vec::new();
+        }
+        self.meta
+            .as_ref()
+            .and_then(|meta| meta.get("attachments"))
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default()
+    }
+
     /// Converts to the OpenAI-compatible wire format used by llama-server.
     pub fn to_api(&self, preserve_reasoning: bool) -> Value {
+        let mut content = self.content.clone().unwrap_or_default();
+        // The files stay out of the stored text, shown as chips; the model gets their paths.
+        let attachments = self.attachments();
+        if !attachments.is_empty() {
+            content.push_str(&crate::attachments::prompt_lines(&attachments));
+        }
         let mut value = json!({
             "role": self.role,
-            "content": self.content.clone().unwrap_or_default(),
+            "content": content,
         });
         if preserve_reasoning {
             let reasoning = self.reasoning_content.clone().unwrap_or_default();
@@ -244,6 +262,33 @@ impl Session {
 
     pub fn touch(&mut self) {
         self.updated_at = now_ms();
+    }
+
+    /// First passage of the user's or the assistant's words that contains
+    /// `needle` (already lower case), with some text around it.
+    pub fn find_text(&self, needle: &str) -> Option<String> {
+        const AROUND: usize = 40;
+        self.messages
+            .iter()
+            .filter(|message| message.role == "user" || message.role == "assistant")
+            .filter_map(|message| message.content.as_deref())
+            .find_map(|text| {
+                let offset = text.to_lowercase().find(needle)?;
+                let start = crate::memory::char_index_of_lower(text, offset);
+                let length = needle.chars().count();
+                let snippet: String = text
+                    .chars()
+                    .skip(start.saturating_sub(AROUND))
+                    .take(length + 2 * AROUND)
+                    .collect();
+                let snippet = snippet.split_whitespace().collect::<Vec<_>>().join(" ");
+                let more = start + length + AROUND < text.chars().count();
+                Some(format!(
+                    "{}{snippet}{}",
+                    if start > AROUND { "…" } else { "" },
+                    if more { "…" } else { "" }
+                ))
+            })
     }
 
     /// Sets a title from the first user message, if still untouched.
@@ -485,6 +530,38 @@ fn sendable_call(call: &ToolCall) -> ToolCall {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_words_inside_messages_but_not_inside_tool_results() {
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Compare les rapports trimestriels"));
+        session
+            .messages
+            .push(Message::tool("c".into(), "read_file".into(), "facture Dupont".into()));
+        session.messages.push(Message::assistant(
+            Some("L'écart sur l'Infrastructure vient de la migration.".into()),
+            None,
+            Vec::new(),
+        ));
+        assert_eq!(session.find_text("dupont"), None);
+        let hit = session.find_text("infrastructure").unwrap();
+        assert!(hit.contains("Infrastructure"), "{hit}");
+        assert_eq!(session.find_text("trimestriels").unwrap(), "Compare les rapports trimestriels");
+    }
+
+    #[test]
+    fn attachments_reach_the_model_but_not_the_stored_text() {
+        let attachment = crate::attachments::Attachment {
+            name: "a.pdf".into(),
+            path: "/data/attachments/s/a.pdf".into(),
+            size: 1,
+            image: false,
+        };
+        let message = Message::user("Résume").with_meta(json!({ "attachments": [attachment] }));
+        assert_eq!(message.content.as_deref(), Some("Résume"));
+        let sent = message.to_api(false)["content"].as_str().unwrap().to_string();
+        assert!(sent.starts_with("Résume") && sent.ends_with("/data/attachments/s/a.pdf"), "{sent}");
+    }
 
     #[test]
     fn strips_reasoning_by_default() {

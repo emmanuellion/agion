@@ -8,8 +8,6 @@ interface Props {
   className?: string;
   /** Where the panel sits: centered, near the top, or docked to the right edge. */
   placement?: "center" | "top" | "side";
-  /** Set to false when a stray click must not dismiss a pending decision. */
-  closeOnBackdrop?: boolean;
 }
 
 const FOCUSABLE =
@@ -17,7 +15,8 @@ const FOCUSABLE =
 
 /** Loops Tab and Shift+Tab between the first and last focusable elements of the panel. */
 function trapTab(event: KeyboardEvent, panel: HTMLElement) {
-  const items = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)];
+  // A button with tabIndex -1 still matches FOCUSABLE, but Tab never reaches it.
+  const items = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.tabIndex >= 0);
   const active = document.activeElement;
   const outside = !panel.contains(active) || active === panel;
   const edge = event.shiftKey ? items[0] : items[items.length - 1];
@@ -33,7 +32,6 @@ export function Dialog({
   children,
   className,
   placement = "center",
-  closeOnBackdrop = true,
 }: Props) {
   const panel = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
@@ -62,7 +60,7 @@ export function Dialog({
     <div
       className={cn("backdrop", `backdrop--${placement}`)}
       onMouseDown={(event) => {
-        if (closeOnBackdrop && event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) onClose();
       }}
     >
       <div

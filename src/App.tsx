@@ -3,37 +3,41 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   AppInfo,
   Config,
+  Attachment,
   ModelCandidate,
+  ProjectConfig,
   ServerStatus,
   SessionSummary,
   SettingsTab,
 } from "./lib/types";
 import { api, errorMessage } from "./lib/api";
-import { activeModelName, activeProfile, cn } from "./lib/format";
+import { activeModelName, activeProfile, cn, shortcut } from "./lib/format";
 import { useApiModels } from "./hooks/useApiModels";
+import { useFileDrop } from "./hooks/useFileDrop";
 import { useRunNotifications } from "./hooks/useRunNotifications";
 import { useSessions } from "./hooks/useSessions";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { useTheme } from "./hooks/useTheme";
 import { useToasts } from "./hooks/useToasts";
-import { Composer, type ConversationStats, type ModelChoice } from "./components/chat/Composer";
+import { Composer, type ModelChoice } from "./components/chat/Composer";
 import { EmptyState, Starters } from "./components/chat/EmptyState";
+import { ApprovalCard } from "./components/chat/ApprovalCard";
 import { PlanPanel } from "./components/chat/PlanPanel";
 import { Thread } from "./components/chat/Thread";
 import { Sidebar } from "./components/layout/Sidebar";
-import { SidePanel } from "./components/layout/SidePanel";
+import { SidePanel, type ConversationStats } from "./components/layout/SidePanel";
 import { Topbar, type SidePanelKind } from "./components/layout/Topbar";
-import { ApprovalDialog } from "./components/overlays/ApprovalDialog";
 import { CommandPalette, type PaletteAction } from "./components/overlays/CommandPalette";
 import { Onboarding } from "./components/overlays/Onboarding";
 import { ServerPanel } from "./components/overlays/ServerPanel";
 import { ToastStack } from "./components/overlays/Toast";
 import { SettingsDialog } from "./components/settings/SettingsDialog";
 import { ConfirmDialog, type Confirmation } from "./components/ui/ConfirmDialog";
+import { ProjectDialog } from "./components/overlays/ProjectDialog";
 
 type AgentRun = ReturnType<typeof useSessions>["run"];
 
-/** Counters shown under the composer, or null before the first message. */
+/** Figures of the activity panel, or null before the first message. */
 function conversationStats(run: AgentRun): ConversationStats | null {
   const { session } = run;
   const turns = run.messages.filter((message) => message.role === "user").length;
@@ -78,6 +82,8 @@ export default function App() {
   const [fatal, setFatal] = useState<string | null>(null);
 
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  /** Files joined to the next message, by conversation, like the drafts. */
+  const [pending, setPending] = useState<Record<string, Attachment[]>>({});
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [serverOpen, setServerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -85,6 +91,8 @@ export default function App() {
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const [panel, setPanel] = useState<SidePanelKind | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  /** Name of the project whose settings are open. */
+  const [projectOpen, setProjectOpen] = useState<string | null>(null);
 
   const { toasts, push: toast, dismiss: dismissToast } = useToasts();
   const {
@@ -228,6 +236,20 @@ export default function App() {
     [currentId, toast],
   );
 
+  // The backend renames a project's settings along with its conversations.
+  const reloadConfig = useCallback(async () => setConfig(await api.getConfig()), []);
+
+  /** Saves a project under its new name; renaming moves its conversations first. */
+  const saveProject = (from: string) => async (next: ProjectConfig) => {
+    if (next.name !== from) {
+      await api.renameCollection(from, next.name);
+      await editSessions(Promise.resolve());
+    }
+    const current = await api.getConfig();
+    const projects = [...current.projects.filter((item) => item.name !== next.name), next];
+    setConfig(await api.saveConfig({ ...current, projects }));
+  };
+
   const undo = useCallback(async () => {
     try {
       toast("success", await api.undoLast());
@@ -247,13 +269,32 @@ export default function App() {
   const send = () => {
     if (!currentId) return;
     const text = (drafts[currentId] ?? "").trim();
-    if (!text) return;
+    const files = pending[currentId] ?? [];
+    if (!text && files.length === 0) return;
     setDrafts((previous) => ({ ...previous, [currentId]: "" }));
-    void run.send(text).then((sent) => {
-      // Refused before it was stored: give the text back unless a new one was typed.
-      if (!sent) setDrafts((previous) => (previous[currentId] ? previous : { ...previous, [currentId]: text }));
+    setPending((previous) => ({ ...previous, [currentId]: [] }));
+    void run.send(text, files).then((sent) => {
+      if (sent) return;
+      // Refused before it was stored: give the text and files back unless new ones came.
+      setDrafts((previous) => (previous[currentId] ? previous : { ...previous, [currentId]: text }));
+      setPending((previous) =>
+        previous[currentId]?.length ? previous : { ...previous, [currentId]: files },
+      );
     });
   };
+
+  /** Copies files next to the conversation on screen, then lists them under the draft. */
+  const attach = async (adding: (id: string) => Promise<Attachment[]>) => {
+    const id = currentId;
+    if (!id) return;
+    try {
+      const added = await adding(id);
+      setPending((previous) => ({ ...previous, [id]: [...(previous[id] ?? []), ...added] }));
+    } catch (cause) {
+      toast("error", errorMessage(cause));
+    }
+  };
+  const dropping = useFileDrop((paths) => void attach((id) => api.addAttachments(id, paths)));
 
   useShortcuts({
     k: () => setPaletteOpen((value) => !value),
@@ -311,23 +352,19 @@ export default function App() {
         ? { text: "Le serveur local est arrêté.", action: "Démarrer le serveur", run: startServer }
         : null;
 
+  const project = config.projects.find((item) => item.name === session?.collection);
+  // The conversation's own folder, else its project's, else the settings'.
+  const workspace = session?.workspace ?? (project?.workspace || config.agent.workspace);
+  // Grouped in the order they show; conversations appear only once something is typed.
   const actions: PaletteAction[] = [
-    { id: "new", label: "Nouvelle conversation", hint: "⌘N", run: () => void newChat() },
-    { id: "settings", label: "Ouvrir les réglages", hint: "⌘,", run: () => setSettingsTab("models") },
-    {
-      id: "sidebar",
-      label: sidebarHidden ? "Afficher les conversations" : "Masquer les conversations",
-      hint: "⌘B",
-      run: () => setSidebarHidden((value) => !value),
-    },
-    { id: "files", label: "Afficher les fichiers de l'espace de travail", run: () => setPanel("files") },
-    { id: "activity", label: "Afficher l'historique des actions", run: () => setPanel("activity") },
+    { id: "new", group: "Conversation", label: "Nouvelle conversation", hint: shortcut("N"), run: () => void newChat() },
     // A run keeps the settings it started with: switching plan mode mid-run would only look applied.
     ...(running
       ? []
       : [
           {
             id: "plan",
+            group: "Conversation",
             label: config.agent.plan_mode ? "Quitter le mode plan" : "Passer en mode plan",
             run: () =>
               void applyConfig((current) => ({
@@ -336,20 +373,36 @@ export default function App() {
               })),
           },
         ]),
-    { id: "undo", label: "Annuler la dernière modification de fichier", run: () => void undo() },
+    { id: "undo", group: "Conversation", label: "Annuler la dernière modification de fichier", run: () => void undo() },
+    { id: "workspace", group: "Conversation", label: "Ouvrir le dossier de travail", run: () => void openPath(workspace) },
+    { id: "files", group: "Affichage", label: "Afficher les fichiers du dossier", run: () => setPanel("files") },
+    { id: "activity", group: "Affichage", label: "Afficher l'activité de la conversation", run: () => setPanel("activity") },
     {
-      id: "workspace",
-      label: "Ouvrir le dossier de l'espace de travail",
-      run: () => void openPath(config.agent.workspace),
+      id: "sidebar",
+      group: "Affichage",
+      label: sidebarHidden ? "Afficher les conversations" : "Masquer les conversations",
+      hint: shortcut("B"),
+      run: () => setSidebarHidden((value) => !value),
     },
-    { id: "server", label: "Ouvrir le serveur local", run: () => setServerOpen(true) },
-    { id: "tools", label: "Choisir les outils de l'agent", run: () => setSettingsTab("tools") },
     ...(["system", "light", "dark"] as const).map((theme) => ({
       id: `theme-${theme}`,
+      group: "Affichage",
       label: `Thème ${theme === "system" ? "du système" : theme === "light" ? "clair" : "sombre"}`,
       hint: config.ui.theme === theme ? "Actuel" : undefined,
       run: () => void applyConfig((current) => ({ ...current, ui: { ...current.ui, theme } })),
     })),
+    { id: "settings", group: "Réglages", label: "Ouvrir les réglages", hint: shortcut(","), run: () => setSettingsTab("models") },
+    { id: "tools", group: "Réglages", label: "Choisir les outils de l'agent", run: () => setSettingsTab("tools") },
+    { id: "server", group: "Réglages", label: "Ouvrir le serveur local", run: () => setServerOpen(true) },
+    ...sessions
+      .filter((item) => item.id !== currentId)
+      .map((item) => ({
+        id: `session-${item.id}`,
+        group: "Conversations",
+        label: item.title,
+        searchOnly: true,
+        run: () => selectSession(item.id),
+      })),
   ];
 
   return (
@@ -377,7 +430,8 @@ export default function App() {
         }
         onRename={(id, title) => void editSessions(api.renameSession(id, title))}
         onMove={(id, collection) => void editSessions(api.setSessionCollection(id, collection))}
-        onRenameCollection={(from, to) => void editSessions(api.renameCollection(from, to))}
+        onOpenProject={setProjectOpen}
+        onNewInProject={(name) => void newChat(name)}
         onOpenSettings={() => setSettingsTab("models")}
         onOpenServer={() => setServerOpen(true)}
       />
@@ -392,16 +446,11 @@ export default function App() {
           panel={panel}
           onPanel={setPanel}
           progress={running ? run.progress : null}
+          workspace={workspace}
+          workspaces={workspaces}
+          onWorkspaceChange={(path) => void changeWorkspace(path)}
+          onPickWorkspace={() => void pickWorkspace()}
         />
-
-        {notice && (
-          <div className="notice notice--bar" role="status">
-            <span>{notice.text}</span>
-            <button type="button" className="button button--small" onClick={notice.run}>
-              {notice.action}
-            </button>
-          </div>
-        )}
 
         <Thread
           sessionId={currentId}
@@ -413,12 +462,13 @@ export default function App() {
           onOpenPath={openPath}
           onRegenerate={run.regenerate}
           onDismissError={() => run.setError(null)}
-          empty={
-            <EmptyState workspace={config.agent.workspace} />
-          }
+          empty={<EmptyState />}
         />
 
-        <PlanPanel messages={run.messages} running={running} />
+        <PlanPanel messages={run.messages} running={running} waiting={Boolean(run.approval)} />
+        {run.approval && (
+          <ApprovalCard request={run.approval} onDecision={(allow) => void run.decide(allow)} />
+        )}
         <Composer
           value={currentId ? (drafts[currentId] ?? "") : ""}
           onChange={(text) =>
@@ -428,6 +478,7 @@ export default function App() {
           onStop={() => void run.stop()}
           running={running}
           blocked={blocked}
+          notice={notice}
           config={config}
           onAgentChange={(patch) =>
             void applyConfig((current) => ({ ...current, agent: { ...current.agent, ...patch } }))
@@ -435,13 +486,22 @@ export default function App() {
           apiModels={apiModels}
           onModelChange={(choice) => void selectModel(choice)}
           onOpenSettings={setSettingsTab}
-          stats={stats}
-          workspace={session?.workspace ?? config.agent.workspace}
-          workspaces={workspaces}
-          onWorkspaceChange={(path) => void changeWorkspace(path)}
-          onPickWorkspace={() => void pickWorkspace()}
+          context={stats?.context ?? null}
           elsewhere={runningElsewhere(run.runs, sessions, currentId)}
           onOpenSession={selectSession}
+          attachments={currentId ? (pending[currentId] ?? []) : []}
+          onAttachFiles={(paths) => void attach((id) => api.addAttachments(id, paths))}
+          onAttachData={(name, data) =>
+            void attach(async (id) => [await api.addAttachmentData(id, name, data)])
+          }
+          onRemoveAttachment={(path) =>
+            currentId &&
+            setPending((previous) => ({
+              ...previous,
+              [currentId]: (previous[currentId] ?? []).filter((file) => file.path !== path),
+            }))
+          }
+          dropping={dropping}
         />
         {run.messages.length === 0 && !running && !run.error && (
           <Starters
@@ -456,6 +516,7 @@ export default function App() {
         <SidePanel
           kind={panel}
           messages={run.messages}
+          stats={stats}
           revision={revision}
           sessionId={currentId}
           workspace={session?.workspace ?? null}
@@ -516,11 +577,33 @@ export default function App() {
       )}
 
       {paletteOpen && <CommandPalette actions={actions} onClose={() => setPaletteOpen(false)} />}
+      {projectOpen && (
+        <ProjectDialog
+          project={
+            config.projects.find((item) => item.name === projectOpen) ?? {
+              name: projectOpen,
+              instructions: "",
+              workspace: "",
+            }
+          }
+          defaultWorkspace={config.agent.workspace}
+          onSave={saveProject(projectOpen)}
+          onDissolve={() => {
+            setProjectOpen(null);
+            setConfirmation({
+              title: `Défaire le projet « ${projectOpen} » ?`,
+              body: "Ses conversations restent, hors de tout projet. Ses consignes et son dossier sont oubliés.",
+              confirmLabel: "Défaire le projet",
+              danger: true,
+              onConfirm: () =>
+                void editSessions(api.renameCollection(projectOpen, null)).then(reloadConfig),
+            });
+          }}
+          onClose={() => setProjectOpen(null)}
+        />
+      )}
       {confirmation && (
         <ConfirmDialog request={confirmation} onClose={() => setConfirmation(null)} />
-      )}
-      {run.approval && (
-        <ApprovalDialog request={run.approval} onDecision={(allow) => void run.decide(allow)} />
       )}
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />

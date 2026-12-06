@@ -43,6 +43,7 @@ const CONFIG: Config = {
     enabled_skills: [],
     preserve_reasoning: false,
     max_tool_output_chars: 16000,
+    custom_instructions: "",
   },
   tools: {
     web_provider: "duckduckgo",
@@ -57,6 +58,7 @@ const CONFIG: Config = {
     mcp_servers: [],
   },
   ui: { theme: "system", expert_mode: false, chat_width: "medium" },
+  projects: [],
 };
 
 function composer(running: boolean, extra: Partial<Parameters<typeof Composer>[0]> = {}) {
@@ -68,18 +70,20 @@ function composer(running: boolean, extra: Partial<Parameters<typeof Composer>[0
       onStop={() => {}}
       running={running}
       blocked={null}
+      notice={null}
       config={CONFIG}
       onAgentChange={() => {}}
       apiModels={{}}
       onModelChange={() => {}}
       onOpenSettings={() => {}}
-      stats={null}
-      workspace="/ws"
-      workspaces={["/ws"]}
-      onWorkspaceChange={() => {}}
-      onPickWorkspace={() => {}}
+      context={null}
       elsewhere={null}
       onOpenSession={() => {}}
+      attachments={[]}
+      onAttachFiles={() => {}}
+      onAttachData={() => {}}
+      onRemoveAttachment={() => {}}
+      dropping={false}
       {...extra}
     />
   );
@@ -126,4 +130,17 @@ test("a run in another conversation is named, with a way to go there, and blocks
   expect((screen.getByLabelText("Envoyer") as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Voir la conversation" }));
   expect(onOpenSession).toHaveBeenCalledWith("s2");
+});
+
+test("a joined file alone can be sent, and its chip removes it", () => {
+  const onSend = vi.fn();
+  const onRemoveAttachment = vi.fn();
+  const file = { name: "rapport.pdf", path: "/data/a/rapport.pdf", size: 2048, image: false };
+  render(composer(false, { attachments: [file], onSend, onRemoveAttachment }));
+  const send = screen.getByLabelText("Envoyer") as HTMLButtonElement;
+  expect(send.disabled).toBe(false);
+  fireEvent.click(send);
+  expect(onSend).toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Retirer rapport.pdf" }));
+  expect(onRemoveAttachment).toHaveBeenCalledWith("/data/a/rapport.pdf");
 });

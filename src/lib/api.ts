@@ -2,6 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppInfo,
   ApiProbe,
+  Attachment,
+  FilePreview,
+  MemoryEntry,
+  SearchHit,
   Config,
   ModelCandidate,
   PathInfo,
@@ -62,8 +66,22 @@ export const api = {
   renameCollection: (from: string, to: string | null) =>
     invoke<void>("rename_collection", { from, to }),
 
-  sendMessage: (sessionId: string, content: string) =>
-    invoke<void>("send_message", { sessionId, content }),
+  sendMessage: (sessionId: string, content: string, attachments: Attachment[] = []) =>
+    invoke<void>("send_message", { sessionId, content, attachments }),
+  addAttachments: (sessionId: string, paths: string[]) =>
+    invoke<Attachment[]>("add_attachments", { sessionId, paths }),
+  /** `data`: the file's bytes in base64. */
+  addAttachmentData: (sessionId: string, name: string, data: string) =>
+    invoke<Attachment>("add_attachment_data", { sessionId, name, data }),
+  searchSessions: (query: string) => invoke<SearchHit[]>("search_sessions", { query }),
+  previewFile: (path: string, sessionId: string | null) =>
+    invoke<FilePreview>("preview_file", { path, sessionId }),
+
+  listMemories: () => invoke<MemoryEntry[]>("list_memories"),
+  readMemory: (name: string) => invoke<string>("read_memory", { name }),
+  saveMemory: (name: string, content: string) =>
+    invoke<MemoryEntry>("save_memory", { name, content }),
+  deleteMemory: (name: string) => invoke<void>("delete_memory", { name }),
   regenerate: (sessionId: string) => invoke<void>("regenerate", { sessionId }),
   cancelRun: (sessionId: string) => invoke<void>("cancel_run", { sessionId }),
   /** `choice`: the value of the server's answer picked, when it offered some. */

@@ -1,10 +1,10 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, Check, Copy, RotateCw } from "lucide-react";
+import { ArrowDown, Check, Copy, FileText, Image as ImageIcon, RotateCw } from "lucide-react";
 import type { Message } from "../../lib/types";
 import type { LiveTurn } from "../../hooks/useAgentRun";
 import { cn, formatTime } from "../../lib/format";
 import { Markdown } from "./Markdown";
-import { ToolRow } from "./ToolRow";
+import { ToolGroup } from "./ToolRow";
 
 type Block =
   | { kind: "user" | "assistant"; key: string; message: Message }
@@ -129,22 +129,43 @@ export function Thread({
       <div className="thread__column">
         {blocks.length === 0 && !running && !error && empty}
 
-        {blocks.map((block) => {
+        {blocks.map((block, index) => {
           if (block.kind === "tools") {
             return (
-              <div className="tools" key={block.key}>
-                {block.messages.map((message) => (
-                  <ToolRow key={message.id} message={message} onOpenPath={onOpenPath} />
-                ))}
-              </div>
+              <ToolGroup
+                key={block.key}
+                messages={block.messages}
+                live={running && index === blocks.length - 1}
+                onOpenPath={onOpenPath}
+              />
             );
           }
           if (block.kind === "user") {
+            const files = block.message.meta?.attachments ?? [];
             return (
               <div className="turn turn--user" key={block.key}>
-                <div className="bubble" title={formatTime(block.message.created_at)}>
-                  {block.message.content}
-                </div>
+                {files.length > 0 && (
+                  <ul className="attachments attachments--sent" aria-label="Pièces jointes">
+                    {files.map((file) => (
+                      <li key={file.path}>
+                        <button
+                          type="button"
+                          className="attachment"
+                          onClick={() => onOpenPath(file.path)}
+                          title={`Ouvrir ${file.name}`}
+                        >
+                          {file.image ? <ImageIcon size={14} aria-hidden /> : <FileText size={14} aria-hidden />}
+                          <span className="attachment__name">{file.name}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {block.message.content && (
+                  <div className="bubble" title={formatTime(block.message.created_at)}>
+                    {block.message.content}
+                  </div>
+                )}
               </div>
             );
           }

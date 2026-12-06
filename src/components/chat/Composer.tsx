@@ -1,13 +1,30 @@
 import { useEffect, useRef } from "react";
-import { ArrowUp, Folder, ListChecks, ShieldCheck, Square } from "lucide-react";
-import type { ApiProbe, ApprovalMode, Config, ReasoningEffort, SettingsTab } from "../../lib/types";
+import { open } from "@tauri-apps/plugin-dialog";
+import {
+  ArrowUp,
+  FileText,
+  Image as ImageIcon,
+  ListChecks,
+  Paperclip,
+  ShieldCheck,
+  Square,
+  X,
+} from "lucide-react";
+import type {
+  ApiProbe,
+  ApprovalMode,
+  Attachment,
+  Config,
+  ReasoningEffort,
+  SettingsTab,
+} from "../../lib/types";
 import {
   activeModelName,
   activeProfile,
   cn,
+  formatBytes,
   formatNumber,
   modelDisplayName,
-  plural,
 } from "../../lib/format";
 import { Menu, type MenuItem } from "../ui/Menu";
 
@@ -63,28 +80,6 @@ export interface ModelChoice {
   contextWindow?: number;
 }
 
-/** Figures of the conversation shown under the input. */
-export interface ConversationStats {
-  turns: number;
-  steps: number;
-  /** Totals of the conversation. Every request resends the prompt, so input adds up fast. */
-  input: number;
-  output: number;
-  cached: number;
-  /** Speeds of the last run, in tokens per second. Prefill excludes the cache. */
-  speed: {
-    prefill: number | null;
-    decode: number | null;
-    estimated: boolean;
-  } | null;
-  /** Prompt size of the last request against the context budget. */
-  context: { tokens: number; budget: number } | null;
-}
-
-const compact = new Intl.NumberFormat("fr-FR", {
-  notation: "compact",
-  maximumFractionDigits: 1,
-});
 /** Longest list shown for one service. Aggregators publish hundreds of models. */
 const MAX_MODELS_PER_PROFILE = 30;
 
@@ -96,6 +91,8 @@ interface Props {
   running: boolean;
   /** Why sending is impossible right now, shown as the placeholder. */
   blocked: string | null;
+  /** Setup problem with its fix, shown on top of the box it blocks. */
+  notice: { text: string; action: string; run: () => void } | null;
   config: Config;
   onAgentChange: (patch: Partial<Config["agent"]>) => void;
   /** Models offered by each API profile, keyed by profile id. */
@@ -103,16 +100,30 @@ interface Props {
   /** Null selects the local model. */
   onModelChange: (choice: ModelChoice | null) => void;
   onOpenSettings: (tab: SettingsTab) => void;
-  stats: ConversationStats | null;
-  /** Folder the agent works in for this conversation. */
-  workspace: string;
-  /** Folders offered in the menu, the settings' default first. */
-  workspaces: string[];
-  onWorkspaceChange: (path: string) => void;
-  onPickWorkspace: () => void;
+  /** Prompt size of the last request against the context budget. */
+  context: { tokens: number; budget: number } | null;
   /** Conversation generating elsewhere. One run at a time: sending waits for it. */
   elsewhere: { id: string; title: string } | null;
   onOpenSession: (id: string) => void;
+  /** Files joined to the next message, already copied next to the conversation. */
+  attachments: Attachment[];
+  /** Paths chosen in the file picker. */
+  onAttachFiles: (paths: string[]) => void;
+  /** Content pasted from the clipboard, in base64. */
+  onAttachData: (name: string, base64: string) => void;
+  onRemoveAttachment: (path: string) => void;
+  /** Files are dragged over the window: the box shows where they will land. */
+  dropping: boolean;
+}
+
+/** A pasted file's bytes in base64, without the data URL prefix. */
+function readBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
 }
 
 export function Composer({
@@ -122,22 +133,31 @@ export function Composer({
   onStop,
   running,
   blocked,
+  notice,
   config,
   apiModels,
   onAgentChange,
   onModelChange,
   onOpenSettings,
-  stats,
-  workspace,
-  workspaces,
-  onWorkspaceChange,
-  onPickWorkspace,
+  context,
   elsewhere,
   onOpenSession,
+  attachments,
+  onAttachFiles,
+  onAttachData,
+  onRemoveAttachment,
+  dropping,
 }: Props) {
   const input = useRef<HTMLTextAreaElement>(null);
   const agent = config.agent;
-  const canSend = !blocked && !running && !elsewhere && value.trim().length > 0;
+  const canSend =
+    !blocked && !running && !elsewhere && (value.trim().length > 0 || attachments.length > 0);
+
+  const pick = async () => {
+    const picked = await open({ multiple: true, directory: false });
+    const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
+    if (paths.length > 0) onAttachFiles(paths);
+  };
 
   useEffect(() => {
     const el = input.current;
@@ -161,6 +181,14 @@ export function Composer({
 
   return (
     <div className="composer">
+      {notice && (
+        <div className="notice notice--bar" role="status">
+          <span>{notice.text}</span>
+          <button type="button" className="button button--small" onClick={notice.run}>
+            {notice.action}
+          </button>
+        </div>
+      )}
       {elsewhere && (
         <p className="composer__elsewhere" role="status">
           Une réponse est en cours dans « {elsewhere.title} ».
@@ -169,14 +197,46 @@ export function Composer({
           </button>
         </p>
       )}
-      <div className={cn("composer__box", blocked && "is-blocked")}>
+      <div className={cn("composer__box", blocked && "is-blocked", dropping && "is-dropping")}>
+        {dropping && <div className="composer__drop">Dépose les fichiers pour les joindre</div>}
+        {attachments.length > 0 && (
+          <ul className="attachments" aria-label="Pièces jointes">
+            {attachments.map((file) => (
+              <li key={file.path} className="attachment" title={file.path}>
+                {file.image ? <ImageIcon size={14} aria-hidden /> : <FileText size={14} aria-hidden />}
+                <span className="attachment__name">{file.name}</span>
+                <span className="attachment__size">{formatBytes(file.size)}</span>
+                <button
+                  type="button"
+                  className="attachment__remove"
+                  onClick={() => onRemoveAttachment(file.path)}
+                  aria-label={`Retirer ${file.name}`}
+                  title="Retirer"
+                >
+                  <X size={12} aria-hidden />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
         <textarea
           ref={input}
           value={value}
           rows={1}
-          placeholder={blocked ?? "Décris ce que l'agent doit faire"}
+          // The notice above already says why; the placeholder would only repeat it.
+          placeholder={(!notice && blocked) || "Décris ce que l'agent doit faire"}
           aria-label="Message"
           onChange={(event) => onChange(event.target.value)}
+          onPaste={(event) => {
+            // Copied text pastes as usual; a copied file or screenshot is joined instead.
+            const files = Array.from(event.clipboardData.files);
+            if (files.length === 0) return;
+            event.preventDefault();
+            for (const file of files) {
+              const name = file.name || `capture-${Date.now()}.${file.type.split("/")[1] || "png"}`;
+              void readBase64(file).then((data) => onAttachData(name, data));
+            }
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
@@ -186,35 +246,15 @@ export function Composer({
         />
         <div className="composer__bar">
           <div className="composer__options">
-            <Menu
-              label="Dossier de travail"
-              value={workspace}
-              items={workspaces.map((path, index) => ({
-                id: path,
-                label: index === 0 ? "Espace de travail" : folderName(path),
-                badge: index === 0 ? "Par défaut" : undefined,
-                description: path,
-              }))}
-              onSelect={onWorkspaceChange}
-              disabled={running}
-              footer={(close) => (
-                <button
-                  type="button"
-                  className="link"
-                  onClick={() => {
-                    close();
-                    onPickWorkspace();
-                  }}
-                >
-                  Choisir un autre dossier
-                </button>
-              )}
+            <button
+              type="button"
+              className="menu__trigger composer__attach"
+              onClick={() => void pick()}
+              title="Joindre des fichiers. Tu peux aussi les glisser ou coller une capture."
+              aria-label="Joindre des fichiers"
             >
-              <Folder size={13} aria-hidden />
-              <span className="composer__folder">
-                {workspace === workspaces[0] ? "Espace de travail" : folderName(workspace)}
-              </span>
-            </Menu>
+              <Paperclip size={14} aria-hidden />
+            </button>
             <Menu
               label="Réflexion"
               value={agent.reasoning_effort}
@@ -248,6 +288,7 @@ export function Composer({
             </button>
           </div>
           <div className="composer__right">
+            {context && <ContextRing context={context} />}
             <Menu
               label="Modèle"
               value={selection}
@@ -289,7 +330,6 @@ export function Composer({
           </div>
         </div>
       </div>
-      {stats && <StatsLine stats={stats} />}
     </div>
   );
 }
@@ -331,75 +371,17 @@ function modelMenu(config: Config, apiModels: Record<string, ApiProbe>) {
   return { choices, models, selection };
 }
 
-function folderName(path: string) {
-  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-}
-
-function StatsLine({ stats }: { stats: ConversationStats }) {
-  type Figure = { text: string; title?: string };
-  // Three chunks: activity, speeds of the last run, tokens of the conversation.
-  const activity: Figure[] = [
-    { text: `${plural(stats.turns, "tour")}, ${plural(stats.steps, "étape")}` },
-  ];
-  const speeds: Figure[] = [];
-  const speed = stats.speed;
-  if (speed?.prefill != null) {
-    speeds.push({
-      text: `Lecture ${speed.estimated ? "~" : ""}${compact.format(Math.round(speed.prefill))} t/s`,
-      title: speed.estimated
-        ? "Prefill en tokens par seconde, estimé : prompt hors cache divisé par l'attente du premier token, réseau compris."
-        : "Prefill en tokens par seconde, mesuré par le serveur, cache exclu.",
-    });
-  }
-  if (speed?.decode != null) {
-    speeds.push({
-      text: `Écriture ${compact.format(Math.round(speed.decode))} t/s`,
-      title: "Decode en tokens par seconde, dernière réponse.",
-    });
-  }
-  const tokens: Figure[] =
-    stats.input > 0
-      ? [
-          {
-            text: `Entrée ${compact.format(stats.input)}`,
-            title:
-              "Tokens envoyés au modèle sur toute la conversation. Chaque étape renvoie le prompt.",
-          },
-          { text: `Sortie ${compact.format(stats.output)}`, title: "Tokens écrits par le modèle." },
-          {
-            text: `Cache ${Math.round((stats.cached / stats.input) * 100)} %`,
-            title: `${formatNumber(stats.cached)} tokens d'entrée lus depuis le cache.`,
-          },
-        ]
-      : [];
-  const groups = [activity, speeds, tokens].filter((group) => group.length > 0);
-  const context = stats.context;
-  const used = context ? Math.min(1, context.tokens / context.budget) : 0;
+/** How full the model's context is; past 72 % the oldest exchanges get summarised. */
+function ContextRing({ context }: { context: { tokens: number; budget: number } }) {
+  const used = Math.min(1, context.tokens / context.budget);
+  const label = `Contexte : ${formatNumber(context.tokens)} tokens sur ${formatNumber(context.budget)}. Au-delà de 72 %, les anciens échanges sont résumés.`;
   return (
-    <div className="composer__stats">
-      <span className="composer__figures">
-        {groups.map((group) => (
-          <span key={group[0].text} className="composer__group">
-            {group.map((figure) => (
-              <span key={figure.text} title={figure.title}>
-                {figure.text}
-              </span>
-            ))}
-          </span>
-        ))}
-      </span>
-      {context && (
-        <span
-          className={cn("ring", used > 0.72 && "is-high")}
-          title={`Contexte : ${formatNumber(context.tokens)} tokens sur ${formatNumber(context.budget)}. Au-delà de 72 %, les anciens échanges sont résumés.`}
-        >
-          <svg viewBox="0 0 16 16" aria-hidden>
-            <circle cx="8" cy="8" r="6" pathLength="100" />
-            <circle cx="8" cy="8" r="6" pathLength="100" strokeDasharray={`${used * 100} 100`} />
-          </svg>
-          Contexte {Math.round(used * 100)} %
-        </span>
-      )}
-    </div>
+    <span className={cn("ring", used > 0.72 && "is-high")} title={label} aria-label={label} role="img">
+      <svg viewBox="0 0 16 16" aria-hidden>
+        <circle cx="8" cy="8" r="6" pathLength="100" />
+        <circle cx="8" cy="8" r="6" pathLength="100" strokeDasharray={`${used * 100} 100`} />
+      </svg>
+      {Math.round(used * 100)} %
+    </span>
   );
 }

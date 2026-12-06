@@ -1,6 +1,6 @@
+import { useEffect, useRef } from "react";
 import type { ApprovalRequest } from "../../lib/types";
 import { cn, prettyJson, riskLabel } from "../../lib/format";
-import { Dialog } from "../ui/Dialog";
 
 function DiffLines({ text, sign }: { text: string; sign: "+" | "-" }) {
   return (
@@ -81,7 +81,11 @@ function Details({ request }: { request: ApprovalRequest }) {
   );
 }
 
-export function ApprovalDialog({
+/**
+ * The pending call, docked above the composer so the conversation stays readable while
+ * deciding. Focus lands on Refuser; Escape inside the card refuses.
+ */
+export function ApprovalCard({
   request,
   onDecision,
 }: {
@@ -90,56 +94,61 @@ export function ApprovalDialog({
   onDecision: (decision: boolean | string) => void;
 }) {
   const sensitive = request.risk === "destructive" || request.risk === "shell";
+  const refuse = useRef<HTMLButtonElement>(null);
+  // Always Refuse: an Enter meant for the composer must not approve. Each new call takes it back.
+  useEffect(() => refuse.current?.focus(), [request.call_id]);
 
   return (
-    <Dialog
-      label="Autorisation demandée"
-      onClose={() => onDecision(false)}
-      closeOnBackdrop={false}
-      className="approval"
+    <section
+      className={cn("approval", sensitive && "is-sensitive")}
+      role="alertdialog"
+      aria-modal="false"
+      aria-labelledby="approval-title"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onDecision(false);
+        }
+      }}
     >
-      <p className={cn("approval__kind", `risk-${request.risk}`)}>
-        {riskLabel(request.risk)}, outil {request.name}
-      </p>
-      <h2>{request.summary}</h2>
-      <Details request={request} />
-      {sensitive && (
-        <p className="approval__warning">
-          Cette action peut modifier ou supprimer des fichiers. Vérifie la cible avant d'accepter.
+      <div className="approval__box">
+        <p className={cn("approval__kind", `risk-${request.risk}`)}>
+          {riskLabel(request.risk)}, outil {request.name}
         </p>
-      )}
-      <div className="dialog__actions">
-        <span className="dialog__hint">L'agent attend ta réponse. Échap refuse.</span>
-        <button
-          type="button"
-          className="button"
-          onClick={() => onDecision(false)}
-          // Always Refuse: an Enter meant for the composer must not approve.
-          data-autofocus
-        >
-          Refuser
-        </button>
-        {request.choices?.length ? (
-          request.choices.map((choice) => (
-            <button
-              key={choice.value}
-              type="button"
-              className="button"
-              onClick={() => onDecision(choice.value)}
-            >
-              {choice.label}
-            </button>
-          ))
-        ) : (
-          <button
-            type="button"
-            className={cn("button", sensitive ? "button--danger" : "button--primary")}
-            onClick={() => onDecision(true)}
-          >
-            Autoriser
-          </button>
+        <h2 id="approval-title">{request.summary}</h2>
+        <Details request={request} />
+        {sensitive && (
+          <p className="approval__warning">
+            Cette action peut modifier ou supprimer des fichiers. Vérifie la cible avant d'accepter.
+          </p>
         )}
+        <div className="approval__actions">
+          <span className="approval__hint">L'agent attend ta réponse. Échap refuse.</span>
+          <button type="button" className="button" onClick={() => onDecision(false)} ref={refuse}>
+            Refuser
+          </button>
+          {request.choices?.length ? (
+            request.choices.map((choice) => (
+              <button
+                key={choice.value}
+                type="button"
+                className="button"
+                onClick={() => onDecision(choice.value)}
+              >
+                {choice.label}
+              </button>
+            ))
+          ) : (
+            <button
+              type="button"
+              className={cn("button", sensitive ? "button--danger" : "button--primary")}
+              onClick={() => onDecision(true)}
+            >
+              Autoriser
+            </button>
+          )}
+        </div>
       </div>
-    </Dialog>
+    </section>
   );
 }

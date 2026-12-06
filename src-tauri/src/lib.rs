@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod attachments;
 pub mod audit;
 pub mod backup;
 pub mod commands;
@@ -129,7 +130,15 @@ pub fn run() {
             commands::mcp_auth_status,
             commands::list_skills,
             commands::save_skill,
-            commands::delete_skill
+            commands::delete_skill,
+            commands::search_sessions,
+            commands::list_memories,
+            commands::read_memory,
+            commands::save_memory,
+            commands::delete_memory,
+            commands::preview_file,
+            commands::add_attachments,
+            commands::add_attachment_data
         ])
         .build(tauri::generate_context!())
         .expect("erreur au démarrage d'Agion")

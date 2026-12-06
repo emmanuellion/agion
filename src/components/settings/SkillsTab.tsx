@@ -42,7 +42,7 @@ export function SkillsTab({ draft, update }: TabProps) {
 
   return (
     <Section
-      title="Compétences"
+      title="Activer des compétences"
       description="Une compétence est une consigne ajoutée aux instructions du modèle : une méthode, un ton, des vérifications. Active seulement celles qui servent à la tâche du moment."
     >
       {skills.map((skill) => (

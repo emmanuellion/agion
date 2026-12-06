@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage } from "../lib/api";
-import type { AgentEvent, ApprovalRequest, Message, Session } from "../lib/types";
+import type { AgentEvent, ApprovalRequest, Attachment, Message, Session } from "../lib/types";
 import type { PushToast } from "./useToasts";
 
 export interface LiveTurn {
@@ -31,6 +31,8 @@ export interface RunMark {
   state: "running" | "done" | "failed";
   /** A step waiting for the user's decision. */
   approval?: ApprovalRequest;
+  /** Why a run failed while its conversation was not shown. */
+  message?: string;
 }
 
 /**
@@ -43,6 +45,8 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [live, setLive] = useState<LiveTurn | null>(null);
   const [runs, setRuns] = useState<Record<string, RunMark>>({});
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
   const [progress, setProgress] = useState<Progress | null>(null);
   const [context, setContext] = useState<ContextUsage | null>(null);
   /** Speeds of the last run, in tokens per second. */
@@ -100,7 +104,8 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
       setLive(buffer ? { ...buffer } : null);
       setContext(null);
       setSpeed(null);
-      setError(null);
+      const seen = runsRef.current[next.id];
+      setError(seen?.state === "failed" ? (seen.message ?? null) : null);
       idle();
       // Seen: a finished run no longer needs its dot.
       setRuns((previous) => {
@@ -143,12 +148,17 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
           break;
         case "run_finished":
           clearLive(id);
-          setMark(id, shown ? null : { state: "done" });
+          // The backend sends `error` then `run_finished` for a truncated end: stay failed.
+          setRuns((previous) => {
+            const { [id]: old, ...rest } = previous;
+            if (shown) return rest;
+            return old?.state === "failed" ? previous : { ...rest, [id]: { state: "done" } };
+          });
           settledRef.current();
           break;
         case "error": {
           clearLive(id);
-          setMark(id, shown || event.cancelled ? null : { state: "failed" });
+          setMark(id, shown || event.cancelled ? null : { state: "failed", message: event.message });
           settledRef.current();
           break;
         }
@@ -250,7 +260,8 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
   );
 
   const send = useCallback(
-    (text: string) => start((id) => api.sendMessage(id, text)),
+    (text: string, attachments: Attachment[] = []) =>
+      start((id) => api.sendMessage(id, text, attachments)),
     [start],
   );
   const regenerate = useCallback(() => start(api.regenerate), [start]);

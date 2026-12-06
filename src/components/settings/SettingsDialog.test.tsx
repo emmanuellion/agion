@@ -42,6 +42,7 @@ const CONFIG: Config = {
     enabled_skills: [],
     preserve_reasoning: false,
     max_tool_output_chars: 16000,
+    custom_instructions: "",
   },
   tools: {
     web_provider: "duckduckgo",
@@ -56,6 +57,7 @@ const CONFIG: Config = {
     mcp_servers: [],
   },
   ui: { theme: "system", expert_mode: false, chat_width: "medium" },
+  projects: [],
 };
 
 /** Saves held until `finish()`; the stored config trims the workspace, like the backend normalizes. */

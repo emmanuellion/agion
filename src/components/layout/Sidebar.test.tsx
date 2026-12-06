@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { SessionSummary } from "../../lib/types";
 import type { RunMark } from "../../hooks/useAgentRun";
 import { Sidebar } from "./Sidebar";
+
+vi.mock("../../lib/api", () => ({
+  api: { searchSessions: vi.fn(async () => [{ id: "b", snippet: "…la facture Dupont…" }]) },
+}));
 
 const session = (id: string, title: string, collection: string | null = null): SessionSummary => ({
   id,
@@ -16,7 +20,12 @@ const session = (id: string, title: string, collection: string | null = null): S
 });
 
 function setup(runs: Record<string, RunMark> = {}) {
-  const handlers = { onMove: vi.fn(), onRename: vi.fn(), onRenameCollection: vi.fn() };
+  const handlers = {
+    onMove: vi.fn(),
+    onRename: vi.fn(),
+    onOpenProject: vi.fn(),
+    onNewInProject: vi.fn(),
+  };
   render(
     <Sidebar
       sessions={[session("a", "Site perso", "Web"), session("b", "Budget")]}
@@ -38,7 +47,15 @@ function setup(runs: Record<string, RunMark> = {}) {
 
 afterEach(cleanup);
 
-test("conversations are grouped under their collection", () => {
+test("a project offers a new conversation inside it and its settings", () => {
+  const { onOpenProject, onNewInProject } = setup();
+  fireEvent.click(screen.getByRole("button", { name: "Nouvelle conversation dans « Web »" }));
+  expect(onNewInProject).toHaveBeenCalledWith("Web");
+  fireEvent.click(screen.getByRole("button", { name: "Réglages du projet « Web »" }));
+  expect(onOpenProject).toHaveBeenCalledWith("Web");
+});
+
+test("conversations are grouped under their project", () => {
   setup();
   const toggle = screen.getByRole("button", { name: /^Web/ });
   const collection = toggle.closest("section")!;
@@ -49,11 +66,11 @@ test("conversations are grouped under their collection", () => {
   expect(within(collection).queryByText("Site perso")).toBeNull();
 });
 
-test("a conversation goes into a new collection typed in place", () => {
+test("a conversation goes into a new project typed in place", () => {
   const { onMove } = setup();
   fireEvent.click(screen.getByRole("button", { name: "Actions pour « Budget »" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "Nouvelle collection" }));
-  const input = screen.getByLabelText("Nom de la nouvelle collection");
+  fireEvent.click(screen.getByRole("menuitem", { name: "Nouveau projet" }));
+  const input = screen.getByLabelText("Nom du nouveau projet");
   fireEvent.change(input, { target: { value: " Finances " } });
   fireEvent.keyDown(input, { key: "Enter" });
   expect(onMove).toHaveBeenCalledWith("b", "Finances");
@@ -78,4 +95,14 @@ test("a conversation at work stays reachable, shows its state and cannot be dele
   fireEvent.click(screen.getByRole("button", { name: "Actions pour « Budget »" }));
   fireEvent.click(screen.getByRole("button", { name: "Actions pour « Site perso »" }));
   expect((screen.getByRole("menuitem", { name: "Supprimer" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("the search finds words inside the messages and shows the passage", async () => {
+  setup();
+  fireEvent.change(screen.getByLabelText("Rechercher dans les conversations"), {
+    target: { value: "dupont" },
+  });
+  await waitFor(() => expect(screen.getByText("…la facture Dupont…")).toBeTruthy());
+  expect(screen.getByText("Budget")).toBeTruthy();
+  expect(screen.queryByText("Site perso")).toBeNull();
 });

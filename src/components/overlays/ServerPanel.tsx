@@ -78,10 +78,41 @@ export function ServerPanel({ status, config, onClose, onOpenSettings }: Props) 
       </header>
 
       <div className="drawer__body">
-        <p className="server__state">
-          <span className={cn("dot", `is-${status.state}`)} aria-hidden />
-          {STATE_LABELS[status.state] ?? STATE_LABELS.stopped}
-        </p>
+        {/* The state and what changes it, on one line. */}
+        <div className="server__top">
+          <p className="server__state">
+            <span className={cn("dot", `is-${status.state}`)} aria-hidden />
+            {STATE_LABELS[status.state] ?? STATE_LABELS.stopped}
+          </p>
+          {active ? (
+            <button
+              type="button"
+              className="button button--small"
+              onClick={() => void run(api.serverStop)}
+              disabled={busy}
+            >
+              Arrêter
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="button button--small button--primary"
+              onClick={() => void run(api.serverStart)}
+              disabled={busy || !config.model_path}
+              data-autofocus
+            >
+              Démarrer
+            </button>
+          )}
+          <button
+            type="button"
+            className="button button--small"
+            onClick={() => void run(api.serverRestart)}
+            disabled={busy || !config.model_path}
+          >
+            Redémarrer
+          </button>
+        </div>
 
         {failure && (
           <div className="notice notice--error" role="alert">
@@ -90,48 +121,20 @@ export function ServerPanel({ status, config, onClose, onOpenSettings }: Props) 
           </div>
         )}
 
-        <div className="server__actions">
-          {active ? (
-            <button
-              type="button"
-              className="button"
-              onClick={() => void run(api.serverStop)}
-              disabled={busy}
-            >
-              Arrêter le serveur
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="button button--primary"
-              onClick={() => void run(api.serverStart)}
-              disabled={busy || !config.model_path}
-              data-autofocus
-            >
-              Démarrer le serveur
-            </button>
-          )}
-          <button
-            type="button"
-            className="button"
-            onClick={() => void run(api.serverRestart)}
-            disabled={busy || !config.model_path}
-          >
-            Redémarrer
-          </button>
+        {/* The figures, and the link that changes them, together. */}
+        <div className="server__facts">
+          <dl className="facts">
+            {facts.map(([label, value]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd title={value}>{value}</dd>
+              </div>
+            ))}
+          </dl>
           <button type="button" className="link" onClick={onOpenSettings}>
-            Modifier les paramètres
+            Modifier ces paramètres
           </button>
         </div>
-
-        <dl className="facts">
-          {facts.map(([label, value]) => (
-            <div key={label}>
-              <dt>{label}</dt>
-              <dd title={value}>{value}</dd>
-            </div>
-          ))}
-        </dl>
 
         <div className="server__log-head">
           <h3>Journal</h3>

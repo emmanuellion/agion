@@ -27,6 +27,7 @@ const STOPPED = plan([
 test("a step left in progress by a stopped run shows as interrupted, without a spinner", () => {
   const { container } = render(<PlanPanel messages={STOPPED} running={false} />);
   expect(container.querySelector(".spinner")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Plan/ }));
   const step = screen.getByText("Écrire le test").closest("li");
   expect(step?.className).toBe("is-interrupted");
   expect(container.querySelector(".plan__count")?.textContent).toBe("1 sur 3, interrompu");
@@ -50,4 +51,12 @@ test("an interrupted plan can be closed, and a new plan shows again", () => {
   const next = plan([{ text: "Autre tâche", status: "pending" }], "p2");
   rerender(<PlanPanel messages={next} running={false} />);
   expect(screen.getByLabelText("Plan de la tâche")).toBeTruthy();
+});
+
+test("a plan stays unfolded while the run goes on and folds to one line once it stops", () => {
+  const { container, rerender } = render(<PlanPanel messages={STOPPED} running />);
+  expect(container.querySelector(".plan__items")).not.toBeNull();
+  rerender(<PlanPanel messages={STOPPED} running={false} />);
+  expect(container.querySelector(".plan__items")).toBeNull();
+  expect(container.querySelector(".plan__current")?.textContent).toBe("Écrire le test");
 });

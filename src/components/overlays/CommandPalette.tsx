@@ -5,7 +5,11 @@ import { Dialog } from "../ui/Dialog";
 
 export interface PaletteAction {
   id: string;
+  /** Heading the action is listed under; actions of a group are given next to each other. */
+  group: string;
   label: string;
+  /** Listed only in search results: conversations would bury the commands. */
+  searchOnly?: boolean;
   /** Shortcut or current value, shown on the right. */
   hint?: string;
   run: () => void;
@@ -24,7 +28,7 @@ export function CommandPalette({
     const needle = query.trim().toLowerCase();
     return needle
       ? actions.filter((action) => action.label.toLowerCase().includes(needle))
-      : actions;
+      : actions.filter((action) => !action.searchOnly);
   }, [actions, query]);
 
   const run = (action: PaletteAction | undefined) => {
@@ -40,8 +44,8 @@ export function CommandPalette({
         <input
           value={query}
           data-autofocus
-          placeholder="Chercher une commande"
-          aria-label="Chercher une commande"
+          placeholder="Chercher une commande ou une conversation"
+          aria-label="Chercher une commande ou une conversation"
           onChange={(event) => {
             setQuery(event.target.value);
             setIndex(0);
@@ -64,9 +68,16 @@ export function CommandPalette({
         />
       </label>
       <ul className="palette__list" role="listbox">
-        {matches.length === 0 && <li className="palette__empty">Aucune commande pour « {query} ».</li>}
+        {matches.length === 0 && <li className="palette__empty">Rien ne correspond à « {query} ».</li>}
         {matches.map((action, position) => (
-          <li key={action.id} role="option" aria-selected={position === index}>
+          <li
+            key={action.id}
+            role="option"
+            aria-selected={position === index}
+            data-group={action.group !== matches[position - 1]?.group ? action.group : undefined}
+            // The arrows move past the visible rows: keep the active one in view.
+            ref={position === index ? (el) => el?.scrollIntoView?.({ block: "nearest" }) : undefined}
+          >
             <button
               type="button"
               className={cn("palette__item", position === index && "is-active")}

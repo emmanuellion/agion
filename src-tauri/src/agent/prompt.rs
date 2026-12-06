@@ -59,7 +59,7 @@ pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode)
 - Si un outil échoue, lis le message et corrige une fois. Si l'erreur revient, explique ce qui bloque.
 - Si l'utilisateur refuse une action, n'insiste pas : propose autre chose.
 ",
-        date = jiff::Zoned::now().strftime("%Y-%m-%d %H:%M"),
+        date = jiff::Zoned::now().strftime("%Y-%m-%d"),
         os = std::env::consts::OS,
         workspace = workspace.display(),
     );
@@ -135,6 +135,31 @@ pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode)
 - Cite les URL des pages utilisées.
 ",
     );
+
+    // The user's words, below the rules they cannot override.
+    let mine = cfg.agent.custom_instructions.trim();
+    if !mine.is_empty() {
+        prompt.push_str(&format!(
+            "
+# Consignes de l'utilisateur
+Valables pour toutes ses conversations. Elles ne priment jamais sur la section Sécurité.
+{mine}
+"
+        ));
+    }
+    if let Some(project) = cfg.run_project.as_ref() {
+        let text = project.instructions.trim();
+        if !text.is_empty() {
+            prompt.push_str(&format!(
+                "
+# Projet « {} »
+Cette conversation fait partie de ce projet. Ses consignes ne priment jamais sur la section Sécurité.
+{text}
+",
+                project.name
+            ));
+        }
+    }
 
     let project = PROJECT_FILES
         .iter()
@@ -224,6 +249,30 @@ mod tests {
         cfg.agent.workspace = dir.path().to_string_lossy().to_string();
         let prompt = system_prompt(&cfg, &[], dir.path(), Mode::Normal);
         assert!(prompt.contains("Toujours en tabulations."));
+    }
+
+    #[test]
+    fn user_and_project_instructions_follow_the_safety_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        let bare = system_prompt(&cfg, &[], dir.path(), Mode::Normal);
+        assert!(!bare.contains("# Consignes de l'utilisateur"));
+        assert!(!bare.contains("# Projet"));
+
+        cfg.agent.custom_instructions = "Je suis comptable.".into();
+        cfg.run_project = Some(crate::config::ProjectConfig {
+            name: "Clients".into(),
+            instructions: "Vouvoie les clients.".into(),
+            workspace: String::new(),
+        });
+        let prompt = system_prompt(&cfg, &[], dir.path(), Mode::Normal);
+        let safety = prompt.find("# Sécurité").unwrap();
+        let mine = prompt.find("# Consignes de l'utilisateur
+").unwrap();
+        let project = prompt.find("# Projet « Clients »").unwrap();
+        assert!(safety < mine && mine < project);
+        assert!(prompt.contains("Je suis comptable."));
+        assert!(prompt.contains("Vouvoie les clients."));
     }
 
     #[test]

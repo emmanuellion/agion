@@ -17,15 +17,11 @@ function greeting(hour = new Date().getHours()): string {
   return hour >= 5 && hour < 18 ? "Bonjour" : "Bonsoir";
 }
 
-/** Shown above the composer while the conversation is empty. */
-export function EmptyState({ workspace }: { workspace: string }) {
+/** Shown above the composer while the conversation is empty. The folder sits in the top bar. */
+export function EmptyState() {
   return (
     <div className="empty">
       <h2>{greeting()}, par quoi on commence ?</h2>
-      <p>
-        L'agent travaille dans <code>{workspace}</code> et demande ton accord avant d'écrire ou de
-        supprimer.
-      </p>
     </div>
   );
 }

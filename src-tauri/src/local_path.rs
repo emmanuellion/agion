@@ -21,6 +21,91 @@ const DANGEROUS_EXTENSIONS: &[&str] = &[
     "vhd", "vhdx", "msp",
 ];
 
+/// What the side panel shows of a file: text, Markdown, an image, or nothing readable.
+#[derive(Debug, Clone, Serialize)]
+pub struct FilePreview {
+    pub name: String,
+    pub path: String,
+    /// text, markdown, image or other.
+    pub kind: &'static str,
+    /// The text, or the image as a data URL. Empty for other.
+    pub content: String,
+    pub size: u64,
+    pub truncated: bool,
+}
+
+/// Text shown at most; past it the file is better read in its own app.
+const PREVIEW_CHARS: usize = 200_000;
+const PREVIEW_IMAGE_BYTES: u64 = 12 * 1024 * 1024;
+
+/// Reads `path` for the preview panel. The caller checks it may be read.
+pub fn preview(path: &Path) -> Result<FilePreview, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("Fichier inaccessible : {e}"))?;
+    if !meta.is_file() {
+        return Err("Ce chemin n'est pas un fichier".into());
+    }
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mut out = FilePreview {
+        name,
+        path: path.to_string_lossy().to_string(),
+        kind: "other",
+        content: String::new(),
+        size: meta.len(),
+        truncated: false,
+    };
+    let mime = match extension.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        // Shown through <img>, where an SVG cannot run its scripts.
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    };
+    if let Some(mime) = mime {
+        if meta.len() <= PREVIEW_IMAGE_BYTES {
+            use base64::Engine as _;
+            let bytes = std::fs::read(path).map_err(|e| format!("Lecture impossible : {e}"))?;
+            out.kind = "image";
+            out.content = format!(
+                "data:{mime};base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            );
+        }
+        return Ok(out);
+    }
+    // Read a bounded prefix: a 4 bytes per char worst case covers the shown text.
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(PREVIEW_CHARS as u64 * 4).read_to_end(&mut bytes))
+        .map_err(|e| format!("Lecture impossible : {e}"))?;
+    // A NUL byte or invalid UTF-8 at the start means a binary format (PDF, Office, zip...).
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text,
+        // A cut inside the last character is still text.
+        Err(error) if error.error_len().is_none() => std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or(""),
+        Err(_) => return Ok(out),
+    };
+    if text.contains('\0') {
+        return Ok(out);
+    }
+    let (content, cut) = crate::tools::truncate_chars(text, PREVIEW_CHARS);
+    out.kind = if matches!(extension.as_str(), "md" | "markdown") { "markdown" } else { "text" };
+    out.truncated = cut || (bytes.len() as u64) < meta.len();
+    out.content = content;
+    Ok(out)
+}
+
 pub fn info(raw: &str, workspace: &Path) -> Result<PathInfo, String> {
     let path = resolve(raw, workspace)?;
     let meta = std::fs::metadata(&path).map_err(|e| format!("Chemin inaccessible : {e}"))?;
@@ -153,5 +238,25 @@ mod tests {
     fn rejects_missing_paths() {
         let tmp = tempfile::tempdir().unwrap();
         assert!(info("missing.docx", tmp.path()).is_err());
+    }
+
+    #[test]
+    fn previews_text_markdown_images_and_refuses_to_read_binaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let note = tmp.path().join("note.md");
+        std::fs::write(&note, "# Titre
+é").unwrap();
+        let shown = preview(&note).unwrap();
+        assert_eq!((shown.kind, shown.content.as_str()), ("markdown", "# Titre
+é"));
+
+        let image = tmp.path().join("a.png");
+        std::fs::write(&image, b"\x89PNG").unwrap();
+        assert!(preview(&image).unwrap().content.starts_with("data:image/png;base64,"));
+
+        let binary = tmp.path().join("a.docx");
+        std::fs::write(&binary, b"PK\x03\x04\0\0\xff").unwrap();
+        let other = preview(&binary).unwrap();
+        assert_eq!((other.kind, other.content.as_str()), ("other", ""));
     }
 }

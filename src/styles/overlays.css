@@ -57,12 +57,6 @@
   margin-top: var(--s5);
 }
 
-.dialog__hint {
-  margin-right: auto;
-  color: var(--text-2);
-  font-size: var(--text-xs);
-}
-
 /* ----- Confirmation and approval */
 
 .confirm {
@@ -76,14 +70,42 @@
   overflow-wrap: anywhere;
 }
 
+/* Docked above the composer, in the conversation column. */
 .approval {
-  max-width: 600px;
-  padding: var(--s5);
+  flex: none;
+  width: 100%;
+  max-width: var(--column);
+  margin: 0 auto var(--s2);
+  padding: 0 var(--s4);
+  animation: rise var(--dur-slow) var(--ease-out);
+}
+
+.approval__box {
+  padding: var(--s4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-l);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-soft);
+}
+
+.approval.is-sensitive .approval__box {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
 }
 
 /* A server may offer several answers. */
-.approval .dialog__actions {
+.approval__actions {
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s2);
+  margin-top: var(--s4);
+}
+
+.approval__hint {
+  margin-right: auto;
+  color: var(--text-2);
+  font-size: var(--text-xs);
 }
 
 .approval__kind {
@@ -93,13 +115,15 @@
 }
 
 .approval h2 {
+  font-size: var(--text-m);
   overflow-wrap: anywhere;
 }
 
 .approval__code,
 .diff {
-  max-height: 320px;
-  margin-top: var(--s4);
+  /* The thread above stays in view while deciding. */
+  max-height: min(240px, 30vh);
+  margin-top: var(--s3);
   padding: var(--s3);
   overflow: auto;
   border-radius: var(--radius);
@@ -181,7 +205,7 @@
 }
 
 .palette__list {
-  max-height: 340px;
+  max-height: min(420px, 60vh);
   padding: var(--s1);
   overflow-y: auto;
 }
@@ -202,6 +226,19 @@
 
 .palette__item.is-active {
   background: var(--accent-soft);
+}
+
+/* First action of a group carries its heading. */
+.palette__list li[data-group]::before {
+  content: attr(data-group);
+  display: block;
+  padding: var(--s3) var(--s3) var(--s1);
+  color: var(--text-3);
+  font-size: var(--text-xs);
+}
+
+.palette__list li[data-group]:first-child::before {
+  padding-top: var(--s2);
 }
 
 .palette__hint {
@@ -259,18 +296,34 @@
   font-weight: 550;
 }
 
-.server__actions {
+.server__top {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--s2) var(--s3);
+  gap: var(--s2);
+}
+
+.server__top .server__state {
+  margin-right: auto;
+}
+
+.server__facts {
+  display: grid;
+  gap: var(--s3);
+  justify-items: start;
+  padding: var(--s4);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+}
+
+.server__facts .facts {
+  width: 100%;
 }
 
 .server__log-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  margin-top: var(--s2);
 }
 
 .server__log-head h3 {
@@ -390,4 +443,27 @@
 .toast__close:hover {
   background: var(--surface);
   color: var(--text);
+}
+
+/* ----- Project settings */
+
+.project {
+  display: grid;
+  gap: var(--s4);
+  max-width: 520px;
+  padding: var(--s5);
+}
+
+.project__lead {
+  margin-top: calc(-1 * var(--s3));
+  color: var(--text-2);
+}
+
+.project .dialog__actions {
+  margin-top: var(--s1);
+}
+
+/* Undoing the project sits apart from the save. */
+.project__dissolve {
+  margin-right: auto;
 }
