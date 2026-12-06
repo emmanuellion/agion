@@ -102,7 +102,8 @@ pub struct AppState {
     pub config: Arc<RwLock<Config>>,
     pub server: Arc<Mutex<ServerManager>>,
     pub sessions: Arc<RwLock<HashMap<String, Session>>>,
-    pub approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
+    /// Pending approvals: the value of the choice picked, None for a refusal.
+    pub approvals: Arc<Mutex<HashMap<String, oneshot::Sender<Option<String>>>>>,
     pub cancels: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
     /// Session id of the one generation allowed at a time.
     pub running: Arc<Mutex<Option<String>>>,

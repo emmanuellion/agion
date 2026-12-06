@@ -44,6 +44,9 @@ pub enum AgentEvent {
         risk: Risk,
         summary: String,
         reason: String,
+        /// Answers an MCP server offers, shown as buttons; empty: allow or refuse.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        choices: Vec<crate::mcp::Choice>,
     },
     ApprovalResolved {
         session_id: String,

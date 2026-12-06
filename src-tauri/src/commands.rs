@@ -29,6 +29,32 @@ impl TauriHost {
     fn new(app: AppHandle, state: AppState, cancel: Arc<AtomicBool>) -> Self {
         Self { app, state, cancel }
     }
+
+    /// Waits for the dialog's answer: the value of the choice picked (empty
+    /// for a plain approval), None for a refusal, a cancel or a timeout.
+    async fn wait(&self, request: ApprovalRequest) -> Option<String> {
+        let (tx, mut rx) = oneshot::channel::<Option<String>>();
+        self.state
+            .approvals
+            .lock()
+            .await
+            .insert(request.call_id.clone(), tx);
+        let started = Instant::now();
+        let answer = loop {
+            if self.cancel.load(Ordering::Relaxed) {
+                break None;
+            }
+            if started.elapsed() > Duration::from_secs(300) {
+                break None;
+            }
+            tokio::select! {
+                result = &mut rx => break result.unwrap_or(None),
+                _ = tokio::time::sleep(Duration::from_millis(300)) => {}
+            }
+        };
+        self.state.approvals.lock().await.remove(&request.call_id);
+        answer
+    }
 }
 
 #[async_trait]
@@ -76,27 +102,11 @@ impl AgentHost for TauriHost {
     }
 
     async fn approve(&self, request: ApprovalRequest) -> bool {
-        let (tx, mut rx) = oneshot::channel::<bool>();
-        self.state
-            .approvals
-            .lock()
-            .await
-            .insert(request.call_id.clone(), tx);
-        let started = Instant::now();
-        let allowed = loop {
-            if self.cancel.load(Ordering::Relaxed) {
-                break false;
-            }
-            if started.elapsed() > Duration::from_secs(300) {
-                break false;
-            }
-            tokio::select! {
-                result = &mut rx => break result.unwrap_or(false),
-                _ = tokio::time::sleep(Duration::from_millis(300)) => {}
-            }
-        };
-        self.state.approvals.lock().await.remove(&request.call_id);
-        allowed
+        self.wait(request).await.is_some()
+    }
+
+    async fn choose(&self, request: ApprovalRequest, _choices: &[crate::mcp::Choice]) -> Option<String> {
+        self.wait(request).await
     }
 
     fn is_cancelled(&self) -> bool {
@@ -838,11 +848,12 @@ pub async fn resolve_approval(
     state: State<'_, AppState>,
     call_id: String,
     allow: bool,
+    choice: Option<String>,
 ) -> Result<(), String> {
     let sender = state.approvals.lock().await.remove(&call_id);
     match sender {
         Some(sender) => sender
-            .send(allow)
+            .send(allow.then(|| choice.unwrap_or_default()))
             .map_err(|_| "la demande a expiré".to_string()),
         None => Err("demande d'approbation introuvable ou déjà traitée".into()),
     }

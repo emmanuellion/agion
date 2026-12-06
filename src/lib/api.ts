@@ -66,8 +66,9 @@ export const api = {
     invoke<void>("send_message", { sessionId, content }),
   regenerate: (sessionId: string) => invoke<void>("regenerate", { sessionId }),
   cancelRun: (sessionId: string) => invoke<void>("cancel_run", { sessionId }),
-  resolveApproval: (callId: string, allow: boolean) =>
-    invoke<void>("resolve_approval", { callId, allow }),
+  /** `choice`: the value of the server's answer picked, when it offered some. */
+  resolveApproval: (callId: string, allow: boolean, choice?: string) =>
+    invoke<void>("resolve_approval", { callId, allow, choice }),
 
   getAuditTail: (limit = 100) => invoke<string>("get_audit_tail", { limit }),
 };

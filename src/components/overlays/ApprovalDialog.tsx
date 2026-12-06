@@ -86,7 +86,8 @@ export function ApprovalDialog({
   onDecision,
 }: {
   request: ApprovalRequest;
-  onDecision: (allow: boolean) => void;
+  /** Allow or refuse, or the value of the server's choice clicked. */
+  onDecision: (decision: boolean | string) => void;
 }) {
   const sensitive = request.risk === "destructive" || request.risk === "shell";
 
@@ -118,13 +119,26 @@ export function ApprovalDialog({
         >
           Refuser
         </button>
-        <button
-          type="button"
-          className={cn("button", sensitive ? "button--danger" : "button--primary")}
-          onClick={() => onDecision(true)}
-        >
-          Autoriser
-        </button>
+        {request.choices?.length ? (
+          request.choices.map((choice) => (
+            <button
+              key={choice.value}
+              type="button"
+              className="button"
+              onClick={() => onDecision(choice.value)}
+            >
+              {choice.label}
+            </button>
+          ))
+        ) : (
+          <button
+            type="button"
+            className={cn("button", sensitive ? "button--danger" : "button--primary")}
+            onClick={() => onDecision(true)}
+          >
+            Autoriser
+          </button>
+        )}
       </div>
     </Dialog>
   );

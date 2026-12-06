@@ -278,6 +278,8 @@ export interface ApprovalRequest {
   risk: Risk;
   summary: string;
   reason: string;
+  /** Answers an MCP server offers, shown as buttons in place of Autoriser. */
+  choices?: { value: string; label: string }[];
 }
 
 type BaseEvent = { session_id: string };

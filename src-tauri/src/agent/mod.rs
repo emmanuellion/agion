@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use crate::config::{ApprovalMode, Config};
 use crate::events::AgentEvent;
 use crate::llm::{AssistantTurn, ChatClient, ChatParams, DeltaKind, LlmError};
+use crate::mcp::Choice;
 use crate::sessions::{Message, Session, ToolCall, Usage};
 use crate::tools::{ApprovalRequest, Handler, Risk, ToolContext, ToolRegistry, ToolResult};
 
@@ -42,6 +43,16 @@ pub enum AgentError {
 pub trait AgentHost: Send + Sync {
     fn emit(&self, event: AgentEvent);
     async fn approve(&self, request: ApprovalRequest) -> bool;
+    /// `approve` for a question of an MCP server: the value of the choice
+    /// picked, None for a refusal. A host without a list to pick from
+    /// answers "allow once" when it approves.
+    async fn choose(&self, request: ApprovalRequest, choices: &[Choice]) -> Option<String> {
+        if self.approve(request).await {
+            crate::mcp::allow_once(choices)
+        } else {
+            None
+        }
+    }
     fn is_cancelled(&self) -> bool;
     fn cancel_token(&self) -> &AtomicBool;
     async fn persist(&self, session: &Session);
@@ -689,7 +700,7 @@ impl<'a> Run<'a> {
         } else if let Some(tool) = self.tools.mcp_tool(name) {
             // No TOOL_TIMEOUT here: the user may take a while to answer the server.
             let session_id = session.id.as_str();
-            let ask = |question| self.ask_mcp(session_id, name, assessment, question).boxed();
+            let ask = |question, choices| self.ask_mcp(session_id, name, assessment, question, choices).boxed();
             let outcome = crate::mcp::call_asking(&self.tools.tools.mcp_servers, tool, args, &ask).await;
             ToolRegistry::wrap(outcome, self.output_cap)
         } else {
@@ -735,8 +746,9 @@ impl<'a> Run<'a> {
                 call.function.name,
                 assessment.risk.label()
             ),
-        })
+        }, Vec::new())
         .await
+        .is_some()
     }
 
     /// Asks the user a question an MCP server sends during a call, in the
@@ -747,9 +759,10 @@ impl<'a> Run<'a> {
         name: &str,
         assessment: &crate::tools::Assessment,
         question: String,
-    ) -> bool {
+        choices: Vec<Choice>,
+    ) -> Option<String> {
         if self.mode == Mode::SubAgent {
-            return false;
+            return None;
         }
         self.ask(ApprovalRequest {
             session_id: session_id.to_string(),
@@ -760,12 +773,13 @@ impl<'a> Run<'a> {
             risk: assessment.risk,
             summary: assessment.summary.clone(),
             reason: format!("Le serveur de l'outil {name} demande ton accord."),
-        })
+        }, choices)
         .await
     }
 
-    /// Shows `request` to the user and waits for the answer.
-    async fn ask(&self, request: ApprovalRequest) -> bool {
+    /// Shows `request` to the user and waits for the answer: the value picked
+    /// among `choices`, empty for a plain approval, None for a refusal.
+    async fn ask(&self, request: ApprovalRequest, choices: Vec<Choice>) -> Option<String> {
         self.host.emit(AgentEvent::ApprovalRequest {
             session_id: request.session_id.clone(),
             call_id: request.call_id.clone(),
@@ -774,15 +788,20 @@ impl<'a> Run<'a> {
             risk: request.risk,
             summary: request.summary.clone(),
             reason: request.reason.clone(),
+            choices: choices.clone(),
         });
         let (session_id, call_id) = (request.session_id.clone(), request.call_id.clone());
-        let allowed = self.host.approve(request).await;
+        let answer = if choices.is_empty() {
+            self.host.approve(request).await.then(String::new)
+        } else {
+            self.host.choose(request, &choices).await
+        };
         self.host.emit(AgentEvent::ApprovalResolved {
             session_id,
             call_id,
-            allowed,
+            allowed: answer.is_some(),
         });
-        allowed
+        answer
     }
 
     /// Runs a read-only agent on its own conversation and returns its answer.

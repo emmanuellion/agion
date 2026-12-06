@@ -264,13 +264,15 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
     }
   }, [sessionId, toast]);
 
+  /** Allows or refuses, or answers with the value of a server's choice. */
   const decide = useCallback(
-    async (allow: boolean) => {
+    async (decision: boolean | string) => {
       if (!approval) return;
       const id = approval.session_id;
       setRuns((previous) => (previous[id] ? { ...previous, [id]: { state: previous[id].state } } : previous));
       try {
-        await api.resolveApproval(approval.call_id, allow);
+        const choice = typeof decision === "string" ? decision : undefined;
+        await api.resolveApproval(approval.call_id, decision !== false, choice);
       } catch (cause) {
         toast("error", errorMessage(cause));
       }

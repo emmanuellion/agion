@@ -81,6 +81,11 @@
   padding: var(--s5);
 }
 
+/* A server may offer several answers. */
+.approval .dialog__actions {
+  flex-wrap: wrap;
+}
+
 .approval__kind {
   margin-bottom: var(--s1);
   font-size: var(--text-xs);

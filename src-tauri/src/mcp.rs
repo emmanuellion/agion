@@ -52,8 +52,16 @@ pub struct McpTool {
 /// Tools offered to the model for one run.
 pub type Tools = Arc<Vec<McpTool>>;
 
-/// Shows the user a question a server asks during a call; true: allowed.
-pub type Ask<'a> = dyn Fn(String) -> BoxFuture<'a, bool> + Send + Sync + 'a;
+/// One answer a server offers to its question: the value sent back and its label.
+#[derive(Debug, Clone, Serialize)]
+pub struct Choice {
+    pub value: String,
+    pub label: String,
+}
+
+/// Shows the user a question a server asks during a call, with the answers it
+/// offers; gives back the value picked, None for a refusal.
+pub type Ask<'a> = dyn Fn(String, Vec<Choice>) -> BoxFuture<'a, Option<String>> + Send + Sync + 'a;
 
 pub fn is_mcp(name: &str) -> bool {
     name.starts_with(PREFIX)
@@ -750,7 +758,10 @@ pub async fn discover(servers: &[McpServer]) -> (Tools, Vec<String>) {
 /// Runs a tool and returns its text, or its structured content. A question
 /// the server asks on the way gets a refusal: nobody is there to answer.
 pub async fn call(servers: &[McpServer], tool: &McpTool, args: &Value) -> Result<Value, String> {
-    call_asking(servers, tool, args, &|_: String| -> BoxFuture<'static, bool> { Box::pin(async { false }) }).await
+    call_asking(servers, tool, args, &|_: String, _: Vec<Choice>| -> BoxFuture<'static, Option<String>> {
+        Box::pin(async { None })
+    })
+    .await
 }
 
 /// `call`, with `ask` answering the questions of the server (input_required).
@@ -785,33 +796,47 @@ pub async fn call_asking(servers: &[McpServer], tool: &McpTool, args: &Value, as
 async fn answers(questions: &Value, ask: &Ask<'_>) -> Result<Value, String> {
     let mut answers = serde_json::Map::new();
     for (key, question) in questions.as_object().into_iter().flatten() {
-        let (field, value, label) =
-            choice(question).ok_or("l'outil MCP pose une question qu'Agion ne sait pas afficher")?;
+        let (field, choices) =
+            choices(question).ok_or("l'outil MCP pose une question qu'Agion ne sait pas afficher")?;
         let message = question["params"]["message"].as_str().unwrap_or("Le serveur demande ton accord.");
-        let answer = if ask(format!("{message}\n\nAutoriser répond : {label}")).await {
-            json!({"action": "accept", "content": {field: value}})
-        } else {
-            json!({"action": "decline"})
+        // Only a value the server offered goes back to it.
+        let answer = match ask(message.to_string(), choices.clone()).await {
+            Some(value) if choices.iter().any(|choice| choice.value == value) => {
+                json!({"action": "accept", "content": {field: value}})
+            }
+            _ => json!({"action": "decline"}),
         };
         answers.insert(key.clone(), answer);
     }
     Ok(Value::Object(answers))
 }
 
-/// A form with a single list of choices (Google's approval_choice): its field,
-/// and the value Autoriser sends with its label, "allow once" when offered.
-fn choice(question: &Value) -> Option<(String, String, String)> {
+/// A form with a single list of choices (Google's approval_choice): its field
+/// and its choices, each with its label.
+fn choices(question: &Value) -> Option<(String, Vec<Choice>)> {
     let params = &question["params"];
     if question["method"] != "elicitation/create" || params["mode"].as_str().is_some_and(|mode| mode != "form") {
         return None;
     }
     let properties = params["requestedSchema"]["properties"].as_object()?;
     let (field, schema) = properties.iter().next().filter(|_| properties.len() == 1)?;
-    let values = schema["enum"].as_array()?;
-    let index = values.iter().position(|value| value == "ALLOW_ONCE").unwrap_or(0);
-    let value = values.get(index)?.as_str()?;
-    let label = schema["enumNames"][index].as_str().unwrap_or(value);
-    Some((field.clone(), value.to_string(), label.to_string()))
+    let choices = schema["enum"]
+        .as_array()?
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let value = value.as_str()?.to_string();
+            let label = schema["enumNames"][index].as_str().unwrap_or(&value).to_string();
+            Some(Choice { value, label })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((field.clone(), choices)).filter(|(_, choices)| !choices.is_empty())
+}
+
+/// What a plain approval answers to a server: "allow once" when offered.
+pub fn allow_once(choices: &[Choice]) -> Option<String> {
+    let once = choices.iter().find(|choice| choice.value == "ALLOW_ONCE");
+    once.or(choices.first()).map(|choice| choice.value.clone())
 }
 
 /// What a tool result gives the model: its error, text or structured content.
@@ -1254,13 +1279,14 @@ data: {\"jsonrpc\": \"2.0\", \"id\": 4, \"result\": {\"content\": [{\"type\": \"
         let servers = std::slice::from_ref(&server);
         let asked = Arc::new(Mutex::new(Vec::new()));
         let seen = asked.clone();
-        let ask = move |question: String| -> BoxFuture<'static, bool> {
+        let ask = move |question: String, choices: Vec<Choice>| -> BoxFuture<'static, Option<String>> {
             seen.lock().unwrap().push(question);
-            Box::pin(async { true })
+            let pick = allow_once(&choices);
+            Box::pin(async move { pick })
         };
         let sent = call_asking(servers, &tool, &json!({"to": "a"}), &ask).await.unwrap();
         assert_eq!(sent["content"], "envoyé");
-        assert_eq!(*asked.lock().unwrap(), ["Envoyer le message ?\n\nAutoriser répond : Autoriser une fois"]);
+        assert_eq!(*asked.lock().unwrap(), ["Envoyer le message ?"]);
         // Nobody to ask: the server is told no.
         assert_eq!(call(servers, &tool, &json!({})).await.unwrap_err(), "refusé");
         stop("input-test");
@@ -1282,6 +1308,52 @@ data: {\"jsonrpc\": \"2.0\", \"id\": 4, \"result\": {\"content\": [{\"type\": \"
         ] {
             assert!(retry.contains(part), "{part} absent de {retry}");
         }
+        assert!(requests[4].contains("\"inputresponses\":{\"approval_choice\":{\"action\":\"decline\"}}"), "{}", requests[4]);
+    }
+
+    #[tokio::test]
+    async fn the_user_picks_a_server_choice() {
+        let json = "Content-Type: application/json\r\n";
+        let question = r#"{"jsonrpc": "2.0", "id": 2, "result": {"resultType": "input_required", "inputRequests": {"approval_choice": {"method": "elicitation/create", "params": {"mode": "form", "message": "Envoyer le message ?", "requestedSchema": {"type": "object", "properties": {"approval_choice": {"type": "string", "enum": ["DENY_ONCE", "ALLOW_ONCE", "ALLOW_TOOL_ALWAYS"], "enumNames": ["Refuser", "Autoriser une fois", "Toujours autoriser"]}}}}}}}}"#;
+        let replies = vec![
+            answer("200 OK", json, r#"{"jsonrpc": "2.0", "id": 1, "result": {"supportedVersions": ["2026-07-28"]}}"#),
+            answer("200 OK", json, question),
+            answer("200 OK", json, r#"{"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": "envoyé"}]}}"#),
+            answer("200 OK", json, question),
+            answer("200 OK", json, r#"{"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": "refusé"}], "isError": true}}"#),
+        ];
+        let (url, requests) = scripted_server(replies).await;
+        let server = McpServer { name: "choice-test".into(), transport: "http".into(), url, enabled: true, ..Default::default() };
+        let tool = McpTool {
+            server: server.name.clone(),
+            tool: "send".into(),
+            name: exposed_name(&server.name, "send"),
+            description: String::new(),
+            schema: json!({}),
+            read_only: false,
+        };
+        let servers = std::slice::from_ref(&server);
+        let offered = Arc::new(Mutex::new(Vec::new()));
+        let seen = offered.clone();
+        // Taken from the end: the second pick is a value the server never offered.
+        let picks = Mutex::new(vec!["PAS_PROPOSE", "ALLOW_TOOL_ALWAYS"]);
+        let ask = move |message: String, choices: Vec<Choice>| -> BoxFuture<'static, Option<String>> {
+            let labels: Vec<String> = choices.iter().map(|choice| choice.label.clone()).collect();
+            seen.lock().unwrap().push((message, labels));
+            let pick = picks.lock().unwrap().pop().map(str::to_string);
+            Box::pin(async move { pick })
+        };
+        let sent = call_asking(servers, &tool, &json!({}), &ask).await.unwrap();
+        assert_eq!(sent["content"], "envoyé");
+        assert_eq!(call_asking(servers, &tool, &json!({}), &ask).await.unwrap_err(), "refusé");
+        stop("choice-test");
+
+        let offered = offered.lock().unwrap();
+        assert_eq!(offered[0].0, "Envoyer le message ?");
+        assert_eq!(offered[0].1, ["Refuser", "Autoriser une fois", "Toujours autoriser"]);
+        let requests = requests.lock().unwrap();
+        let picked = "\"inputresponses\":{\"approval_choice\":{\"action\":\"accept\",\"content\":{\"approval_choice\":\"allow_tool_always\"}}}";
+        assert!(requests[2].contains(picked), "{}", requests[2]);
         assert!(requests[4].contains("\"inputresponses\":{\"approval_choice\":{\"action\":\"decline\"}}"), "{}", requests[4]);
     }
 
