@@ -15,6 +15,8 @@ export function useApiModels(profiles: ApiProfile[]): Record<string, ApiProbe> {
 
   useEffect(() => {
     let cancelled = false;
+    // Models of a service the profiles no longer point to must not stay offered.
+    setCatalogs({});
     for (const profile of profiles) {
       if (!profile.base_url) continue;
       api
