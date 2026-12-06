@@ -73,7 +73,7 @@
 .settings .settings__title {
   margin-bottom: var(--s5);
   font-family: var(--serif);
-  font-size: 28px;
+  font-size: var(--text-2xl);
   font-weight: 400;
   line-height: 1.2;
 }

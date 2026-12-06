@@ -39,11 +39,16 @@
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
 
   /* Type scale. */
+  --text-2xs: 11px;
   --text-xs: 12px;
   --text-s: 13px;
   --text-m: 15px;
+  /* The assistant's answers, set in the serif. */
+  --text-prose: 16.5px;
   --text-l: 17px;
   --text-xl: 21px;
+  --text-2xl: 28px;
+  --text-3xl: 34px;
 
   /* Spacing scale. */
   --s1: 4px;
