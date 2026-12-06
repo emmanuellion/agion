@@ -12,7 +12,21 @@ interface Props {
   closeOnBackdrop?: boolean;
 }
 
-/** Modal shell: backdrop, Escape, focus moved in and given back on close. */
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Loops Tab and Shift+Tab between the first and last focusable elements of the panel. */
+function trapTab(event: KeyboardEvent, panel: HTMLElement) {
+  const items = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)];
+  const active = document.activeElement;
+  const outside = !panel.contains(active) || active === panel;
+  const edge = event.shiftKey ? items[0] : items[items.length - 1];
+  if (items.length > 0 && !outside && active !== edge) return;
+  event.preventDefault();
+  (event.shiftKey ? items[items.length - 1] : items[0])?.focus();
+}
+
+/** Modal shell: backdrop, Escape, Tab kept inside, focus moved in and given back on close. */
 export function Dialog({
   label,
   onClose,
@@ -30,10 +44,12 @@ export function Dialog({
     const target = panel.current?.querySelector<HTMLElement>("[autofocus], [data-autofocus]");
     (target ?? panel.current)?.focus();
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" && event.key !== "Tab") return;
       // Only the topmost dialog answers, so Escape on a confirmation keeps its parent open.
       const dialogs = document.querySelectorAll('[role="dialog"]');
-      if (dialogs[dialogs.length - 1] === panel.current) closeRef.current();
+      if (!panel.current || dialogs[dialogs.length - 1] !== panel.current) return;
+      if (event.key === "Escape") closeRef.current();
+      else trapTab(event, panel.current);
     };
     window.addEventListener("keydown", onKey);
     return () => {
