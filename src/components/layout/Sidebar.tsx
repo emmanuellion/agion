@@ -265,6 +265,13 @@ export function Sidebar({
   );
 }
 
+/** Moves the focus to the next or previous enabled row of a menu. */
+function focusRow(menu: HTMLElement, step: 1 | -1) {
+  const rows = Array.from(menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+  const at = rows.indexOf(document.activeElement as HTMLButtonElement);
+  rows[(at + step + rows.length) % rows.length]?.focus();
+}
+
 function SessionRow({
   session,
   snippet,
@@ -310,23 +317,19 @@ function SessionRow({
     const key = event.key.toLowerCase();
     if (key === "arrowdown" || key === "arrowup") {
       event.preventDefault();
-      const rows = Array.from(
-        event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
-      );
-      const at = rows.indexOf(document.activeElement as HTMLButtonElement);
-      rows[(at + (key === "arrowdown" ? 1 : -1) + rows.length) % rows.length]?.focus();
-    } else if (view === "projects" && key === "arrowleft") setView("root");
-    else if (
-      view === "root" &&
-      key === "arrowright" &&
-      document.activeElement?.hasAttribute("aria-haspopup")
-    )
-      setView("projects");
-    else if (view === "root" && key === "r") {
-      // Otherwise the letter lands in the title field that opens.
-      event.preventDefault();
-      rename();
-    } else if (view === "root" && key === "d" && !busy) remove();
+      focusRow(event.currentTarget, key === "arrowdown" ? 1 : -1);
+      return;
+    }
+    const onSubmenu = document.activeElement?.hasAttribute("aria-haspopup");
+    const actions: Record<string, (() => void) | false | undefined> =
+      view === "projects"
+        ? { arrowleft: () => setView("root") }
+        : { arrowright: onSubmenu && (() => setView("projects")), r: rename, d: !busy && remove };
+    const run = actions[key];
+    if (!run) return;
+    // Otherwise the letter lands in the title field that opens.
+    event.preventDefault();
+    run();
   };
 
   if (editing?.kind === "session" && editing.id === session.id) {
