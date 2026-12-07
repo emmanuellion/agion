@@ -131,20 +131,7 @@ impl AgentHost for TauriHost {
     }
 
     async fn persist(&self, session: &Session) {
-        let mut session = session.clone();
-        let saved = {
-            let mut stored = self.state.sessions.write().await;
-            // A rename or a collection change made during the run wins over
-            // the run's own copy.
-            if let Some(current) = stored.get(&session.id) {
-                session.title = current.title.clone();
-                session.collection = current.collection.clone();
-            }
-            stored.insert(session.id.clone(), session.clone());
-            // Saved under the lock: disk writes keep the order of the edits.
-            sessions::save(&self.state.paths.sessions_dir, &session).await
-        };
-        if let Err(error) = saved {
+        if let Err(error) = save_run_copy(&self.state, session).await {
             eprintln!("agion: sauvegarde de session impossible : {error}");
             self.emit(AgentEvent::Warning {
                 session_id: session.id.clone(),
@@ -152,6 +139,22 @@ impl AgentHost for TauriHost {
             });
         }
     }
+}
+
+/// Stores the copy a run holds of its conversation.
+async fn save_run_copy(state: &AppState, session: &Session) -> std::io::Result<()> {
+    let mut session = session.clone();
+    let mut stored = state.sessions.write().await;
+    // What the user changed during the run wins over the run's own copy:
+    // the name, the collection, the pin.
+    if let Some(current) = stored.get(&session.id) {
+        session.title = current.title.clone();
+        session.collection = current.collection.clone();
+        session.pinned = current.pinned;
+    }
+    stored.insert(session.id.clone(), session.clone());
+    // Saved under the lock: disk writes keep the order of the edits.
+    sessions::save(&state.paths.sessions_dir, &session).await
 }
 
 #[tauri::command]
@@ -1567,6 +1570,41 @@ mod tests {
         .unwrap();
         assert_eq!(state.sessions.read().await[&session.id].messages.len(), 1);
         assert!(dir.path().join("sessions").join(format!("{}.json", session.id)).exists());
+    }
+
+    #[tokio::test]
+    async fn a_pin_set_during_a_run_survives_its_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::new(None);
+        let state = state(dir.path().to_path_buf(), &session);
+        // The run holds the conversation as it was when it started.
+        let mut copy = session.clone();
+        edit_session(&state, &session.id, |stored| {
+            stored.pinned = true;
+            stored.title = "Renommée".into();
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        copy.messages.push(Message::user("Bonjour"));
+        save_run_copy(&state, &copy).await.unwrap();
+        let stored = state.sessions.read().await[&session.id].clone();
+        assert!(stored.pinned, "the run's save dropped the pin");
+        assert_eq!((stored.title.as_str(), stored.messages.len()), ("Renommée", 1));
+        let on_disk = sessions::load_all_sync(&state.paths.sessions_dir);
+        assert!(on_disk.iter().any(|saved| saved.id == session.id && saved.pinned));
+
+        // Unpinned meanwhile: the run does not pin it again either.
+        copy.pinned = true;
+        edit_session(&state, &session.id, |stored| {
+            stored.pinned = false;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        save_run_copy(&state, &copy).await.unwrap();
+        assert!(!state.sessions.read().await[&session.id].pinned);
     }
 
     #[test]
