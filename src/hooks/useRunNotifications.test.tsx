@@ -22,10 +22,8 @@ vi.mock("@tauri-apps/plugin-notification", () => ({
     return { unregister: async () => {} };
   },
 }));
-const setFocus = vi.fn(async () => {});
-vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ unminimize: async () => {}, setFocus }),
-}));
+const showWindow = vi.fn(async () => {});
+vi.mock("../lib/api", () => ({ api: { showWindow: () => showWindow() } }));
 
 const sessions = [
   { id: "a", title: "Courses" },
@@ -103,5 +101,6 @@ test("a click on a notification opens its conversation and brings the window bac
   act(() => plugin.tap({ actionId: "tap", notification: { extra: { session: "b" } } }));
   expect(onOpen).toHaveBeenCalledWith("b");
   await act(async () => {});
-  expect(setFocus).toHaveBeenCalled();
+  // Shown by the backend: a window put away does not come back by being given the focus.
+  expect(showWindow).toHaveBeenCalledTimes(1);
 });

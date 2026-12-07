@@ -9,8 +9,6 @@
     "notification:default",
     "opener:default",
     "opener:allow-reveal-item-in-dir",
-    "autostart:default",
-    "core:window:allow-unminimize",
-    "core:window:allow-set-focus"
+    "autostart:default"
   ]
 }

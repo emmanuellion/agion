@@ -31,6 +31,8 @@ import type {
 
 export const api = {
   getConfig: () => invoke<Config>("get_config"),
+  /** Brings the window back, minimised or put away while a scheduled task waits. */
+  showWindow: () => invoke<void>("show_window"),
   saveConfig: (config: Config) => invoke<Config>("save_config", { config }),
   getAppInfo: () => invoke<AppInfo>("get_app_info"),
   listModels: () => invoke<ModelCandidate[]>("list_models"),

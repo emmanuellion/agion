@@ -98,6 +98,13 @@ fn come_back(app: &AppHandle) {
     });
 }
 
+/// Brings the window back from the interface: a click on a notification must
+/// show a window that was put away, which giving it the focus does not do.
+#[tauri::command]
+fn show_window(app: AppHandle) {
+    come_back(&app);
+}
+
 /// Whether Agion goes on without its window, by the settings of this moment.
 fn stays_alive(state: &AppState) -> bool {
     tauri::async_runtime::block_on(async { schedule::stays_alive(&*state.config.read().await) })
@@ -189,6 +196,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            show_window,
             commands::get_config,
             commands::save_config,
             commands::get_app_info,

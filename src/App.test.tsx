@@ -28,9 +28,6 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
 }));
-vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ unminimize: async () => {}, setFocus: async () => {} }),
-}));
 vi.mock("@tauri-apps/plugin-notification", () => ({
   isPermissionGranted: async () => false,
   requestPermission: async () => "denied",

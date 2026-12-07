@@ -1,5 +1,4 @@
 import { useEffect, useRef } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   isPermissionGranted,
   onAction,
@@ -7,6 +6,7 @@ import {
   sendNotification,
 } from "@tauri-apps/plugin-notification";
 import type { SessionSummary } from "../lib/types";
+import { api } from "../lib/api";
 import type { RunMark } from "./useAgentRun";
 
 /**
@@ -65,11 +65,8 @@ export function useRunNotifications(
       const id = event.notification?.extra?.session;
       if (event.actionId !== "tap" || typeof id !== "string") return;
       openRef.current(id);
-      const window = getCurrentWindow();
-      void window
-        .unminimize()
-        .then(() => window.setFocus())
-        .catch(() => undefined);
+      // The backend shows the window: minimised, or put away while a task waits.
+      void api.showWindow().catch(() => undefined);
     });
     return () => {
       void listener.then((handle) => handle.unregister()).catch(() => undefined);
