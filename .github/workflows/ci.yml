@@ -12,8 +12,18 @@ permissions:
 
 jobs:
   test:
-    runs-on: windows-latest
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows
+          # Agion ships for macOS too: what only breaks there must show before a release.
+          - os: macos-14
+            label: macOS
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -34,14 +44,24 @@ jobs:
 
       # Tauri's build script wants the sidecar and the Python folder to exist;
       # the real ones are only built for releases.
-      - name: Placeholders for llama-server and Python
+      - name: Placeholders for llama-server and Python (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force src-tauri/binaries | Out-Null
           New-Item -ItemType File -Force src-tauri/binaries/llama-server-x86_64-pc-windows-msvc.exe | Out-Null
           New-Item -ItemType Directory -Force src-tauri/resources/python | Out-Null
 
+      - name: Placeholders for llama-server and Python (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p src-tauri/binaries src-tauri/resources/python
+          touch src-tauri/binaries/llama-server-aarch64-apple-darwin
+
       - run: npm ci
+      # A Windows checkout rewrites line endings: the style is checked once, on macOS.
+      - if: runner.os == 'macOS'
+        run: npm run format:check
       - run: npm run build
       - run: npm test
       - run: cargo test --manifest-path src-tauri/Cargo.toml
