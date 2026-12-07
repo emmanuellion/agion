@@ -15,7 +15,10 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
 
   const refreshSessions = useCallback(() => {
     setRevision((value) => value + 1);
-    void api.listSessions().then(setSessions).catch(() => undefined);
+    void api
+      .listSessions()
+      .then(setSessions)
+      .catch(() => undefined);
   }, []);
   const run = useAgentRun(toast, refreshSessions);
   const { session, show } = run;
@@ -47,19 +50,23 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
   );
 
   /** With a collection, the conversation starts in that project and takes its folder. */
-  const newChat = useCallback(async (collection?: string) => {
-    latestOpen.current += 1;
-    try {
-      let created = await api.createSession();
-      if (collection) created = await api.setSessionCollection(created.id, collection);
-      // Otherwise it stays in the folder of the one on screen.
-      else if (session?.workspace) created = await api.setSessionWorkspace(created.id, session.workspace);
-      show(created);
-      setSessions(await api.listSessions());
-    } catch (cause) {
-      toast("error", errorMessage(cause));
-    }
-  }, [session?.workspace, show, toast]);
+  const newChat = useCallback(
+    async (collection?: string) => {
+      latestOpen.current += 1;
+      try {
+        let created = await api.createSession();
+        if (collection) created = await api.setSessionCollection(created.id, collection);
+        // Otherwise it stays in the folder of the one on screen.
+        else if (session?.workspace)
+          created = await api.setSessionWorkspace(created.id, session.workspace);
+        show(created);
+        setSessions(await api.listSessions());
+      } catch (cause) {
+        toast("error", errorMessage(cause));
+      }
+    },
+    [session?.workspace, show, toast],
+  );
 
   const selectSession = useCallback(
     (id: string) => {

@@ -54,8 +54,8 @@ export function Onboarding({
     <Dialog label="Configuration d'Agion" onClose={onDismiss} className="onboarding">
       <h1>Configurer Agion</h1>
       <p className="onboarding__lead">
-        Agion fait tourner un modèle sur cet ordinateur et lui donne accès à un dossier. Deux
-        choix suffisent pour commencer.
+        Agion fait tourner un modèle sur cet ordinateur et lui donne accès à un dossier. Deux choix
+        suffisent pour commencer.
       </p>
 
       <section>
@@ -107,7 +107,9 @@ export function Onboarding({
 
       <section>
         <h2>2. L'espace de travail</h2>
-        <p className="hint">Le dossier où l'agent lit et écrit. Il ne sort pas de ce dossier sans ton accord.</p>
+        <p className="hint">
+          Le dossier où l'agent lit et écrit. Il ne sort pas de ce dossier sans ton accord.
+        </p>
         <div className="field-row">
           <input
             value={workspace}

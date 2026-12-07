@@ -203,7 +203,11 @@ export function Composer({
           <ul className="attachments" aria-label="Pièces jointes">
             {attachments.map((file) => (
               <li key={file.path} className="attachment" title={file.path}>
-                {file.image ? <ImageIcon size={14} aria-hidden /> : <FileText size={14} aria-hidden />}
+                {file.image ? (
+                  <ImageIcon size={14} aria-hidden />
+                ) : (
+                  <FileText size={14} aria-hidden />
+                )}
                 <span className="attachment__name">{file.name}</span>
                 <span className="attachment__size">{formatBytes(file.size)}</span>
                 <button
@@ -381,7 +385,12 @@ function ContextRing({ context }: { context: { tokens: number; budget: number } 
   const used = Math.min(1, context.tokens / context.budget);
   const label = `Contexte : ${formatNumber(context.tokens)} tokens sur ${formatNumber(context.budget)}. Au-delà de 72 %, les anciens échanges sont résumés.`;
   return (
-    <span className={cn("ring", used > 0.72 && "is-high")} title={label} aria-label={label} role="img">
+    <span
+      className={cn("ring", used > 0.72 && "is-high")}
+      title={label}
+      aria-label={label}
+      role="img"
+    >
       <svg viewBox="0 0 16 16" aria-hidden>
         <circle cx="8" cy="8" r="6" pathLength="100" />
         <circle cx="8" cy="8" r="6" pathLength="100" strokeDasharray={`${used * 100} 100`} />

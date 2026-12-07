@@ -55,7 +55,10 @@ export function MemoryTab() {
       description="L'agent note ici ce qui servira dans d'autres conversations : tes préférences, des décisions, des conventions. Il en voit la liste à chaque conversation et lit une note quand elle le concerne."
     >
       {entries?.length === 0 && !editing && (
-        <p className="hint">Rien pour l'instant. L'agent ajoute une note quand tu lui demandes de retenir quelque chose.</p>
+        <p className="hint">
+          Rien pour l'instant. L'agent ajoute une note quand tu lui demandes de retenir quelque
+          chose.
+        </p>
       )}
 
       {entries && entries.length > 0 && (
@@ -81,7 +84,10 @@ export function MemoryTab() {
       {editing ? (
         <div className="editor">
           {editing.isNew ? (
-            <Field label="Nom" hint="Lettres, chiffres, tirets. Une note du même nom est remplacée.">
+            <Field
+              label="Nom"
+              hint="Lettres, chiffres, tirets. Une note du même nom est remplacée."
+            >
               <input
                 value={editing.name}
                 autoFocus

@@ -95,9 +95,9 @@ export function Sidebar({
 
   const names = useMemo(
     () =>
-      [...new Set(sessions.flatMap((session) => (session.collection ? [session.collection] : [])))].sort(
-        (a, b) => a.localeCompare(b, "fr"),
-      ),
+      [
+        ...new Set(sessions.flatMap((session) => (session.collection ? [session.collection] : []))),
+      ].sort((a, b) => a.localeCompare(b, "fr")),
     [sessions],
   );
 
@@ -247,7 +247,9 @@ export function Sidebar({
           <span className="sidebar__status-text">
             <span className="sidebar__model-name">{modelName}</span>
             <span className="sidebar__model">
-              {server ? (SERVER_LABELS[state] ?? SERVER_LABELS.stopped) : (serviceName ?? "Service en ligne")}
+              {server
+                ? (SERVER_LABELS[state] ?? SERVER_LABELS.stopped)
+                : (serviceName ?? "Service en ligne")}
             </span>
           </span>
         </button>
@@ -349,7 +351,12 @@ function SessionRow({
     <>
       <div
         ref={root}
-        className={cn("session", current && "is-current", menu && "is-menu-open", status && "has-status")}
+        className={cn(
+          "session",
+          current && "is-current",
+          menu && "is-menu-open",
+          status && "has-status",
+        )}
       >
         <button
           type="button"

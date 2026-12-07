@@ -72,10 +72,9 @@ test("the conversation on screen finishing notifies too, with its outcome", asyn
   rerender({ runs: { a: { state: "running" } }, failed: false });
   rerender({ runs: {}, failed: true });
   await act(async () => {});
-  expect(sendNotification.mock.calls.map(([options]) => (options as { body: string }).body)).toEqual([
-    "Réponse prête.",
-    "Terminée sur une erreur.",
-  ]);
+  expect(
+    sendNotification.mock.calls.map(([options]) => (options as { body: string }).body),
+  ).toEqual(["Réponse prête.", "Terminée sur une erreur."]);
 });
 
 test("nothing is sent while the window has the focus, and permission waits for a first notification", async () => {

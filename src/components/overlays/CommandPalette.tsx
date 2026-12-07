@@ -68,7 +68,9 @@ export function CommandPalette({
         />
       </label>
       <ul className="palette__list" role="listbox">
-        {matches.length === 0 && <li className="palette__empty">Rien ne correspond à « {query} ».</li>}
+        {matches.length === 0 && (
+          <li className="palette__empty">Rien ne correspond à « {query} ».</li>
+        )}
         {matches.map((action, position) => (
           <li
             key={action.id}
@@ -76,7 +78,9 @@ export function CommandPalette({
             aria-selected={position === index}
             data-group={action.group !== matches[position - 1]?.group ? action.group : undefined}
             // The arrows move past the visible rows: keep the active one in view.
-            ref={position === index ? (el) => el?.scrollIntoView?.({ block: "nearest" }) : undefined}
+            ref={
+              position === index ? (el) => el?.scrollIntoView?.({ block: "nearest" }) : undefined
+            }
           >
             <button
               type="button"

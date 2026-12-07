@@ -154,7 +154,11 @@ export function Thread({
                           onClick={() => onOpenPath(file.path)}
                           title={`Ouvrir ${file.name}`}
                         >
-                          {file.image ? <ImageIcon size={14} aria-hidden /> : <FileText size={14} aria-hidden />}
+                          {file.image ? (
+                            <ImageIcon size={14} aria-hidden />
+                          ) : (
+                            <FileText size={14} aria-hidden />
+                          )}
                           <span className="attachment__name">{file.name}</span>
                         </button>
                       </li>
@@ -174,9 +178,7 @@ export function Thread({
               key={block.key}
               message={block.message}
               onOpenPath={onOpenPath}
-              onRegenerate={
-                block.key === lastAssistant && !running ? onRegenerate : undefined
-              }
+              onRegenerate={block.key === lastAssistant && !running ? onRegenerate : undefined}
             />
           );
         })}

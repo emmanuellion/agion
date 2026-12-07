@@ -16,7 +16,9 @@ const FOCUSABLE =
 /** Loops Tab and Shift+Tab between the first and last focusable elements of the panel. */
 function trapTab(event: KeyboardEvent, panel: HTMLElement) {
   // A button with tabIndex -1 still matches FOCUSABLE, but Tab never reaches it.
-  const items = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.tabIndex >= 0);
+  const items = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+    (el) => el.tabIndex >= 0,
+  );
   const active = document.activeElement;
   const outside = !panel.contains(active) || active === panel;
   const edge = event.shiftKey ? items[0] : items[items.length - 1];
@@ -26,13 +28,7 @@ function trapTab(event: KeyboardEvent, panel: HTMLElement) {
 }
 
 /** Modal shell: backdrop, Escape, Tab kept inside, focus moved in and given back on close. */
-export function Dialog({
-  label,
-  onClose,
-  children,
-  className,
-  placement = "center",
-}: Props) {
+export function Dialog({ label, onClose, children, className, placement = "center" }: Props) {
   const panel = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;

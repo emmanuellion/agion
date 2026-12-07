@@ -92,10 +92,14 @@ test("a conversation at work stays reachable, shows its state and cannot be dele
   const open = screen.getByRole("button", { name: "Budget, en cours" }) as HTMLButtonElement;
   expect(open.disabled).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "Actions pour « Budget »" }));
-  expect((screen.getByRole("menuitem", { name: "Supprimer" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("menuitem", { name: "Supprimer" }) as HTMLButtonElement).disabled).toBe(
+    true,
+  );
   fireEvent.click(screen.getByRole("button", { name: "Actions pour « Budget »" }));
   fireEvent.click(screen.getByRole("button", { name: "Actions pour « Site perso »" }));
-  expect((screen.getByRole("menuitem", { name: "Supprimer" }) as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole("menuitem", { name: "Supprimer" }) as HTMLButtonElement).disabled).toBe(
+    false,
+  );
 });
 
 test("the letter shown in the menu deletes without a click, except while the conversation works", () => {

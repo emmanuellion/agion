@@ -48,7 +48,10 @@ export const MCP_PRESETS: McpPreset[] = [
       auth: { kind: "bearer", token: "", client_id: "", client_secret: "", scopes: [], issuer: "" },
     },
     help: "Crée un jeton d'accès personnel sur GitHub et colle-le ici. Pour n'autoriser que la lecture, termine l'adresse par /readonly.",
-    link: { label: "Créer un jeton", url: "https://github.com/settings/personal-access-tokens/new" },
+    link: {
+      label: "Créer un jeton",
+      url: "https://github.com/settings/personal-access-tokens/new",
+    },
   },
   {
     id: "gmail",
@@ -131,7 +134,11 @@ export function fromPreset(preset: McpPreset, existing: McpServer[]): McpServer 
       (other) => other.auth?.issuer === server.auth.issuer && other.auth.client_id,
     );
     if (known) {
-      server.auth = { ...server.auth, client_id: known.auth.client_id, client_secret: known.auth.client_secret };
+      server.auth = {
+        ...server.auth,
+        client_id: known.auth.client_id,
+        client_secret: known.auth.client_secret,
+      };
     }
   }
   return server;

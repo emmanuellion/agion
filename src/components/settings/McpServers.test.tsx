@@ -8,7 +8,9 @@ import { splitCommand } from "./McpServerForm";
 
 vi.mock("../../lib/api", () => ({
   api: {
-    mcpListTools: vi.fn(async () => [{ server: "fs", tool: "read", name: "mcp__fs__read", description: "", read_only: true }]),
+    mcpListTools: vi.fn(async () => [
+      { server: "fs", tool: "read", name: "mcp__fs__read", description: "", read_only: true },
+    ]),
     mcpAuthStatus: vi.fn(async () => ({})),
     mcpConnect: vi.fn(async () => ({ connected: true, renewable: true })),
   },
@@ -64,7 +66,9 @@ test("a server is added, filled from one command line and tested", async () => {
 test("a late test result does not show under another server", async () => {
   const { api } = await import("../../lib/api");
   let answer: (tools: never[]) => void = () => {};
-  vi.mocked(api.mcpListTools).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  vi.mocked(api.mcpListTools).mockImplementationOnce(
+    () => new Promise((resolve) => (answer = resolve)),
+  );
   const servers = [
     { name: "a", command: "x", args: [], env: {}, enabled: true },
     { name: "b", command: "y", args: [], env: {}, enabled: true },
@@ -81,9 +85,23 @@ test("a late test result does not show under another server", async () => {
 test("a Google service reuses the client already entered, then signs in", async () => {
   const { api } = await import("../../lib/api");
   const gmail = {
-    name: "gmail", transport: "http", command: "", args: [], env: {}, headers: {}, preset: "gmail", enabled: true,
+    name: "gmail",
+    transport: "http",
+    command: "",
+    args: [],
+    env: {},
+    headers: {},
+    preset: "gmail",
+    enabled: true,
     url: "https://gmailmcp.googleapis.com/mcp/v1self",
-    auth: { kind: "oauth", token: "", client_id: "id-1", client_secret: "s-1", scopes: [], issuer: "https://accounts.google.com" },
+    auth: {
+      kind: "oauth",
+      token: "",
+      client_id: "id-1",
+      client_secret: "s-1",
+      scopes: [],
+      issuer: "https://accounts.google.com",
+    },
   };
   const CONFIG = { tools: { disabled: [], mcp_servers: [gmail] } } as unknown as Config;
   let latest: Config = CONFIG;
@@ -108,9 +126,23 @@ test("one Google sign-in asks for the scopes of every service sharing the client
   const { api } = await import("../../lib/api");
   vi.mocked(api.mcpConnect).mockClear();
   const google = (name: string, preset: string, scopes: string[]) => ({
-    name, transport: "http", command: "", args: [], env: {}, headers: {}, preset, enabled: true,
+    name,
+    transport: "http",
+    command: "",
+    args: [],
+    env: {},
+    headers: {},
+    preset,
+    enabled: true,
     url: `https://${name}mcp.googleapis.com/mcp/v1self`,
-    auth: { kind: "oauth", token: "", client_id: "id-1", client_secret: "s-1", scopes, issuer: "https://accounts.google.com" },
+    auth: {
+      kind: "oauth",
+      token: "",
+      client_id: "id-1",
+      client_secret: "s-1",
+      scopes,
+      issuer: "https://accounts.google.com",
+    },
   });
   const servers = [
     google("gmail", "gmail", ["https://www.googleapis.com/auth/gmail.readonly"]),

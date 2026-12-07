@@ -116,16 +116,25 @@ function calls(count: number, failedAt = -1): Message[] {
     role: "tool" as const,
     content: index === failedAt ? "introuvable" : "{}",
     created_at: 0,
-    meta: { tool: "read_file", summary: `Lire ${index}`, duration_ms: 100, is_error: index === failedAt },
+    meta: {
+      tool: "read_file",
+      summary: `Lire ${index}`,
+      duration_ms: 100,
+      is_error: index === failedAt,
+    },
   }));
 }
 
 test("a finished group of three calls or more folds to its summary and keeps the failed call", () => {
-  const { container } = render(<ToolGroup messages={calls(4, 2)} live={false} onOpenPath={() => {}} />);
+  const { container } = render(
+    <ToolGroup messages={calls(4, 2)} live={false} onOpenPath={() => {}} />,
+  );
   const head = container.querySelector(".tools__head") as HTMLButtonElement;
   expect(head.textContent).toBe("4 actions1 échec400 ms");
   expect(head.getAttribute("aria-expanded")).toBe("false");
-  expect([...container.querySelectorAll(".tool .tool__summary")].map((el) => el.textContent)).toEqual(["Lire 2"]);
+  expect(
+    [...container.querySelectorAll(".tool .tool__summary")].map((el) => el.textContent),
+  ).toEqual(["Lire 2"]);
 
   fireEvent.click(head);
   expect(container.querySelectorAll(".tool")).toHaveLength(4);

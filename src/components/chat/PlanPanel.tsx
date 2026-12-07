@@ -73,17 +73,11 @@ export function PlanPanel({
               {done} sur {items.length}
               {interrupted && ", interrompu"}
             </span>
-            {!open && current && (
-              <span className="plan__current">{current.text}</span>
-            )}
+            {!open && current && <span className="plan__current">{current.text}</span>}
             <span className="plan__bar" aria-hidden>
               <span style={{ transform: `scaleX(${done / items.length})` }} />
             </span>
-            <ChevronDown
-              size={14}
-              className={cn("plan__chevron", open && "is-open")}
-              aria-hidden
-            />
+            <ChevronDown size={14} className={cn("plan__chevron", open && "is-open")} aria-hidden />
           </button>
           {!running && (
             <button

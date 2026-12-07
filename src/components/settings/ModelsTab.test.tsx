@@ -92,7 +92,10 @@ test("a key typed during the connection test is kept when the test ends", async 
   const key = screen.getByPlaceholderText("sk-…") as HTMLInputElement;
   fireEvent.change(key, { target: { value: "sk-nouvelle" } });
   await act(async () =>
-    finish({ models: ["deepseek-flash"], context_windows: { "deepseek-flash": 64_000 } } as unknown as ApiProbe),
+    finish({
+      models: ["deepseek-flash"],
+      context_windows: { "deepseek-flash": 64_000 },
+    } as unknown as ApiProbe),
   );
   expect(key.value).toBe("sk-nouvelle");
 });

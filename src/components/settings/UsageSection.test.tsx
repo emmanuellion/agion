@@ -146,7 +146,11 @@ test("prices are saved for the model of the connection, and three empty fields f
   fireEvent.change(screen.getByLabelText("Sortie"), { target: { value: "0.42" } });
   fireEvent.click(save);
   await waitFor(() =>
-    expect(api.setModelPrice).toHaveBeenCalledWith("p1", "flash", { input: 0.28, cached: null, output: 0.42 }),
+    expect(api.setModelPrice).toHaveBeenCalledWith("p1", "flash", {
+      input: 0.28,
+      cached: null,
+      output: 0.42,
+    }),
   );
   // The form stays as typed and says it is saved.
   await waitFor(() => expect(screen.getByText("Prix enregistrés.")).toBeTruthy());

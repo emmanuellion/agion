@@ -92,7 +92,11 @@ export function ProjectDialog({ project, defaultWorkspace, onSave, onDissolve, o
       )}
 
       <div className="dialog__actions">
-        <button type="button" className="button button--quiet-danger project__dissolve" onClick={onDissolve}>
+        <button
+          type="button"
+          className="button button--quiet-danger project__dissolve"
+          onClick={onDissolve}
+        >
           Défaire le projet
         </button>
         <button type="button" className="button" onClick={onClose}>

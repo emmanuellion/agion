@@ -5,7 +5,14 @@ import { api, errorMessage } from "../../lib/api";
 import { cn } from "../../lib/format";
 import { Section, patchTools, type TabProps } from "./fields";
 import { MCP_PRESETS, fromPreset } from "./mcpPresets";
-import { McpServerForm, isHttp, joinCommand, sharingOf, type Probe, type SignIn } from "./McpServerForm";
+import {
+  McpServerForm,
+  isHttp,
+  joinCommand,
+  sharingOf,
+  type Probe,
+  type SignIn,
+} from "./McpServerForm";
 
 function host(url: string): string {
   try {
@@ -15,15 +22,22 @@ function host(url: string): string {
   }
 }
 
-function describe(server: McpServer, status: McpAuthStatus | undefined): { text: string; incomplete: boolean } {
+function describe(
+  server: McpServer,
+  status: McpAuthStatus | undefined,
+): { text: string; incomplete: boolean } {
   const off = server.enabled ? "" : "Désactivé, ";
   if (isHttp(server)) {
     if (!server.url) return { text: "Adresse à saisir", incomplete: true };
-    if (server.auth.kind === "bearer" && !server.auth.token) return { text: `${off}jeton à saisir`, incomplete: true };
+    if (server.auth.kind === "bearer" && !server.auth.token)
+      return { text: `${off}jeton à saisir`, incomplete: true };
     if (server.auth.kind === "oauth" && !status?.connected) {
       return { text: `${off}${host(server.url)}, connexion requise`, incomplete: true };
     }
-    return { text: `${off}${host(server.url)}${server.auth.kind === "oauth" ? ", connecté" : ""}`, incomplete: false };
+    return {
+      text: `${off}${host(server.url)}${server.auth.kind === "oauth" ? ", connecté" : ""}`,
+      incomplete: false,
+    };
   }
   if (!server.command) return { text: "Commande à saisir", incomplete: true };
   return { text: `${off}${joinCommand(server)}`, incomplete: false };
@@ -39,7 +53,15 @@ interface ListProps {
   onTogglePicking: () => void;
 }
 
-function McpServerList({ servers, statuses, shown, picking, onSelect, onRemove, onTogglePicking }: ListProps) {
+function McpServerList({
+  servers,
+  statuses,
+  shown,
+  picking,
+  onSelect,
+  onRemove,
+  onTogglePicking,
+}: ListProps) {
   return (
     <ul className="connections">
       {servers.map((server, index) => {
@@ -53,7 +75,9 @@ function McpServerList({ servers, statuses, shown, picking, onSelect, onRemove, 
               aria-current={index === shown}
             >
               <span className="connection__name">{server.name || "Sans nom"}</span>
-              <span className={cn("connection__meta", meta.incomplete && "is-incomplete")}>{meta.text}</span>
+              <span className={cn("connection__meta", meta.incomplete && "is-incomplete")}>
+                {meta.text}
+              </span>
             </button>
             <button
               type="button"
@@ -69,7 +93,12 @@ function McpServerList({ servers, statuses, shown, picking, onSelect, onRemove, 
         );
       })}
       <li>
-        <button type="button" className="connection__add" onClick={onTogglePicking} aria-expanded={picking}>
+        <button
+          type="button"
+          className="connection__add"
+          onClick={onTogglePicking}
+          aria-expanded={picking}
+        >
           <Plus size={15} aria-hidden />
           Ajouter un serveur MCP
         </button>
@@ -127,7 +156,8 @@ export function McpServers({ draft, update, expert }: TabProps) {
     save(servers.map((server, index) => (index === shown ? { ...server, ...patch } : server)));
     resetProbe();
   };
-  const changeAuth = (patch: Partial<McpAuth>) => current && change({ auth: { ...current.auth, ...patch } });
+  const changeAuth = (patch: Partial<McpAuth>) =>
+    current && change({ auth: { ...current.auth, ...patch } });
   const select = (index: number) => {
     setOpen(index);
     setPicking(false);
@@ -162,7 +192,9 @@ export function McpServers({ draft, update, expert }: TabProps) {
     setSignIn({ busy: true });
     try {
       // The shared sign-in asks for what every service sharing it needs.
-      const scopes = [...new Set(sharingOf(servers, current).flatMap((server) => server.auth.scopes))];
+      const scopes = [
+        ...new Set(sharingOf(servers, current).flatMap((server) => server.auth.scopes)),
+      ];
       await api.mcpConnect({ ...current, auth: { ...current.auth, scopes } });
       setSignIn({ busy: false });
     } catch (cause) {

@@ -102,13 +102,18 @@ test("a model is named by its file, on either kind of path", () => {
 
 test("the model of the next message: the profile's model, its name, or the local file", () => {
   const deepseek = { id: "p1", name: "DeepSeek", model: "deepseek-flash" };
-  const profiles = [deepseek, { id: "p2", name: "Autre", model: "" }] as Config["model"]["profiles"];
+  const profiles = [
+    deepseek,
+    { id: "p2", name: "Autre", model: "" },
+  ] as Config["model"]["profiles"];
   expect(activeProfile(config({ profiles }))).toBe(profiles[0]);
   expect(activeProfile(config({ profiles, active_profile: "absent" }))).toBeUndefined();
 
   expect(activeModelName(config({ profiles }))).toBe("deepseek-flash");
   expect(activeModelName(config({ profiles, active_profile: "p2" }))).toBe("Autre");
-  expect(activeModelName(config({ profiles, active_profile: "absent" }))).toBe("API non configurée");
+  expect(activeModelName(config({ profiles, active_profile: "absent" }))).toBe(
+    "API non configurée",
+  );
   expect(activeModelName(config({ provider: "local" }, "/m/Olala-q5.GGUF"))).toBe("Olala-q5");
   expect(activeModelName(config({ provider: "local" }))).toBe("Aucun modèle");
 });

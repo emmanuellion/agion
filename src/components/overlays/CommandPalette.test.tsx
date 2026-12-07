@@ -14,7 +14,10 @@ const ACTIONS: PaletteAction[] = [
 test("conversations stay out of the list until something is typed, and groups get a heading", () => {
   render(<CommandPalette actions={ACTIONS} onClose={() => {}} />);
   const options = () => screen.getAllByRole("option");
-  expect(options().map((option) => option.textContent)).toEqual(["Nouvelle conversation", "Thème sombre"]);
+  expect(options().map((option) => option.textContent)).toEqual([
+    "Nouvelle conversation",
+    "Thème sombre",
+  ]);
   expect(options().map((option) => option.dataset.group)).toEqual(["Conversation", "Affichage"]);
 
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "budget" } });

@@ -35,7 +35,9 @@ export const isHttp = (server: McpServer) => server.transport === "http";
 
 /** Same authorization server and client: one sign-in serves them all, as in mcp_oauth.rs. */
 const signInKey = (server: McpServer) =>
-  server.auth?.issuer && server.auth.client_id ? `${server.auth.issuer}|${server.auth.client_id}` : null;
+  server.auth?.issuer && server.auth.client_id
+    ? `${server.auth.issuer}|${server.auth.client_id}`
+    : null;
 
 /** The servers one sign-in serves along with `current`, `current` included. */
 export function sharingOf(servers: McpServer[], current: McpServer): McpServer[] {
@@ -74,7 +76,10 @@ export function McpServerForm(props: FormProps) {
     <div className="mcp-form">
       {preset && <PresetHint preset={preset} />}
       <div className="grid">
-        <Field label="Nom" hint={duplicate ? "Ce nom est déjà pris." : "Court : il préfixe le nom des outils."}>
+        <Field
+          label="Nom"
+          hint={duplicate ? "Ce nom est déjà pris." : "Court : il préfixe le nom des outils."}
+        >
           <input
             value={server.name}
             spellCheck={false}
@@ -84,14 +89,23 @@ export function McpServerForm(props: FormProps) {
         </Field>
         {custom && (
           <Field label="Type">
-            <select value={isHttp(server) ? "http" : "stdio"} onChange={(event) => change({ transport: event.target.value })}>
+            <select
+              value={isHttp(server) ? "http" : "stdio"}
+              onChange={(event) => change({ transport: event.target.value })}
+            >
               <option value="stdio">Commande locale</option>
               <option value="http">Adresse web</option>
             </select>
           </Field>
         )}
         {isHttp(server) ? (
-          <HttpFields server={server} custom={custom} expert={expert} change={change} changeAuth={changeAuth} />
+          <HttpFields
+            server={server}
+            custom={custom}
+            expert={expert}
+            change={change}
+            changeAuth={changeAuth}
+          />
         ) : (
           <StdioFields server={server} change={change} />
         )}
@@ -109,7 +123,11 @@ export function McpServerForm(props: FormProps) {
         />
       )}
 
-      <Toggle checked={server.enabled} onChange={(enabled) => change({ enabled })} label="Proposer ses outils au modèle" />
+      <Toggle
+        checked={server.enabled}
+        onChange={(enabled) => change({ enabled })}
+        label="Proposer ses outils au modèle"
+      />
       <ProbeRow server={server} probe={props.probe} onTest={props.onTest} />
     </div>
   );
@@ -180,7 +198,10 @@ function HttpFields({ server, custom, expert, change, changeAuth }: AuthProps) {
       </Field>
       {custom && (
         <Field label="Connexion">
-          <select value={server.auth.kind || "none"} onChange={(event) => changeAuth({ kind: event.target.value })}>
+          <select
+            value={server.auth.kind || "none"}
+            onChange={(event) => changeAuth({ kind: event.target.value })}
+          >
             <option value="none">Aucune</option>
             <option value="bearer">{"Jeton d'accès"}</option>
             <option value="oauth">Se connecter (OAuth)</option>
@@ -199,7 +220,13 @@ function HttpFields({ server, custom, expert, change, changeAuth }: AuthProps) {
         </Field>
       )}
       {server.auth.kind === "oauth" && (
-        <OAuthFields server={server} custom={custom} expert={expert} change={change} changeAuth={changeAuth} />
+        <OAuthFields
+          server={server}
+          custom={custom}
+          expert={expert}
+          change={change}
+          changeAuth={changeAuth}
+        />
       )}
       {expert && (
         <Field label="En-têtes HTTP" hint="Un par ligne : Nom: valeur." wide>
@@ -219,7 +246,10 @@ function HttpFields({ server, custom, expert, change, changeAuth }: AuthProps) {
 function OAuthFields({ server, custom, expert, changeAuth }: AuthProps) {
   return (
     <>
-      <Field label="ID client OAuth" hint={custom ? "Facultatif si le service l'attribue automatiquement." : undefined}>
+      <Field
+        label="ID client OAuth"
+        hint={custom ? "Facultatif si le service l'attribue automatiquement." : undefined}
+      >
         <input
           value={server.auth.client_id}
           spellCheck={false}
@@ -236,7 +266,11 @@ function OAuthFields({ server, custom, expert, changeAuth }: AuthProps) {
         />
       </Field>
       {(custom || expert) && (
-        <Field label="Autorisations demandées" hint="Une par ligne (scopes OAuth). Vide : celles du service." wide>
+        <Field
+          label="Autorisations demandées"
+          hint="Une par ligne (scopes OAuth). Vide : celles du service."
+          wide
+        >
           <textarea
             rows={2}
             defaultValue={server.auth.scopes.join("\n")}
@@ -253,7 +287,11 @@ function OAuthFields({ server, custom, expert, changeAuth }: AuthProps) {
         </Field>
       )}
       {expert && (
-        <Field label="Serveur d'autorisation" hint="Vide : trouvé à partir de l'adresse du serveur." wide>
+        <Field
+          label="Serveur d'autorisation"
+          hint="Vide : trouvé à partir de l'adresse du serveur."
+          wide
+        >
           <input
             value={server.auth.issuer}
             placeholder="https://accounts.google.com"
@@ -276,9 +314,18 @@ interface SignInProps {
   onDisconnect: () => void;
 }
 
-function SignInRow({ server, servers, custom, status, signIn, onConnect, onDisconnect }: SignInProps) {
+function SignInRow({
+  server,
+  servers,
+  custom,
+  status,
+  signIn,
+  onConnect,
+  onDisconnect,
+}: SignInProps) {
   const sharing = sharingOf(servers, server);
-  const together = sharing.length > 1 ? ` pour ${sharing.map((other) => other.name).join(", ")}` : "";
+  const together =
+    sharing.length > 1 ? ` pour ${sharing.map((other) => other.name).join(", ")}` : "";
   const google = server.auth?.issuer === "https://accounts.google.com";
   return (
     <div className="row">
@@ -305,7 +352,11 @@ function SignInRow({ server, servers, custom, status, signIn, onConnect, onDisco
             onClick={onConnect}
             disabled={signIn.busy || !server.url || (!custom && !server.auth.client_id)}
           >
-            {signIn.busy ? "Termine la connexion dans le navigateur" : google ? "Se connecter à Google" : "Se connecter"}
+            {signIn.busy
+              ? "Termine la connexion dans le navigateur"
+              : google
+                ? "Se connecter à Google"
+                : "Se connecter"}
           </button>
           {together && <span className="hint">Une seule connexion{together}</span>}
         </>
@@ -319,11 +370,24 @@ function SignInRow({ server, servers, custom, status, signIn, onConnect, onDisco
   );
 }
 
-function ProbeRow({ server, probe, onTest }: { server: McpServer; probe: Probe | null; onTest: () => void }) {
+function ProbeRow({
+  server,
+  probe,
+  onTest,
+}: {
+  server: McpServer;
+  probe: Probe | null;
+  onTest: () => void;
+}) {
   const ready = isHttp(server) ? Boolean(server.url) : Boolean(server.command);
   return (
     <div className="row">
-      <button type="button" className="button" onClick={onTest} disabled={!ready || probe === "running"}>
+      <button
+        type="button"
+        className="button"
+        onClick={onTest}
+        disabled={!ready || probe === "running"}
+      >
         {probe === "running" ? "Connexion au serveur" : "Tester"}
       </button>
       {probe && probe !== "running" && "error" in probe && (

@@ -12,7 +12,12 @@ const model = (patch: Partial<ModelUsage>): ModelUsage => ({
   price: null,
   ...patch,
 });
-const million: UsageCounters = { requests: 3, input: 1_000_000, cached: 2_000_000, output: 500_000 };
+const million: UsageCounters = {
+  requests: 3,
+  input: 1_000_000,
+  cached: 2_000_000,
+  output: 500_000,
+};
 
 test("cached tokens cost their own price, or the input price without one", () => {
   expect(cost(million, { input: 2, cached: 0.5, output: 8 })).toBeCloseTo(2 + 1 + 4);
@@ -29,7 +34,12 @@ test("a period adds every model, and names the ones consumed without a price", (
     ],
   };
   const month = periodTotals(summary, "month");
-  expect(month.counters).toEqual({ requests: 4, input: 1_000_010, cached: 2_000_000, output: 500_005 });
+  expect(month.counters).toEqual({
+    requests: 4,
+    input: 1_000_010,
+    cached: 2_000_000,
+    output: 500_005,
+  });
   expect(month.cost).toBeCloseTo(10);
   expect(month.unpriced).toEqual(["pro"]);
   // Nothing consumed today: no cost to show, and no model to complain about.
@@ -71,7 +81,12 @@ test("without the service's count, prices do the sum and unpriced models are nam
     reference: { amount: 10, currency: "EUR", at: 1, spent: null },
   };
   const left = remaining(summary, null);
-  expect(left).toMatchObject({ kind: "estimate", currency: "EUR", exact: false, unpriced: ["pro"] });
+  expect(left).toMatchObject({
+    kind: "estimate",
+    currency: "EUR",
+    exact: false,
+    unpriced: ["pro"],
+  });
   expect(left.kind === "estimate" && left.amount).toBeCloseTo(3);
 });
 

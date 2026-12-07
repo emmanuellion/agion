@@ -59,8 +59,7 @@ export const api = {
   createSession: () => invoke<Session>("create_session"),
   getSession: (id: string) => invoke<Session>("get_session", { id }),
   deleteSession: (id: string) => invoke<void>("delete_session", { id }),
-  renameSession: (id: string, title: string) =>
-    invoke<Session>("rename_session", { id, title }),
+  renameSession: (id: string, title: string) => invoke<Session>("rename_session", { id, title }),
   setSessionWorkspace: (id: string, workspace: string | null) =>
     invoke<Session>("set_session_workspace", { id, workspace }),
   setSessionCollection: (id: string, collection: string | null) =>

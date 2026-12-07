@@ -44,7 +44,8 @@ function PatchLines({ patch }: { patch: string }) {
 /** What write_file does to an existing file: its arguments say it, not whether the file exists. */
 function writeEffect(args: Record<string, unknown>) {
   if (args.append === true) return "Ajoute ce texte à la fin du fichier.";
-  if (args.overwrite === false) return "Crée un nouveau fichier, sans toucher à un fichier existant.";
+  if (args.overwrite === false)
+    return "Crée un nouveau fichier, sans toucher à un fichier existant.";
   return "Remplace tout le contenu du fichier s'il existe déjà.";
 }
 

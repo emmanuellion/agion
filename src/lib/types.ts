@@ -307,14 +307,7 @@ export interface ModelCandidate {
   source: string;
 }
 
-export type ToolGroup =
-  | "files"
-  | "search"
-  | "web"
-  | "code"
-  | "documents"
-  | "memory"
-  | "agent";
+export type ToolGroup = "files" | "search" | "web" | "code" | "documents" | "memory" | "agent";
 
 export interface ToolInfo {
   name: string;
@@ -436,14 +429,7 @@ export interface Toast {
 }
 
 export type SettingsTab =
-  | "models"
-  | "agent"
-  | "tools"
-  | "web"
-  | "skills"
-  | "memory"
-  | "permissions"
-  | "general";
+  "models" | "agent" | "tools" | "web" | "skills" | "memory" | "permissions" | "general";
 
 export interface WorkspaceTreeEntry {
   name: string;

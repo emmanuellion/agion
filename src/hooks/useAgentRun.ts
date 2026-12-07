@@ -158,7 +158,10 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
           break;
         case "error": {
           clearLive(id);
-          setMark(id, shown || event.cancelled ? null : { state: "failed", message: event.message });
+          setMark(
+            id,
+            shown || event.cancelled ? null : { state: "failed", message: event.message },
+          );
           settledRef.current();
           break;
         }
@@ -280,7 +283,9 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
     async (decision: boolean | string) => {
       if (!approval) return;
       const id = approval.session_id;
-      setRuns((previous) => (previous[id] ? { ...previous, [id]: { state: previous[id].state } } : previous));
+      setRuns((previous) =>
+        previous[id] ? { ...previous, [id]: { state: previous[id].state } } : previous,
+      );
       try {
         const choice = typeof decision === "string" ? decision : undefined;
         await api.resolveApproval(approval.call_id, decision !== false, choice);

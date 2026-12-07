@@ -147,9 +147,14 @@ export default function App() {
 
   // Server events are the fast path, the poll catches a missed one.
   useEffect(() => {
-    const subscription = listen<ServerStatus>("agion://server", (event) => setServer(event.payload));
+    const subscription = listen<ServerStatus>("agion://server", (event) =>
+      setServer(event.payload),
+    );
     const poll = window.setInterval(() => {
-      void api.serverStatus().then(setServer).catch(() => undefined);
+      void api
+        .serverStatus()
+        .then(setServer)
+        .catch(() => undefined);
     }, 4000);
     return () => {
       void subscription.then((unlisten) => unlisten());
@@ -285,7 +290,9 @@ export default function App() {
     void run.send(text, files).then((sent) => {
       if (sent) return;
       // Refused before it was stored: give the text and files back unless new ones came.
-      setDrafts((previous) => (previous[currentId] ? previous : { ...previous, [currentId]: text }));
+      setDrafts((previous) =>
+        previous[currentId] ? previous : { ...previous, [currentId]: text },
+      );
       setPending((previous) =>
         previous[currentId]?.length ? previous : { ...previous, [currentId]: files },
       );
@@ -366,7 +373,13 @@ export default function App() {
   const workspace = session?.workspace ?? (project?.workspace || config.agent.workspace);
   // Grouped in the order they show; conversations appear only once something is typed.
   const actions: PaletteAction[] = [
-    { id: "new", group: "Conversation", label: "Nouvelle conversation", hint: shortcut("N"), run: () => void newChat() },
+    {
+      id: "new",
+      group: "Conversation",
+      label: "Nouvelle conversation",
+      hint: shortcut("N"),
+      run: () => void newChat(),
+    },
     // A run keeps the settings it started with: switching plan mode mid-run would only look applied.
     ...(running
       ? []
@@ -382,10 +395,30 @@ export default function App() {
               })),
           },
         ]),
-    { id: "undo", group: "Conversation", label: "Annuler la dernière modification de fichier", run: () => void undo() },
-    { id: "workspace", group: "Conversation", label: "Ouvrir le dossier de travail", run: () => void openPath(workspace) },
-    { id: "files", group: "Affichage", label: "Afficher les fichiers du dossier", run: () => setPanel("files") },
-    { id: "activity", group: "Affichage", label: "Afficher l'activité de la conversation", run: () => setPanel("activity") },
+    {
+      id: "undo",
+      group: "Conversation",
+      label: "Annuler la dernière modification de fichier",
+      run: () => void undo(),
+    },
+    {
+      id: "workspace",
+      group: "Conversation",
+      label: "Ouvrir le dossier de travail",
+      run: () => void openPath(workspace),
+    },
+    {
+      id: "files",
+      group: "Affichage",
+      label: "Afficher les fichiers du dossier",
+      run: () => setPanel("files"),
+    },
+    {
+      id: "activity",
+      group: "Affichage",
+      label: "Afficher l'activité de la conversation",
+      run: () => setPanel("activity"),
+    },
     {
       id: "sidebar",
       group: "Affichage",
@@ -400,9 +433,25 @@ export default function App() {
       hint: config.ui.theme === theme ? "Actuel" : undefined,
       run: () => void applyConfig((current) => ({ ...current, ui: { ...current.ui, theme } })),
     })),
-    { id: "settings", group: "Réglages", label: "Ouvrir les réglages", hint: shortcut(","), run: () => setSettingsTab("models") },
-    { id: "tools", group: "Réglages", label: "Choisir les outils de l'agent", run: () => setSettingsTab("tools") },
-    { id: "server", group: "Réglages", label: "Ouvrir le serveur local", run: () => setServerOpen(true) },
+    {
+      id: "settings",
+      group: "Réglages",
+      label: "Ouvrir les réglages",
+      hint: shortcut(","),
+      run: () => setSettingsTab("models"),
+    },
+    {
+      id: "tools",
+      group: "Réglages",
+      label: "Choisir les outils de l'agent",
+      run: () => setSettingsTab("tools"),
+    },
+    {
+      id: "server",
+      group: "Réglages",
+      label: "Ouvrir le serveur local",
+      run: () => setServerOpen(true),
+    },
     ...sessions
       .filter((item) => item.id !== currentId)
       .map((item) => ({
@@ -446,7 +495,9 @@ export default function App() {
       />
 
       {/* An empty conversation centres the greeting and the composer. */}
-      <main className={cn("main", run.messages.length === 0 && !running && !run.error && "is-empty")}>
+      <main
+        className={cn("main", run.messages.length === 0 && !running && !run.error && "is-empty")}
+      >
         <Topbar
           title={session?.title ?? "Agion"}
           renameDisabled={running}

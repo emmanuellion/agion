@@ -17,14 +17,21 @@ vi.mock("../lib/api", () => ({
   errorMessage: String,
 }));
 
-const message = (id: string, role: string, content = "") => ({ id, role, content }) as unknown as Message;
-const event = (fields: Record<string, unknown>) => ({ session_id: "a", ...fields }) as unknown as AgentEvent;
+const message = (id: string, role: string, content = "") =>
+  ({ id, role, content }) as unknown as Message;
+const event = (fields: Record<string, unknown>) =>
+  ({ session_id: "a", ...fields }) as unknown as AgentEvent;
 
 /** The hook with conversation "a" on screen, and its subscription in place. */
 async function shown() {
   const toast = vi.fn();
   const hook = renderHook(() => useAgentRun(toast, () => {}));
-  act(() => hook.result.current.show({ id: "a", messages: [message("m1", "user", "Bonjour")] } as unknown as Session));
+  act(() =>
+    hook.result.current.show({
+      id: "a",
+      messages: [message("m1", "user", "Bonjour")],
+    } as unknown as Session),
+  );
   await act(async () => {});
   return { toast, result: hook.result };
 }
@@ -67,7 +74,9 @@ test("the context gauge follows the run, and its warnings reach the user", async
   act(() => emit(event({ type: "context", tokens: 1200, budget: 64000 })));
   expect(result.current.context).toEqual({ tokens: 1200, budget: 64000 });
 
-  act(() => emit(event({ type: "context_compacted", summarized_messages: 12, tokens: 900, budget: 64000 })));
+  act(() =>
+    emit(event({ type: "context_compacted", summarized_messages: 12, tokens: 900, budget: 64000 })),
+  );
   expect(result.current.context).toEqual({ tokens: 900, budget: 64000 });
   expect(toast).toHaveBeenCalledWith("info", "Contexte compacté : 12 messages résumés.");
 

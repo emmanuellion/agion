@@ -3,7 +3,14 @@ import { ArrowLeft, ChevronRight, ExternalLink, File, Folder, Undo2, X } from "l
 import { api, errorMessage } from "../../lib/api";
 import type { FilePreview, Message, WorkspaceTreeEntry } from "../../lib/types";
 import { Markdown } from "../chat/Markdown";
-import { cn, formatBytes, formatDuration, formatNumber, formatTime, plural } from "../../lib/format";
+import {
+  cn,
+  formatBytes,
+  formatDuration,
+  formatNumber,
+  formatTime,
+  plural,
+} from "../../lib/format";
 import type { SidePanelKind } from "./Topbar";
 
 /** Figures of the conversation, shown above its actions. */
@@ -151,7 +158,11 @@ function FileTree({
   if (error) return <p className="panel__note is-error">{error}</p>;
   if (!entries) return <p className="panel__note">Lecture du dossier</p>;
   if (entries.length === 0) {
-    return <p className="panel__note">Ce dossier est vide. Les fichiers créés par l'agent apparaîtront ici.</p>;
+    return (
+      <p className="panel__note">
+        Ce dossier est vide. Les fichiers créés par l'agent apparaîtront ici.
+      </p>
+    );
   }
   return (
     <ul className="tree">
@@ -230,7 +241,9 @@ function FileView({
       <div className="panel__body preview">
         {error && <p className="panel__note is-error">{error}</p>}
         {!error && !file && <p className="panel__note">Lecture du fichier</p>}
-        {file?.kind === "image" && <img className="preview__image" src={file.content} alt={file.name} />}
+        {file?.kind === "image" && (
+          <img className="preview__image" src={file.content} alt={file.name} />
+        )}
         {file?.kind === "markdown" && <Markdown onOpenPath={onOpenPath}>{file.content}</Markdown>}
         {file?.kind === "text" && <pre className="preview__text">{file.content}</pre>}
         {file?.kind === "other" && (
@@ -242,7 +255,9 @@ function FileView({
           </div>
         )}
         {file?.truncated && (
-          <p className="panel__note">Le début seulement : ouvre le fichier pour le lire en entier.</p>
+          <p className="panel__note">
+            Le début seulement : ouvre le fichier pour le lire en entier.
+          </p>
         )}
       </div>
     </>
@@ -291,7 +306,9 @@ function TreeRow({
 function ActivityLog({ messages }: { messages: Message[] }) {
   const calls = messages.filter((message) => message.role === "tool");
   if (calls.length === 0) {
-    return <p className="panel__note">Les outils appelés dans cette conversation s'afficheront ici.</p>;
+    return (
+      <p className="panel__note">Les outils appelés dans cette conversation s'afficheront ici.</p>
+    );
   }
   return (
     <ol className="log">
@@ -338,9 +355,14 @@ function Figures({ stats }: { stats: ConversationStats }) {
       {
         term: "Entrée",
         value: compact.format(stats.input),
-        title: "Tokens envoyés au modèle sur toute la conversation. Chaque étape renvoie le prompt.",
+        title:
+          "Tokens envoyés au modèle sur toute la conversation. Chaque étape renvoie le prompt.",
       },
-      { term: "Sortie", value: compact.format(stats.output), title: "Tokens écrits par le modèle." },
+      {
+        term: "Sortie",
+        value: compact.format(stats.output),
+        title: "Tokens écrits par le modèle.",
+      },
       {
         term: "Cache",
         value: `${Math.round((stats.cached / stats.input) * 100)} %`,

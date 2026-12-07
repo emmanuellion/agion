@@ -1,5 +1,15 @@
 import { memo, useEffect, useMemo, useState } from "react";
-import { Check, ChevronRight, FileSearch, Globe, ListTree, Pencil, Terminal, Trash2, X } from "lucide-react";
+import {
+  Check,
+  ChevronRight,
+  FileSearch,
+  Globe,
+  ListTree,
+  Pencil,
+  Terminal,
+  Trash2,
+  X,
+} from "lucide-react";
 import type { Message, MessageMeta, Risk } from "../../lib/types";
 import { api } from "../../lib/api";
 import { cn, formatDuration, plural, prettyJson } from "../../lib/format";

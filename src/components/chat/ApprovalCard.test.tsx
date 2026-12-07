@@ -7,7 +7,15 @@ import { ApprovalCard } from "./ApprovalCard";
 afterEach(cleanup);
 
 function request(name: string, args: unknown): ApprovalRequest {
-  return { session_id: "s", call_id: "c", name, args, risk: "write", summary: "Résumé", reason: "" };
+  return {
+    session_id: "s",
+    call_id: "c",
+    name,
+    args,
+    risk: "write",
+    summary: "Résumé",
+    reason: "",
+  };
 }
 
 test("an apply_patch patch shows its added and removed lines in colour", () => {
@@ -54,7 +62,12 @@ test("write_file in append mode or without overwrite says so", () => {
 
 test("the card takes the focus on Refuser, and Escape inside it refuses", () => {
   const onDecision = vi.fn();
-  render(<ApprovalCard request={request("write_file", { path: "a.txt", content: "x" })} onDecision={onDecision} />);
+  render(
+    <ApprovalCard
+      request={request("write_file", { path: "a.txt", content: "x" })}
+      onDecision={onDecision}
+    />,
+  );
   const refuse = screen.getByRole("button", { name: "Refuser" });
   expect(document.activeElement).toBe(refuse);
   fireEvent.keyDown(refuse, { key: "Escape" });

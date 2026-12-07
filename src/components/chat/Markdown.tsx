@@ -42,7 +42,10 @@ function looksLikePath(value: string, inCode: boolean): boolean {
   return false;
 }
 
-function findPaths(text: string, inCode: boolean): Array<{ start: number; end: number; path: string }> {
+function findPaths(
+  text: string,
+  inCode: boolean,
+): Array<{ start: number; end: number; path: string }> {
   // In inline code, the whole content may be a path with spaces.
   if (inCode) {
     const trimmed = text.trim();
