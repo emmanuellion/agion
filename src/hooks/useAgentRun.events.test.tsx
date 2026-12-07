@@ -1,0 +1,142 @@
+// @vitest-environment jsdom
+import { act, renderHook } from "@testing-library/react";
+import { beforeEach, expect, test, vi } from "vitest";
+import type { AgentEvent, Message, Session } from "../lib/types";
+import { api } from "../lib/api";
+import { useAgentRun } from "./useAgentRun";
+
+let emit: (event: AgentEvent) => void = () => {};
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (_name: string, callback: (event: { payload: AgentEvent }) => void) => {
+    emit = (payload) => callback({ payload });
+    return () => {};
+  }),
+}));
+vi.mock("../lib/api", () => ({
+  api: { getSession: vi.fn() },
+  errorMessage: String,
+}));
+
+const message = (id: string, role: string, content = "") => ({ id, role, content }) as unknown as Message;
+const event = (fields: Record<string, unknown>) => ({ session_id: "a", ...fields }) as unknown as AgentEvent;
+
+/** The hook with conversation "a" on screen, and its subscription in place. */
+async function shown() {
+  const toast = vi.fn();
+  const hook = renderHook(() => useAgentRun(toast, () => {}));
+  act(() => hook.result.current.show({ id: "a", messages: [message("m1", "user", "Bonjour")] } as unknown as Session));
+  await act(async () => {});
+  return { toast, result: hook.result };
+}
+
+beforeEach(() => {
+  // Never answers: the refresh after a run is tested on its own.
+  vi.mocked(api.getSession).mockReturnValue(new Promise(() => {}));
+});
+
+test("progress and activity follow the steps and the tools of the run", async () => {
+  const { result } = await shown();
+  act(() => emit(event({ type: "run_started", messages: [message("m1", "user", "Bonjour")] })));
+  expect(result.current.running).toBe(true);
+
+  act(() => emit(event({ type: "step", step: 2, max_steps: 40 })));
+  expect(result.current.progress).toEqual({ step: 2, maxSteps: 40 });
+  act(() => emit(event({ type: "delta", kind: "tool_call", text: "read_file" })));
+  expect(result.current.activity).toBe("Prépare l'appel read_file");
+  act(() => emit(event({ type: "tool_started", summary: "Lire notes.txt" })));
+  expect(result.current.activity).toBe("Lire notes.txt");
+  // The result of the tool is in: nothing is in progress until the next event.
+  act(() => emit(event({ type: "message", message: message("t1", "tool", "contenu") })));
+  expect(result.current.activity).toBeNull();
+  act(() => emit(event({ type: "activity", text: "Résume la conversation" })));
+  expect(result.current.activity).toBe("Résume la conversation");
+});
+
+test("a message received twice is listed once", async () => {
+  const { result } = await shown();
+  const answer = message("m2", "assistant", "Salut");
+  act(() => {
+    emit(event({ type: "message", message: answer }));
+    emit(event({ type: "message", message: answer }));
+  });
+  expect(result.current.messages.map((item) => item.id)).toEqual(["m1", "m2"]);
+});
+
+test("the context gauge follows the run, and its warnings reach the user", async () => {
+  const { result, toast } = await shown();
+  act(() => emit(event({ type: "context", tokens: 1200, budget: 64000 })));
+  expect(result.current.context).toEqual({ tokens: 1200, budget: 64000 });
+
+  act(() => emit(event({ type: "context_compacted", summarized_messages: 12, tokens: 900, budget: 64000 })));
+  expect(result.current.context).toEqual({ tokens: 900, budget: 64000 });
+  expect(toast).toHaveBeenCalledWith("info", "Contexte compacté : 12 messages résumés.");
+
+  act(() => emit(event({ type: "context_trimmed", dropped: 3 })));
+  expect(toast).toHaveBeenCalledWith("warning", expect.stringContaining("3 anciens messages"));
+  act(() => emit(event({ type: "warning", message: "outil lent" })));
+  expect(toast).toHaveBeenCalledWith("error", "outil lent");
+});
+
+test("the end of a run clears its progress, keeps its speeds and reloads the conversation", async () => {
+  const { result } = await shown();
+  const stored = { id: "a", messages: [message("m1", "user"), message("m2", "assistant", "Fait")] };
+  vi.mocked(api.getSession).mockResolvedValue(stored as unknown as Session);
+  act(() => {
+    emit(event({ type: "run_started", messages: [message("m1", "user")] }));
+    emit(event({ type: "step", step: 1, max_steps: 40 }));
+    emit(event({ type: "activity", text: "Écrit" }));
+  });
+  await act(async () =>
+    emit(
+      event({
+        type: "run_finished",
+        tokens_per_second: 42,
+        prefill_tokens_per_second: 300,
+        prefill_estimated: true,
+      }),
+    ),
+  );
+  expect(result.current.running).toBe(false);
+  expect(result.current.progress).toBeNull();
+  expect(result.current.activity).toBeNull();
+  expect(result.current.speed).toEqual({ prefill: 300, decode: 42, estimated: true });
+  // The stored conversation replaces what the events built.
+  expect(result.current.messages.map((item) => item.id)).toEqual(["m1", "m2"]);
+  expect(result.current.session?.id).toBe("a");
+});
+
+test("an error stops the run and is shown, a cancellation is only told", async () => {
+  const { result, toast } = await shown();
+  act(() => {
+    emit(event({ type: "run_started", messages: [] }));
+    emit(event({ type: "step", step: 3, max_steps: 40 }));
+    emit(event({ type: "error", message: "clé refusée", cancelled: false }));
+  });
+  expect(result.current.error).toBe("clé refusée");
+  expect(result.current.running).toBe(false);
+  expect(result.current.progress).toBeNull();
+
+  act(() => {
+    result.current.setError(null);
+    emit(event({ type: "run_started", messages: [] }));
+    emit(event({ type: "error", message: "Arrêté", cancelled: true }));
+  });
+  expect(result.current.error).toBeNull();
+  expect(toast).toHaveBeenCalledWith("info", "Arrêté");
+});
+
+test("what happens in another conversation leaves the one on screen alone", async () => {
+  const { result, toast } = await shown();
+  act(() => {
+    emit(event({ type: "step", session_id: "b", step: 5, max_steps: 40 }));
+    emit(event({ type: "activity", session_id: "b", text: "Ailleurs" }));
+    emit(event({ type: "context", session_id: "b", tokens: 9, budget: 10 }));
+    emit(event({ type: "message", session_id: "b", message: message("x", "assistant") }));
+    emit(event({ type: "warning", session_id: "b", message: "ailleurs" }));
+  });
+  expect(result.current.progress).toBeNull();
+  expect(result.current.activity).toBeNull();
+  expect(result.current.context).toBeNull();
+  expect(result.current.messages.map((item) => item.id)).toEqual(["m1"]);
+  expect(toast).not.toHaveBeenCalled();
+});
