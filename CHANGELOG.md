@@ -51,11 +51,12 @@ Toutes les évolutions notables d'Agion sont documentées ici.
   aussi avoir son propre mode de validation, pour ce lancement seulement :
   une tâche de confiance agit seule sans passer toutes les conversations en
   « Sans validation ».
-- MCP : les prompts des serveurs s'ajoutent au message depuis un menu
-  « Prompts » de la zone de saisie, avec leurs arguments. Les ressources d'un
-  serveur sont lisibles par l'agent, avec deux outils par serveur
-  (`list_resources`, `read_resource`). Un serveur qui n'offre que des
-  ressources ou des prompts est accepté.
+- MCP : un menu « MCP » de la zone de saisie liste les prompts et les
+  ressources des serveurs. Un prompt s'ajoute au message, avec ses
+  arguments ; une ressource s'y joint comme un fichier, images et PDF
+  compris. L'agent lit aussi les ressources d'un serveur seul, avec deux
+  outils par serveur (`list_resources`, `read_resource`). Un serveur qui
+  n'offre que des ressources ou des prompts est accepté.
 - Suggestions d'accueil personnalisables dans Réglages, Général (six au plus).
 - Recherche dans les réglages : un champ en haut des onglets trouve un
   réglage par son nom ou un mot voisin, ouvre son onglet, les réglages

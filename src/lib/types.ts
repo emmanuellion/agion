@@ -229,6 +229,21 @@ export interface McpPrompts {
   errors: string[];
 }
 
+/** A document an MCP server offers, which the user can join to a message. */
+export interface McpResource {
+  server: string;
+  uri: string;
+  /** Name shown to the user. */
+  title: string;
+  description: string;
+}
+
+/** Resources of the MCP servers, and why a server gave none. */
+export interface McpResources {
+  resources: McpResource[];
+  errors: string[];
+}
+
 export type ChatWidth = "narrow" | "medium" | "large";
 
 /** A ready-made request, offered under the composer of an empty conversation. */

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { BookOpen } from "lucide-react";
-import type { McpPrompt, McpPrompts } from "../../lib/types";
+import type { McpPrompt, McpResource } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
 import { Dialog } from "../ui/Dialog";
 import { Menu } from "../ui/Menu";
@@ -8,25 +8,41 @@ import { Menu } from "../ui/Menu";
 interface Props {
   /** Text of the prompt picked, to add to the message being written. */
   onInsert: (text: string) => void;
+  /** A resource picked, as a file to join: its name and its content in base64. */
+  onAttach: (name: string, data: string) => void;
   onError: (message: string) => void;
 }
 
+/** What the servers offer the user. */
+interface Found {
+  prompts: McpPrompt[];
+  resources: McpResource[];
+  errors: string[];
+}
+
 /**
- * Prompts offered by the MCP servers: pick one, fill what it asks for, and its
- * text lands in the message, to read and change before sending.
+ * What the MCP servers offer the user. A prompt: pick one, fill what it asks
+ * for, and its text lands in the message, to read and change before sending.
+ * A resource: pick one, and it is joined to the message like a file.
  */
-export function PromptPicker({ onInsert, onError }: Props) {
+export function PromptPicker({ onInsert, onAttach, onError }: Props) {
   /** Null while the servers are being asked. */
-  const [found, setFound] = useState<McpPrompts | null>(null);
+  const [found, setFound] = useState<Found | null>(null);
   const [asking, setAsking] = useState<McpPrompt | null>(null);
 
   // Asked at each opening: a server just added or signed in shows up at once.
   const load = () => {
     setFound(null);
-    api
-      .mcpListPrompts()
-      .then(setFound)
-      .catch((cause) => setFound({ prompts: [], errors: [errorMessage(cause)] }));
+    Promise.all([api.mcpListPrompts(), api.mcpListResources()])
+      .then(([prompts, resources]) =>
+        setFound({
+          prompts: prompts.prompts,
+          resources: resources.resources,
+          // A server that fails says so to both questions: once is enough.
+          errors: [...new Set([...prompts.errors, ...resources.errors])],
+        }),
+      )
+      .catch((cause) => setFound({ prompts: [], resources: [], errors: [errorMessage(cause)] }));
   };
 
   const insert = async (prompt: McpPrompt, values: Record<string, string>) => {
@@ -39,25 +55,44 @@ export function PromptPicker({ onInsert, onError }: Props) {
     }
   };
 
+  const attach = (resource: McpResource) =>
+    api
+      .mcpReadResource(resource.server, resource.uri, resource.title)
+      .then((file) => onAttach(file.name, file.data))
+      .catch((cause) => onError(errorMessage(cause)));
+
+  const prompts = found?.prompts ?? [];
+  const resources = found?.resources ?? [];
   const errors = found?.errors ?? [];
   return (
     <>
       <Menu
-        label="Prompts des serveurs MCP"
-        items={(found?.prompts ?? []).map((prompt, index) => ({
-          id: String(index),
-          label: prompt.title,
-          badge: prompt.server,
-          description: prompt.description || undefined,
-        }))}
-        onSelect={(index) => {
-          const prompt = found?.prompts[Number(index)];
-          if (!prompt) return;
+        label="Prompts et ressources des serveurs MCP"
+        items={[
+          ...prompts.map((prompt, index) => ({
+            id: `p${index}`,
+            label: prompt.title,
+            badge: `${prompt.server} · prompt`,
+            description: prompt.description || undefined,
+          })),
+          ...resources.map((resource, index) => ({
+            id: `r${index}`,
+            label: resource.title,
+            badge: `${resource.server} · ressource`,
+            description: resource.description || undefined,
+          })),
+        ]}
+        onSelect={(id) => {
+          const index = Number(id.slice(1));
+          if (id.startsWith("r")) return void attach(resources[index]);
+          const prompt = prompts[index];
           if (prompt.arguments.length > 0) setAsking(prompt);
           else void insert(prompt, {});
         }}
         onOpen={load}
-        empty={found ? "Tes serveurs MCP ne proposent aucun prompt." : "Lecture des prompts…"}
+        empty={
+          found ? "Tes serveurs MCP ne proposent ni prompt ni ressource." : "Lecture des serveurs…"
+        }
         footer={
           errors.length > 0
             ? () => (
@@ -69,7 +104,7 @@ export function PromptPicker({ onInsert, onError }: Props) {
         }
       >
         <BookOpen size={13} aria-hidden />
-        Prompts
+        MCP
       </Menu>
       {asking && (
         <PromptArguments

@@ -9,6 +9,7 @@ import type {
   FilePreview,
   McpAuthStatus,
   McpPrompts,
+  McpResources,
   McpServer,
   McpTool,
   MemoryEntry,
@@ -55,6 +56,10 @@ export const api = {
   mcpListPrompts: () => invoke<McpPrompts>("mcp_list_prompts"),
   mcpGetPrompt: (server: string, name: string, args: Record<string, string>) =>
     invoke<string>("mcp_get_prompt", { server, name, arguments: args }),
+  mcpListResources: () => invoke<McpResources>("mcp_list_resources"),
+  /** A resource as a file: its name, and its content in base64. */
+  mcpReadResource: (server: string, uri: string, title: string) =>
+    invoke<{ name: string; data: string }>("mcp_read_resource", { server, uri, title }),
   mcpConnect: (server: McpServer) => invoke<McpAuthStatus>("mcp_connect", { server }),
   mcpDisconnect: (server: McpServer) => invoke<void>("mcp_disconnect", { server }),
   mcpAuthStatus: (servers: McpServer[]) =>

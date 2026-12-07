@@ -842,20 +842,133 @@ async fn prompts_of(server: &McpServer) -> Result<Vec<McpPrompt>, String> {
     Ok(prompts.collect())
 }
 
-/// Prompts of every enabled server. A server that fails is left out and
-/// named in the returned errors, like its tools.
-pub async fn list_prompts(servers: &[McpServer]) -> (Vec<McpPrompt>, Vec<String>) {
-    let enabled = servers.iter().filter(|server| server.enabled && !server.name.trim().is_empty());
-    let results = futures_util::future::join_all(enabled.map(prompts_of)).await;
-    let mut prompts = Vec::new();
+/// What every server gave, and the errors of the servers that failed.
+fn gather<T>(results: Vec<Result<Vec<T>, String>>) -> (Vec<T>, Vec<String>) {
+    let mut found = Vec::new();
     let mut errors = Vec::new();
     for result in results {
         match result {
-            Ok(found) => prompts.extend(found),
+            Ok(items) => found.extend(items),
             Err(error) => errors.push(error),
         }
     }
-    (prompts, errors)
+    (found, errors)
+}
+
+fn enabled(servers: &[McpServer]) -> impl Iterator<Item = &McpServer> {
+    servers.iter().filter(|server| server.enabled && !server.name.trim().is_empty())
+}
+
+/// The server of that name, if the settings have it switched on.
+fn enabled_server<'a>(servers: &'a [McpServer], name: &str) -> Result<&'a McpServer, String> {
+    servers
+        .iter()
+        .find(|known| known.enabled && known.name == name)
+        .ok_or_else(|| format!("serveur MCP « {name} » absent des réglages"))
+}
+
+/// Prompts of every enabled server. A server that fails is left out and
+/// named in the returned errors, like its tools.
+pub async fn list_prompts(servers: &[McpServer]) -> (Vec<McpPrompt>, Vec<String>) {
+    gather(futures_util::future::join_all(enabled(servers).map(prompts_of)).await)
+}
+
+/// A resource a server offers, as the user picks it to join it to a message.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct McpResource {
+    pub server: String,
+    pub uri: String,
+    /// Shown in the list: its title, else its name, else its uri.
+    pub title: String,
+    pub description: String,
+}
+
+/// Resources of one server, behind the same gate as its tools and prompts.
+async fn resources_of(server: &McpServer) -> Result<Vec<McpResource>, String> {
+    discover_one(server).await?;
+    let mut conn = connection(server).await?;
+    if !offers(&conn, "resources") {
+        return Ok(Vec::new());
+    }
+    let listed = pages(&mut conn, "resources/list", "resources")
+        .await
+        .map_err(|error| format!("serveur MCP « {} » : {error}", server.name))?;
+    let text = |value: &Value| value.as_str().unwrap_or_default().trim().to_string();
+    let resources = listed.iter().filter_map(|resource| {
+        let uri = resource["uri"].as_str().filter(|uri| !uri.is_empty())?;
+        let title = [text(&resource["title"]), text(&resource["name"])]
+            .into_iter()
+            .find(|title| !title.is_empty());
+        Some(McpResource {
+            server: server.name.clone(),
+            uri: uri.to_string(),
+            title: title.unwrap_or_else(|| uri.to_string()),
+            description: text(&resource["description"]).chars().take(MAX_DESCRIPTION).collect(),
+        })
+    });
+    Ok(resources.collect())
+}
+
+/// Resources of every enabled server, for the user to pick from. The ones a
+/// server builds on demand from a template need an uri only the model writes:
+/// they stay with its tools.
+pub async fn list_user_resources(servers: &[McpServer]) -> (Vec<McpResource>, Vec<String>) {
+    gather(futures_util::future::join_all(enabled(servers).map(resources_of)).await)
+}
+
+/// A resource read for the user, as a file to join to a message: its name
+/// and its bytes. Text parts are joined; without text, the first binary part
+/// is taken as it is.
+pub async fn fetch_resource(
+    servers: &[McpServer],
+    server: &str,
+    uri: &str,
+    title: &str,
+) -> Result<(String, Vec<u8>), String> {
+    use base64::Engine as _;
+    let server = enabled_server(servers, server)?;
+    let mut conn = connection(server).await?;
+    let result = request(&mut conn, "resources/read", json!({"uri": uri}), CALL_TIMEOUT).await?;
+    let parts: Vec<&Value> = result["contents"].as_array().into_iter().flatten().collect();
+    let mime = |part: &Value| part["mimeType"].as_str().unwrap_or_default().to_string();
+    if let Some(first) = parts.iter().find(|part| part["text"].is_string()) {
+        let texts: Vec<&str> = parts.iter().filter_map(|part| part["text"].as_str()).collect();
+        // A text without a type is still a text.
+        let kind = Some(mime(first)).filter(|kind| !kind.is_empty()).unwrap_or("text/plain".into());
+        return Ok((resource_file_name(title, &kind), texts.join("\n\n").into_bytes()));
+    }
+    let Some(binary) = parts.iter().find(|part| part["blob"].is_string()) else {
+        return Err("cette ressource est vide".into());
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(binary["blob"].as_str().unwrap_or_default().trim())
+        .map_err(|_| "contenu de la ressource illisible".to_string())?;
+    Ok((resource_file_name(title, &mime(binary)), bytes))
+}
+
+/// A file name for a resource: its title, with the extension of its type
+/// when it has none, so that the agent knows how to read the file.
+fn resource_file_name(title: &str, mime: &str) -> String {
+    let name = title.trim();
+    let named = std::path::Path::new(name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.chars().all(|c| c.is_ascii_alphabetic()));
+    if named {
+        return name.to_string();
+    }
+    let extension = match mime.split(';').next().unwrap_or_default().trim() {
+        "text/markdown" => "md",
+        "text/html" => "html",
+        "text/csv" => "csv",
+        "application/json" => "json",
+        "application/pdf" => "pdf",
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        other if other.starts_with("text/") => "txt",
+        _ => "bin",
+    };
+    format!("{name}.{extension}")
 }
 
 /// The text of a prompt, written by its server from the user's arguments.
@@ -865,10 +978,7 @@ pub async fn get_prompt(
     name: &str,
     arguments: &BTreeMap<String, String>,
 ) -> Result<String, String> {
-    let server = servers
-        .iter()
-        .find(|known| known.enabled && known.name == server)
-        .ok_or_else(|| format!("serveur MCP « {server} » absent des réglages"))?;
+    let server = enabled_server(servers, server)?;
     let mut conn = connection(server).await?;
     let params = json!({"name": name, "arguments": arguments});
     let result = request(&mut conn, "prompts/get", params, LIST_TIMEOUT).await?;
@@ -1322,6 +1432,55 @@ for line in sys.stdin:
         let (none, errors) = list_prompts(&[broken]).await;
         assert!(none.is_empty());
         assert!(errors[0].contains("absent-prompts"), "{errors:?}");
+    }
+
+    #[tokio::test]
+    async fn resources_are_listed_for_the_user_and_read_as_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (Some(docs), Some(calc)) = (docs_server(dir.path(), "docs-files"), fake_server(dir.path(), "calc-files"))
+        else {
+            return;
+        };
+        // The second server offers tools only: it is not asked for resources.
+        let servers = [docs, calc, McpServer { name: "off".into(), command: "agion-no-such-program".into(), ..Default::default() }];
+        let (resources, errors) = list_user_resources(&servers).await;
+        assert!(errors.is_empty(), "{errors:?}");
+        // Both pages, in the server's order; the templates stay with the model's tools.
+        assert_eq!(
+            resources,
+            [
+                McpResource { server: "docs-files".into(), uri: "doc://logo".into(), title: "Logo".into(), description: String::new() },
+                McpResource { server: "docs-files".into(), uri: "doc://guide".into(), title: "Guide".into(), description: "Le guide".into() },
+            ]
+        );
+
+        // A text becomes a file of its type; a binary one keeps its bytes.
+        let (name, bytes) = fetch_resource(&servers, "docs-files", "doc://guide", "Guide").await.unwrap();
+        assert_eq!((name.as_str(), bytes.as_slice()), ("Guide.md", "# Guide".as_bytes()));
+        let (name, bytes) = fetch_resource(&servers, "docs-files", "doc://logo", "Logo").await.unwrap();
+        assert_eq!((name.as_str(), bytes.as_slice()), ("Logo.png", &[0u8, 0, 0][..]));
+        let unknown = fetch_resource(&servers, "docs-files", "doc://rien", "Rien").await.unwrap_err();
+        assert!(unknown.contains("ressource inconnue"), "{unknown}");
+        assert!(fetch_resource(&servers, "off", "doc://guide", "Guide").await.unwrap_err().contains("absent"));
+        stop("docs-files");
+        stop("calc-files");
+
+        let broken = McpServer { name: "absent-files".into(), command: "agion-no-such-program".into(), enabled: true, ..Default::default() };
+        let (none, errors) = list_user_resources(&[broken]).await;
+        assert!(none.is_empty());
+        assert!(errors[0].contains("absent-files"), "{errors:?}");
+    }
+
+    #[test]
+    fn a_resource_is_named_like_a_file_of_its_type() {
+        // A name that already says its type keeps it.
+        assert_eq!(resource_file_name("notes.txt", "text/markdown"), "notes.txt");
+        assert_eq!(resource_file_name(" Guide ", "text/markdown; charset=utf-8"), "Guide.md");
+        // A version number is not an extension.
+        assert_eq!(resource_file_name("Guide v1.2", "application/pdf"), "Guide v1.2.pdf");
+        assert_eq!(resource_file_name("journal", "text/x-log"), "journal.txt");
+        assert_eq!(resource_file_name("archive", "application/zip"), "archive.bin");
+        assert_eq!(resource_file_name("photo", ""), "photo.bin");
     }
 
     #[tokio::test]

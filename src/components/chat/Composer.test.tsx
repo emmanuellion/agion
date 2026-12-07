@@ -7,7 +7,12 @@ import { testConfig } from "../../lib/testConfig";
 import { Composer } from "./Composer";
 
 vi.mock("../../lib/api", () => ({
-  api: { mcpListPrompts: vi.fn(), mcpGetPrompt: vi.fn() },
+  api: {
+    mcpListPrompts: vi.fn(),
+    mcpGetPrompt: vi.fn(),
+    mcpListResources: vi.fn(),
+    mcpReadResource: vi.fn(),
+  },
   errorMessage: String,
 }));
 
@@ -134,9 +139,9 @@ test("its own run is not a reason to wait, whatever generates elsewhere", () => 
   expect(onSend).toHaveBeenCalledTimes(1);
 });
 
-test("the prompts of the MCP servers are offered once a server is on, and one picked joins the draft", async () => {
+test("what the MCP servers offer shows once a server is on: a prompt joins the draft, a resource the files", async () => {
   const { rerender } = render(composer(false));
-  expect(screen.queryByRole("button", { name: /Prompts/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "MCP" })).toBeNull();
 
   const server = { name: "docs", enabled: true } as Config["tools"]["mcp_servers"][number];
   const config = { ...CONFIG, tools: { ...CONFIG.tools, mcp_servers: [server] } };
@@ -148,9 +153,20 @@ test("the prompts of the MCP servers are offered once a server is on, and one pi
     errors: [],
   });
   vi.mocked(api.mcpGetPrompt).mockResolvedValue("Dis bonjour.");
-  rerender(composer(false, { config, onChange, value: "Contexte : réunion.  " }));
-  fireEvent.click(screen.getByRole("button", { name: /Prompts/ }));
+  vi.mocked(api.mcpListResources).mockResolvedValue({
+    resources: [{ server: "docs", uri: "doc://guide", title: "Guide", description: "" }],
+    errors: [],
+  });
+  vi.mocked(api.mcpReadResource).mockResolvedValue({ name: "Guide.md", data: "IyBHdWlkZQ==" });
+  const onAttachData = vi.fn();
+  rerender(composer(false, { config, onChange, onAttachData, value: "Contexte : réunion.  " }));
+  fireEvent.click(screen.getByRole("button", { name: "MCP" }));
   fireEvent.click(await screen.findByRole("menuitem", { name: /Bonjour/ }));
   // Added after what is already written, never in its place.
   await waitFor(() => expect(onChange).toHaveBeenCalledWith("Contexte : réunion.\n\nDis bonjour."));
+
+  // A resource is joined the way a pasted file is.
+  fireEvent.click(screen.getByRole("button", { name: "MCP" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /Guide/ }));
+  await waitFor(() => expect(onAttachData).toHaveBeenCalledWith("Guide.md", "IyBHdWlkZQ=="));
 });

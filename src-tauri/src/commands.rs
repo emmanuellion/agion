@@ -196,6 +196,44 @@ pub async fn mcp_list_prompts(state: State<'_, AppState>) -> Result<McpPrompts, 
 }
 
 /// The text of one prompt, written by its server from the arguments given.
+/// Resources of the MCP servers, and why a server gave none.
+#[derive(serde::Serialize)]
+pub struct McpResources {
+    pub resources: Vec<crate::mcp::McpResource>,
+    pub errors: Vec<String>,
+}
+
+/// Resources the user can join to a message.
+#[tauri::command]
+pub async fn mcp_list_resources(state: State<'_, AppState>) -> Result<McpResources, String> {
+    let servers = state.config.read().await.tools.mcp_servers.clone();
+    let (resources, errors) = crate::mcp::list_user_resources(&servers).await;
+    Ok(McpResources { resources, errors })
+}
+
+/// A resource as a file: its name and its content in base64, which the
+/// interface joins to the message like a pasted file.
+#[derive(serde::Serialize)]
+pub struct ResourceFile {
+    pub name: String,
+    pub data: String,
+}
+
+#[tauri::command]
+pub async fn mcp_read_resource(
+    state: State<'_, AppState>,
+    server: String,
+    uri: String,
+    title: String,
+) -> Result<ResourceFile, String> {
+    let servers = state.config.read().await.tools.mcp_servers.clone();
+    let (name, bytes) = crate::mcp::fetch_resource(&servers, &server, &uri, &title).await?;
+    Ok(ResourceFile {
+        name,
+        data: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
+}
+
 #[tauri::command]
 pub async fn mcp_get_prompt(
     state: State<'_, AppState>,

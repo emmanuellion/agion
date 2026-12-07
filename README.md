@@ -83,8 +83,9 @@ Chaque outil se coupe individuellement dans les réglages avancés :
 - **Tâches planifiées** — une demande lancée seule dans une nouvelle
   conversation, à heure fixe ou à intervalle, tant qu'Agion est ouvert. Une
   tâche peut démarrer dans un projet, avec son dossier et ses consignes.
-- **Prompts et ressources MCP** — les prompts des serveurs s'ajoutent au
-  message depuis la zone de saisie ; l'agent liste et lit leurs ressources.
+- **Prompts et ressources MCP** — depuis le menu « MCP » de la zone de
+  saisie, un prompt d'un serveur s'ajoute au message et une ressource s'y
+  joint comme un fichier ; l'agent liste et lit aussi les ressources seul.
 - **Conversations épinglées, coût et crédit** — une conversation se garde en
   tête de liste, affiche ce qu'elle a coûté, et le crédit restant de la
   connexion reste visible dans la barre latérale, avec une alerte sous un

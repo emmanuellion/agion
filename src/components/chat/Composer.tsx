@@ -44,7 +44,7 @@ interface Props {
   attachments: Attachment[];
   /** Paths chosen in the file picker. */
   onAttachFiles: (paths: string[]) => void;
-  /** Content pasted from the clipboard, in base64. */
+  /** Content pasted from the clipboard, or read from an MCP resource, in base64. */
   onAttachData: (name: string, base64: string) => void;
   onRemoveAttachment: (path: string) => void;
   /** Files are dragged over the window: the box shows where they will land. */
@@ -167,6 +167,7 @@ export function Composer({
                   onChange(value.trim() ? `${value.trimEnd()}\n\n${text}` : text);
                   input.current?.focus();
                 }}
+                onAttach={onAttachData}
                 onError={onError}
               />
             )}
