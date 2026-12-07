@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, ChevronRight, ExternalLink, File, Folder, Undo2, X } from "lucide-react";
 import { api, errorMessage } from "../../lib/api";
-import type { FilePreview, Message, WorkspaceTreeEntry } from "../../lib/types";
+import type { FilePreview, Message, SessionCost, WorkspaceTreeEntry } from "../../lib/types";
+import { sessionCostFigure } from "../../lib/usage";
 import { Markdown } from "../chat/Markdown";
 import {
   cn,
@@ -65,6 +66,22 @@ export function SidePanel({
   const [previewed, setPreviewed] = useState<string | null>(null);
   useEffect(() => setPreviewed(null), [sessionId, workspace, kind]);
 
+  // What the conversation cost so far: asked again after each step of a run.
+  const [cost, setCost] = useState<SessionCost | null>(null);
+  const steps = stats?.steps ?? 0;
+  useEffect(() => {
+    setCost(null);
+    if (kind !== "activity" || !sessionId) return;
+    let current = true;
+    api
+      .getSessionCost(sessionId)
+      .then((fresh) => current && setCost(fresh))
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [kind, sessionId, steps]);
+
   if (kind === "files" && previewed) {
     return (
       <aside className="panel is-wide" aria-label="Aperçu du fichier">
@@ -115,7 +132,7 @@ export function SidePanel({
           />
         ) : (
           <>
-            {stats && <Figures stats={stats} />}
+            {stats && <Figures stats={stats} cost={cost} />}
             <ActivityLog messages={messages} />
           </>
         )}
@@ -328,7 +345,7 @@ function ActivityLog({ messages }: { messages: Message[] }) {
   );
 }
 
-function Figures({ stats }: { stats: ConversationStats }) {
+function Figures({ stats, cost }: { stats: ConversationStats; cost: SessionCost | null }) {
   type Figure = { term: string; value: string; title?: string };
   const figures: Figure[] = [
     { term: "Échanges", value: `${plural(stats.turns, "tour")}, ${plural(stats.steps, "étape")}` },
@@ -370,6 +387,8 @@ function Figures({ stats }: { stats: ConversationStats }) {
       },
     );
   }
+  const spent = sessionCostFigure(cost);
+  if (spent) figures.push({ term: "Coût", ...spent });
   if (context) {
     figures.push({
       term: "Contexte",

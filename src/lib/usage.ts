@@ -1,4 +1,4 @@
-import type { ApiCredit, ModelPrice, UsageCounters, UsageSummary } from "./types";
+import type { ApiCredit, ModelPrice, SessionCost, UsageCounters, UsageSummary } from "./types";
 
 export type Period = "today" | "month" | "total" | "since_reference";
 
@@ -106,4 +106,28 @@ export function formatTokens(count: number): string {
   return new Intl.NumberFormat("fr-FR", { notation: "compact", maximumFractionDigits: 1 }).format(
     count,
   );
+}
+
+/**
+ * The cost of a conversation as the activity panel shows it; null when none
+ * of its calls was counted (a local model, or a conversation older than the count).
+ */
+export function sessionCostFigure(
+  cost: SessionCost | null,
+): { value: string; title: string } | null {
+  if (!cost?.counted) return null;
+  const where = "Réglages, Modèles";
+  if (cost.amounts.length === 0) {
+    return {
+      value: "Prix à renseigner",
+      title: `Renseigne les prix du modèle dans ${where} pour chiffrer cette conversation.`,
+    };
+  }
+  const missing = cost.unpriced.length
+    ? ` Sans prix, donc non comptés : ${cost.unpriced.join(", ")}.`
+    : "";
+  return {
+    value: cost.amounts.map((item) => formatMoney(item.amount, item.currency)).join(" + "),
+    title: `Coût des appels de cette conversation, aux prix renseignés dans ${where}.${missing}`,
+  };
 }

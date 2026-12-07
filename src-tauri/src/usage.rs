@@ -78,6 +78,8 @@ struct Profile {
     days: BTreeMap<String, BTreeMap<String, Counters>>,
     reference: Option<Reference>,
     prices: BTreeMap<String, Price>,
+    /// Currency the prices are in: the one of the credit.
+    currency: Option<String>,
 }
 
 impl Profile {
@@ -96,6 +98,38 @@ impl Profile {
 #[serde(default)]
 struct Ledger {
     profiles: BTreeMap<String, Profile>,
+    /// What each conversation consumed: conversation, then connection, then model.
+    sessions: BTreeMap<String, BTreeMap<String, BTreeMap<String, Counters>>>,
+}
+
+/// A sum of money in one currency.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Amount {
+    pub currency: String,
+    pub amount: f64,
+}
+
+/// What a conversation cost, at the prices known today.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct SessionCost {
+    /// One sum per currency: connections may be billed in different ones.
+    pub amounts: Vec<Amount>,
+    /// Models it used that have no price: left out of the sums.
+    pub unpriced: Vec<String>,
+    /// False when no call of this conversation was counted.
+    pub counted: bool,
+}
+
+fn cost(counters: Counters, price: Price) -> f64 {
+    (counters.input as f64 * price.input
+        + counters.cached as f64 * price.cached.unwrap_or(price.input)
+        + counters.output as f64 * price.output)
+        / 1_000_000.0
+}
+
+fn currency_code(text: &str) -> Option<String> {
+    let code = text.trim().to_ascii_uppercase();
+    (!code.is_empty() && code.len() <= 8).then_some(code)
 }
 
 /// One model of a connection, over the periods the settings show.
@@ -157,15 +191,17 @@ fn today() -> jiff::civil::Date {
     jiff::Zoned::now().date()
 }
 
-/// Counts one call to the model. A failure to write never stops the answer.
-pub fn record(data_dir: &Path, profile: &str, model: &str, usage: Usage) {
-    let _ = record_on(data_dir, profile, model, usage, today());
+/// Counts one call to the model, for its connection and for the conversation
+/// it belongs to. A failure to write never stops the answer.
+pub fn record(data_dir: &Path, profile: &str, model: &str, session: Option<&str>, usage: Usage) {
+    let _ = record_on(data_dir, profile, model, session, usage, today());
 }
 
 fn record_on(
     data_dir: &Path,
     profile: &str,
     model: &str,
+    session: Option<&str>,
     usage: Usage,
     day: jiff::civil::Date,
 ) -> Result<(), String> {
@@ -189,7 +225,57 @@ fn record_on(
             .entry(model.to_string())
             .or_default()
             .add(call);
+        if let Some(session) = session {
+            ledger
+                .sessions
+                .entry(session.to_string())
+                .or_default()
+                .entry(profile.to_string())
+                .or_default()
+                .entry(model.to_string())
+                .or_default()
+                .add(call);
+        }
     })
+}
+
+/// What a conversation cost. Prices are today's: changing one changes the sum.
+pub fn session_cost(data_dir: &Path, session: &str) -> SessionCost {
+    let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let ledger = load(data_dir);
+    let Some(used) = ledger.sessions.get(session) else {
+        return SessionCost::default();
+    };
+    let mut sums: BTreeMap<String, f64> = BTreeMap::new();
+    let mut unpriced = Vec::new();
+    for (profile, models) in used {
+        let known = ledger.profiles.get(profile);
+        let currency = known
+            .and_then(|profile| profile.currency.clone())
+            .unwrap_or_else(|| "USD".to_string());
+        for (model, counters) in models {
+            match known.and_then(|profile| profile.prices.get(model)) {
+                Some(price) => *sums.entry(currency.clone()).or_default() += cost(*counters, *price),
+                None => unpriced.push(model.clone()),
+            }
+        }
+    }
+    unpriced.sort();
+    unpriced.dedup();
+    SessionCost {
+        amounts: sums
+            .into_iter()
+            .map(|(currency, amount)| Amount { currency, amount })
+            .collect(),
+        unpriced,
+        counted: true,
+    }
+}
+
+/// Drops the count of a deleted conversation. Its calls stay in the totals
+/// of their connection.
+pub fn forget_session(data_dir: &Path, session: &str) {
+    let _ = change(data_dir, |ledger| ledger.sessions.remove(session));
 }
 
 pub fn summary(data_dir: &Path, profile: &str) -> Summary {
@@ -249,12 +335,10 @@ pub fn set_reference(
     if !amount.is_finite() || amount < 0.0 {
         return Err("montant invalide : un nombre positif est attendu".into());
     }
-    let currency = currency.trim().to_ascii_uppercase();
-    if currency.is_empty() || currency.len() > 8 {
-        return Err("devise invalide".into());
-    }
+    let currency = currency_code(currency).ok_or("devise invalide")?;
     change(data_dir, |ledger| {
         let entry = ledger.profiles.entry(profile.to_string()).or_default();
+        entry.currency = Some(currency.clone());
         entry.reference = Some(Reference {
             amount,
             currency,
@@ -274,12 +358,14 @@ pub fn clear_reference(data_dir: &Path, profile: &str) -> Result<Summary, String
     })
 }
 
-/// Sets the price of a model, or forgets it with None.
+/// Sets the price of a model, or forgets it with None. `currency` is the one
+/// the prices are in, when the caller knows it.
 pub fn set_price(
     data_dir: &Path,
     profile: &str,
     model: &str,
     price: Option<Price>,
+    currency: Option<&str>,
 ) -> Result<Summary, String> {
     let model = model.trim();
     if model.is_empty() {
@@ -293,6 +379,9 @@ pub fn set_price(
     }
     change(data_dir, |ledger| {
         let entry = ledger.profiles.entry(profile.to_string()).or_default();
+        if let Some(code) = currency.and_then(currency_code) {
+            entry.currency = Some(code);
+        }
         match price {
             Some(price) => entry.prices.insert(model.to_string(), price),
             None => entry.prices.remove(model),
@@ -426,11 +515,11 @@ mod tests {
     fn calls_add_up_by_model_and_period() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
-        record_on(path, "p1", "flash", usage(1000, 400, 50), day("2026-10-01")).unwrap();
-        record_on(path, "p1", "flash", usage(200, 0, 20), day("2026-11-08")).unwrap();
-        record_on(path, "p1", "flash", usage(100, 100, 10), day("2026-12-07")).unwrap();
-        record_on(path, "p1", "pro", usage(10, 0, 1), day("2026-12-07")).unwrap();
-        record_on(path, "p2", "flash", usage(9, 0, 9), day("2026-12-07")).unwrap();
+        record_on(path, "p1", "flash", None, usage(1000, 400, 50), day("2026-10-01")).unwrap();
+        record_on(path, "p1", "flash", None, usage(200, 0, 20), day("2026-11-08")).unwrap();
+        record_on(path, "p1", "flash", None, usage(100, 100, 10), day("2026-12-07")).unwrap();
+        record_on(path, "p1", "pro", None, usage(10, 0, 1), day("2026-12-07")).unwrap();
+        record_on(path, "p2", "flash", None, usage(9, 0, 9), day("2026-12-07")).unwrap();
 
         let summary = summarize(load(path).profiles.get("p1"), day("2026-12-07"));
         let flash = &summary.models[0];
@@ -448,14 +537,14 @@ mod tests {
     fn a_reference_counts_only_what_came_after_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
-        record(path, "p1", "flash", usage(1000, 0, 100));
+        record(path, "p1", "flash", None, usage(1000, 0, 100));
         let at_entry = set_reference(path, "p1", 12.5, " usd ", Some(3.0)).unwrap();
         let reference = at_entry.reference.unwrap();
         assert_eq!((reference.amount, reference.currency.as_str(), reference.spent), (12.5, "USD", Some(3.0)));
         assert_eq!(at_entry.models[0].since_reference, Some(Counters::default()));
 
-        record(path, "p1", "flash", usage(300, 100, 30));
-        record(path, "p1", "pro", usage(7, 0, 3));
+        record(path, "p1", "flash", None, usage(300, 100, 30));
+        record(path, "p1", "pro", None, usage(7, 0, 3));
         let later = summary(path, "p1");
         assert_eq!(later.models[0].since_reference, Some(Counters { requests: 1, input: 200, cached: 100, output: 30 }));
         // A model first used after the entry counts in full.
@@ -473,19 +562,56 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
         let price = Price { input: 0.5, cached: Some(0.05), output: 1.5 };
-        let summary = set_price(path, "p1", " flash ", Some(price)).unwrap();
+        let summary = set_price(path, "p1", " flash ", Some(price), None).unwrap();
         // Listed before its first call, so the settings can show the price.
         assert_eq!((summary.models[0].model.as_str(), summary.models[0].price), ("flash", Some(price)));
-        assert!(set_price(path, "p1", "flash", Some(Price { input: -1.0, ..price })).is_err());
-        assert!(set_price(path, "p1", "", Some(price)).is_err());
-        assert!(set_price(path, "p1", "flash", None).unwrap().models.is_empty());
+        assert!(set_price(path, "p1", "flash", Some(Price { input: -1.0, ..price }), None).is_err());
+        assert!(set_price(path, "p1", "", Some(price), None).is_err());
+        assert!(set_price(path, "p1", "flash", None, None).unwrap().models.is_empty());
+    }
+
+    #[test]
+    fn a_conversation_costs_its_own_calls_at_the_price_of_each_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        assert_eq!(session_cost(path, "s1"), SessionCost::default());
+
+        record(path, "p1", "flash", Some("s1"), usage(1_000_000, 0, 500_000));
+        record(path, "p1", "pro", Some("s1"), usage(10, 0, 5));
+        record(path, "p2", "autre", Some("s1"), usage(2_000_000, 1_000_000, 0));
+        record(path, "p1", "flash", Some("s2"), usage(9, 0, 9));
+        record(path, "p1", "flash", None, usage(9, 0, 9));
+        // Counted, but nothing has a price yet.
+        let unpriced = session_cost(path, "s1");
+        assert!(unpriced.counted && unpriced.amounts.is_empty());
+        assert_eq!(unpriced.unpriced, ["autre", "flash", "pro"]);
+
+        let flash = Price { input: 2.0, cached: None, output: 8.0 };
+        set_price(path, "p1", "flash", Some(flash), Some("eur")).unwrap();
+        let autre = Price { input: 1.0, cached: Some(0.5), output: 0.0 };
+        set_price(path, "p2", "autre", Some(autre), None).unwrap();
+        let known = session_cost(path, "s1");
+        // 2 + 4 euros with flash; 1 + 0,50 with the other connection, in the default currency.
+        assert_eq!(
+            known.amounts,
+            [
+                Amount { currency: "EUR".into(), amount: 6.0 },
+                Amount { currency: "USD".into(), amount: 1.5 }
+            ]
+        );
+        assert_eq!(known.unpriced, ["pro"]);
+
+        forget_session(path, "s1");
+        assert!(!session_cost(path, "s1").counted);
+        // The connection keeps its totals: 3 calls with flash in all.
+        assert_eq!(summary(path, "p1").models[0].total.requests, 3);
     }
 
     #[test]
     fn an_unreadable_file_is_set_aside_not_overwritten() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(file(dir.path()), "{ pas du json").unwrap();
-        record(dir.path(), "p1", "flash", usage(1, 0, 1));
+        record(dir.path(), "p1", "flash", None, usage(1, 0, 1));
         assert_eq!(std::fs::read_to_string(dir.path().join("usage.corrupt.json")).unwrap(), "{ pas du json");
         assert_eq!(summary(dir.path(), "p1").models[0].total.requests, 1);
     }

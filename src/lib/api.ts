@@ -12,6 +12,7 @@ import type {
   PathInfo,
   ServerStatus,
   Session,
+  SessionCost,
   SessionSummary,
   Skill,
   McpAuthStatus,
@@ -100,9 +101,10 @@ export const api = {
     invoke<UsageSummary>("set_credit_reference", { profileId, amount, currency, spent }),
   clearCreditReference: (profileId: string) =>
     invoke<UsageSummary>("clear_credit_reference", { profileId }),
-  /** A null price forgets the one of this model. */
-  setModelPrice: (profileId: string, model: string, price: ModelPrice | null) =>
-    invoke<UsageSummary>("set_model_price", { profileId, model, price }),
+  /** A null price forgets the one of this model. `currency`: the one the prices are in. */
+  setModelPrice: (profileId: string, model: string, price: ModelPrice | null, currency: string) =>
+    invoke<UsageSummary>("set_model_price", { profileId, model, price, currency }),
+  getSessionCost: (sessionId: string) => invoke<SessionCost>("get_session_cost", { sessionId }),
   /** Null when the service has no address that tells its credit. */
   fetchApiCredit: (baseUrl: string, apiKey: string) =>
     invoke<ApiCredit | null>("fetch_api_credit", { baseUrl, apiKey }),

@@ -1,6 +1,13 @@
 import { expect, test } from "vitest";
 import type { ModelUsage, UsageCounters, UsageSummary } from "./types";
-import { cost, formatMoney, formatTokens, periodTotals, remaining } from "./usage";
+import {
+  cost,
+  formatMoney,
+  formatTokens,
+  periodTotals,
+  remaining,
+  sessionCostFigure,
+} from "./usage";
 
 const none: UsageCounters = { requests: 0, input: 0, cached: 0, output: 0 };
 const model = (patch: Partial<ModelUsage>): ModelUsage => ({
@@ -96,4 +103,22 @@ test("money and tokens are written the French way, small sums with more decimals
   expect(formatMoney(3, "pas une devise")).toBe("3.00 pas une devise");
   expect(formatTokens(950)).toBe("950");
   expect(formatTokens(12_700).replace(/\s/g, " ")).toBe("12,7 k");
+});
+
+test("a conversation shows its cost, asks for prices, or shows nothing", () => {
+  expect(sessionCostFigure(null)).toBeNull();
+  expect(sessionCostFigure({ amounts: [], unpriced: [], counted: false })).toBeNull();
+  expect(sessionCostFigure({ amounts: [], unpriced: ["flash"], counted: true })?.value).toBe(
+    "Prix à renseigner",
+  );
+  const both = sessionCostFigure({
+    amounts: [
+      { currency: "EUR", amount: 6 },
+      { currency: "USD", amount: 1.5 },
+    ],
+    unpriced: ["pro"],
+    counted: true,
+  });
+  expect(both?.value.replace(/\s/g, " ")).toBe("6,00 € + 1,50 $US");
+  expect(both?.title).toContain("non comptés : pro");
 });

@@ -494,6 +494,7 @@ pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<()
     if let Ok(dir) = crate::attachments::dir(&state.paths.data_dir, &id) {
         let _ = tokio::fs::remove_dir_all(dir).await;
     }
+    crate::usage::forget_session(&state.paths.data_dir, &id);
     Ok(())
 }
 
@@ -749,7 +750,7 @@ async fn prepare_and_spawn(
         .extra_allowed_paths
         .push(attachments_dir.to_string_lossy().to_string());
 
-    let client = chat_client(state, &cfg).await?;
+    let client = chat_client(state, &cfg, &session_id).await?;
 
     let added = content.is_some();
     record_message(&mut session, content)?;
@@ -781,10 +782,12 @@ async fn prepare_and_spawn(
 }
 
 /// Client for the provider of the settings: the local server or the API.
-async fn chat_client(state: &AppState, cfg: &Config) -> Result<ChatClient, String> {
+async fn chat_client(state: &AppState, cfg: &Config, session_id: &str) -> Result<ChatClient, String> {
     match cfg.model.provider {
         ModelProvider::Local => local_client(state).await,
-        ModelProvider::Api => api_client(cfg, state.http.clone(), &state.paths.data_dir),
+        ModelProvider::Api => {
+            api_client(cfg, state.http.clone(), &state.paths.data_dir, session_id)
+        }
     }
 }
 
@@ -809,7 +812,12 @@ fn check_server_ready(status: &ServerStatus) -> Result<(), String> {
     }
 }
 
-fn api_client(cfg: &Config, http: reqwest::Client, data_dir: &std::path::Path) -> Result<ChatClient, String> {
+fn api_client(
+    cfg: &Config,
+    http: reqwest::Client,
+    data_dir: &std::path::Path,
+    session_id: &str,
+) -> Result<ChatClient, String> {
     let profile = cfg
         .model
         .active()
@@ -826,6 +834,7 @@ fn api_client(cfg: &Config, http: reqwest::Client, data_dir: &std::path::Path) -
         .with_meter(crate::llm::Meter {
             data_dir: data_dir.to_path_buf(),
             profile: profile.id.clone(),
+            session: Some(session_id.to_string()),
         }))
 }
 
@@ -1045,8 +1054,24 @@ pub async fn set_model_price(
     profile_id: String,
     model: String,
     price: Option<crate::usage::Price>,
+    currency: Option<String>,
 ) -> Result<crate::usage::Summary, String> {
-    crate::usage::set_price(&state.paths.data_dir, &profile_id, &model, price)
+    crate::usage::set_price(
+        &state.paths.data_dir,
+        &profile_id,
+        &model,
+        price,
+        currency.as_deref(),
+    )
+}
+
+/// What a conversation cost, at the prices set for its connections.
+#[tauri::command]
+pub async fn get_session_cost(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<crate::usage::SessionCost, String> {
+    Ok(crate::usage::session_cost(&state.paths.data_dir, &session_id))
 }
 
 /// What the service says is left on the account; None when it does not tell.

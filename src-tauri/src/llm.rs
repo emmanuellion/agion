@@ -119,6 +119,8 @@ pub struct ChatClient {
 pub struct Meter {
     pub data_dir: std::path::PathBuf,
     pub profile: String,
+    /// Conversation the calls belong to, for its own count.
+    pub session: Option<String>,
 }
 
 impl ChatClient {
@@ -169,7 +171,13 @@ impl ChatClient {
     fn count(&self, usage: Usage) {
         if let Some(meter) = &self.meter {
             let model = self.model.as_deref().unwrap_or_default();
-            crate::usage::record(&meter.data_dir, &meter.profile, model, usage);
+            crate::usage::record(
+                &meter.data_dir,
+                &meter.profile,
+                model,
+                meter.session.as_deref(),
+                usage,
+            );
         }
     }
 
@@ -785,7 +793,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let client = ChatClient::from_url(format!("http://{address}"), reqwest::Client::new())
             .with_model(Some("flash".into()))
-            .with_meter(Meter { data_dir: dir.path().to_path_buf(), profile: "p1".into() });
+            .with_meter(Meter {
+                data_dir: dir.path().to_path_buf(),
+                profile: "p1".into(),
+                session: None,
+            });
         assert_eq!(client.complete("s", "u", 50).await.unwrap(), "résumé");
         // Refused requests cost nothing: only the answered one is counted.
         let counted = crate::usage::summary(dir.path(), "p1");

@@ -108,6 +108,16 @@ export interface UsageSummary {
   reference: CreditReference | null;
 }
 
+/** What a conversation cost, at the prices set for its connections. */
+export interface SessionCost {
+  /** One sum per currency: connections may be billed in different ones. */
+  amounts: Array<{ currency: string; amount: number }>;
+  /** Models it used that have no price: left out of the sums. */
+  unpriced: string[];
+  /** False when no call of this conversation was counted. */
+  counted: boolean;
+}
+
 /** What a service says about the account behind a key. */
 export interface ApiCredit {
   /** Money left; null when the service only tells what was spent. */

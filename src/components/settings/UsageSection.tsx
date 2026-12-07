@@ -214,7 +214,7 @@ export function UsageSection({ profile, expert }: { profile: ApiProfile; expert:
           currency={money}
           price={priceOf(usage, profile.model)}
           needed={pricesCount}
-          onSave={(price) => change(api.setModelPrice(profile.id, profile.model, price))}
+          onSave={(price) => change(api.setModelPrice(profile.id, profile.model, price, money))}
         />
       )}
       {error && <p className="form-error">{error}</p>}

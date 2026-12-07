@@ -146,11 +146,12 @@ test("prices are saved for the model of the connection, and three empty fields f
   fireEvent.change(screen.getByLabelText("Sortie"), { target: { value: "0.42" } });
   fireEvent.click(save);
   await waitFor(() =>
-    expect(api.setModelPrice).toHaveBeenCalledWith("p1", "flash", {
-      input: 0.28,
-      cached: null,
-      output: 0.42,
-    }),
+    expect(api.setModelPrice).toHaveBeenCalledWith(
+      "p1",
+      "flash",
+      { input: 0.28, cached: null, output: 0.42 },
+      "USD",
+    ),
   );
   // The form stays as typed and says it is saved.
   await waitFor(() => expect(screen.getByText("Prix enregistrés.")).toBeTruthy());
@@ -159,7 +160,9 @@ test("prices are saved for the model of the connection, and three empty fields f
   fireEvent.change(screen.getByLabelText("Entrée"), { target: { value: "" } });
   fireEvent.change(screen.getByLabelText("Sortie"), { target: { value: "" } });
   fireEvent.click(screen.getByRole("button", { name: "Enregistrer les prix" }));
-  await waitFor(() => expect(api.setModelPrice).toHaveBeenLastCalledWith("p1", "flash", null));
+  await waitFor(() =>
+    expect(api.setModelPrice).toHaveBeenLastCalledWith("p1", "flash", null, "USD"),
+  );
 });
 
 test("a refused key is said, with a way to ask again", async () => {

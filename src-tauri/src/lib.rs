@@ -138,6 +138,7 @@ pub fn run() {
             commands::set_credit_reference,
             commands::clear_credit_reference,
             commands::set_model_price,
+            commands::get_session_cost,
             commands::fetch_api_credit,
             commands::list_memories,
             commands::read_memory,

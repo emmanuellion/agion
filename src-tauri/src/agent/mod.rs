@@ -1268,6 +1268,7 @@ mod tests {
         let client = client.with_model(Some("flash".into())).with_meter(crate::llm::Meter {
             data_dir: dir.path().to_path_buf(),
             profile: "p1".into(),
+            session: Some("s1".into()),
         });
         let cfg = config(dir.path());
         let mut session = Session::new(None);
@@ -1285,6 +1286,7 @@ mod tests {
             usage.models[0].total,
             crate::usage::Counters { requests: 2, input: 20, cached: 100, output: 8 }
         );
+        assert!(crate::usage::session_cost(dir.path(), "s1").counted);
     }
 
     /// Le journal reçoit le choix fait, et seulement s'il a été proposé.
