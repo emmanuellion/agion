@@ -488,6 +488,7 @@ export default function App() {
         }
         onRename={(id, title) => void editSessions(api.renameSession(id, title))}
         onMove={(id, collection) => void editSessions(api.setSessionCollection(id, collection))}
+        onPin={(id, pinned) => void editSessions(api.setSessionPinned(id, pinned))}
         onOpenProject={setProjectOpen}
         onNewInProject={(name) => void newChat(name)}
         onOpenSettings={() => setSettingsTab("models")}

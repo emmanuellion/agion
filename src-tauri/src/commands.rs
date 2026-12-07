@@ -582,6 +582,20 @@ pub async fn set_session_collection(
     .await
 }
 
+/// Pins a conversation to the top of the list, or lets it go back to its date.
+#[tauri::command]
+pub async fn set_session_pinned(
+    state: State<'_, AppState>,
+    id: String,
+    pinned: bool,
+) -> Result<Session, String> {
+    edit_session(state.inner(), &id, |session| {
+        session.pinned = pinned;
+        Ok(())
+    })
+    .await
+}
+
 /// Renames a collection in every conversation it holds. None dissolves it:
 /// the conversations stay, outside any collection.
 #[tauri::command]

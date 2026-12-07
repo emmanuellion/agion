@@ -286,6 +286,8 @@ export interface SessionSummary {
   preview: string;
   workspace?: string | null;
   collection?: string | null;
+  /** Kept at the top of the list, whatever its date. */
+  pinned?: boolean;
 }
 
 export interface ServerStatus {

@@ -26,6 +26,7 @@ function setup(runs: Record<string, RunMark> = {}) {
     onOpenProject: vi.fn(),
     onNewInProject: vi.fn(),
     onDelete: vi.fn(),
+    onPin: vi.fn(),
   };
   render(
     <Sidebar
@@ -123,4 +124,43 @@ test("the search finds words inside the messages and shows the passage", async (
   await waitFor(() => expect(screen.getByText("…la facture Dupont…")).toBeTruthy());
   expect(screen.getByText("Budget")).toBeTruthy();
   expect(screen.queryByText("Site perso")).toBeNull();
+});
+
+test("a pinned conversation is listed once, at the top, and the menu unpins it", () => {
+  const onPin = vi.fn();
+  render(
+    <Sidebar
+      sessions={[session("a", "Site perso", "Web"), { ...session("b", "Budget"), pinned: true }]}
+      currentId="a"
+      runs={{}}
+      server={null}
+      modelName="local"
+      serviceName={null}
+      onNew={() => {}}
+      onSelect={() => {}}
+      onDelete={() => {}}
+      onRename={() => {}}
+      onMove={() => {}}
+      onPin={onPin}
+      onOpenProject={() => {}}
+      onNewInProject={() => {}}
+      onOpenSettings={() => {}}
+      onOpenServer={() => {}}
+    />,
+  );
+  const pinned = screen.getByRole("heading", { name: "Épinglées" }).parentElement as HTMLElement;
+  expect(within(pinned).getByText("Budget")).toBeTruthy();
+  expect(screen.getAllByText("Budget")).toHaveLength(1);
+
+  fireEvent.click(screen.getByRole("button", { name: "Actions pour « Budget »" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Désépingler" }));
+  expect(onPin).toHaveBeenCalledWith("b", false);
+});
+
+test("the letter P pins from the menu", () => {
+  const { onPin } = setup();
+  fireEvent.click(screen.getByRole("button", { name: "Actions pour « Budget »" }));
+  expect(screen.getByRole("menuitem", { name: "Épingler" })).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "p" });
+  expect(onPin).toHaveBeenCalledWith("b", true);
 });

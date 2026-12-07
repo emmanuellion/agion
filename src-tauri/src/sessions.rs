@@ -207,6 +207,9 @@ pub struct Session {
     /// Name of the collection the conversation is filed under.
     #[serde(default)]
     pub collection: Option<String>,
+    /// Kept at the top of the list, whatever its date.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -219,6 +222,7 @@ pub struct SessionSummary {
     pub preview: String,
     pub workspace: Option<String>,
     pub collection: Option<String>,
+    pub pinned: bool,
 }
 
 impl Session {
@@ -236,6 +240,7 @@ impl Session {
             summary_through: 0,
             workspace: None,
             collection: None,
+            pinned: false,
         }
     }
 
@@ -257,6 +262,7 @@ impl Session {
             preview,
             workspace: self.workspace.clone(),
             collection: self.collection.clone(),
+            pinned: self.pinned,
         }
     }
 
@@ -725,6 +731,15 @@ mod tests {
         assert_eq!(loaded[0].title, "deuxième");
         // No temporary file left behind.
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_conversation_saved_before_pins_existed_is_not_pinned() {
+        let old = r#"{"id":"s","title":"t","created_at":1,"updated_at":1}"#;
+        let mut session: Session = serde_json::from_str(old).unwrap();
+        assert!(!session.pinned && !session.summary().pinned);
+        session.pinned = true;
+        assert!(session.summary().pinned);
     }
 
     #[test]

@@ -31,6 +31,8 @@ interface Props {
   onRename: (id: string, title: string) => void;
   /** Null takes the conversation out of its project. */
   onMove: (id: string, collection: string | null) => void;
+  /** Keeps a conversation at the top of the list, or lets it go back. */
+  onPin: (id: string, pinned: boolean) => void;
   /** Opens the settings of a project: name, instructions, folder. */
   onOpenProject: (name: string) => void;
   onNewInProject: (name: string) => void;
@@ -60,6 +62,7 @@ export function Sidebar({
   onDelete,
   onRename,
   onMove,
+  onPin,
   onOpenProject,
   onNewInProject,
   onOpenSettings,
@@ -101,7 +104,7 @@ export function Sidebar({
     [sessions],
   );
 
-  const { collections, days } = useMemo(() => {
+  const { pinned, collections, days } = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const visible = needle
       ? sessions.filter(
@@ -114,7 +117,10 @@ export function Sidebar({
       : sessions;
     const collections = new Map<string, SessionSummary[]>(names.map((name) => [name, []]));
     const days = new Map<string, SessionSummary[]>();
+    // A pinned conversation is listed once, at the top, not in its project or its day too.
+    const pinned = visible.filter((session) => session.pinned);
     for (const session of visible) {
+      if (session.pinned) continue;
       if (session.collection) {
         collections.get(session.collection)?.push(session);
       } else {
@@ -123,6 +129,7 @@ export function Sidebar({
       }
     }
     return {
+      pinned,
       collections: [...collections].filter(([, items]) => items.length > 0),
       days: [...days],
     };
@@ -151,6 +158,7 @@ export function Sidebar({
       onDelete={onDelete}
       onRename={onRename}
       onMove={onMove}
+      onPin={onPin}
     />
   );
 
@@ -179,10 +187,16 @@ export function Sidebar({
       </label>
 
       <nav className="sidebar__sessions" aria-label="Conversations">
-        {collections.length === 0 && days.length === 0 && (
+        {pinned.length === 0 && collections.length === 0 && days.length === 0 && (
           <p className="sidebar__empty">
             {query ? "Aucune conversation ne correspond." : "Aucune conversation."}
           </p>
+        )}
+        {pinned.length > 0 && (
+          <section>
+            <h3>Épinglées</h3>
+            {pinned.map(row)}
+          </section>
         )}
         {collections.map(([name, items]) => {
           const open = !folded.has(name) || query.trim() !== "";
@@ -286,6 +300,7 @@ function SessionRow({
   onDelete,
   onRename,
   onMove,
+  onPin,
 }: {
   session: SessionSummary;
   /** Passage of its messages that matches the search. */
@@ -299,6 +314,7 @@ function SessionRow({
   onDelete: (session: SessionSummary) => void;
   onRename: (id: string, title: string) => void;
   onMove: (id: string, collection: string | null) => void;
+  onPin: (id: string, pinned: boolean) => void;
 }) {
   const [menu, setMenu] = useState(false);
   const [view, setView] = useState<"root" | "projects">("root");
@@ -312,6 +328,7 @@ function SessionRow({
   };
   const rename = act(() => setEditing({ kind: "session", id: session.id }));
   const remove = act(() => onDelete(session));
+  const pin = act(() => onPin(session.id, !session.pinned));
   /** Arrows move between rows; the letters shown at the right act at once. */
   const onMenuKey = (event: KeyboardEvent<HTMLDivElement>) => {
     // ⌘R or Ctrl+D belong to the system, not to this menu.
@@ -326,7 +343,12 @@ function SessionRow({
     const actions: Record<string, (() => void) | false | undefined> =
       view === "projects"
         ? { arrowleft: () => setView("root") }
-        : { arrowright: onSubmenu && (() => setView("projects")), r: rename, d: !busy && remove };
+        : {
+            arrowright: onSubmenu && (() => setView("projects")),
+            p: pin,
+            r: rename,
+            d: !busy && remove,
+          };
     const run = actions[key];
     if (!run) return;
     // Otherwise the letter lands in the title field that opens.
@@ -400,8 +422,14 @@ function SessionRow({
                   role="menuitem"
                   className="menu__item"
                   autoFocus
-                  onClick={rename}
+                  onClick={pin}
                 >
+                  {session.pinned ? "Désépingler" : "Épingler"}
+                  <kbd className="menu__hint" aria-hidden>
+                    P
+                  </kbd>
+                </button>
+                <button type="button" role="menuitem" className="menu__item" onClick={rename}>
                   Renommer
                   <kbd className="menu__hint" aria-hidden>
                     R

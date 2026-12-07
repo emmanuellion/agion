@@ -62,6 +62,8 @@ export const api = {
   renameSession: (id: string, title: string) => invoke<Session>("rename_session", { id, title }),
   setSessionWorkspace: (id: string, workspace: string | null) =>
     invoke<Session>("set_session_workspace", { id, workspace }),
+  setSessionPinned: (id: string, pinned: boolean) =>
+    invoke<Session>("set_session_pinned", { id, pinned }),
   setSessionCollection: (id: string, collection: string | null) =>
     invoke<Session>("set_session_collection", { id, collection }),
   /** A null name dissolves the collection; its conversations stay. */

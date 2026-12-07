@@ -112,6 +112,7 @@ pub fn run() {
             commands::rename_session,
             commands::set_session_workspace,
             commands::set_session_collection,
+            commands::set_session_pinned,
             commands::rename_collection,
             commands::send_message,
             commands::regenerate,
