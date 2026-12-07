@@ -12,6 +12,7 @@ import type {
 } from "./lib/types";
 import { api, errorMessage } from "./lib/api";
 import { activeModelName, activeProfile, cn, shortcut } from "./lib/format";
+import { serverActionAfterSave } from "./lib/serverAction";
 import { useApiModels } from "./hooks/useApiModels";
 import { useFileDrop } from "./hooks/useFileDrop";
 import { useRunNotifications } from "./hooks/useRunNotifications";
@@ -175,16 +176,24 @@ export default function App() {
   const saveSettings = useCallback(
     async (next: Config) => {
       const saved = await api.saveConfig(next);
-      const serverChanged =
-        saved.model_path !== config?.model_path ||
-        JSON.stringify(saved.server) !== JSON.stringify(config?.server);
+      const action = serverActionAfterSave(config, saved, server?.state);
       setConfig(saved);
       void api.getAppInfo().then(setAppInfo);
       void api.listModels().then(setModels);
+      if (action === "stop") {
+        // Its model is gone: a restart could only fail, and it would keep the memory.
+        void api
+          .serverStop()
+          .then((status) => {
+            setServer(status);
+            toast("info", "Serveur local arrêté : son modèle a été retiré.");
+          })
+          .catch((cause) => toast("error", errorMessage(cause)));
+      }
       // The settings dialog stays open and shows both messages itself.
-      return { config: saved, restart: serverChanged && server?.state === "running" };
+      return { config: saved, restart: action === "restart" };
     },
-    [config, server?.state],
+    [config, server?.state, toast],
   );
 
   const selectModel = useCallback(
