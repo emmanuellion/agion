@@ -1078,7 +1078,9 @@ b
         fs::write(dir.join("gros.md"), format!("cible\n{}", "y".repeat(2 * 1024 * 1024))).unwrap();
         let found = search_text(&ctx, &json!({"query": "cible", "glob": "sub/*.md"})).unwrap();
         assert_eq!((found["count"].as_u64(), found["scanned_files"].as_u64()), (Some(1), Some(1)), "{found}");
-        assert_eq!(found["matches"][0]["path"], display_path(&ctx, &dir.join("sub").join("a.md")));
+        // Through the guard: the temp folder is behind a symlink on macOS.
+        let expected = ctx.guard.resolve("sub/a.md").unwrap().path;
+        assert_eq!(found["matches"][0]["path"], display_path(&ctx, &expected));
         let found = search_text(&ctx, &json!({"query": "cible", "glob": "*.md"})).unwrap();
         assert_eq!((found["count"].as_u64(), found["scanned_files"].as_u64()), (Some(2), Some(2)), "{found}");
         // The limit is reached by the last match of a file: nothing else is read.
