@@ -39,6 +39,9 @@ pub async fn append(path: &Path, entry: Value) {
         .await
     {
         let _ = file.write_all(line.as_bytes()).await;
+        // write_all only hands the bytes over. Until flush returns they may not be
+        // in the file: the next entry could overtake this one, or a quit lose it.
+        let _ = file.flush().await;
     }
 }
 
@@ -75,6 +78,16 @@ mod tests {
         append(&path, serde_json::json!({"n": 1})).await;
         assert!(dir.path().join("audit.1.jsonl").exists());
         assert_eq!(tail(&path, 5), r#"{"n":1}"#);
+    }
+
+    #[tokio::test]
+    async fn an_entry_is_on_disk_when_append_returns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        for n in 0..300 {
+            append(&path, serde_json::json!({"n": n})).await;
+            assert_eq!(tail(&path, 1), format!(r#"{{"n":{n}}}"#), "entrée {n} absente au retour d'append");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
