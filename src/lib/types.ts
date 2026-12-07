@@ -19,6 +19,8 @@ export interface ServerConfig {
   /** Vision projector (.gguf): lets the local model read images. */
   mmproj: string;
   startup_timeout_secs: number;
+  /** Minutes without use after which the model is unloaded; 0 keeps it loaded. */
+  idle_unload_minutes: number;
 }
 
 export interface AgentConfig {
@@ -321,6 +323,8 @@ export interface ServerStatus {
   ctx: number;
   binary: string | null;
   log_path: string | null;
+  /** Stopped after a while without use: the next message starts it again. */
+  unloaded?: boolean;
 }
 
 export interface ModelCandidate {

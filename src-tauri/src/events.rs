@@ -123,6 +123,8 @@ pub struct ServerStatus {
     pub ctx: u32,
     pub binary: Option<String>,
     pub log_path: Option<String>,
+    /// Stopped after a while without use: the next message starts it again.
+    pub unloaded: bool,
 }
 
 impl Default for ServerStatus {
@@ -137,6 +139,7 @@ impl Default for ServerStatus {
             ctx: 0,
             binary: None,
             log_path: None,
+            unloaded: false,
         }
     }
 }

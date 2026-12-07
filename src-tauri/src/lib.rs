@@ -84,6 +84,12 @@ pub fn run() {
                     }
                 }
             });
+
+            let idle_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = idle_handle.state::<AppState>().inner().clone();
+                server::idle_watch(idle_handle, state).await;
+            });
             Ok(())
         })
         .on_window_event(|window, event| {

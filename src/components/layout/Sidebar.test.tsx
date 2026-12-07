@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import type { SessionSummary } from "../../lib/types";
+import type { ServerStatus, SessionSummary } from "../../lib/types";
 import type { RunMark } from "../../hooks/useAgentRun";
 import { Sidebar } from "./Sidebar";
 
@@ -192,4 +192,29 @@ test("the credit of the service in use shows under the model, in red when it is 
   expect(screen.getByText("0,40 $US").className).toContain("is-low");
   rerender(<Sidebar {...props} credit={null} />);
   expect(screen.queryByText(/\$US/)).toBeNull();
+});
+
+test("an unloaded local model says it comes back with the next message", () => {
+  const server = { state: "stopped", unloaded: true } as unknown as ServerStatus;
+  render(
+    <Sidebar
+      sessions={[session("a", "Site perso")]}
+      currentId="a"
+      runs={{}}
+      server={server}
+      modelName="olala"
+      serviceName={null}
+      onNew={() => {}}
+      onSelect={() => {}}
+      onDelete={() => {}}
+      onRename={() => {}}
+      onMove={() => {}}
+      onPin={() => {}}
+      onOpenProject={() => {}}
+      onNewInProject={() => {}}
+      onOpenSettings={() => {}}
+      onOpenServer={() => {}}
+    />,
+  );
+  expect(screen.getByText("Déchargé, rechargé au prochain message")).toBeTruthy();
 });

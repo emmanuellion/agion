@@ -266,7 +266,9 @@ export function Sidebar({
             <span className="sidebar__model-name">{modelName}</span>
             <span className="sidebar__model">
               {server
-                ? (SERVER_LABELS[state] ?? SERVER_LABELS.stopped)
+                ? server.unloaded
+                  ? "Déchargé, rechargé au prochain message"
+                  : (SERVER_LABELS[state] ?? SERVER_LABELS.stopped)
                 : (serviceName ?? "Service en ligne")}
               {!server && credit && (
                 <>

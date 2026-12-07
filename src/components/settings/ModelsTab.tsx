@@ -607,6 +607,24 @@ function LocalModel({ draft, update, expert, models, onRefreshModels, onOpenServ
           onChange={(auto_start) => setServer({ auto_start })}
           label="Démarrer le serveur à l'ouverture d'Agion"
         />
+        <Field
+          label="Décharger le modèle quand il ne sert pas"
+          hint="Libère la mémoire après ce temps sans message. Le modèle se recharge au message suivant, ce qui prend quelques secondes."
+        >
+          <select
+            value={server.idle_unload_minutes}
+            onChange={(event) => setServer({ idle_unload_minutes: Number(event.target.value) })}
+          >
+            {/* A value saved by hand stays selectable. */}
+            {[...new Set([0, 5, 15, 30, 60, server.idle_unload_minutes])]
+              .sort((a, b) => a - b)
+              .map((minutes) => (
+                <option key={minutes} value={minutes}>
+                  {minutes === 0 ? "Jamais" : `Après ${minutes} minutes`}
+                </option>
+              ))}
+          </select>
+        </Field>
         <button type="button" className="link" onClick={onOpenServer}>
           Voir l'état et le journal du serveur
         </button>

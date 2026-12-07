@@ -17,6 +17,12 @@ test("a running server restarts when its model or its options changed", () => {
   expect(serverActionAfterSave(before, config("/m/olala.gguf"), "running")).toBe("none");
   expect(serverActionAfterSave(before, config("/m/autre.gguf"), "running")).toBe("restart");
   expect(serverActionAfterSave(before, config("/m/olala.gguf", 16384), "running")).toBe("restart");
+  // Read while it runs, not when it starts: no restart for these two.
+  const live = {
+    ...before,
+    server: { ...before.server, auto_start: false, idle_unload_minutes: 15 },
+  } as unknown as Config;
+  expect(serverActionAfterSave(before, live, "running")).toBe("none");
   // Still loading: the change is picked up by a later start, not by a restart now.
   expect(serverActionAfterSave(before, config("/m/autre.gguf"), "starting")).toBe("none");
 });

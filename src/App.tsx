@@ -337,11 +337,12 @@ export default function App() {
         ? "Complète le profil API dans les réglages pour écrire"
         : "Choisis un modèle dans les réglages pour écrire";
     }
-    if (usesApi || server?.state === "running") return null;
+    // An unloaded model comes back with the message itself.
+    if (usesApi || server?.state === "running" || server?.unloaded) return null;
     return server?.state === "starting"
       ? "Le modèle charge, encore un instant"
       : "Démarre le serveur local pour écrire";
-  }, [missingModel, usesApi, server?.state]);
+  }, [missingModel, usesApi, server?.state, server?.unloaded]);
 
   if (!config) {
     return (

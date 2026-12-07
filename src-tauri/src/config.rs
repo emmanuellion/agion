@@ -131,6 +131,8 @@ pub struct ServerConfig {
     pub mmproj: String,
     /// How long to wait for /health before giving up.
     pub startup_timeout_secs: u64,
+    /// Minutes without use after which the model is unloaded; 0 keeps it loaded.
+    pub idle_unload_minutes: u32,
 }
 
 impl Default for ServerConfig {
@@ -150,6 +152,7 @@ impl Default for ServerConfig {
             extra_args: Vec::new(),
             mmproj: String::new(),
             startup_timeout_secs: 300,
+            idle_unload_minutes: 0,
         }
     }
 }
@@ -495,6 +498,7 @@ impl Config {
         self.server.threads = self.server.threads.min(256);
         self.server.gpu_layers = self.server.gpu_layers.clamp(-1, 999);
         self.server.startup_timeout_secs = self.server.startup_timeout_secs.clamp(10, 3600);
+        self.server.idle_unload_minutes = self.server.idle_unload_minutes.min(24 * 60);
         if !matches!(self.server.kv_cache_type.as_str(), "f16" | "q8_0" | "q4_0") {
             self.server.kv_cache_type = "f16".to_string();
         }

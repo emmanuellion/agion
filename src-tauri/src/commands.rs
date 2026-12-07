@@ -750,7 +750,7 @@ async fn prepare_and_spawn(
         .extra_allowed_paths
         .push(attachments_dir.to_string_lossy().to_string());
 
-    let client = chat_client(state, &cfg, &session_id).await?;
+    let client = chat_client(app, state, &cfg, &session_id).await?;
 
     let added = content.is_some();
     record_message(&mut session, content)?;
@@ -782,26 +782,71 @@ async fn prepare_and_spawn(
 }
 
 /// Client for the provider of the settings: the local server or the API.
-async fn chat_client(state: &AppState, cfg: &Config, session_id: &str) -> Result<ChatClient, String> {
+async fn chat_client(
+    app: &AppHandle,
+    state: &AppState,
+    cfg: &Config,
+    session_id: &str,
+) -> Result<ChatClient, String> {
     match cfg.model.provider {
-        ModelProvider::Local => local_client(state).await,
+        ModelProvider::Local => local_client(app, state, session_id).await,
         ModelProvider::Api => {
             api_client(cfg, state.http.clone(), &state.paths.data_dir, session_id)
         }
     }
 }
 
-async fn local_client(state: &AppState) -> Result<ChatClient, String> {
-    let (status, api_key) = {
+async fn local_client(
+    app: &AppHandle,
+    state: &AppState,
+    session_id: &str,
+) -> Result<ChatClient, String> {
+    let read = || async {
         let mut server = state.server.lock().await;
         (server.status(), server.api_key())
     };
+    let (mut status, mut api_key) = read().await;
+    // Unloaded after a while without use: this message loads the model again.
+    if status.state == "stopped" && status.unloaded {
+        let _ = app.emit(
+            "agion://agent",
+            AgentEvent::Activity {
+                session_id: session_id.to_string(),
+                text: "Recharge le modèle local".into(),
+            },
+        );
+        start_server(app, state).await?;
+        wait_until_running(state).await?;
+        (status, api_key) = read().await;
+    }
     check_server_ready(&status)?;
+    state.server.lock().await.touch();
     let client = ChatClient::new(status.port, state.http.clone()).with_api_key(api_key);
     if !client.health().await {
         return Err("Le serveur local ne répond pas. Redémarre-le.".into());
     }
     Ok(client)
+}
+
+/// Waits for a server that was just started: ready, failed, or out of time.
+async fn wait_until_running(state: &AppState) -> Result<(), String> {
+    let timeout = state.config.read().await.server.startup_timeout_secs;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
+    loop {
+        let status = state.server.lock().await.status();
+        match status.state.as_str() {
+            "running" => return Ok(()),
+            "starting" if std::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
+            "starting" => return Err("Le modèle local met trop de temps à charger.".into()),
+            _ => {
+                return Err(status
+                    .error
+                    .unwrap_or_else(|| "Le serveur local s'est arrêté pendant le chargement.".into()))
+            }
+        }
+    }
 }
 
 fn check_server_ready(status: &ServerStatus) -> Result<(), String> {

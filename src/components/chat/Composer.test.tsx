@@ -23,6 +23,7 @@ const CONFIG: Config = {
     extra_args: [],
     mmproj: "",
     startup_timeout_secs: 120,
+    idle_unload_minutes: 0,
   },
   agent: {
     workspace: "/ws",

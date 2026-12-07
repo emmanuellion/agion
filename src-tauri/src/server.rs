@@ -22,6 +22,17 @@ pub struct ServerManager {
     status: ServerStatus,
     generation: u64,
     api_key: Option<String>,
+    /// Last time the model was started or answering.
+    last_used: Instant,
+}
+
+/// True when a running server stayed unused long enough to give its memory
+/// back. `minutes` at 0 never unloads.
+pub fn should_unload(minutes: u32, idle: Duration, state: &str, busy: bool) -> bool {
+    minutes > 0
+        && !busy
+        && state == "running"
+        && idle >= Duration::from_secs(u64::from(minutes) * 60)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +50,23 @@ impl ServerManager {
             status: ServerStatus::default(),
             generation: 0,
             api_key: None,
+            last_used: Instant::now(),
         }
+    }
+
+    /// The model is answering, or about to: its idle time starts over.
+    pub fn touch(&mut self) {
+        self.last_used = Instant::now();
+    }
+
+    pub fn idle_for(&self) -> Duration {
+        self.last_used.elapsed()
+    }
+
+    /// Stops the server to free its memory; the next message starts it again.
+    pub fn unload(&mut self) {
+        self.stop();
+        self.status.unloaded = true;
     }
 
     pub fn status(&mut self) -> ServerStatus {
@@ -127,7 +154,9 @@ impl ServerManager {
             ctx: cfg.ctx,
             binary: Some(binary.to_string_lossy().to_string()),
             log_path: Some(log_path.to_string_lossy().to_string()),
+            unloaded: false,
         };
+        self.touch();
 
         // Lets the next launch clean up this process if the app crashes.
         let pid_file = self.paths.data_dir.join("server.json");
@@ -156,6 +185,7 @@ impl ServerManager {
         self.status.state = "stopped".into();
         self.status.pid = None;
         self.status.error = None;
+        self.status.unloaded = false;
         self.api_key = None;
         let _ = std::fs::remove_file(self.paths.data_dir.join("server.json"));
     }
@@ -427,6 +457,39 @@ pub async fn monitor(
 }
 
 /// Kills a llama-server left behind by a crashed/force-quit previous run.
+/// Unloads the local model once it has stayed unused for the time of the
+/// settings. Runs for the life of the app.
+pub async fn idle_watch(app: AppHandle, state: AppState) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        let (minutes, local) = {
+            let cfg = state.config.read().await;
+            (
+                cfg.server.idle_unload_minutes,
+                cfg.model.provider == crate::config::ModelProvider::Local,
+            )
+        };
+        // A run in progress on the local model keeps it loaded.
+        let busy = local && state.running.lock().await.is_some();
+        let unloaded = {
+            let mut server = state.server.lock().await;
+            if busy {
+                server.touch();
+            }
+            let status = server.status();
+            if should_unload(minutes, server.idle_for(), &status.state, busy) {
+                server.unload();
+                Some(server.status())
+            } else {
+                None
+            }
+        };
+        if let Some(status) = unloaded {
+            let _ = app.emit("agion://server", &status);
+        }
+    }
+}
+
 pub fn cleanup_stale_server(paths: &AppPaths) {
     let pid_file = paths.data_dir.join("server.json");
     let Ok(data) = std::fs::read(&pid_file) else {
@@ -530,6 +593,42 @@ fn terminate_pid(pid: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_is_unloaded_only_when_running_idle_and_asked_to() {
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+        assert!(should_unload(15, minutes(15), "running", false));
+        assert!(should_unload(15, minutes(40), "running", false));
+        // Never, by default.
+        assert!(!should_unload(0, minutes(600), "running", false));
+        assert!(!should_unload(15, minutes(14), "running", false));
+        // A run in progress keeps the model, whatever the clock says.
+        assert!(!should_unload(15, minutes(40), "running", true));
+        assert!(!should_unload(15, minutes(40), "starting", false));
+        assert!(!should_unload(15, minutes(40), "stopped", false));
+    }
+
+    #[test]
+    fn unloading_is_remembered_until_the_next_stop_or_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let mut server = ServerManager::new(AppPaths {
+            data_dir: path.clone(),
+            resource_dir: path.clone(),
+            sessions_dir: path.clone(),
+            logs_dir: path.clone(),
+            models_dir: path.clone(),
+            settings_file: path.join("settings.json"),
+            audit_log: path.join("audit.jsonl"),
+        });
+        assert!(!server.status().unloaded);
+        server.unload();
+        let status = server.status();
+        assert_eq!((status.state.as_str(), status.unloaded), ("stopped", true));
+        // Stopped by hand: the next message must not start it behind the user's back.
+        server.stop();
+        assert!(!server.status().unloaded);
+    }
 
     #[test]
     fn builds_expected_arguments() {
