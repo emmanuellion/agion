@@ -595,7 +595,7 @@ pub fn check_egress(ctx: &ToolContext, url: &Url) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "domaine « {host} » non autorisé par la politique réseau (Réglages → Recherche web)"
+            "domaine « {host} » non autorisé par la politique réseau (Réglages → Web, avec les réglages avancés)"
         ))
     }
 }

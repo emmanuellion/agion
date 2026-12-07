@@ -29,36 +29,13 @@
     visibility 0s var(--dur-slow);
 }
 
-.sidebar__top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 52px;
-  padding: 0 var(--s3) 0 var(--s4);
-}
-
-.sidebar__name {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  font-size: var(--text-m);
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-
-.sidebar__name img {
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
-}
-
 /* The main action of the sidebar, then search: both are rows like the list. */
 .sidebar__new {
   display: flex;
   align-items: center;
   gap: 10px;
   height: 38px;
-  margin: var(--s1) var(--s2) 2px;
+  margin: var(--s3) var(--s2) 2px;
   padding: 0 var(--s2);
   border: 0;
   border-radius: var(--radius);
@@ -229,13 +206,13 @@
 /* Actions of one conversation, opened under its row. */
 .row-menu {
   position: absolute;
-  top: calc(100% + 2px);
+  top: calc(100% + 4px);
   right: 0;
   z-index: 20;
-  width: 220px;
-  padding: var(--s1);
+  width: 244px;
+  padding: 6px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-l);
+  border-radius: 14px;
   background: var(--bg-raised);
   box-shadow: var(--shadow);
   font-size: var(--text-s);
@@ -243,13 +220,28 @@
   animation: pop var(--dur-base) var(--ease-out);
 }
 
-.row-menu .menu__heading {
-  padding-top: var(--s3);
+.row-menu .menu__item {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+}
+
+/* Shortcut letter or submenu chevron, at the right of a row. */
+.menu__hint {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-3);
+  font: inherit;
+  font-size: var(--text-xs);
+}
+
+.row-menu__back {
+  color: var(--text-2);
 }
 
 .row-menu__separator {
   height: 1px;
-  margin: var(--s1) 0;
+  margin: 6px 10px;
   background: var(--line);
 }
 

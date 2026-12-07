@@ -1,7 +1,15 @@
 import type { WebProvider } from "../../lib/types";
-import { Field, LinesField, NumberField, Section, Toggle, patchTools, type TabProps } from "./fields";
+import {
+  Field,
+  LinesField,
+  NumberField,
+  Section,
+  Toggle,
+  patchTools,
+  type TabProps,
+} from "./fields";
 
-export function WebTab({ draft, update }: TabProps) {
+export function WebTab({ draft, update, expert }: TabProps) {
   const tools = draft.tools;
   const set = (patch: Partial<typeof tools>) => patchTools(update, patch);
 
@@ -26,7 +34,7 @@ export function WebTab({ draft, update }: TabProps) {
 
       <Section title="Moteur de recherche">
         <div className="grid">
-          <Field label="Moteur">
+          <Field label="Moteur" wide={!expert}>
             <select
               value={tools.web_provider}
               onChange={(event) => set({ web_provider: event.target.value as WebProvider })}
@@ -37,13 +45,15 @@ export function WebTab({ draft, update }: TabProps) {
               <option value="searxng">SearXNG, hébergé par toi</option>
             </select>
           </Field>
-          <NumberField
-            label="Résultats par recherche"
-            value={tools.max_results}
-            min={1}
-            max={10}
-            onChange={(max_results) => set({ max_results })}
-          />
+          {expert && (
+            <NumberField
+              label="Résultats par recherche"
+              value={tools.max_results}
+              min={1}
+              max={10}
+              onChange={(max_results) => set({ max_results })}
+            />
+          )}
           {tools.web_provider === "brave" && (
             <Field label="Clé Brave Search" wide>
               <input
@@ -75,14 +85,22 @@ export function WebTab({ draft, update }: TabProps) {
             </Field>
           )}
         </div>
-        <LinesField
-          label="Domaines autorisés"
-          hint="Un domaine par ligne, sous-domaines compris. Vide : tous les domaines publics."
-          value={tools.allowed_domains}
-          placeholder="wikipedia.org"
-          onChange={(allowed_domains) => set({ allowed_domains })}
-        />
       </Section>
+
+      {expert && (
+        <Section
+          title="Domaines autorisés"
+          description="Limite la lecture de pages et les téléchargements à ces sites."
+        >
+          <LinesField
+            label="Domaines"
+            hint="Un domaine par ligne, sous-domaines compris. Vide : tous les domaines publics."
+            value={tools.allowed_domains}
+            placeholder="wikipedia.org"
+            onChange={(allowed_domains) => set({ allowed_domains })}
+          />
+        </Section>
+      )}
     </>
   );
 }

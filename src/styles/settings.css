@@ -23,7 +23,23 @@
   padding: var(--s1) var(--s2) var(--s3);
 }
 
+/* A hairline between groups of tabs. */
+.settings__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings__group + .settings__group {
+  margin-top: var(--s2);
+  padding-top: var(--s2);
+  border-top: 1px solid var(--line);
+}
+
 .settings__tab {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   height: 34px;
   padding: 0 var(--s2);
   border: 0;
@@ -37,9 +53,18 @@
   background: var(--surface);
 }
 
+.settings__tab svg {
+  flex: none;
+  color: var(--text-2);
+}
+
 .settings__tab.is-current {
   background: var(--surface-strong);
   font-weight: 550;
+}
+
+.settings__tab.is-current svg {
+  color: var(--text);
 }
 
 .settings__expert {
@@ -631,6 +656,14 @@
 
   .settings__nav h2 {
     display: none;
+  }
+
+  .settings__group,
+  .settings__group + .settings__group {
+    flex-direction: row;
+    margin: 0;
+    padding: 0;
+    border: 0;
   }
 
   .settings__expert {

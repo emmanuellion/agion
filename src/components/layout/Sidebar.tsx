@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
+  ChevronLeft,
   ChevronRight,
   FolderKanban,
   MoreHorizontal,
@@ -7,7 +8,6 @@ import {
   Search,
   Settings,
   SlidersHorizontal,
-  X,
 } from "lucide-react";
 import type { ServerStatus, SessionSummary } from "../../lib/types";
 import { api } from "../../lib/api";
@@ -156,13 +156,6 @@ export function Sidebar({
 
   return (
     <aside className="sidebar">
-      <div className="sidebar__top">
-        <span className="sidebar__name">
-          <img src="/icon.png" alt="" />
-          Agion
-        </span>
-      </div>
-
       <button
         type="button"
         className="sidebar__new"
@@ -299,6 +292,7 @@ function SessionRow({
   onMove: (id: string, collection: string | null) => void;
 }) {
   const [menu, setMenu] = useState(false);
+  const [view, setView] = useState<"root" | "projects">("root");
   const root = useRef<HTMLDivElement>(null);
   const busy = mark?.state === "running";
   const status = markStatus(mark);
@@ -306,6 +300,33 @@ function SessionRow({
   const act = (action: () => void) => () => {
     setMenu(false);
     action();
+  };
+  const rename = act(() => setEditing({ kind: "session", id: session.id }));
+  const remove = act(() => onDelete(session));
+  /** Arrows move between rows; the letters shown at the right act at once. */
+  const onMenuKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    // ⌘R or Ctrl+D belong to the system, not to this menu.
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const key = event.key.toLowerCase();
+    if (key === "arrowdown" || key === "arrowup") {
+      event.preventDefault();
+      const rows = Array.from(
+        event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+      );
+      const at = rows.indexOf(document.activeElement as HTMLButtonElement);
+      rows[(at + (key === "arrowdown" ? 1 : -1) + rows.length) % rows.length]?.focus();
+    } else if (view === "projects" && key === "arrowleft") setView("root");
+    else if (
+      view === "root" &&
+      key === "arrowright" &&
+      document.activeElement?.hasAttribute("aria-haspopup")
+    )
+      setView("projects");
+    else if (view === "root" && key === "r") {
+      // Otherwise the letter lands in the title field that opens.
+      event.preventDefault();
+      rename();
+    } else if (view === "root" && key === "d" && !busy) remove();
   };
 
   if (editing?.kind === "session" && editing.id === session.id) {
@@ -342,7 +363,10 @@ function SessionRow({
         <button
           type="button"
           className="session__more"
-          onClick={() => setMenu((value) => !value)}
+          onClick={() => {
+            setView("root");
+            setMenu((value) => !value);
+          }}
           aria-haspopup="menu"
           aria-expanded={menu}
           title="Renommer, classer ou supprimer"
@@ -351,62 +375,102 @@ function SessionRow({
           <MoreHorizontal size={14} aria-hidden />
         </button>
         {menu && (
-          <div className="row-menu" role="menu" aria-label={session.title}>
-            <button
-              type="button"
-              role="menuitem"
-              className="menu__item"
-              autoFocus
-              onClick={act(() => setEditing({ kind: "session", id: session.id }))}
-            >
-              Renommer
-            </button>
-            <div className="menu__heading">Ranger dans un projet</div>
-            {collections
-              .filter((name) => name !== session.collection)
-              .map((name) => (
+          <div
+            className="row-menu"
+            role="menu"
+            aria-label={session.title}
+            // Remounted on each view so the first row takes the focus.
+            key={view}
+            onKeyDown={onMenuKey}
+          >
+            {view === "root" ? (
+              <>
                 <button
                   type="button"
                   role="menuitem"
-                  key={name}
                   className="menu__item"
-                  onClick={act(() => onMove(session.id, name))}
+                  autoFocus
+                  onClick={rename}
                 >
-                  <FolderKanban size={13} aria-hidden />
-                  <span className="menu__label">{name}</span>
+                  Renommer
+                  <kbd className="menu__hint" aria-hidden>
+                    R
+                  </kbd>
                 </button>
-              ))}
-            <button
-              type="button"
-              role="menuitem"
-              className="menu__item"
-              onClick={act(() => setEditing({ kind: "new", id: session.id }))}
-            >
-              <Plus size={13} aria-hidden />
-              Nouveau projet
-            </button>
-            {session.collection && (
-              <button
-                type="button"
-                role="menuitem"
-                className="menu__item"
-                onClick={act(() => onMove(session.id, null))}
-              >
-                <X size={13} aria-hidden />
-                <span className="menu__label">Retirer de « {session.collection} »</span>
-              </button>
+                <div className="row-menu__separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu__item"
+                  aria-haspopup="menu"
+                  onClick={() => setView("projects")}
+                >
+                  Ranger dans un projet
+                  <ChevronRight size={14} className="menu__hint" aria-hidden />
+                </button>
+                {session.collection && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu__item"
+                    onClick={act(() => onMove(session.id, null))}
+                  >
+                    <span className="menu__label">Retirer de « {session.collection} »</span>
+                  </button>
+                )}
+                <div className="row-menu__separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu__item is-danger"
+                  onClick={remove}
+                  disabled={busy}
+                  title={busy ? "Arrête d'abord la génération en cours" : undefined}
+                >
+                  Supprimer
+                  <kbd className="menu__hint" aria-hidden>
+                    D
+                  </kbd>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu__item row-menu__back"
+                  autoFocus
+                  onClick={() => setView("root")}
+                >
+                  <ChevronLeft size={14} aria-hidden />
+                  Ranger dans
+                </button>
+                <div className="row-menu__separator" />
+                {collections
+                  .filter((name) => name !== session.collection)
+                  .map((name) => (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      key={name}
+                      className="menu__item"
+                      onClick={act(() => onMove(session.id, name))}
+                    >
+                      <FolderKanban size={14} aria-hidden />
+                      <span className="menu__label">{name}</span>
+                    </button>
+                  ))}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu__item"
+                  onClick={act(() => setEditing({ kind: "new", id: session.id }))}
+                >
+                  <Plus size={14} aria-hidden />
+                  Nouveau projet
+                </button>
+              </>
             )}
-            <div className="row-menu__separator" />
-            <button
-              type="button"
-              role="menuitem"
-              className="menu__item is-danger"
-              onClick={act(() => onDelete(session))}
-              disabled={busy}
-              title={busy ? "Arrête d'abord la génération en cours" : undefined}
-            >
-              Supprimer
-            </button>
           </div>
         )}
       </div>

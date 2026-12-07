@@ -69,14 +69,20 @@ function setup(restart = false, onRestartServer = vi.fn(async () => {})) {
     return (
       <SettingsDialog
         config={config}
-        initialTab="agent"
+        initialTab="general"
         models={[]}
         appInfo={null}
         onClose={onClose}
         onSave={(next) =>
           new Promise((resolve) =>
             pending.push(() => {
-              const saved = { ...next, agent: { ...next.agent, workspace: next.agent.workspace.trim() } };
+              const saved = {
+                ...next,
+                agent: {
+                  ...next.agent,
+                  workspace: next.agent.workspace.trim(),
+                },
+              };
               setConfig(saved);
               resolve({ config: saved, restart });
             }),
@@ -149,7 +155,9 @@ test("a saved server change offers a restart, which then goes away", async () =>
   fireEvent.click(saveButton());
   await finish();
 
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Redémarrer le serveur" })));
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: "Redémarrer le serveur" })),
+  );
   expect(onRestartServer).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("button", { name: "Redémarrer le serveur" })).toBeNull();
 });

@@ -44,12 +44,14 @@ function modelReadsImages(draft: Config): boolean {
   }
   return (
     draft.server.mmproj.trim() !== "" ||
-    draft.server.extra_args.some((arg) => ["--mmproj", "-mm", "--mmproj-url", "-mmu"].includes(arg.trim()))
+    draft.server.extra_args.some((arg) =>
+      ["--mmproj", "-mm", "--mmproj-url", "-mmu"].includes(arg.trim()),
+    )
   );
 }
 
 export function ToolsTab(props: TabProps) {
-  const { draft, update } = props;
+  const { draft, update, expert } = props;
   const [tools, setTools] = useState<ToolInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
   const agent = draft.agent;
@@ -74,7 +76,7 @@ export function ToolsTab(props: TabProps) {
     <>
       <Section
         title="Capacités"
-        description="Ces interrupteurs ouvrent ou ferment des familles entières d'outils."
+        description="Ces interrupteurs ouvrent ou ferment des familles entières d'outils. L'accès au web se règle dans Web."
       >
         <Toggle
           checked={agent.python_enabled}
@@ -89,57 +91,57 @@ export function ToolsTab(props: TabProps) {
           description="Commandes libres, tests et compilation du projet. Chaque commande demande ton accord, sauf sans validation."
         />
         <Toggle
-          checked={agent.sandbox_enabled}
-          onChange={(sandbox_enabled) => patchAgent(update, { sandbox_enabled })}
-          label="Bac à sable pour Python et le shell"
-          description="Écriture limitée à l'espace de travail et réseau coupé, sur macOS et Windows."
-        />
-        <Toggle
           checked={agent.subagents_enabled}
           onChange={(subagents_enabled) => patchAgent(update, { subagents_enabled })}
           label="Sous-agents"
-          description="L'agent peut confier une recherche à un second agent en lecture seule. Proposé à partir de 32 000 tokens de contexte."
+          description={`L'agent peut confier une recherche à un second agent en lecture seule.${expert ? " Proposé à partir de 32 000 tokens de contexte." : ""}`}
         />
       </Section>
 
-      <Section
-        title="Outils proposés au modèle"
-        description={`${offered} outils sur ${tools.length}. Moins il y en a, plus un petit modèle choisit juste, et plus il reste de contexte.`}
-      >
-        {error && <p className="form-error">{error}</p>}
-        {GROUPS.map(([group, title]) => {
-          const members = tools.filter((tool) => tool.group === group);
-          if (members.length === 0) return null;
-          return (
-            <div className="tool-group" key={group}>
-              <h4>{title}</h4>
-              {members.map((tool) => (
-                <Toggle
-                  key={tool.name}
-                  checked={provided(tool, draft) && !disabled.includes(tool.name)}
-                  disabled={!provided(tool, draft)}
-                  onChange={(enabled) => toggle(tool.name, enabled)}
-                  label={
-                    <>
-                      {tool.name}
-                      <span className={`tool-risk risk-${tool.risk}`}>{riskLabel(tool.risk)}</span>
-                    </>
-                  }
-                  description={
-                    provided(tool, draft)
-                      ? tool.description
-                      : tool.requires === "vision"
-                        ? "Indisponible : le modèle choisi ne lit pas les images (Réglages > Modèles)."
-                        : "Indisponible : la capacité correspondante est désactivée."
-                  }
-                />
-              ))}
-            </div>
-          );
-        })}
-      </Section>
-
       <McpServers {...props} />
+
+      {expert && (
+        <Section
+          title="Outils proposés au modèle"
+          description={`${offered} outils sur ${tools.length}. Moins il y en a, plus un petit modèle choisit juste, et plus il reste de contexte.`}
+        >
+          {error && <p className="form-error">{error}</p>}
+          {GROUPS.map(([group, title]) => {
+            const members = tools.filter((tool) => tool.group === group);
+            if (members.length === 0) return null;
+            return (
+              <div className="tool-group" key={group}>
+                <h4>{title}</h4>
+                {members.map((tool) => (
+                  <Toggle
+                    key={tool.name}
+                    checked={provided(tool, draft) && !disabled.includes(tool.name)}
+                    disabled={!provided(tool, draft)}
+                    onChange={(enabled) => toggle(tool.name, enabled)}
+                    label={
+                      <>
+                        {tool.name}
+                        <span className={`tool-risk risk-${tool.risk}`}>
+                          {riskLabel(tool.risk)}
+                        </span>
+                      </>
+                    }
+                    description={
+                      provided(tool, draft)
+                        ? tool.description
+                        : tool.requires === "vision"
+                          ? "Indisponible : le modèle choisi ne lit pas les images (Réglages > Modèles)."
+                          : tool.requires === "web_search" || tool.requires === "web_fetch"
+                            ? "Indisponible : l'accès au web est désactivé (Réglages > Web)."
+                            : "Indisponible : la capacité correspondante est désactivée plus haut."
+                    }
+                  />
+                ))}
+              </div>
+            );
+          })}
+        </Section>
+      )}
     </>
   );
 }

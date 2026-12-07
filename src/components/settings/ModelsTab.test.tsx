@@ -22,7 +22,13 @@ const deepseek = {
 const draft = {
   model_path: null,
   model: { provider: "api", profiles: [deepseek], active_profile: "p1" },
-  server: { ctx: 8192, gpu_layers: -1, threads: 0, kv_cache_type: "f16", extra_args: [] },
+  server: {
+    ctx: 8192,
+    gpu_layers: -1,
+    threads: 0,
+    kv_cache_type: "f16",
+    extra_args: [],
+  },
   ui: { theme: "system", expert_mode: false, chat_width: "medium" },
 } as unknown as Config;
 
@@ -44,7 +50,11 @@ test("a known service hides its address and points to its key page", () => {
   show(false);
   expect(screen.queryByText("Adresse de l'API")).toBeNull();
   expect(screen.queryByText("Fenêtre de contexte")).toBeNull();
-  expect(screen.getByRole("button", { name: "Créer une clé sur platform.deepseek.com" })).toBeTruthy();
+  expect(
+    screen.getByRole("button", {
+      name: "Créer une clé sur platform.deepseek.com",
+    }),
+  ).toBeTruthy();
 });
 
 test("advanced settings show the technical fields", () => {
@@ -77,4 +87,32 @@ test("a key typed during the connection test is kept when the test ends", async 
     finish({ models: ["deepseek-flash"], context_windows: { "deepseek-flash": 64_000 } } as unknown as ApiProbe),
   );
   expect(key.value).toBe("sk-nouvelle");
+});
+
+test("removing the local model hands the conversation to the API", () => {
+  let config = {
+    ...draft,
+    model_path: "/m/olala.gguf",
+    model: { ...draft.model, provider: "local" },
+  } as Config;
+  render(
+    <ModelsTab
+      draft={config}
+      update={(change) => (config = change(config))}
+      expert={false}
+      models={[]}
+      onRefreshModels={async () => {}}
+      onOpenServer={() => {}}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Supprimer olala.gguf" }));
+  expect(config.model_path).toBeNull();
+  expect(config.model).toMatchObject({ provider: "api", active_profile: "p1" });
+});
+
+test("without a local file the list offers to add one", () => {
+  show(false);
+  expect(screen.queryByText("Aucun fichier choisi")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Ajouter un modèle local" }));
+  expect(screen.getByText("Aucun fichier choisi")).toBeTruthy();
 });

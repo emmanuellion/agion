@@ -262,7 +262,7 @@ export function Composer({
               onSelect={(reasoning_effort) => onAgentChange({ reasoning_effort })}
               disabled={running}
             >
-              Réflexion {effort.label.toLowerCase()}
+              {effort.label}
             </Menu>
             <Menu
               label="Validation des actions"
@@ -351,11 +351,16 @@ function modelMenu(config: Config, apiModels: Record<string, ApiProbe>) {
     }));
   });
   const models: Array<MenuItem<string>> = [
-    {
-      id: "local",
-      label: config.model_path ? modelDisplayName(config.model_path) : "Aucun modèle local",
-      description: "Sur cet ordinateur, avec llama.cpp",
-    },
+    // A removed local model leaves the list as soon as an API can answer.
+    ...(config.model_path || choices.length === 0
+      ? [
+          {
+            id: "local",
+            label: config.model_path ? modelDisplayName(config.model_path) : "Aucun modèle local",
+            description: "Sur cet ordinateur, avec llama.cpp",
+          },
+        ]
+      : []),
     ...choices.map((choice, index) => ({
       id: String(index),
       label: choice.model,

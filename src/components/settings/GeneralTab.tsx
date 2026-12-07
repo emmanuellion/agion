@@ -1,8 +1,7 @@
-import { useEffect, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { AppInfo, ChatWidth, Theme } from "../../lib/types";
-import { api } from "../../lib/api";
-import { Section, Segmented, type TabProps } from "./fields";
+import { Section, Segmented, patchAgent, type TabProps } from "./fields";
 
 const THEMES: Array<{ id: Theme; label: string }> = [
   { id: "system", label: "Comme le système" },
@@ -16,14 +15,16 @@ const WIDTHS: Array<{ id: ChatWidth; label: string }> = [
   { id: "large", label: "Large" },
 ];
 
-export function GeneralTab({ draft, update, appInfo }: TabProps & { appInfo: AppInfo | null }) {
-  const [audit, setAudit] = useState("");
-  useEffect(() => {
-    api
-      .getAuditTail(60)
-      .then(setAudit)
-      .catch(() => setAudit(""));
-  }, []);
+export function GeneralTab({
+  draft,
+  update,
+  expert,
+  appInfo,
+}: TabProps & { appInfo: AppInfo | null }) {
+  const pickWorkspace = async () => {
+    const picked = await open({ multiple: false, directory: true });
+    if (typeof picked === "string") patchAgent(update, { workspace: picked });
+  };
 
   const folders: Array<[string, string | null | undefined]> = [
     ["Données de l'application", appInfo?.data_dir],
@@ -52,7 +53,10 @@ export function GeneralTab({ draft, update, appInfo }: TabProps & { appInfo: App
             value={draft.ui.chat_width}
             options={WIDTHS}
             onChange={(chat_width) =>
-              update((config) => ({ ...config, ui: { ...config.ui, chat_width } }))
+              update((config) => ({
+                ...config,
+                ui: { ...config.ui, chat_width },
+              }))
             }
           />
           <span className="hint">Elle ne dépasse jamais la fenêtre.</span>
@@ -60,37 +64,49 @@ export function GeneralTab({ draft, update, appInfo }: TabProps & { appInfo: App
       </Section>
 
       <Section
-        title="Emplacements"
-        description="Conversations, réglages et mémoire restent dans ces dossiers, sur cet ordinateur."
+        title="Espace de travail"
+        description="Dossier par défaut des nouvelles conversations. Chacune peut choisir le sien dans la barre du haut."
       >
-        <dl className="facts facts--paths">
-          {folders.map(([label, path]) => (
-            <div key={label}>
-              <dt>{label}</dt>
-              <dd title={path ?? ""}>
-                {path ? (
-                  <button
-                    type="button"
-                    className="link"
-                    onClick={() => void revealItemInDir(path).catch(() => undefined)}
-                  >
-                    {path}
-                  </button>
-                ) : (
-                  "Inconnu"
-                )}
-              </dd>
-            </div>
-          ))}
-        </dl>
+        <div className="field-row">
+          <input
+            value={draft.agent.workspace}
+            aria-label="Espace de travail"
+            spellCheck={false}
+            onChange={(event) => patchAgent(update, { workspace: event.target.value })}
+          />
+          <button type="button" className="button" onClick={() => void pickWorkspace()}>
+            Choisir
+          </button>
+        </div>
       </Section>
 
-      <Section
-        title="Journal d'audit"
-        description="Chaque outil exécuté et chaque validation y sont consignés, les plus récents en bas."
-      >
-        <pre className="audit">{audit || "Aucune action enregistrée."}</pre>
-      </Section>
+      {expert && (
+        <Section
+          title="Emplacements"
+          description="Conversations, réglages et mémoire restent dans ces dossiers, sur cet ordinateur."
+        >
+          <dl className="facts facts--paths">
+            {folders.map(([label, path]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd title={path ?? ""}>
+                  {path ? (
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => void revealItemInDir(path).catch(() => undefined)}
+                    >
+                      {path}
+                    </button>
+                  ) : (
+                    "Inconnu"
+                  )}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </Section>
+      )}
 
       <p className="hint">
         Agion {appInfo?.version ?? ""}, {appInfo?.os} {appInfo?.arch}

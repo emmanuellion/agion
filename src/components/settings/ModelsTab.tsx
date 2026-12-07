@@ -18,13 +18,41 @@ const PRESETS: Array<Partial<ApiProfile> & { name: string; base_url: string; key
     keep_reasoning: true,
     keys: "https://platform.deepseek.com/api_keys",
   },
-  { name: "OpenAI", base_url: "https://api.openai.com/v1", keys: "https://platform.openai.com/api-keys" },
-  { name: "OpenRouter", base_url: "https://openrouter.ai/api/v1", keys: "https://openrouter.ai/keys" },
-  { name: "Mistral", base_url: "https://api.mistral.ai/v1", keys: "https://console.mistral.ai/api-keys" },
-  { name: "Ollama", base_url: "http://127.0.0.1:11434/v1", context_window: 32_000 },
-  { name: "LM Studio", base_url: "http://127.0.0.1:1234/v1", context_window: 32_000 },
-  { name: "llama.cpp", base_url: "http://127.0.0.1:8080/v1", context_window: 32_000 },
-  { name: "vLLM", base_url: "http://127.0.0.1:8000/v1", context_window: 32_000 },
+  {
+    name: "OpenAI",
+    base_url: "https://api.openai.com/v1",
+    keys: "https://platform.openai.com/api-keys",
+  },
+  {
+    name: "OpenRouter",
+    base_url: "https://openrouter.ai/api/v1",
+    keys: "https://openrouter.ai/keys",
+  },
+  {
+    name: "Mistral",
+    base_url: "https://api.mistral.ai/v1",
+    keys: "https://console.mistral.ai/api-keys",
+  },
+  {
+    name: "Ollama",
+    base_url: "http://127.0.0.1:11434/v1",
+    context_window: 32_000,
+  },
+  {
+    name: "LM Studio",
+    base_url: "http://127.0.0.1:1234/v1",
+    context_window: 32_000,
+  },
+  {
+    name: "llama.cpp",
+    base_url: "http://127.0.0.1:8080/v1",
+    context_window: 32_000,
+  },
+  {
+    name: "vLLM",
+    base_url: "http://127.0.0.1:8000/v1",
+    context_window: 32_000,
+  },
 ];
 
 const BLANK: ApiProfile = {
@@ -60,7 +88,11 @@ export function ModelsTab({ draft, update, expert, models, onRefreshModels, onOp
   const activeId = provider === "api" ? active_profile : LOCAL;
   // The open entry is edited below the list; using it is a separate action.
   const [openId, setOpenId] = useState(activeId);
-  const [removed, setRemoved] = useState<{ profile: ApiProfile; index: number; wasActive: boolean } | null>(null);
+  const [removed, setRemoved] = useState<{
+    profile: ApiProfile;
+    index: number;
+    wasActive: boolean;
+  } | null>(null);
   const current = profiles.find((item) => item.id === openId) ?? null;
   const shownId = current ? current.id : LOCAL;
 
@@ -115,14 +147,32 @@ export function ModelsTab({ draft, update, expert, models, onRefreshModels, onOp
     setRemoved(null);
   };
 
+  // Needs an API to answer instead: the app cannot run with no connection.
+  const removeLocal = () => {
+    const next = profiles.find((item) => item.id === active_profile) ?? profiles[0];
+    update((config) => ({
+      ...config,
+      model_path: null,
+      model: { ...config.model, provider: "api", active_profile: next.id },
+    }));
+    setOpenId(next.id);
+    setRemoved(null);
+  };
+
+  // Without a file the local entry goes away, unless it is the only one or being set up.
+  const localListed = Boolean(draft.model_path) || profiles.length === 0 || shownId === LOCAL;
   const rows = [
-    {
-      id: LOCAL,
-      name: draft.model_path ? modelDisplayName(draft.model_path) : "Modèle local",
-      meta: draft.model_path ? "Sur cet ordinateur, avec llama.cpp" : "Aucun fichier choisi",
-      incomplete: !draft.model_path,
-      profile: null,
-    },
+    ...(localListed
+      ? [
+          {
+            id: LOCAL,
+            name: draft.model_path ? modelDisplayName(draft.model_path) : "Modèle local",
+            meta: draft.model_path ? "Sur cet ordinateur, avec llama.cpp" : "Aucun fichier choisi",
+            incomplete: !draft.model_path,
+            profile: null,
+          },
+        ]
+      : []),
     ...profiles.map((profile) => ({
       id: profile.id,
       name: profile.name || "Sans nom",
@@ -155,13 +205,13 @@ export function ModelsTab({ draft, update, expert, models, onRefreshModels, onOp
                     {row.meta}
                   </span>
                 </button>
-                {row.profile ? (
+                {row.profile || (draft.model_path && profiles.length > 0) ? (
                   <button
                     type="button"
                     className="icon-button connection__remove"
                     aria-label={`Supprimer ${row.name}`}
                     title="Supprimer"
-                    onClick={() => remove(row.profile!)}
+                    onClick={() => (row.profile ? remove(row.profile) : removeLocal())}
                   >
                     <Trash2 size={15} aria-hidden />
                   </button>
@@ -178,6 +228,14 @@ export function ModelsTab({ draft, update, expert, models, onRefreshModels, onOp
               Connecter une API
             </button>
           </li>
+          {!localListed && (
+            <li>
+              <button type="button" className="connection__add" onClick={() => setOpenId(LOCAL)}>
+                <Plus size={15} aria-hidden />
+                Ajouter un modèle local
+              </button>
+            </li>
+          )}
         </ul>
         {removed && (
           <p className="connections__undo" role="status">
@@ -239,7 +297,8 @@ function ApiProfileForm({
     const preset = PRESETS.find((item) => item.name === name);
     if (!preset) return;
     // The profile keeps a name the user typed, and takes the service name otherwise.
-    const renamed = profile.name === BLANK.name || PRESETS.some((item) => item.name === profile.name);
+    const renamed =
+      profile.name === BLANK.name || PRESETS.some((item) => item.name === profile.name);
     onChange({
       ...preset,
       name: renamed ? preset.name : profile.name,
@@ -306,12 +365,19 @@ function ApiProfileForm({
         </Field>
         {expert && (
           <Field label="Nom affiché">
-            <input value={profile.name} onChange={(event) => onChange({ name: event.target.value })} />
+            <input
+              value={profile.name}
+              onChange={(event) => onChange({ name: event.target.value })}
+            />
           </Field>
         )}
         {/* A known service fills its address; only another service or expert mode asks for it. */}
         {(expert || !service) && (
-          <Field label="Adresse de l'API" hint="L'adresse de base, souvent terminée par /v1, sans /chat/completions." wide>
+          <Field
+            label="Adresse de l'API"
+            hint="L'adresse de base, souvent terminée par /v1, sans /chat/completions."
+            wide
+          >
             <input
               value={profile.base_url}
               placeholder="http://127.0.0.1:8080/v1"
@@ -357,7 +423,11 @@ function ApiProfileForm({
       </div>
 
       <div className="grid">
-        <Field label="Modèle" hint={listed ? undefined : "Vérifie la connexion pour voir la liste des modèles."} wide={!expert}>
+        <Field
+          label="Modèle"
+          hint={listed ? undefined : "Vérifie la connexion pour voir la liste des modèles."}
+          wide={!expert}
+        >
           {listed ? (
             <select value={profile.model} onChange={(event) => pickModel(event.target.value)}>
               {listed.map((model) => (
@@ -397,7 +467,7 @@ function ApiProfileForm({
         checked={profile.vision}
         onChange={(vision) => onChange({ vision })}
         label="Le modèle lit les images"
-        description="Active l'outil view_image : l'agent regarde ses captures et ses aperçus. À n'activer que si le modèle accepte les images, sinon le service refusera la requête."
+        description="L'agent peut regarder ses captures et ses aperçus. À n'activer que si le modèle accepte les images, sinon le service refusera la requête."
       />
     </Section>
   );
@@ -427,7 +497,11 @@ function LocalModel({ draft, update, expert, models, onRefreshModels, onOpenServ
     <>
       <Section
         title="Modèle local"
-        description="Un fichier .gguf lancé par llama.cpp sur cet ordinateur. Sur Apple Silicon, préfère la version bf16. Sur processeur seul, une version quantifiée (q5_k_m ou q6_k)."
+        description={
+          expert
+            ? "Un fichier .gguf lancé par llama.cpp sur cet ordinateur. Sur Apple Silicon, préfère la version bf16. Sur processeur seul, une version quantifiée (q5_k_m ou q6_k)."
+            : "Un fichier de modèle (.gguf) qui tourne sur cet ordinateur, sans connexion."
+        }
       >
         {models.length > 0 && (
           <ul className="choices">
@@ -461,7 +535,11 @@ function LocalModel({ draft, update, expert, models, onRefreshModels, onOpenServ
             Parcourir
           </button>
           {draft.model_path && (
-            <button type="button" className="button button--quiet-danger" onClick={() => setPath(null)}>
+            <button
+              type="button"
+              className="button button--quiet-danger"
+              onClick={() => setPath(null)}
+            >
               Retirer
             </button>
           )}
@@ -469,65 +547,57 @@ function LocalModel({ draft, update, expert, models, onRefreshModels, onOpenServ
         <p className="hint">
           {models.length === 0 &&
             "Aucun .gguf trouvé dans Téléchargements, Bureau, Documents ou le dossier de modèles d'Agion. "}
-          <button type="button" className="link" onClick={() => void refresh()} disabled={refreshing}>
+          <button
+            type="button"
+            className="link"
+            onClick={() => void refresh()}
+            disabled={refreshing}
+          >
             {refreshing ? "Recherche en cours" : "Chercher à nouveau"}
           </button>
         </p>
-        <Field
-          label="Lecture d'images (facultatif)"
-          hint="Le fichier mmproj-….gguf publié avec un modèle multimodal. Active l'outil view_image, utilise plus de mémoire. Redémarre le serveur après un changement."
-          wide
-        >
-          <div className="field-row">
-            <input
-              value={server.mmproj}
-              placeholder="Chemin du fichier mmproj .gguf"
-              spellCheck={false}
-              onChange={(event) => setServer({ mmproj: event.target.value })}
-            />
-            <button
-              type="button"
-              className="button"
-              onClick={() => void pickGguf((mmproj) => setServer({ mmproj }))}
-            >
-              Parcourir
-            </button>
-            {server.mmproj && (
+        {expert && (
+          <Field
+            label="Lecture d'images (facultatif)"
+            hint="Le fichier mmproj-….gguf publié avec un modèle multimodal. Active l'outil view_image, utilise plus de mémoire. Redémarre le serveur après un changement."
+            wide
+          >
+            <div className="field-row">
+              <input
+                value={server.mmproj}
+                placeholder="Chemin du fichier mmproj .gguf"
+                spellCheck={false}
+                onChange={(event) => setServer({ mmproj: event.target.value })}
+              />
               <button
                 type="button"
-                className="button button--quiet-danger"
-                onClick={() => setServer({ mmproj: "" })}
+                className="button"
+                onClick={() => void pickGguf((mmproj) => setServer({ mmproj }))}
               >
-                Retirer
+                Parcourir
               </button>
-            )}
-          </div>
-        </Field>
+              {server.mmproj && (
+                <button
+                  type="button"
+                  className="button button--quiet-danger"
+                  onClick={() => setServer({ mmproj: "" })}
+                >
+                  Retirer
+                </button>
+              )}
+            </div>
+          </Field>
+        )}
       </Section>
 
       <Section
         title="Serveur local"
-        description="Ces paramètres sont lus au démarrage du serveur. Redémarre-le après un changement."
+        description={
+          expert
+            ? "Ces paramètres sont lus au démarrage du serveur. Redémarre-le après un changement."
+            : "Le programme qui fait tourner le modèle sur cet ordinateur."
+        }
       >
-        <div className="grid">
-          <NumberField
-            label="Contexte"
-            hint="En tokens. Plus grand : conversations plus longues, plus de mémoire utilisée."
-            value={server.ctx}
-            min={512}
-            max={262_144}
-            step={1024}
-            onChange={(ctx) => setServer({ ctx })}
-          />
-          <NumberField
-            label="Couches sur le GPU"
-            hint="99 sur Apple Silicon, 0 pour tout calculer sur le processeur."
-            value={server.gpu_layers}
-            min={-1}
-            max={999}
-            onChange={(gpu_layers) => setServer({ gpu_layers })}
-          />
-        </div>
         <Toggle
           checked={server.auto_start}
           onChange={(auto_start) => setServer({ auto_start })}
@@ -540,6 +610,23 @@ function LocalModel({ draft, update, expert, models, onRefreshModels, onOpenServ
         {expert && (
           <>
             <div className="grid">
+              <NumberField
+                label="Contexte"
+                hint="En tokens. Plus grand : conversations plus longues, plus de mémoire utilisée."
+                value={server.ctx}
+                min={512}
+                max={262_144}
+                step={1024}
+                onChange={(ctx) => setServer({ ctx })}
+              />
+              <NumberField
+                label="Couches sur le GPU"
+                hint="99 sur Apple Silicon, 0 pour tout calculer sur le processeur."
+                value={server.gpu_layers}
+                min={-1}
+                max={999}
+                onChange={(gpu_layers) => setServer({ gpu_layers })}
+              />
               <NumberField
                 label="Port"
                 hint="S'il est pris, le port libre suivant est utilisé."
@@ -563,7 +650,10 @@ function LocalModel({ draft, update, expert, models, onRefreshModels, onOpenServ
                 max={16}
                 onChange={(parallel) => setServer({ parallel })}
               />
-              <Field label="Cache KV" hint="q8_0 réduit la mémoire utilisée, surtout sur processeur.">
+              <Field
+                label="Cache KV"
+                hint="q8_0 réduit la mémoire utilisée, surtout sur processeur."
+              >
                 <select
                   value={server.kv_cache_type}
                   onChange={(event) => setServer({ kv_cache_type: event.target.value })}

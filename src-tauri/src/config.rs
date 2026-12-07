@@ -897,6 +897,10 @@ pub fn auto_import_model(models_dir: &std::path::Path, cfg: &mut Config) -> Opti
     if configured_ok {
         return None;
     }
+    // The user removed the local model and answers with an API: keep it removed.
+    if cfg.model_path.is_none() && matches!(cfg.model.provider, ModelProvider::Api) {
+        return None;
+    }
     let candidates = discover_models(&[models_dir.to_path_buf()]);
     let picked = pick_model_for_platform(&candidates)?;
     let imported = import_model(models_dir, std::path::Path::new(&picked.path)).ok()?;
@@ -1075,6 +1079,18 @@ mod tests {
         // Importing twice is idempotent.
         let again = import_model(&models, &source).unwrap();
         assert_eq!(dest, again);
+    }
+
+    #[test]
+    fn removed_local_model_stays_removed_with_an_api() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Sparse file above the 100 MB floor, so it would be imported without the guard.
+        let model = std::fs::File::create(tmp.path().join("Olala-q5_k_m.gguf")).unwrap();
+        model.set_len(101 * 1024 * 1024).unwrap();
+        let mut cfg = Config::default();
+        cfg.model.provider = ModelProvider::Api;
+        assert!(auto_import_model(tmp.path(), &mut cfg).is_none());
+        assert!(cfg.model_path.is_none());
     }
 
     #[test]

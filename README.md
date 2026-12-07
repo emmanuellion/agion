@@ -37,7 +37,7 @@ va faire et attend un accord :
 
 ![Demande d'autorisation](docs/screenshots/approval-dark.png)
 
-Chaque outil se coupe individuellement dans les réglages :
+Chaque outil se coupe individuellement dans les réglages avancés :
 
 ![Liste des outils](docs/screenshots/tools-light.png)
 
@@ -163,7 +163,7 @@ Placez un fichier `.gguf` compatible dans l'un des dossiers scannés
 
 Chaque outil est déclaré une seule fois dans
 [`src-tauri/src/tools/catalog.rs`](src-tauri/src/tools/catalog.rs) et se
-désactive dans **Réglages, Outils**.
+désactive dans **Réglages, Outils**, avec les réglages avancés.
 
 Les outils sont soumis à l'espace de travail et au mode d'approbation. Python et
 le shell peuvent exécuter du code arbitraire : chaque appel est affiché et
@@ -188,7 +188,7 @@ demande une validation, sauf en mode **Tout autoriser**.
 - **Secrets** : les clés API sont stockées dans `config.json` en clair ; utilise
   une clé dédiée. Les sorties d'audit sont expurgées.
 - **Chemins cliquables** : les exécutables et scripts demandent une confirmation.
-- **Egress web** : liste d'autorisation de domaines dans Réglages → Recherche web.
+- **Egress web** : liste d'autorisation de domaines dans Réglages → Web, avec les réglages avancés.
   Les adresses locales et privées sont refusées, sauf le port d'un serveur que
   l'agent a lancé en arrière-plan hors sandbox (le sandbox Windows isole ses
   serveurs du réseau).

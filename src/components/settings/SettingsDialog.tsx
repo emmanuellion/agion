@@ -1,5 +1,16 @@
 import { useState } from "react";
-import { X } from "lucide-react";
+import {
+  BookOpen,
+  Bot,
+  Brain,
+  Cpu,
+  Globe,
+  Settings2,
+  ShieldCheck,
+  Wrench,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import type { AppInfo, Config, ModelCandidate, SettingsTab } from "../../lib/types";
 import { cn } from "../../lib/format";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
@@ -8,21 +19,31 @@ import { AgentTab } from "./AgentTab";
 import { GeneralTab } from "./GeneralTab";
 import { ModelsTab } from "./ModelsTab";
 import { MemoryTab } from "./MemoryTab";
+import { PermissionsTab } from "./PermissionsTab";
 import { SkillsTab } from "./SkillsTab";
 import { ToolsTab } from "./ToolsTab";
 import { WebTab } from "./WebTab";
 import { Toggle, type TabProps } from "./fields";
 import { useSettingsDraft } from "./useSettingsDraft";
 
-const TABS: Array<[SettingsTab, string]> = [
-  ["models", "Modèles"],
-  ["agent", "Agent"],
-  ["tools", "Outils"],
-  ["web", "Web"],
-  ["skills", "Compétences"],
-  ["memory", "Mémoire"],
-  ["general", "Général"],
+/** Grouped as in the nav: the app, how the agent behaves, what it may use. */
+const GROUPS: Array<Array<[SettingsTab, string, LucideIcon]>> = [
+  [
+    ["general", "Général", Settings2],
+    ["models", "Modèles", Cpu],
+  ],
+  [
+    ["agent", "Agent", Bot],
+    ["skills", "Compétences", BookOpen],
+    ["memory", "Mémoire", Brain],
+  ],
+  [
+    ["tools", "Outils", Wrench],
+    ["web", "Web", Globe],
+    ["permissions", "Autorisations", ShieldCheck],
+  ],
 ];
+const TABS = GROUPS.flat();
 
 interface Props {
   config: Config;
@@ -63,22 +84,30 @@ export function SettingsDialog({
       <Dialog label="Réglages" onClose={requestClose} className="settings">
         <nav className="settings__nav" aria-label="Sections des réglages">
           <h2>Réglages</h2>
-          {TABS.map(([id, label]) => (
-            <button
-              type="button"
-              key={id}
-              className={cn("settings__tab", tab === id && "is-current")}
-              aria-current={tab === id}
-              onClick={() => setTab(id)}
-            >
-              {label}
-            </button>
+          {GROUPS.map((group) => (
+            <div className="settings__group" key={group[0][0]}>
+              {group.map(([id, label, Icon]) => (
+                <button
+                  type="button"
+                  key={id}
+                  className={cn("settings__tab", tab === id && "is-current")}
+                  aria-current={tab === id}
+                  onClick={() => setTab(id)}
+                >
+                  <Icon size={16} strokeWidth={1.75} aria-hidden />
+                  {label}
+                </button>
+              ))}
+            </div>
           ))}
           <div className="settings__expert">
             <Toggle
               checked={expert}
               onChange={(expert_mode) =>
-                setDraft((value) => ({ ...value, ui: { ...value.ui, expert_mode } }))
+                setDraft((value) => ({
+                  ...value,
+                  ui: { ...value.ui, expert_mode },
+                }))
               }
               label="Réglages avancés"
             />
@@ -195,6 +224,8 @@ function TabContent({
       return <SkillsTab {...props} />;
     case "memory":
       return <MemoryTab />;
+    case "permissions":
+      return <PermissionsTab {...props} />;
     case "general":
       return <GeneralTab {...props} appInfo={appInfo} />;
   }

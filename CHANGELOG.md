@@ -13,6 +13,34 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 - Serveurs prêts à connecter : GitHub (jeton personnel), Gmail, Google Drive et
   Google Agenda (client OAuth Google, réutilisé d'un service à l'autre).
 - Un serveur pas encore connecté ne propose pas ses outils au modèle.
+- Réglages, Modèles : le modèle local se retire depuis la liste des
+  connexions dès qu'une API est connectée ; « Ajouter un modèle local » le
+  remet. Il quitte aussi le sélecteur de la zone de saisie.
+- Menu « … » d'une conversation : raccourcis R (renommer) et D (supprimer),
+  flèches pour naviguer.
+
+### Modifié
+
+- Réglages réorganisés : onglets avec icônes, en trois groupes (Général,
+  Modèles ; Agent, Compétences, Mémoire ; Outils, Web, Autorisations). Le
+  nouvel onglet Autorisations réunit la validation des actions, le bac à
+  sable, les dossiers accessibles et le journal d'audit. L'espace de travail
+  passe dans Général.
+- Réglages avancés : emplacements des dossiers, lecture d'images, contexte et
+  couches GPU du serveur local, étapes par message, longueur des réponses,
+  liste outil par outil, résultats par recherche, domaines autorisés et
+  journal d'audit ne s'affichent plus en mode simple.
+- Menu « … » d'une conversation refait : « Ranger dans un projet » ouvre une
+  seconde vue au lieu d'allonger la liste.
+- Zone de saisie : le bouton de réflexion n'affiche que son niveau.
+- Barre latérale : logo et nom de l'application retirés.
+
+### Corrigé
+
+- Un modèle local retiré n'est plus réimporté au démarrage quand une API
+  répond.
+- Le message de refus d'un domaine et celui d'un dossier hors de l'espace de
+  travail indiquent le bon onglet des réglages.
 
 ## [0.2.0] - 2026-12-05
 

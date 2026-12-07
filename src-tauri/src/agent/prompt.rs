@@ -79,7 +79,7 @@ pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode)
         "
 # Chemins
 - Un chemin absolu donné par l'utilisateur se passe tel quel.
-- Un refus « hors de l'espace de travail » ne veut pas dire que le dossier n'existe pas. Explique la limite et indique le réglage : Réglages, Agent, Espace de travail.
+- Un refus « hors de l'espace de travail » ne veut pas dire que le dossier n'existe pas. Explique la limite et indique le réglage : Réglages, Autorisations, avec les réglages avancés.
 ",
     );
 

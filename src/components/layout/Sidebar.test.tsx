@@ -25,6 +25,7 @@ function setup(runs: Record<string, RunMark> = {}) {
     onRename: vi.fn(),
     onOpenProject: vi.fn(),
     onNewInProject: vi.fn(),
+    onDelete: vi.fn(),
   };
   render(
     <Sidebar
@@ -36,7 +37,6 @@ function setup(runs: Record<string, RunMark> = {}) {
       serviceName={null}
       onNew={() => {}}
       onSelect={() => {}}
-      onDelete={() => {}}
       onOpenSettings={() => {}}
       onOpenServer={() => {}}
       {...handlers}
@@ -69,6 +69,7 @@ test("conversations are grouped under their project", () => {
 test("a conversation goes into a new project typed in place", () => {
   const { onMove } = setup();
   fireEvent.click(screen.getByRole("button", { name: "Actions pour « Budget »" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Ranger dans un projet" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Nouveau projet" }));
   const input = screen.getByLabelText("Nom du nouveau projet");
   fireEvent.change(input, { target: { value: " Finances " } });
@@ -95,6 +96,19 @@ test("a conversation at work stays reachable, shows its state and cannot be dele
   fireEvent.click(screen.getByRole("button", { name: "Actions pour « Budget »" }));
   fireEvent.click(screen.getByRole("button", { name: "Actions pour « Site perso »" }));
   expect((screen.getByRole("menuitem", { name: "Supprimer" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("the letter shown in the menu deletes without a click, except while the conversation works", () => {
+  const { onDelete } = setup({ a: { state: "running" } });
+  fireEvent.click(screen.getByRole("button", { name: "Actions pour « Site perso »" }));
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "d" });
+  expect(onDelete).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Actions pour « Site perso »" }));
+
+  fireEvent.click(screen.getByRole("button", { name: "Actions pour « Budget »" }));
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "d" });
+  expect(onDelete).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("menu")).toBeNull();
 });
 
 test("the search finds words inside the messages and shows the passage", async () => {

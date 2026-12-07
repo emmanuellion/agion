@@ -383,7 +383,15 @@ export interface Toast {
   message: string;
 }
 
-export type SettingsTab = "models" | "agent" | "tools" | "web" | "skills" | "memory" | "general";
+export type SettingsTab =
+  | "models"
+  | "agent"
+  | "tools"
+  | "web"
+  | "skills"
+  | "memory"
+  | "permissions"
+  | "general";
 
 export interface WorkspaceTreeEntry {
   name: string;
