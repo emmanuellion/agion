@@ -27,6 +27,7 @@ import {
   modelDisplayName,
 } from "../../lib/format";
 import { Menu, type MenuItem } from "../ui/Menu";
+import { PromptPicker } from "./PromptPicker";
 
 const EFFORTS: Array<MenuItem<ReasoningEffort>> = [
   {
@@ -116,6 +117,8 @@ interface Props {
   onRemoveAttachment: (path: string) => void;
   /** Files are dragged over the window: the box shows where they will land. */
   dropping: boolean;
+  /** A failure to show the user, outside the composer. */
+  onError: (message: string) => void;
 }
 
 /** A pasted file's bytes in base64, without the data URL prefix. */
@@ -150,6 +153,7 @@ export function Composer({
   onAttachData,
   onRemoveAttachment,
   dropping,
+  onError,
 }: Props) {
   const input = useRef<HTMLTextAreaElement>(null);
   const agent = config.agent;
@@ -278,6 +282,15 @@ export function Composer({
             >
               <Paperclip size={14} aria-hidden />
             </button>
+            {config.tools.mcp_servers.some((server) => server.enabled) && (
+              <PromptPicker
+                onInsert={(text) => {
+                  onChange(value.trim() ? `${value.trimEnd()}\n\n${text}` : text);
+                  input.current?.focus();
+                }}
+                onError={onError}
+              />
+            )}
             <Menu
               label="Réflexion"
               value={agent.reasoning_effort}

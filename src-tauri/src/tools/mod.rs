@@ -780,6 +780,7 @@ mod tests {
             description: String::new(),
             schema: json!({}),
             read_only,
+            kind: Default::default(),
         };
         ctx.mcp = std::sync::Arc::new(vec![tool("lire", true), tool("ecrire", false)]);
         let read = ToolRegistry::assess(&ctx, "mcp__srv__lire", &json!({"path": "/etc/hosts"}));

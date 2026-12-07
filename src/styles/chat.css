@@ -1092,3 +1092,14 @@
   border-top: 1px solid var(--line);
   font-size: var(--text-xs);
 }
+
+/* A list still loading, or with nothing to offer. */
+.menu__empty {
+  padding: var(--s2);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.menu__errors {
+  color: var(--danger);
+}

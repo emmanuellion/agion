@@ -175,6 +175,35 @@ pub async fn mcp_list_tools(
     crate::mcp::list_tools(&server).await
 }
 
+/// What the prompt menu of the composer shows: the prompts found, and why a
+/// server gave none.
+#[derive(serde::Serialize)]
+pub struct McpPrompts {
+    pub prompts: Vec<crate::mcp::McpPrompt>,
+    pub errors: Vec<String>,
+}
+
+/// Prompts offered by the MCP servers of the settings. Starts the ones not
+/// running yet.
+#[tauri::command]
+pub async fn mcp_list_prompts(state: State<'_, AppState>) -> Result<McpPrompts, String> {
+    let servers = state.config.read().await.tools.mcp_servers.clone();
+    let (prompts, errors) = crate::mcp::list_prompts(&servers).await;
+    Ok(McpPrompts { prompts, errors })
+}
+
+/// The text of one prompt, written by its server from the arguments given.
+#[tauri::command]
+pub async fn mcp_get_prompt(
+    state: State<'_, AppState>,
+    server: String,
+    name: String,
+    arguments: std::collections::BTreeMap<String, String>,
+) -> Result<String, String> {
+    let servers = state.config.read().await.tools.mcp_servers.clone();
+    crate::mcp::get_prompt(&servers, &server, &name, &arguments).await
+}
+
 /// Signs in to an http MCP server: the browser opens on its sign-in page.
 #[tauri::command]
 pub async fn mcp_connect(

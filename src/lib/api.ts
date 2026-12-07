@@ -18,6 +18,7 @@ import type {
   Skill,
   McpAuthStatus,
   McpServer,
+  McpPrompts,
   McpTool,
   ModelPrice,
   ToolInfo,
@@ -44,6 +45,10 @@ export const api = {
     invoke<ApiProbe>("test_api_connection", { baseUrl, apiKey }),
   listTools: () => invoke<ToolInfo[]>("list_tools"),
   mcpListTools: (server: McpServer) => invoke<McpTool[]>("mcp_list_tools", { server }),
+  /** Starts the MCP servers not running yet. */
+  mcpListPrompts: () => invoke<McpPrompts>("mcp_list_prompts"),
+  mcpGetPrompt: (server: string, name: string, args: Record<string, string>) =>
+    invoke<string>("mcp_get_prompt", { server, name, arguments: args }),
   mcpConnect: (server: McpServer) => invoke<McpAuthStatus>("mcp_connect", { server }),
   mcpDisconnect: (server: McpServer) => invoke<void>("mcp_disconnect", { server }),
   mcpAuthStatus: (servers: McpServer[]) =>

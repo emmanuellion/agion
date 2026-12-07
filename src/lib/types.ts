@@ -212,6 +212,23 @@ export interface McpTool {
   read_only: boolean;
 }
 
+/** A message an MCP server writes for the user, from a few arguments. */
+export interface McpPrompt {
+  server: string;
+  /** Name on the server. */
+  name: string;
+  /** Name shown to the user. */
+  title: string;
+  description: string;
+  arguments: Array<{ name: string; description: string; required: boolean }>;
+}
+
+/** Prompts of the MCP servers, and why a server gave none. */
+export interface McpPrompts {
+  prompts: McpPrompt[];
+  errors: string[];
+}
+
 export type ChatWidth = "narrow" | "medium" | "large";
 
 /** A ready-made request, offered under the composer of an empty conversation. */

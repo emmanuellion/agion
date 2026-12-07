@@ -463,6 +463,12 @@
   margin-top: var(--s1);
 }
 
+/* Arguments of an MCP prompt: the same rhythm as the fields of a project. */
+.prompt-form {
+  display: grid;
+  gap: var(--s4);
+}
+
 /* Undoing the project sits apart from the save. */
 .project__dissolve {
   margin-right: auto;

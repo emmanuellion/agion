@@ -135,6 +135,8 @@ pub fn run() {
             commands::workspace_tree,
             commands::test_api_connection,
             commands::mcp_list_tools,
+            commands::mcp_list_prompts,
+            commands::mcp_get_prompt,
             commands::mcp_connect,
             commands::mcp_disconnect,
             commands::mcp_auth_status,

@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Config } from "../../lib/types";
+import { api } from "../../lib/api";
 import { Composer } from "./Composer";
+
+vi.mock("../../lib/api", () => ({
+  api: { mcpListPrompts: vi.fn(), mcpGetPrompt: vi.fn() },
+  errorMessage: String,
+}));
 
 afterEach(cleanup);
 
@@ -85,6 +91,7 @@ function composer(running: boolean, extra: Partial<Parameters<typeof Composer>[0
       onAttachData={() => {}}
       onRemoveAttachment={() => {}}
       dropping={false}
+      onError={() => {}}
       {...extra}
     />
   );
@@ -178,4 +185,25 @@ test("its own run is not a reason to wait, whatever generates elsewhere", () => 
   expect(screen.queryByText(/Une réponse est en cours/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
   expect(onSend).toHaveBeenCalledTimes(1);
+});
+
+test("the prompts of the MCP servers are offered once a server is on, and one picked joins the draft", async () => {
+  const { rerender } = render(composer(false));
+  expect(screen.queryByRole("button", { name: /Prompts/ })).toBeNull();
+
+  const server = { name: "docs", enabled: true } as Config["tools"]["mcp_servers"][number];
+  const config = { ...CONFIG, tools: { ...CONFIG.tools, mcp_servers: [server] } };
+  const onChange = vi.fn();
+  vi.mocked(api.mcpListPrompts).mockResolvedValue({
+    prompts: [
+      { server: "docs", name: "bonjour", title: "Bonjour", description: "", arguments: [] },
+    ],
+    errors: [],
+  });
+  vi.mocked(api.mcpGetPrompt).mockResolvedValue("Dis bonjour.");
+  rerender(composer(false, { config, onChange, value: "Contexte : réunion.  " }));
+  fireEvent.click(screen.getByRole("button", { name: /Prompts/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /Bonjour/ }));
+  // Added after what is already written, never in its place.
+  await waitFor(() => expect(onChange).toHaveBeenCalledWith("Contexte : réunion.\n\nDis bonjour."));
 });

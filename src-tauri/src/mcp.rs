@@ -2,12 +2,14 @@
 //! over stdio (one JSON-RPC message per line) or Streamable HTTP.
 //!
 //! A server starts on first use and stays up until Agion exits or its
-//! settings change. Its tools are offered as `mcp__<server>__<tool>`.
+//! settings change. Its tools are offered as `mcp__<server>__<tool>`. Its
+//! resources are read through two tools Agion adds, and its prompts are
+//! offered to the user in the composer.
 
 use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -47,6 +49,38 @@ pub struct McpTool {
     pub schema: Value,
     /// The server says the tool changes nothing (annotations.readOnlyHint).
     pub read_only: bool,
+    #[serde(skip)]
+    pub kind: Kind,
+}
+
+/// What a call of the tool does on its server.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Kind {
+    /// One of the server's own tools.
+    #[default]
+    Tool,
+    /// Added by Agion for a server with resources, which are not tools there.
+    ListResources,
+    ReadResource,
+}
+
+/// A message a server writes for the user, from a few arguments.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct McpPrompt {
+    pub server: String,
+    /// Name on the server.
+    pub name: String,
+    /// Name shown to the user.
+    pub title: String,
+    pub description: String,
+    pub arguments: Vec<PromptArgument>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PromptArgument {
+    pub name: String,
+    pub description: String,
+    pub required: bool,
 }
 
 /// Tools offered to the model for one run.
@@ -73,6 +107,9 @@ struct Connection {
     link: Link,
     next_id: u64,
     tools: Option<Vec<McpTool>>,
+    /// What the server said it offers when the connection opened; Null when
+    /// it said nothing.
+    capabilities: Value,
 }
 
 enum Link {
@@ -223,14 +260,18 @@ async fn open_stdio(server: &McpServer) -> Result<Connection, String> {
         link: Link::Stdio(Process { child, stdin, stdout, stderr }),
         next_id: 1,
         tools: None,
+        capabilities: Value::Null,
     };
-    if let Err(error) = request(&mut conn, "initialize", initialize_params(), START_TIMEOUT).await {
-        let detail = match &conn.link {
-            Link::Stdio(process) => stderr_tail(process),
-            Link::Http(_) => String::new(),
-        };
-        kill(&mut conn);
-        return Err(if detail.is_empty() { error } else { format!("{error} — {detail}") });
+    match request(&mut conn, "initialize", initialize_params(), START_TIMEOUT).await {
+        Ok(result) => conn.capabilities = result["capabilities"].clone(),
+        Err(error) => {
+            let detail = match &conn.link {
+                Link::Stdio(process) => stderr_tail(process),
+                Link::Http(_) => String::new(),
+            };
+            kill(&mut conn);
+            return Err(if detail.is_empty() { error } else { format!("{error} — {detail}") });
+        }
     }
     notify(&mut conn, "notifications/initialized").await?;
     Ok(conn)
@@ -286,9 +327,11 @@ async fn open_http(server: &McpServer) -> Result<Connection, String> {
         link: Link::Http(Http { client, server: server.clone(), session: None, protocol: Some(MODERN.into()), broken: false }),
         next_id: 1,
         tools: None,
+        capabilities: Value::Null,
     };
     // A server of the 2026-07-28 version answers server/discover; older ones refuse it.
-    if request(&mut conn, "server/discover", json!({}), LIST_TIMEOUT).await.is_ok() {
+    if let Ok(found) = request(&mut conn, "server/discover", json!({}), LIST_TIMEOUT).await {
+        conn.capabilities = found["capabilities"].clone();
         return Ok(conn);
     }
     let id = conn.next_id;
@@ -303,6 +346,7 @@ async fn open_http(server: &McpServer) -> Result<Connection, String> {
     match answer {
         Ok(result) => {
             http.protocol = Some(result["protocolVersion"].as_str().unwrap_or(PROTOCOL).to_string());
+            conn.capabilities = result["capabilities"].clone();
             notify(&mut conn, "notifications/initialized").await?;
         }
         // Stateless servers (Google Workspace) answer without a session: carry on.
@@ -609,6 +653,34 @@ async fn connection(server: &McpServer) -> Result<Guard, String> {
     Ok(guard)
 }
 
+/// Whether the server said it offers `what` (resources, prompts). One that
+/// said nothing at all is not asked: it would cost every run a refusal.
+fn offers(conn: &Connection, what: &str) -> bool {
+    conn.capabilities.get(what).is_some()
+}
+
+/// Every entry of a list a server gives page by page; `key` names the array
+/// of each page.
+async fn pages(conn: &mut Connection, method: &str, key: &str) -> Result<Vec<Value>, String> {
+    let mut entries = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..20 {
+        let params = match &cursor {
+            Some(cursor) => json!({"cursor": cursor}),
+            None => json!({}),
+        };
+        let mut page = request(conn, method, params, LIST_TIMEOUT).await?;
+        if let Some(found) = page[key].as_array_mut() {
+            entries.append(found);
+        }
+        cursor = page["nextCursor"].as_str().map(str::to_string);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(entries)
+}
+
 /// Tools of one server, listed once per connection and again after the
 /// server says they changed.
 pub async fn list_tools(server: &McpServer) -> Result<Vec<McpTool>, String> {
@@ -616,49 +688,210 @@ pub async fn list_tools(server: &McpServer) -> Result<Vec<McpTool>, String> {
     if let Some(tools) = &conn.tools {
         return Ok(tools.clone());
     }
+    let listed = match pages(&mut conn, "tools/list", "tools").await {
+        Ok(listed) => listed,
+        // A server of resources or prompts alone has no tool to list, and said so.
+        Err(_) if !offers(&conn, "tools") && (offers(&conn, "resources") || offers(&conn, "prompts")) => Vec::new(),
+        Err(error) => return Err(error),
+    };
     let mut tools = Vec::new();
-    let mut cursor: Option<String> = None;
-    for _ in 0..20 {
-        let params = match &cursor {
-            Some(cursor) => json!({"cursor": cursor}),
-            None => json!({}),
+    for tool in &listed {
+        let Some(name) = tool["name"].as_str() else {
+            continue;
         };
-        let page = request(&mut conn, "tools/list", params, LIST_TIMEOUT).await?;
-        for tool in page["tools"].as_array().into_iter().flatten() {
-            let Some(name) = tool["name"].as_str() else {
-                continue;
-            };
-            let mut schema = tool["inputSchema"].clone();
-            if !schema.is_object() {
-                schema = json!({});
-            }
-            schema["type"] = json!("object");
-            if !schema["properties"].is_object() {
-                schema["properties"] = json!({});
-            }
-            let description: String = tool["description"]
-                .as_str()
-                .unwrap_or(name)
-                .chars()
-                .take(MAX_DESCRIPTION)
-                .collect();
-            tools.push(McpTool {
-                server: server.name.clone(),
-                tool: name.to_string(),
-                name: exposed_name(&server.name, name),
-                description,
-                schema,
-                read_only: tool["annotations"]["readOnlyHint"].as_bool() == Some(true),
-            });
+        let mut schema = tool["inputSchema"].clone();
+        if !schema.is_object() {
+            schema = json!({});
         }
-        cursor = page["nextCursor"].as_str().map(str::to_string);
-        if cursor.is_none() {
-            break;
+        schema["type"] = json!("object");
+        if !schema["properties"].is_object() {
+            schema["properties"] = json!({});
+        }
+        let description: String = tool["description"]
+            .as_str()
+            .unwrap_or(name)
+            .chars()
+            .take(MAX_DESCRIPTION)
+            .collect();
+        tools.push(McpTool {
+            server: server.name.clone(),
+            tool: name.to_string(),
+            name: exposed_name(&server.name, name),
+            description,
+            schema,
+            read_only: tool["annotations"]["readOnlyHint"].as_bool() == Some(true),
+            kind: Kind::Tool,
+        });
+    }
+    if offers(&conn, "resources") {
+        for extra in resource_tools(&server.name) {
+            // A tool of the server with the same name keeps it.
+            if !tools.iter().any(|known| known.name == extra.name) {
+                tools.push(extra);
+            }
         }
     }
     conn.tools = Some(tools.clone());
     failures().lock().unwrap().remove(&server.name);
     Ok(tools)
+}
+
+/// The two tools Agion adds for a server with resources: the model lists
+/// them, then reads the one it needs.
+fn resource_tools(server: &str) -> [McpTool; 2] {
+    let tool = |kind, tool: &str, description: &str, schema: Value| McpTool {
+        server: server.to_string(),
+        tool: tool.to_string(),
+        name: exposed_name(server, tool),
+        description: description.to_string(),
+        schema,
+        read_only: true,
+        kind,
+    };
+    [
+        tool(
+            Kind::ListResources,
+            "list_resources",
+            "Liste les ressources que ce serveur met à disposition (documents, fiches, fichiers) avec leur uri, et les modèles d'uri de celles qu'il construit à la demande.",
+            json!({"type": "object", "properties": {}}),
+        ),
+        tool(
+            Kind::ReadResource,
+            "read_resource",
+            "Lit une ressource de ce serveur par son uri, prise dans list_resources ou construite à partir d'un de ses modèles.",
+            json!({
+                "type": "object",
+                "properties": {"uri": {"type": "string", "description": "uri exacte de la ressource"}},
+                "required": ["uri"]
+            }),
+        ),
+    ]
+}
+
+/// The fields of a listed entry the model needs, without the absent ones.
+fn brief(entry: &Value, fields: &[&str]) -> Value {
+    let kept = fields.iter().filter_map(|field| {
+        let text = entry[*field].as_str().filter(|text| !text.is_empty())?;
+        Some((field.to_string(), json!(text)))
+    });
+    Value::Object(kept.collect())
+}
+
+/// Resources of a server, and the uri templates of the ones it builds on demand.
+async fn list_resources(conn: &mut Connection) -> Result<Value, String> {
+    let resources = pages(conn, "resources/list", "resources").await?;
+    // Templates are optional: a server without any refuses the method.
+    let templates = pages(conn, "resources/templates/list", "resourceTemplates").await.unwrap_or_default();
+    let resources: Vec<Value> =
+        resources.iter().map(|entry| brief(entry, &["uri", "name", "description", "mimeType"])).collect();
+    let templates: Vec<Value> =
+        templates.iter().map(|entry| brief(entry, &["uriTemplate", "name", "description", "mimeType"])).collect();
+    Ok(json!({"resources": resources, "templates": templates}))
+}
+
+/// The text of one resource. Binary content is named, not shown.
+async fn read_resource(conn: &mut Connection, args: &Value) -> Result<Value, String> {
+    let uri = args["uri"].as_str().map(str::trim).filter(|uri| !uri.is_empty()).ok_or("uri manquante")?;
+    let result = request(conn, "resources/read", json!({"uri": uri}), CALL_TIMEOUT).await?;
+    let parts: Vec<String> = result["contents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|part| match part["text"].as_str() {
+            Some(text) => text.to_string(),
+            None => format!("[contenu binaire {} non affiché]", part["mimeType"].as_str().unwrap_or("inconnu")),
+        })
+        .collect();
+    Ok(json!({"uri": uri, "content": parts.join("\n")}))
+}
+
+/// Prompts of one server, behind the same gate as its tools: signed in, not
+/// just failed, started within discover's bound.
+async fn prompts_of(server: &McpServer) -> Result<Vec<McpPrompt>, String> {
+    discover_one(server).await?;
+    let mut conn = connection(server).await?;
+    if !offers(&conn, "prompts") {
+        return Ok(Vec::new());
+    }
+    let listed = pages(&mut conn, "prompts/list", "prompts")
+        .await
+        .map_err(|error| format!("serveur MCP « {} » : {error}", server.name))?;
+    let text = |value: &Value| value.as_str().unwrap_or_default().trim().to_string();
+    let prompts = listed.iter().filter_map(|prompt| {
+        let name = prompt["name"].as_str().filter(|name| !name.is_empty())?;
+        let title = Some(text(&prompt["title"])).filter(|title| !title.is_empty());
+        Some(McpPrompt {
+            server: server.name.clone(),
+            name: name.to_string(),
+            title: title.unwrap_or_else(|| name.to_string()),
+            description: text(&prompt["description"]).chars().take(MAX_DESCRIPTION).collect(),
+            arguments: prompt["arguments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|argument| {
+                    Some(PromptArgument {
+                        name: argument["name"].as_str().filter(|name| !name.is_empty())?.to_string(),
+                        description: text(&argument["description"]),
+                        required: argument["required"].as_bool() == Some(true),
+                    })
+                })
+                .collect(),
+        })
+    });
+    Ok(prompts.collect())
+}
+
+/// Prompts of every enabled server. A server that fails is left out and
+/// named in the returned errors, like its tools.
+pub async fn list_prompts(servers: &[McpServer]) -> (Vec<McpPrompt>, Vec<String>) {
+    let enabled = servers.iter().filter(|server| server.enabled && !server.name.trim().is_empty());
+    let results = futures_util::future::join_all(enabled.map(prompts_of)).await;
+    let mut prompts = Vec::new();
+    let mut errors = Vec::new();
+    for result in results {
+        match result {
+            Ok(found) => prompts.extend(found),
+            Err(error) => errors.push(error),
+        }
+    }
+    (prompts, errors)
+}
+
+/// The text of a prompt, written by its server from the user's arguments.
+pub async fn get_prompt(
+    servers: &[McpServer],
+    server: &str,
+    name: &str,
+    arguments: &BTreeMap<String, String>,
+) -> Result<String, String> {
+    let server = servers
+        .iter()
+        .find(|known| known.enabled && known.name == server)
+        .ok_or_else(|| format!("serveur MCP « {server} » absent des réglages"))?;
+    let mut conn = connection(server).await?;
+    let params = json!({"name": name, "arguments": arguments});
+    let result = request(&mut conn, "prompts/get", params, LIST_TIMEOUT).await?;
+    let text = prompt_text(&result);
+    if text.is_empty() {
+        return Err("ce prompt ne contient aucun texte".into());
+    }
+    Ok(text)
+}
+
+/// The messages of a prompt as one text. The user reads it in the composer
+/// and sends it under their own name, so the roles are not kept.
+fn prompt_text(result: &Value) -> String {
+    let texts = result["messages"].as_array().into_iter().flatten().filter_map(|message| {
+        let content = &message["content"];
+        let text = match content["type"].as_str() {
+            Some("text") => content["text"].as_str(),
+            Some("resource") => content["resource"]["text"].as_str(),
+            _ => None,
+        };
+        text.map(str::trim).filter(|text| !text.is_empty())
+    });
+    texts.collect::<Vec<_>>().join("\n\n")
 }
 
 /// Last discover failure of each server: its signature, when, and why.
@@ -772,6 +1005,11 @@ pub async fn call_asking(servers: &[McpServer], tool: &McpTool, args: &Value, as
         .find(|server| server.name == tool.server)
         .ok_or_else(|| format!("serveur MCP « {} » absent des réglages", tool.server))?;
     let mut conn = connection(server).await?;
+    match tool.kind {
+        Kind::Tool => {}
+        Kind::ListResources => return list_resources(&mut conn).await,
+        Kind::ReadResource => return read_resource(&mut conn, args).await,
+    }
     let arguments = if args.is_object() { args.clone() } else { json!({}) };
     let first = json!({"name": tool.tool, "arguments": arguments});
     let mut result = request(&mut conn, "tools/call", first.clone(), CALL_TIMEOUT).await?;
@@ -949,6 +1187,141 @@ for line in sys.stdin:
             enabled: true,
             ..Default::default()
         })
+    }
+
+    /// A server without any tool: resources (two pages, one template) and prompts.
+    const FAKE_DOCS: &str = r##"
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method, params = msg["method"], msg.get("params", {})
+    error = None
+    if method == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"resources": {}, "prompts": {}}, "serverInfo": {"name": "docs", "version": "1"}}
+    elif method == "resources/list":
+        if "cursor" in params:
+            result = {"resources": [{"uri": "doc://guide", "name": "Guide", "description": "Le guide", "mimeType": "text/markdown"}]}
+        else:
+            result = {"resources": [{"uri": "doc://logo", "name": "Logo"}], "nextCursor": "p2"}
+    elif method == "resources/templates/list":
+        result = {"resourceTemplates": [{"uriTemplate": "doc://page/{n}", "name": "Page"}]}
+    elif method == "resources/read":
+        uri = params["uri"]
+        if uri == "doc://guide":
+            result = {"contents": [{"uri": uri, "mimeType": "text/markdown", "text": "# Guide"}]}
+        elif uri == "doc://logo":
+            result = {"contents": [{"uri": uri, "mimeType": "image/png", "blob": "AAAA"}]}
+        else:
+            error = "ressource inconnue"
+    elif method == "prompts/list":
+        result = {"prompts": [
+            {"name": "resume", "title": "Resumer", "description": "Resume un texte", "arguments": [{"name": "texte", "description": "Le texte", "required": True}, {"name": "ton"}]},
+            {"name": "vide"}
+        ]}
+    elif method == "prompts/get":
+        if params["name"] == "resume":
+            result = {"messages": [
+                {"role": "user", "content": {"type": "text", "text": "Resume : " + params["arguments"]["texte"]}},
+                {"role": "user", "content": {"type": "resource", "resource": {"uri": "doc://guide", "text": "# Guide"}}},
+                {"role": "user", "content": {"type": "image", "data": "AAAA", "mimeType": "image/png"}}
+            ]}
+        else:
+            result = {"messages": []}
+    else:
+        error = "methode inconnue : " + method
+    if error:
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": error}}), flush=True)
+    else:
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+"##;
+
+    fn docs_server(dir: &std::path::Path, name: &str) -> Option<McpServer> {
+        let mut server = fake_server(dir, name)?;
+        let script = dir.join("fake_docs.py");
+        std::fs::write(&script, FAKE_DOCS).unwrap();
+        server.args = vec!["-u".into(), script.to_string_lossy().to_string()];
+        Some(server)
+    }
+
+    #[tokio::test]
+    async fn a_server_with_resources_gets_tools_to_list_and_read_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(server) = docs_server(dir.path(), "docs-res") else {
+            return;
+        };
+        let servers = std::slice::from_ref(&server);
+        // No tool of its own, which is not a failure: only the two Agion adds.
+        let (tools, errors) = discover(servers).await;
+        assert!(errors.is_empty(), "{errors:?}");
+        let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
+        assert_eq!(names, ["mcp__docs-res__list_resources", "mcp__docs-res__read_resource"]);
+        assert!(tools.iter().all(|tool| tool.read_only));
+
+        let listed = call(servers, &tools[0], &json!({})).await.unwrap();
+        assert_eq!(
+            listed,
+            json!({
+                "resources": [
+                    {"uri": "doc://logo", "name": "Logo"},
+                    {"uri": "doc://guide", "name": "Guide", "description": "Le guide", "mimeType": "text/markdown"}
+                ],
+                "templates": [{"uriTemplate": "doc://page/{n}", "name": "Page"}]
+            })
+        );
+        let read = call(servers, &tools[1], &json!({"uri": " doc://guide "})).await.unwrap();
+        assert_eq!(read, json!({"uri": "doc://guide", "content": "# Guide"}));
+        let binary = call(servers, &tools[1], &json!({"uri": "doc://logo"})).await.unwrap();
+        assert_eq!(binary["content"], "[contenu binaire image/png non affiché]");
+        assert_eq!(call(servers, &tools[1], &json!({})).await.unwrap_err(), "uri manquante");
+        let unknown = call(servers, &tools[1], &json!({"uri": "doc://rien"})).await.unwrap_err();
+        assert!(unknown.contains("ressource inconnue"), "{unknown}");
+        stop("docs-res");
+    }
+
+    #[tokio::test]
+    async fn prompts_are_listed_for_the_user_and_written_by_their_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let (Some(docs), Some(calc)) = (docs_server(dir.path(), "docs-prompts"), fake_server(dir.path(), "calc-prompts"))
+        else {
+            return;
+        };
+        // The second server offers tools only: it is not asked for prompts.
+        let servers = [docs, calc, McpServer { name: "off".into(), command: "agion-no-such-program".into(), ..Default::default() }];
+        let (prompts, errors) = list_prompts(&servers).await;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(
+            prompts[0],
+            McpPrompt {
+                server: "docs-prompts".into(),
+                name: "resume".into(),
+                title: "Resumer".into(),
+                description: "Resume un texte".into(),
+                arguments: vec![
+                    PromptArgument { name: "texte".into(), description: "Le texte".into(), required: true },
+                    PromptArgument { name: "ton".into(), description: String::new(), required: false },
+                ],
+            }
+        );
+        // Without a title, the name is shown.
+        assert_eq!((prompts[1].title.as_str(), prompts[1].arguments.len()), ("vide", 0));
+
+        // Text and embedded resource are kept, the image is left out.
+        let arguments = BTreeMap::from([("texte".to_string(), "abc".to_string())]);
+        let text = get_prompt(&servers, "docs-prompts", "resume", &arguments).await.unwrap();
+        assert_eq!(text, "Resume : abc\n\n# Guide");
+        let empty = get_prompt(&servers, "docs-prompts", "vide", &BTreeMap::new()).await.unwrap_err();
+        assert!(empty.contains("aucun texte"), "{empty}");
+        assert!(get_prompt(&servers, "off", "resume", &arguments).await.unwrap_err().contains("absent"));
+        stop("docs-prompts");
+        stop("calc-prompts");
+
+        let broken = McpServer { name: "absent-prompts".into(), command: "agion-no-such-program".into(), enabled: true, ..Default::default() };
+        let (none, errors) = list_prompts(&[broken]).await;
+        assert!(none.is_empty());
+        assert!(errors[0].contains("absent-prompts"), "{errors:?}");
     }
 
     #[tokio::test]
@@ -1170,6 +1543,7 @@ event: message\ndata: {\"jsonrpc\": \"2.0\", \"id\": 3,\ndata:\"result\": {\"con
             description: String::new(),
             schema: json!({}),
             read_only: false,
+            kind: Kind::Tool,
         };
         let servers = std::slice::from_ref(&server);
         let text = call(servers, &tool, &json!(null)).await.unwrap();
@@ -1213,6 +1587,7 @@ event: message\ndata: {\"jsonrpc\": \"2.0\", \"id\": 3,\ndata:\"result\": {\"con
             description: String::new(),
             schema: json!({}),
             read_only: false,
+            kind: Kind::Tool,
         };
         let text = call(std::slice::from_ref(&server), &tool, &json!({})).await.unwrap();
         stop("split-test");
@@ -1276,6 +1651,7 @@ data: {\"jsonrpc\": \"2.0\", \"id\": 4, \"result\": {\"content\": [{\"type\": \"
             description: String::new(),
             schema: json!({}),
             read_only: false,
+            kind: Kind::Tool,
         };
         let servers = std::slice::from_ref(&server);
         let asked = Arc::new(Mutex::new(Vec::new()));
@@ -1332,6 +1708,7 @@ data: {\"jsonrpc\": \"2.0\", \"id\": 4, \"result\": {\"content\": [{\"type\": \"
             description: String::new(),
             schema: json!({}),
             read_only: false,
+            kind: Kind::Tool,
         };
         let servers = std::slice::from_ref(&server);
         let offered = Arc::new(Mutex::new(Vec::new()));

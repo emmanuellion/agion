@@ -15,7 +15,8 @@ export interface MenuItem<T extends string> {
 interface Props<T extends string> {
   /** Accessible name of the menu, also its heading. */
   label: string;
-  value: T;
+  /** The item in use. Without one, the items are actions, not a choice. */
+  value?: T;
   items: Array<MenuItem<T>>;
   onSelect: (id: T) => void;
   /** Content of the button that opens the menu. */
@@ -24,9 +25,13 @@ interface Props<T extends string> {
   /** Extra row under the items, a link to the full settings for example. */
   footer?: (close: () => void) => ReactNode;
   tone?: "default" | "warning";
+  /** Called each time the list opens, to load its items for example. */
+  onOpen?: () => void;
+  /** Shown in place of the items while there is none. */
+  empty?: ReactNode;
 }
 
-/** Button that opens a single-choice list above itself. */
+/** Button that opens a list above itself: one choice among several, or actions. */
 export function Menu<T extends string>({
   label,
   value,
@@ -36,6 +41,8 @@ export function Menu<T extends string>({
   disabled,
   footer,
   tone = "default",
+  onOpen,
+  empty,
 }: Props<T>) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -65,7 +72,10 @@ export function Menu<T extends string>({
         ref={trigger}
         type="button"
         className={cn("menu__trigger", tone === "warning" && "is-warning")}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          if (!open) onOpen?.();
+          setOpen(!open);
+        }}
         disabled={disabled}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -78,15 +88,16 @@ export function Menu<T extends string>({
       {open && (
         <div className="menu__popover" role="menu" aria-label={label} ref={list} onKeyDown={move}>
           <div className="menu__heading">{label}</div>
-          {items.map((item) => (
+          {items.length === 0 && empty && <div className="menu__empty">{empty}</div>}
+          {items.map((item, index) => (
             <button
               type="button"
               key={item.id}
-              role="menuitemradio"
-              aria-checked={item.id === value}
+              role={value === undefined ? "menuitem" : "menuitemradio"}
+              aria-checked={value === undefined ? undefined : item.id === value}
               className="menu__item"
               disabled={item.disabled}
-              autoFocus={item.id === value}
+              autoFocus={value === undefined ? index === 0 : item.id === value}
               onClick={() => {
                 onSelect(item.id);
                 close();

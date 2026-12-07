@@ -598,6 +598,7 @@ export default function App() {
           context={stats?.context ?? null}
           elsewhere={blockingRun(run.runs, sessions, currentId, runCapacity(config))}
           queued={waiting.map((item) => item.text || "Pièces jointes")}
+          onError={(message) => toast("error", message)}
           onOpenSession={selectSession}
           attachments={currentId ? (pending[currentId] ?? []) : []}
           onAttachFiles={(paths) => void attach((id) => api.addAttachments(id, paths))}
