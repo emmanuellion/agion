@@ -102,7 +102,7 @@ interface Props {
   onOpenSettings: (tab: SettingsTab) => void;
   /** Prompt size of the last request against the context budget. */
   context: { tokens: number; budget: number } | null;
-  /** Conversation generating elsewhere. One run at a time: sending waits for it. */
+  /** Conversation generating elsewhere when no other run can start: sending waits for it. */
   elsewhere: { id: string; title: string } | null;
   onOpenSession: (id: string) => void;
   /** Files joined to the next message, already copied next to the conversation. */

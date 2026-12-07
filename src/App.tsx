@@ -7,11 +7,11 @@ import type {
   ModelCandidate,
   ProjectConfig,
   ServerStatus,
-  SessionSummary,
   SettingsTab,
 } from "./lib/types";
 import { api, errorMessage } from "./lib/api";
 import { activeModelName, activeProfile, cn, shortcut } from "./lib/format";
+import { blockingRun, runCapacity } from "./lib/runs";
 import { serverActionAfterSave } from "./lib/serverAction";
 import { useApiModels } from "./hooks/useApiModels";
 import { useFileDrop } from "./hooks/useFileDrop";
@@ -54,17 +54,6 @@ function conversationStats(run: AgentRun): ConversationStats | null {
         context: run.context,
       }
     : null;
-}
-
-/** The other conversation generating now, if any: the backend runs one at a time. */
-function runningElsewhere(
-  runs: AgentRun["runs"],
-  sessions: SessionSummary[],
-  currentId: string | null,
-): { id: string; title: string } | null {
-  const id = Object.keys(runs).find((key) => key !== currentId && runs[key].state === "running");
-  if (!id) return null;
-  return { id, title: sessions.find((item) => item.id === id)?.title ?? "une autre conversation" };
 }
 
 /** True when the chosen provider has no usable model to talk to. */
@@ -558,7 +547,7 @@ export default function App() {
           onModelChange={(choice) => void selectModel(choice)}
           onOpenSettings={setSettingsTab}
           context={stats?.context ?? null}
-          elsewhere={runningElsewhere(run.runs, sessions, currentId)}
+          elsewhere={blockingRun(run.runs, sessions, currentId, runCapacity(config))}
           onOpenSession={selectSession}
           attachments={currentId ? (pending[currentId] ?? []) : []}
           onAttachFiles={(paths) => void attach((id) => api.addAttachments(id, paths))}

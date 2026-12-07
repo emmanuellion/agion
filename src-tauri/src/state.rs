@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -105,8 +105,8 @@ pub struct AppState {
     /// Pending approvals: the value of the choice picked, None for a refusal.
     pub approvals: Arc<Mutex<HashMap<String, oneshot::Sender<Option<String>>>>>,
     pub cancels: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
-    /// Session id of the one generation allowed at a time.
-    pub running: Arc<Mutex<Option<String>>>,
+    /// Conversations generating now: one run each, several at once.
+    pub running: Arc<Mutex<HashSet<String>>>,
     pub paths: AppPaths,
     pub http: reqwest::Client,
 }
@@ -162,7 +162,7 @@ impl AppState {
             sessions: Arc::new(RwLock::new(map)),
             approvals: Arc::new(Mutex::new(HashMap::new())),
             cancels: Arc::new(Mutex::new(HashMap::new())),
-            running: Arc::new(Mutex::new(None)),
+            running: Arc::new(Mutex::new(HashSet::new())),
             paths,
             http,
         }

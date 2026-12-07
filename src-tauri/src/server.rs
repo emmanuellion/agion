@@ -470,7 +470,7 @@ pub async fn idle_watch(app: AppHandle, state: AppState) {
             )
         };
         // A run in progress on the local model keeps it loaded.
-        let busy = local && state.running.lock().await.is_some();
+        let busy = local && !state.running.lock().await.is_empty();
         let unloaded = {
             let mut server = state.server.lock().await;
             if busy {

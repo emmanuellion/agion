@@ -484,7 +484,7 @@ pub async fn get_session(state: State<'_, AppState>, id: String) -> Result<Sessi
 
 #[tauri::command]
 pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    if state.running.lock().await.as_deref() == Some(id.as_str()) {
+    if state.running.lock().await.contains(&id) {
         return Err("impossible de supprimer une conversation en cours de génération".into());
     }
     state.sessions.write().await.remove(&id);
@@ -545,7 +545,7 @@ pub async fn set_session_workspace(
     id: String,
     workspace: Option<String>,
 ) -> Result<Session, String> {
-    if state.running.lock().await.as_deref() == Some(id.as_str()) {
+    if state.running.lock().await.contains(&id) {
         return Err("impossible de changer de dossier pendant une génération".into());
     }
     let workspace = workspace
@@ -702,20 +702,50 @@ async fn start_run(
     attachments: Vec<crate::attachments::Attachment>,
 ) -> Result<(), String> {
     {
+        let limit = run_limit(&*state.config.read().await);
         let mut running = state.running.lock().await;
-        if running.is_some() {
-            return Err("Une génération est déjà en cours. Arrête-la ou attends la fin.".into());
-        }
-        *running = Some(session_id.clone());
+        reserve_run(&mut running, &session_id, limit)?;
     }
     let result = prepare_and_spawn(app, state, session_id.clone(), content, attachments).await;
     if result.is_err() {
-        let mut running = state.running.lock().await;
-        if running.as_deref() == Some(session_id.as_str()) {
-            *running = None;
-        }
+        state.running.lock().await.remove(&session_id);
     }
     result
+}
+
+/// Conversations an API answers at once. A local model has the slots of its
+/// server: one unless the settings say more.
+const MAX_API_RUNS: usize = 4;
+
+/// How many conversations may generate at once, and why not more.
+fn run_limit(cfg: &Config) -> (usize, &'static str) {
+    match cfg.model.provider {
+        ModelProvider::Api => (
+            MAX_API_RUNS,
+            "Quatre conversations génèrent déjà. Attends la fin de l'une d'elles.",
+        ),
+        ModelProvider::Local => (
+            cfg.server.parallel.max(1) as usize,
+            "Le modèle local répond déjà à une autre conversation. Attends la fin, ou augmente « Requêtes en parallèle » dans les réglages du serveur.",
+        ),
+    }
+}
+
+/// Takes a place for the run of a conversation, unless it already has one
+/// or every place is taken.
+fn reserve_run(
+    running: &mut std::collections::HashSet<String>,
+    session_id: &str,
+    (limit, full): (usize, &'static str),
+) -> Result<(), String> {
+    if running.contains(session_id) {
+        return Err("Cette conversation génère déjà une réponse. Arrête-la ou attends la fin.".into());
+    }
+    if running.len() >= limit {
+        return Err(full.into());
+    }
+    running.insert(session_id.to_string());
+    Ok(())
 }
 
 async fn prepare_and_spawn(
@@ -948,10 +978,7 @@ async fn spawn_run(
             );
         }
         state_clone.cancels.lock().await.remove(&cancel_id);
-        let mut running = state_clone.running.lock().await;
-        if running.as_deref() == Some(cancel_id.as_str()) {
-            *running = None;
-        }
+        state_clone.running.lock().await.remove(&cancel_id);
     });
 }
 
@@ -1337,10 +1364,34 @@ mod tests {
             sessions: Arc::new(RwLock::new(HashMap::from([(session.id.clone(), session.clone())]))),
             approvals: Arc::new(Mutex::new(HashMap::new())),
             cancels: Arc::new(Mutex::new(HashMap::new())),
-            running: Arc::new(Mutex::new(None)),
+            running: Arc::new(Mutex::new(Default::default())),
             paths,
             http: reqwest::Client::new(),
         }
+    }
+
+    #[test]
+    fn several_conversations_run_at_once_up_to_the_limit_of_the_provider() {
+        let mut cfg = Config::default();
+        let mut running = std::collections::HashSet::new();
+        // A local model has one slot unless its server was given more.
+        assert_eq!(run_limit(&cfg).0, 1);
+        reserve_run(&mut running, "a", run_limit(&cfg)).unwrap();
+        let full = reserve_run(&mut running, "b", run_limit(&cfg)).unwrap_err();
+        assert!(full.contains("Requêtes en parallèle"), "{full}");
+        cfg.server.parallel = 2;
+        reserve_run(&mut running, "b", run_limit(&cfg)).unwrap();
+
+        cfg.model.provider = ModelProvider::Api;
+        assert_eq!(run_limit(&cfg).0, MAX_API_RUNS);
+        // One run per conversation, whatever room is left.
+        let twice = reserve_run(&mut running, "a", run_limit(&cfg)).unwrap_err();
+        assert!(twice.contains("génère déjà"), "{twice}");
+        reserve_run(&mut running, "c", run_limit(&cfg)).unwrap();
+        reserve_run(&mut running, "d", run_limit(&cfg)).unwrap();
+        assert!(reserve_run(&mut running, "e", run_limit(&cfg)).is_err());
+        running.remove("a");
+        reserve_run(&mut running, "e", run_limit(&cfg)).unwrap();
     }
 
     #[tokio::test]
