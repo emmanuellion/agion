@@ -104,6 +104,8 @@ interface Props {
   context: { tokens: number; budget: number } | null;
   /** Conversation generating elsewhere when no other run can start: sending waits for it. */
   elsewhere: { id: string; title: string } | null;
+  /** Messages written during the run, which it has not taken yet. */
+  queued?: string[];
   onOpenSession: (id: string) => void;
   /** Files joined to the next message, already copied next to the conversation. */
   attachments: Attachment[];
@@ -141,6 +143,7 @@ export function Composer({
   onOpenSettings,
   context,
   elsewhere,
+  queued = [],
   onOpenSession,
   attachments,
   onAttachFiles,
@@ -150,8 +153,9 @@ export function Composer({
 }: Props) {
   const input = useRef<HTMLTextAreaElement>(null);
   const agent = config.agent;
-  const canSend =
-    !blocked && !running && !elsewhere && (value.trim().length > 0 || attachments.length > 0);
+  const filled = value.trim().length > 0 || attachments.length > 0;
+  // During its own run the conversation takes messages for the next step, whatever runs elsewhere.
+  const canSend = !blocked && (running || !elsewhere) && filled;
 
   const pick = async () => {
     const picked = await open({ multiple: true, directory: false });
@@ -189,7 +193,17 @@ export function Composer({
           </button>
         </div>
       )}
-      {elsewhere && (
+      {queued.length > 0 && (
+        <ul className="composer__queued" aria-label="Messages en attente">
+          {queued.map((text, index) => (
+            <li key={index} title={text}>
+              <span className="composer__queued-state">En attente</span>
+              <span className="composer__queued-text">{text}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {elsewhere && !running && (
         <p className="composer__elsewhere" role="status">
           Une réponse est en cours dans « {elsewhere.title} ».
           <button type="button" className="link" onClick={() => onOpenSession(elsewhere.id)}>
@@ -228,7 +242,12 @@ export function Composer({
           value={value}
           rows={1}
           // The notice above already says why; the placeholder would only repeat it.
-          placeholder={(!notice && blocked) || "Décris ce que l'agent doit faire"}
+          placeholder={
+            (!notice && blocked) ||
+            (running
+              ? "Écris à l'agent sans attendre : il lira ton message à sa prochaine étape"
+              : "Décris ce que l'agent doit faire")
+          }
           aria-label="Message"
           onChange={(event) => onChange(event.target.value)}
           onPaste={(event) => {
@@ -314,18 +333,24 @@ export function Composer({
             >
               <span className="composer__model">{activeModelName(config)}</span>
             </Menu>
-            {running ? (
+            {running && (
               <button type="button" className="composer__send is-stop" onClick={onStop}>
                 <Square size={11} fill="currentColor" aria-hidden />
                 Arrêter
               </button>
-            ) : (
+            )}
+            {/* During a run the arrow only shows once there is something to send. */}
+            {(!running || filled) && (
               <button
                 type="button"
                 className="composer__send"
                 onClick={onSend}
                 disabled={!canSend}
-                title="Envoyer (Entrée). Maj+Entrée pour une nouvelle ligne."
+                title={
+                  running
+                    ? "Envoyer à l'agent sans attendre la fin (Entrée)"
+                    : "Envoyer (Entrée). Maj+Entrée pour une nouvelle ligne."
+                }
                 aria-label="Envoyer"
               >
                 <ArrowUp size={16} aria-hidden />

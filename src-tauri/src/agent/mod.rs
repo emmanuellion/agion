@@ -56,6 +56,11 @@ pub trait AgentHost: Send + Sync {
     fn is_cancelled(&self) -> bool;
     fn cancel_token(&self) -> &AtomicBool;
     async fn persist(&self, session: &Session);
+    /// Messages the user wrote since the last call, while the run goes on.
+    /// They are handed over once: a host that has none answers nothing.
+    fn take_messages(&self) -> Vec<Message> {
+        Vec::new()
+    }
 }
 
 pub async fn run_agent(
@@ -189,6 +194,11 @@ impl<'a> Run<'a> {
         for step in 1..=max_steps {
             self.check_cancelled()?;
             steps = step;
+            if self.take_user_messages(session).await {
+                // A new request: the model may use its tools again.
+                self.answer_only = false;
+                last_answer = None;
+            }
             // The last step is kept for the answer.
             if step == max_steps {
                 self.answer_only = true;
@@ -232,6 +242,12 @@ impl<'a> Run<'a> {
                 .await;
 
             if tool_calls.is_empty() {
+                // Written while the answer was coming: answered in the same run.
+                if step < max_steps && self.take_user_messages(session).await {
+                    self.answer_only = false;
+                    last_answer = None;
+                    continue;
+                }
                 self.report_silent_end(session, truncated, has_answer, ignored_calls);
                 break;
             }
@@ -247,6 +263,29 @@ impl<'a> Run<'a> {
             prefill_estimated: self.prefill_estimated,
         });
         Ok(self.usage)
+    }
+
+    /// What the user wrote while the run was going joins the conversation
+    /// here, between two steps. True when there was something. A sub-agent
+    /// leaves them to the run that started it.
+    async fn take_user_messages(&mut self, session: &mut Session) -> bool {
+        if self.mode == Mode::SubAgent {
+            return false;
+        }
+        let messages = self.host.take_messages();
+        if messages.is_empty() {
+            return false;
+        }
+        for message in messages {
+            session.messages.push(message.clone());
+            self.host.emit(AgentEvent::Message {
+                session_id: session.id.clone(),
+                message,
+            });
+        }
+        session.touch();
+        self.host.persist(session).await;
+        true
     }
 
     /// Adds one turn's usage and speeds to the run's totals.
@@ -1109,6 +1148,8 @@ mod tests {
         cancel_on_ask: bool,
         /// Valeur choisie parmi celles d'un serveur, proposée ou non.
         pick: Option<&'static str>,
+        /// What the user writes during the run: one batch per call of take_messages.
+        inbox: Mutex<std::collections::VecDeque<Vec<Message>>>,
     }
 
     impl TestHost {
@@ -1119,6 +1160,7 @@ mod tests {
                 cancel: AtomicBool::new(false),
                 cancel_on_ask: false,
                 pick: None,
+                inbox: Mutex::new(Default::default()),
             }
         }
     }
@@ -1153,6 +1195,10 @@ mod tests {
         }
 
         async fn persist(&self, _session: &Session) {}
+
+        fn take_messages(&self) -> Vec<Message> {
+            self.inbox.lock().unwrap().pop_front().unwrap_or_default()
+        }
     }
 
     /// Streams one tool call, as an OpenAI-compatible server would.
@@ -1254,6 +1300,81 @@ mod tests {
             .filter(|message| message.role == "tool")
             .filter_map(|message| message.content.clone())
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_message_written_during_the_run_reaches_the_model_at_the_next_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, server, requests) = recording_model(vec![
+            tool_call("list_dir", json!({"path": "."})),
+            answer("fini"),
+        ])
+        .await;
+        let cfg = config(dir.path());
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Liste"));
+        let host = TestHost::new(true);
+        // Nothing at the first step; the message is there once the tool has run.
+        *host.inbox.lock().unwrap() = [vec![], vec![Message::user("Et trie par date")]].into();
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.abort();
+
+        let roles: Vec<&str> = session.messages.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["user", "assistant", "tool", "user", "assistant"]);
+        // The second request ends with the new message, after the result of the tool.
+        let requests = requests.lock().unwrap();
+        let sent = requests[1]["messages"].as_array().unwrap();
+        assert_eq!(sent.last().unwrap()["content"], "Et trie par date");
+        assert_eq!(sent[sent.len() - 2]["role"], "tool");
+        // The interface learns about it like any other message.
+        let shown = host.events.lock().unwrap().iter().any(|event| {
+            matches!(event, AgentEvent::Message { message, .. } if message.content.as_deref() == Some("Et trie par date"))
+        });
+        assert!(shown);
+    }
+
+    #[tokio::test]
+    async fn a_message_written_during_the_answer_is_answered_in_the_same_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, server, requests) = recording_model(vec![answer("un"), answer("deux")]).await;
+        let cfg = config(dir.path());
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Premier"));
+        let host = TestHost::new(true);
+        *host.inbox.lock().unwrap() = [vec![], vec![Message::user("Second")]].into();
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.abort();
+
+        let said: Vec<_> = session.messages.iter().filter_map(|m| m.content.as_deref()).collect();
+        assert_eq!(said, ["Premier", "un", "Second", "deux"]);
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        let finished = host
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::RunFinished { .. }))
+            .count();
+        assert_eq!(finished, 1);
+    }
+
+    #[tokio::test]
+    async fn a_sub_agent_leaves_the_user_messages_to_its_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = config(dir.path());
+        let client = ChatClient::from_url("http://127.0.0.1:9".into(), reqwest::Client::new());
+        let host = TestHost::new(true);
+        *host.inbox.lock().unwrap() = [vec![Message::user("Pour le parent")]].into();
+        let mut session = Session::new(None);
+        let mut sub = Run::new(&host, &client, &cfg, dir.path(), dir.path(), Mode::SubAgent, Default::default());
+        assert!(!sub.take_user_messages(&mut session).await);
+        let mut parent = Run::new(&host, &client, &cfg, dir.path(), dir.path(), Mode::Normal, Default::default());
+        assert!(parent.take_user_messages(&mut session).await);
+        assert_eq!(session.messages[0].content.as_deref(), Some("Pour le parent"));
     }
 
     #[tokio::test]

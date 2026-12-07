@@ -296,6 +296,25 @@ export default function App() {
     });
   };
 
+  // A run that ended before taking the messages written to it: they go back to
+  // the composer, with their files, so nothing is lost.
+  const waiting = run.queued;
+  const { dropQueued } = run;
+  useEffect(() => {
+    if (running || waiting.length === 0 || !currentId) return;
+    const texts = waiting.map((item) => item.text).filter(Boolean);
+    const files = waiting.flatMap((item) => item.attachments);
+    setDrafts((previous) => ({
+      ...previous,
+      [currentId]: [previous[currentId], ...texts].filter(Boolean).join("\n"),
+    }));
+    setPending((previous) => ({
+      ...previous,
+      [currentId]: [...(previous[currentId] ?? []), ...files],
+    }));
+    dropQueued(currentId);
+  }, [running, waiting, currentId, dropQueued]);
+
   /** Copies files next to the conversation on screen, then lists them under the draft. */
   const attach = async (adding: (id: string) => Promise<Attachment[]>) => {
     const id = currentId;
@@ -548,6 +567,7 @@ export default function App() {
           onOpenSettings={setSettingsTab}
           context={stats?.context ?? null}
           elsewhere={blockingRun(run.runs, sessions, currentId, runCapacity(config))}
+          queued={waiting.map((item) => item.text || "Pièces jointes")}
           onOpenSession={selectSession}
           attachments={currentId ? (pending[currentId] ?? []) : []}
           onAttachFiles={(paths) => void attach((id) => api.addAttachments(id, paths))}

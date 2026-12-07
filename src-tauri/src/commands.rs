@@ -23,11 +23,13 @@ struct TauriHost {
     app: AppHandle,
     state: AppState,
     cancel: Arc<AtomicBool>,
+    /// Conversation of the run, to hand it what the user writes meanwhile.
+    session_id: String,
 }
 
 impl TauriHost {
-    fn new(app: AppHandle, state: AppState, cancel: Arc<AtomicBool>) -> Self {
-        Self { app, state, cancel }
+    fn new(app: AppHandle, state: AppState, cancel: Arc<AtomicBool>, session_id: String) -> Self {
+        Self { app, state, cancel, session_id }
     }
 
     /// Waits for the dialog's answer: the value of the choice picked (empty
@@ -117,6 +119,15 @@ impl AgentHost for TauriHost {
 
     fn cancel_token(&self) -> &AtomicBool {
         self.cancel.as_ref()
+    }
+
+    fn take_messages(&self) -> Vec<Message> {
+        self.state
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.session_id)
+            .unwrap_or_default()
     }
 
     async fn persist(&self, session: &Session) {
@@ -664,7 +675,7 @@ pub async fn send_message(
     session_id: String,
     content: String,
     attachments: Option<Vec<crate::attachments::Attachment>>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let content = content.trim().to_string();
     let attachments = match attachments.filter(|list| !list.is_empty()) {
         Some(list) => {
@@ -679,7 +690,23 @@ pub async fn send_message(
     if content.chars().count() > 100_000 {
         return Err("message trop long (100 000 caractères maximum)".into());
     }
-    start_run(&app, state.inner(), session_id, Some(content), attachments).await
+    // Written while the conversation generates: its run takes the message at
+    // its next step. The check and the queue share the lock a run ends under.
+    {
+        let running = state.running.lock().await;
+        if running.contains(&session_id) {
+            let mut message = Message::user(content);
+            if !attachments.is_empty() {
+                message.meta = Some(json!({ "attachments": attachments }));
+            }
+            let mut pending = state.pending.lock().unwrap_or_else(|e| e.into_inner());
+            pending.entry(session_id).or_default().push(message);
+            return Ok(true);
+        }
+    }
+    start_run(&app, state.inner(), session_id, Some(content), attachments)
+        .await
+        .map(|()| false)
 }
 
 /// Drops everything after the last user message and answers it again.
@@ -948,7 +975,7 @@ async fn spawn_run(
         .lock()
         .await
         .insert(session_id.clone(), cancel.clone());
-    let host = TauriHost::new(app.clone(), state.clone(), cancel);
+    let host = TauriHost::new(app.clone(), state.clone(), cancel, session_id.clone());
 
     let app_clone = app.clone();
     let state_clone = state.clone();
@@ -978,7 +1005,16 @@ async fn spawn_run(
             );
         }
         state_clone.cancels.lock().await.remove(&cancel_id);
-        state_clone.running.lock().await.remove(&cancel_id);
+        // Under the lock send_message queues under: nothing can be queued for
+        // a run that is gone. What it never took is dropped, and the interface
+        // puts it back in the composer.
+        let mut running = state_clone.running.lock().await;
+        running.remove(&cancel_id);
+        state_clone
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&cancel_id);
     });
 }
 
@@ -1365,6 +1401,7 @@ mod tests {
             approvals: Arc::new(Mutex::new(HashMap::new())),
             cancels: Arc::new(Mutex::new(HashMap::new())),
             running: Arc::new(Mutex::new(Default::default())),
+            pending: Arc::default(),
             paths,
             http: reqwest::Client::new(),
         }

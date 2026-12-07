@@ -71,8 +71,9 @@ export const api = {
   renameCollection: (from: string, to: string | null) =>
     invoke<void>("rename_collection", { from, to }),
 
+  /** True when the conversation was generating: the message waits for its run's next step. */
   sendMessage: (sessionId: string, content: string, attachments: Attachment[] = []) =>
-    invoke<void>("send_message", { sessionId, content, attachments }),
+    invoke<boolean>("send_message", { sessionId, content, attachments }),
   addAttachments: (sessionId: string, paths: string[]) =>
     invoke<Attachment[]>("add_attachments", { sessionId, paths }),
   /** `data`: the file's bytes in base64. */

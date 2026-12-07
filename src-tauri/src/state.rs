@@ -8,7 +8,7 @@ use tokio::sync::{oneshot, Mutex, RwLock};
 
 use crate::config::{self, Config};
 use crate::server::ServerManager;
-use crate::sessions::{self, Session};
+use crate::sessions::{self, Message, Session};
 
 /// Previews are shown in old conversations: keep them a month.
 const PREVIEW_DAYS: u64 = 30;
@@ -107,6 +107,9 @@ pub struct AppState {
     pub cancels: Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>,
     /// Conversations generating now: one run each, several at once.
     pub running: Arc<Mutex<HashSet<String>>>,
+    /// What the user wrote to a conversation while it generates, handed to
+    /// its run between two steps.
+    pub pending: Arc<std::sync::Mutex<HashMap<String, Vec<Message>>>>,
     pub paths: AppPaths,
     pub http: reqwest::Client,
 }
@@ -163,6 +166,7 @@ impl AppState {
             approvals: Arc::new(Mutex::new(HashMap::new())),
             cancels: Arc::new(Mutex::new(HashMap::new())),
             running: Arc::new(Mutex::new(HashSet::new())),
+            pending: Arc::default(),
             paths,
             http,
         }

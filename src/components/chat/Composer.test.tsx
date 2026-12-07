@@ -145,3 +145,37 @@ test("a joined file alone can be sent, and its chip removes it", () => {
   fireEvent.click(screen.getByRole("button", { name: "Retirer rapport.pdf" }));
   expect(onRemoveAttachment).toHaveBeenCalledWith("/data/a/rapport.pdf");
 });
+
+test("during a run, a message can be sent to the agent and the run still be stopped", () => {
+  const onSend = vi.fn();
+  const { rerender } = render(composer(true, { onSend }));
+  // Nothing typed: only the way to stop.
+  expect(screen.getByRole("button", { name: "Arrêter" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Envoyer" })).toBeNull();
+
+  rerender(composer(true, { onSend, value: "Et trie par date" }));
+  fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
+  fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
+  expect(onSend).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("button", { name: "Arrêter" })).toBeTruthy();
+});
+
+test("messages the run has not taken yet are listed as waiting", () => {
+  render(composer(true, { queued: ["Et trie par date", "Pièces jointes"] }));
+  const waiting = screen.getByRole("list", { name: "Messages en attente" });
+  expect(waiting.textContent).toBe("En attenteEt trie par dateEn attentePièces jointes");
+});
+
+test("its own run is not a reason to wait, whatever generates elsewhere", () => {
+  const onSend = vi.fn();
+  render(
+    composer(true, {
+      onSend,
+      value: "Suite",
+      elsewhere: { id: "s2", title: "Rapport mensuel" },
+    }),
+  );
+  expect(screen.queryByText(/Une réponse est en cours/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Envoyer" }));
+  expect(onSend).toHaveBeenCalledTimes(1);
+});

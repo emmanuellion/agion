@@ -35,6 +35,15 @@ export interface RunMark {
   message?: string;
 }
 
+/** A message written while the conversation generates. */
+export interface QueuedMessage {
+  text: string;
+  attachments: Attachment[];
+}
+
+// One array for "none", so that an effect depending on the list does not run at every render.
+const NOTHING_QUEUED: QueuedMessage[] = [];
+
 /**
  * State of the conversation on screen and of the run in progress on it.
  * Runs go on when another conversation is shown: `runs` tracks every one, and
@@ -53,6 +62,8 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
   const [speed, setSpeed] = useState<Speed | null>(null);
   const [activity, setActivity] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Messages written while a conversation generates, until its run takes them. */
+  const [queued, setQueued] = useState<Record<string, QueuedMessage[]>>({});
 
   const sessionId = session?.id ?? null;
   const idRef = useRef<string | null>(null);
@@ -135,6 +146,13 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
           break;
         case "message":
           if (event.message.role === "assistant") clearLive(id);
+          // A user message during a run is one that waited: the run took it.
+          if (event.message.role === "user") {
+            setQueued((previous) => {
+              const [, ...rest] = previous[id] ?? [];
+              return previous[id]?.length ? { ...previous, [id]: rest } : previous;
+            });
+          }
           break;
         case "approval_request":
           setRuns((previous) => ({ ...previous, [id]: { state: "running", approval: event } }));
@@ -263,10 +281,37 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
   );
 
   const send = useCallback(
-    (text: string, attachments: Attachment[] = []) =>
-      start((id) => api.sendMessage(id, text, attachments)),
-    [start],
+    async (text: string, attachments: Attachment[] = []): Promise<boolean> => {
+      if (!sessionId || !running) {
+        return start((id) => api.sendMessage(id, text, attachments).then(() => undefined));
+      }
+      // The conversation generates: its run takes the message at its next step.
+      try {
+        const waiting = await api.sendMessage(sessionId, text, attachments);
+        if (waiting) {
+          setQueued((previous) => ({
+            ...previous,
+            [sessionId]: [...(previous[sessionId] ?? []), { text, attachments }],
+          }));
+        } else {
+          // The run had just ended: this message started the next one.
+          setMark(sessionId, { state: "running" });
+        }
+        return true;
+      } catch (cause) {
+        toast("error", errorMessage(cause));
+        return false;
+      }
+    },
+    [sessionId, running, start, setMark, toast],
   );
+  /** Forgets the waiting messages of a conversation, once they are given back to the user. */
+  const dropQueued = useCallback((id: string) => {
+    setQueued((previous) => {
+      const { [id]: _dropped, ...rest } = previous;
+      return id in previous ? rest : previous;
+    });
+  }, []);
   const regenerate = useCallback(() => start(api.regenerate), [start]);
 
   const stop = useCallback(async () => {
@@ -310,6 +355,8 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
     approval,
     error,
     setError,
+    queued: (sessionId && queued[sessionId]) || NOTHING_QUEUED,
+    dropQueued,
     show,
     send,
     regenerate,

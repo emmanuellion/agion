@@ -13,7 +13,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
 }));
 vi.mock("../lib/api", () => ({
-  api: { getSession: vi.fn() },
+  api: { getSession: vi.fn(), sendMessage: vi.fn() },
   errorMessage: String,
 }));
 
@@ -148,4 +148,38 @@ test("what happens in another conversation leaves the one on screen alone", asyn
   expect(result.current.context).toBeNull();
   expect(result.current.messages.map((item) => item.id)).toEqual(["m1"]);
   expect(toast).not.toHaveBeenCalled();
+});
+
+test("a message sent during the run waits until the run takes it", async () => {
+  const { result } = await shown();
+  act(() => emit(event({ type: "run_started", messages: [message("m1", "user", "Bonjour")] })));
+  // The backend says it queued the message: the conversation was generating.
+  vi.mocked(api.sendMessage).mockResolvedValue(true);
+  let sent = false;
+  await act(async () => {
+    sent = await result.current.send("Et trie par date");
+  });
+  expect(sent).toBe(true);
+  expect(api.sendMessage).toHaveBeenCalledWith("a", "Et trie par date", []);
+  expect(result.current.queued).toEqual([{ text: "Et trie par date", attachments: [] }]);
+  expect(result.current.running).toBe(true);
+
+  // The run takes it at its next step: it joins the thread and stops waiting.
+  act(() => emit(event({ type: "message", message: message("m2", "user", "Et trie par date") })));
+  expect(result.current.queued).toEqual([]);
+  expect(result.current.messages.map((item) => item.id)).toEqual(["m1", "m2"]);
+});
+
+test("a message the run never took is still there when the run ends, to be given back", async () => {
+  const { result } = await shown();
+  act(() => emit(event({ type: "run_started", messages: [] })));
+  vi.mocked(api.sendMessage).mockResolvedValue(true);
+  await act(async () => {
+    await result.current.send("Trop tard");
+  });
+  act(() => emit(event({ type: "error", message: "Arrêté", cancelled: true })));
+  expect(result.current.running).toBe(false);
+  expect(result.current.queued).toEqual([{ text: "Trop tard", attachments: [] }]);
+  act(() => result.current.dropQueued("a"));
+  expect(result.current.queued).toEqual([]);
 });
