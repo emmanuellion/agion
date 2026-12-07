@@ -592,8 +592,11 @@ mod tests {
         let Some(text) = read_request(&mut socket).await else { return };
         let (head, body) = text.split_once("\r\n\r\n").unwrap();
         let Some((status, kind, reply, location)) = route(&origin, head, body) else {
-            // A notification: nothing to answer.
-            let _ = socket.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n").await;
+            // A notification: nothing to answer. The socket closes after this, and the
+            // client must hear it, or it sends its next request on a dead connection.
+            let _ = socket
+                .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
             return;
         };
         let location = location.map(|l| format!("Location: {l}\r\n")).unwrap_or_default();
