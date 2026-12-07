@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   Bot,
@@ -6,6 +6,7 @@ import {
   CalendarClock,
   Cpu,
   Globe,
+  Search,
   Settings2,
   ShieldCheck,
   Wrench,
@@ -26,6 +27,7 @@ import { TasksTab } from "./TasksTab";
 import { ToolsTab } from "./ToolsTab";
 import { WebTab } from "./WebTab";
 import { Toggle, type TabProps } from "./fields";
+import { searchSettings, type SettingEntry } from "./searchIndex";
 import { useSettingsDraft } from "./useSettingsDraft";
 
 /** Grouped as in the nav: the app, how the agent behaves, what it may use. */
@@ -79,30 +81,104 @@ export function SettingsDialog({
   const expert = draft.ui.expert_mode;
   const props = { draft, update: setDraft, expert };
   const [confirmClose, setConfirmClose] = useState(false);
+  const [query, setQuery] = useState("");
+  const results = searchSettings(query);
+  /** Label of the setting just picked in the search, to show once its tab is on screen. */
+  const [sought, setSought] = useState<SettingEntry | null>(null);
+  const content = useRef<HTMLDivElement>(null);
 
   const requestClose = () => (dirty ? setConfirmClose(true) : onClose());
+
+  const openSetting = (entry: SettingEntry) => {
+    setTab(entry.tab);
+    if (entry.expert && !expert) {
+      setDraft((value) => ({ ...value, ui: { ...value.ui, expert_mode: true } }));
+    }
+    setQuery("");
+    setSought(entry);
+  };
+
+  // Scrolls to the setting picked and marks it for a moment. Inside a
+  // connection that is not open, the list of connections is shown instead.
+  useEffect(() => {
+    if (!sought) return;
+    const labels = [
+      ...(content.current?.querySelectorAll<HTMLElement>("h3, .field__label, .toggle__label") ??
+        []),
+    ];
+    const named = (name?: string) => labels.find((label) => label.textContent?.trim() === name);
+    const label = named(sought.label) ?? named(sought.anchor);
+    const row = label?.closest<HTMLElement>(".field, .toggle, .section") ?? label;
+    if (!row) return;
+    // Absent from jsdom.
+    row.scrollIntoView?.({ block: "center" });
+    row.classList.add("is-sought");
+    const timer = window.setTimeout(() => setSought(null), 2200);
+    return () => {
+      window.clearTimeout(timer);
+      row.classList.remove("is-sought");
+    };
+  }, [sought, tab, expert]);
 
   return (
     <>
       <Dialog label="Réglages" onClose={requestClose} className="settings">
         <nav className="settings__nav" aria-label="Sections des réglages">
           <h2>Réglages</h2>
-          {GROUPS.map((group) => (
-            <div className="settings__group" key={group[0][0]}>
-              {group.map(([id, label, Icon]) => (
+          <label className="settings__search">
+            <Search size={14} aria-hidden />
+            <input
+              type="search"
+              value={query}
+              placeholder="Rechercher"
+              aria-label="Rechercher un réglage"
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && results[0]) openSetting(results[0]);
+                // Escape empties the search first; the dialog closes on the next one.
+                if (event.key === "Escape" && query) {
+                  event.stopPropagation();
+                  setQuery("");
+                }
+              }}
+            />
+          </label>
+          {query.trim() ? (
+            <div className="settings__group" role="group" aria-label="Réglages trouvés">
+              {results.length === 0 && <p className="settings__none">Aucun réglage trouvé.</p>}
+              {results.map((entry) => (
                 <button
                   type="button"
-                  key={id}
-                  className={cn("settings__tab", tab === id && "is-current")}
-                  aria-current={tab === id}
-                  onClick={() => setTab(id)}
+                  key={`${entry.tab} ${entry.label}`}
+                  className="settings__result"
+                  onClick={() => openSetting(entry)}
                 >
-                  <Icon size={16} strokeWidth={1.75} aria-hidden />
-                  {label}
+                  {entry.label}
+                  <span className="settings__result-tab">
+                    {TABS.find(([id]) => id === entry.tab)?.[1]}
+                    {entry.expert && ", avancé"}
+                  </span>
                 </button>
               ))}
             </div>
-          ))}
+          ) : (
+            GROUPS.map((group) => (
+              <div className="settings__group" key={group[0][0]}>
+                {group.map(([id, label, Icon]) => (
+                  <button
+                    type="button"
+                    key={id}
+                    className={cn("settings__tab", tab === id && "is-current")}
+                    aria-current={tab === id}
+                    onClick={() => setTab(id)}
+                  >
+                    <Icon size={16} strokeWidth={1.75} aria-hidden />
+                    {label}
+                  </button>
+                ))}
+              </div>
+            ))
+          )}
           <div className="settings__expert">
             <Toggle
               checked={expert}
@@ -126,7 +202,7 @@ export function SettingsDialog({
           >
             <X size={16} aria-hidden />
           </button>
-          <div className="settings__content" key={tab}>
+          <div className="settings__content" key={tab} ref={content}>
             <h2 className="settings__title">{TABS.find(([id]) => id === tab)?.[1]}</h2>
             <TabContent
               tab={tab}

@@ -23,6 +23,65 @@
   padding: var(--s1) var(--s2) var(--s3);
 }
 
+/* Search of a setting: its results take the place of the tabs. */
+.settings__search {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-bottom: var(--s2);
+  padding: 0 var(--s2);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-3);
+}
+
+.settings__search input {
+  min-width: 0;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  outline: none;
+}
+
+.settings__search:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.settings__result {
+  display: grid;
+  gap: 1px;
+  padding: 6px var(--s2);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  text-align: left;
+  transition: background var(--dur-fast);
+}
+
+.settings__result:hover {
+  background: var(--surface);
+}
+
+.settings__result-tab,
+.settings__none {
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.settings__none {
+  padding: var(--s1) var(--s2);
+}
+
+/* The setting the search led to, marked for a moment. */
+.is-sought {
+  border-radius: var(--radius);
+  outline: 2px solid var(--accent);
+  outline-offset: 6px;
+}
+
 /* A hairline between groups of tabs. */
 .settings__group {
   display: flex;
