@@ -124,40 +124,86 @@ pub fn rebase(old: &[ScheduledTask], new: &mut [ScheduledTask], now: i64) {
     }
 }
 
+/// What a check asks of the app. Behind a trait: the rules of a check are
+/// tested without a window.
+#[async_trait::async_trait]
+trait Launcher {
+    /// Whether one more conversation can start generating right now.
+    async fn can_start(&self) -> bool;
+    /// Starts the task. Gives the id of its conversation.
+    async fn start(&self, task: &ScheduledTask) -> Result<String, String>;
+    /// A start that failed has no conversation to say it in.
+    fn failed(&self, task: &ScheduledTask, error: &str);
+}
+
+struct AppLauncher {
+    app: tauri::AppHandle,
+    state: crate::state::AppState,
+}
+
+#[async_trait::async_trait]
+impl Launcher for AppLauncher {
+    async fn can_start(&self) -> bool {
+        crate::commands::can_start_run(&self.state).await
+    }
+
+    async fn start(&self, task: &ScheduledTask) -> Result<String, String> {
+        crate::commands::run_task(&self.app, &self.state, task).await
+    }
+
+    fn failed(&self, task: &ScheduledTask, error: &str) {
+        let _ = self.app.emit("agion://task", json!({"name": task.name, "error": error}));
+    }
+}
+
+/// One check: starts every task that is due at `now`. `started` holds the
+/// starts of this session, should the file refuse to be written: never twice
+/// for the same time.
+async fn check(
+    launcher: &impl Launcher,
+    data_dir: &Path,
+    tasks: &[ScheduledTask],
+    started: &mut BTreeMap<String, i64>,
+    now: i64,
+    zone: &TimeZone,
+) {
+    let runs = load(data_dir);
+    for task in tasks {
+        let last = runs.get(&task.id).map(|run| run.at).max(started.get(&task.id).copied());
+        if !is_due(task, last, now, zone) {
+            continue;
+        }
+        // Every place is taken, or the local model still loads: the task
+        // stays owed and is tried again at the next check.
+        if !launcher.can_start().await {
+            break;
+        }
+        let outcome = launcher.start(task).await;
+        started.insert(task.id.clone(), now);
+        if let Err(error) = &outcome {
+            launcher.failed(task, error);
+        }
+        let run = LastRun::new(now, &outcome);
+        if let Err(error) = record(data_dir, &task.id, run, Some(tasks)) {
+            eprintln!("agion: {error}");
+        }
+    }
+}
+
 /// Starts the tasks that are due, for as long as Agion runs.
 pub async fn watch(app: tauri::AppHandle, state: crate::state::AppState) {
-    // Starts of this session, should the file refuse to be written: never
-    // twice for the same time.
+    let launcher = AppLauncher { app, state };
     let mut started: BTreeMap<String, i64> = BTreeMap::new();
     loop {
         // Sleeping first leaves the local model the time to start at launch.
         tokio::time::sleep(TICK).await;
-        let tasks = state.config.read().await.scheduled_tasks.clone();
+        let tasks = launcher.state.config.read().await.scheduled_tasks.clone();
         if !tasks.iter().any(|task| task.enabled) {
             continue;
         }
+        let data_dir = &launcher.state.paths.data_dir;
         let (now, zone) = (crate::sessions::now_ms(), TimeZone::system());
-        let runs = load(&state.paths.data_dir);
-        for task in &tasks {
-            let last = runs.get(&task.id).map(|run| run.at).max(started.get(&task.id).copied());
-            if !is_due(task, last, now, &zone) {
-                continue;
-            }
-            // Every place is taken, or the local model still loads: the task
-            // stays owed and is tried again at the next check.
-            if !crate::commands::can_start_run(&state).await {
-                break;
-            }
-            let outcome = crate::commands::run_task(&app, &state, task).await;
-            started.insert(task.id.clone(), now);
-            if let Err(error) = &outcome {
-                let _ = app.emit("agion://task", json!({"name": task.name, "error": error}));
-            }
-            let run = LastRun::new(now, &outcome);
-            if let Err(error) = record(&state.paths.data_dir, &task.id, run, Some(&tasks)) {
-                eprintln!("agion: {error}");
-            }
-        }
+        check(&launcher, data_dir, &tasks, &mut started, now, &zone).await;
     }
 }
 
@@ -307,5 +353,126 @@ mod tests {
         // A damaged file is no history, and the next start writes a sound one.
         std::fs::write(dir.path().join(FILE), "{").unwrap();
         assert!(load(dir.path()).is_empty());
+    }
+    /// The app as a check sees it: places free or not, starts that work or not.
+    #[derive(Default)]
+    struct Fake {
+        full: std::sync::atomic::AtomicBool,
+        fails: bool,
+        started: Mutex<Vec<String>>,
+        failures: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Launcher for Fake {
+        async fn can_start(&self) -> bool {
+            !self.full.load(std::sync::atomic::Ordering::Relaxed)
+        }
+
+        async fn start(&self, task: &ScheduledTask) -> Result<String, String> {
+            self.started.lock().unwrap().push(task.id.clone());
+            if self.fails {
+                return Err("Le serveur local est arrêté.".into());
+            }
+            Ok(format!("conversation de {}", task.id))
+        }
+
+        fn failed(&self, task: &ScheduledTask, error: &str) {
+            self.failures.lock().unwrap().push(format!("{} : {error}", task.name));
+        }
+    }
+
+    impl Fake {
+        fn starts(&self) -> Vec<String> {
+            self.started.lock().unwrap().clone()
+        }
+    }
+
+    /// A task of every day at 09:00, created on Monday 7 December 2026 at 08:00.
+    fn morning(id: &str) -> ScheduledTask {
+        let since = at("2026-12-07T08:00", &TimeZone::UTC);
+        ScheduledTask { id: id.into(), name: format!("Tâche {id}"), since, ..task("09:00", &[1, 2, 3, 4, 5, 6, 7]) }
+    }
+
+    #[tokio::test]
+    async fn the_loop_starts_a_due_task_once_and_files_it() {
+        let (dir, utc) = (tempfile::tempdir().unwrap(), TimeZone::UTC);
+        let app = Fake::default();
+        let tasks = [morning("a"), ScheduledTask { enabled: false, ..morning("off") }];
+        let mut started = BTreeMap::new();
+
+        check(&app, dir.path(), &tasks, &mut started, at("2026-12-07T08:59", &utc), &utc).await;
+        assert!(app.starts().is_empty());
+
+        let nine = at("2026-12-07T09:00", &utc);
+        check(&app, dir.path(), &tasks, &mut started, nine, &utc).await;
+        assert_eq!(app.starts(), ["a"]);
+        let filed = load(dir.path());
+        assert_eq!(filed["a"], LastRun { at: nine, session_id: Some("conversation de a".into()), error: None });
+        assert!(!filed.contains_key("off"));
+
+        // The next checks of the day find it paid; a new session too, from the file.
+        check(&app, dir.path(), &tasks, &mut started, nine + 30_000, &utc).await;
+        check(&app, dir.path(), &tasks, &mut BTreeMap::new(), at("2026-12-07T23:00", &utc), &utc).await;
+        assert_eq!(app.starts(), ["a"]);
+        check(&app, dir.path(), &tasks, &mut started, at("2026-12-08T09:00", &utc), &utc).await;
+        assert_eq!(app.starts(), ["a", "a"]);
+        assert!(app.failures.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_loop_keeps_tasks_owed_while_no_place_is_free() {
+        let (dir, utc) = (tempfile::tempdir().unwrap(), TimeZone::UTC);
+        let app = Fake::default();
+        app.full.store(true, std::sync::atomic::Ordering::Relaxed);
+        let tasks = [morning("a"), morning("b")];
+        let mut started = BTreeMap::new();
+        let nine = at("2026-12-07T09:00", &utc);
+
+        check(&app, dir.path(), &tasks, &mut started, nine, &utc).await;
+        // Nothing started, and nothing filed as started or failed.
+        assert!(app.starts().is_empty());
+        assert!(load(dir.path()).is_empty() && started.is_empty());
+        assert!(app.failures.lock().unwrap().is_empty());
+
+        app.full.store(false, std::sync::atomic::Ordering::Relaxed);
+        check(&app, dir.path(), &tasks, &mut started, nine + 30_000, &utc).await;
+        assert_eq!(app.starts(), ["a", "b"]);
+    }
+
+    #[tokio::test]
+    async fn the_loop_files_and_reports_a_failed_start() {
+        let (dir, utc) = (tempfile::tempdir().unwrap(), TimeZone::UTC);
+        let app = Fake { fails: true, ..Default::default() };
+        let tasks = [morning("a")];
+        let mut started = BTreeMap::new();
+        let nine = at("2026-12-07T09:00", &utc);
+
+        check(&app, dir.path(), &tasks, &mut started, nine, &utc).await;
+        let filed = &load(dir.path())["a"];
+        assert_eq!((filed.session_id.as_deref(), filed.error.as_deref()), (None, Some("Le serveur local est arrêté.")));
+        assert_eq!(*app.failures.lock().unwrap(), ["Tâche a : Le serveur local est arrêté."]);
+        // This time is spent: the task is tried again at its next one, not every 30 seconds.
+        check(&app, dir.path(), &tasks, &mut started, nine + 30_000, &utc).await;
+        assert_eq!(app.starts(), ["a"]);
+        check(&app, dir.path(), &tasks, &mut started, at("2026-12-08T09:00", &utc), &utc).await;
+        assert_eq!(app.starts(), ["a", "a"]);
+    }
+
+    #[tokio::test]
+    async fn the_loop_never_starts_twice_when_its_file_cannot_be_written() {
+        let (dir, utc) = (tempfile::tempdir().unwrap(), TimeZone::UTC);
+        // A folder where the file is written first: every record fails.
+        std::fs::create_dir(dir.path().join(format!("{FILE}.tmp"))).unwrap();
+        let app = Fake::default();
+        let tasks = [morning("a")];
+        let mut started = BTreeMap::new();
+        let nine = at("2026-12-07T09:00", &utc);
+
+        check(&app, dir.path(), &tasks, &mut started, nine, &utc).await;
+        assert!(load(dir.path()).is_empty());
+        check(&app, dir.path(), &tasks, &mut started, nine + 30_000, &utc).await;
+        check(&app, dir.path(), &tasks, &mut started, nine + 60_000, &utc).await;
+        assert_eq!(app.starts(), ["a"]);
     }
 }
