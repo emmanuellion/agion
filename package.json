@@ -36,6 +36,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "jsdom": "^31.0.1",
     "typescript": "^5.7.2",
+    "unified": "^11.0.5",
     "vite": "^6.0.5",
     "vitest": "^4.1.12"
   }
