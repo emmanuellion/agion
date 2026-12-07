@@ -83,9 +83,12 @@ export function SettingsDialog({
   const [confirmClose, setConfirmClose] = useState(false);
   const [query, setQuery] = useState("");
   const results = searchSettings(query);
-  /** Label of the setting just picked in the search, to show once its tab is on screen. */
+  /** The setting just picked in the search, to show once its tab is on screen. */
   const [sought, setSought] = useState<SettingEntry | null>(null);
   const content = useRef<HTMLDivElement>(null);
+  /** The setting whose connection was opened to reach it: one try, never a loop. */
+  const opened = useRef<SettingEntry | null>(null);
+  const [lookAgain, setLookAgain] = useState(0);
 
   const requestClose = () => (dirty ? setConfirmClose(true) : onClose());
 
@@ -99,7 +102,8 @@ export function SettingsDialog({
   };
 
   // Scrolls to the setting picked and marks it for a moment. Inside a
-  // connection that is not open, the list of connections is shown instead.
+  // connection that is not open, that connection is opened first; when there
+  // is none of its kind, the list of connections is shown instead.
   useEffect(() => {
     if (!sought) return;
     const labels = [
@@ -107,7 +111,19 @@ export function SettingsDialog({
         []),
     ];
     const named = (name?: string) => labels.find((label) => label.textContent?.trim() === name);
-    const label = named(sought.label) ?? named(sought.anchor);
+    const own = named(sought.label);
+    if (!own && sought.connection && opened.current !== sought) {
+      opened.current = sought;
+      const connection = content.current?.querySelector<HTMLElement>(
+        `[data-connection="${sought.connection}"]`,
+      );
+      if (connection) {
+        connection.click();
+        setLookAgain((count) => count + 1);
+        return;
+      }
+    }
+    const label = own ?? named(sought.anchor);
     const row = label?.closest<HTMLElement>(".field, .toggle, .section") ?? label;
     if (!row) return;
     // Absent from jsdom.
@@ -118,7 +134,7 @@ export function SettingsDialog({
       window.clearTimeout(timer);
       row.classList.remove("is-sought");
     };
-  }, [sought, tab, expert]);
+  }, [sought, tab, expert, lookAgain]);
 
   return (
     <>

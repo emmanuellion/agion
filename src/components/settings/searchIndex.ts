@@ -9,11 +9,13 @@ export interface SettingEntry {
   expert?: boolean;
   /** Other words people look for it with. */
   keywords?: string;
-  /** Label shown instead when the setting sits inside a connection that is not open. */
+  /** The setting sits inside a connection of Modèles: the search opens it first. */
+  connection?: "local" | "api";
+  /** Label shown instead when that connection does not exist. */
   anchor?: string;
 }
 
-const LOCAL = { tab: "models", anchor: "Connexions" } as const;
+const LOCAL = { tab: "models", connection: "local", anchor: "Connexions" } as const;
 const LOCAL_EXPERT = { ...LOCAL, expert: true } as const;
 
 /**
@@ -44,8 +46,9 @@ export const SETTINGS: SettingEntry[] = [
   },
   {
     ...LOCAL,
+    connection: "api",
     label: "Consommation et crédit",
-    keywords: "coût prix solde reste dépense tokens alerte seuil tarif",
+    keywords: "coût prix solde restant montant dépense tokens alerte seuil tarif",
   },
   { ...LOCAL, label: "Modèle local", keywords: "gguf fichier llama hors ligne" },
   { ...LOCAL, label: "Serveur local", keywords: "llama-server programme" },

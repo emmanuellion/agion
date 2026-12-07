@@ -7,7 +7,17 @@ import { SETTINGS, searchSettings } from "./searchIndex";
 
 // Every tab is opened here: whatever a tab asks the backend, it gets an empty answer.
 vi.mock("../../lib/api", () => ({
-  api: new Proxy({}, { get: () => async () => [] }),
+  api: new Proxy(
+    {},
+    {
+      get: (_api, name) => async () =>
+        name === "getApiUsage"
+          ? { models: [], reference: null }
+          : name === "fetchApiCredit"
+            ? null
+            : [],
+    },
+  ),
   errorMessage: String,
 }));
 
@@ -71,11 +81,11 @@ const CONFIG: Config = {
 
 afterEach(cleanup);
 
-function open(expert = true) {
+function open(expert = true, config = CONFIG) {
   const onClose = vi.fn();
   render(
     <SettingsDialog
-      config={{ ...CONFIG, ui: { ...CONFIG.ui, expert_mode: expert } }}
+      config={{ ...config, ui: { ...config.ui, expert_mode: expert } }}
       initialTab="general"
       models={[]}
       appInfo={null}
@@ -133,6 +143,29 @@ test("every setting of the index is found in its tab, word for word", async () =
     expect(field().value).toBe("");
     expect(document.querySelector(".is-sought")?.textContent).toContain(expected);
   }
+});
+
+test("a setting inside a connection that is not open opens that connection", async () => {
+  const profile = {
+    id: "p1",
+    name: "DeepSeek",
+    base_url: "https://api.deepseek.com",
+    api_key: "sk-x",
+    model: "deepseek-flash",
+  } as Config["model"]["profiles"][number];
+  // The API answers: its connection is the one open in Modèles, the local model's is closed.
+  open(false, { ...CONFIG, model: { provider: "api", profiles: [profile], active_profile: "p1" } });
+
+  type("gpu");
+  fireEvent.click(found()[0]);
+  await waitFor(() => expect(labels()).toContain("Couches sur le GPU"));
+  expect(document.querySelector(".is-sought")?.textContent).toContain("Couches sur le GPU");
+
+  // And back to the API connection for what only it has.
+  type("crédit restant");
+  fireEvent.click(found()[0]);
+  await waitFor(() => expect(labels()).toContain("Consommation et crédit"));
+  expect(document.querySelector(".is-sought h3")?.textContent).toBe("Consommation et crédit");
 });
 
 test("an advanced setting turns the advanced settings on", async () => {

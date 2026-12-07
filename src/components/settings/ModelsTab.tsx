@@ -198,6 +198,8 @@ export function ModelsTab({ draft, update, expert, models, onRefreshModels, onOp
                 <button
                   type="button"
                   className="connection__main"
+                  // The search of the settings opens a connection by its kind.
+                  data-connection={row.profile ? "api" : "local"}
                   onClick={() => setOpenId(row.id)}
                   aria-current={row.id === shownId}
                 >
