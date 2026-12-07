@@ -86,7 +86,7 @@ Run::drive
 | `lib.rs` | builder Tauri, plugins, auto-start, arrêt à la fermeture |
 | `state.rs` | `AppState`, chemins, chargement config/sessions |
 | `config.rs` | schéma des préférences, normalisation, découverte GGUF |
-| `commands.rs` | commandes IPC, `TauriHost` (émission, approbations, audit) |
+| `commands.rs`, `commands/` | commandes IPC, un module par domaine : `runs` (exécutions, `TauriHost`, tâches planifiées), `sessions`, `models`, `mcp`, `files`, `settings` |
 | `agent/mod.rs` | boucle agent, garde-fous, sous-agents, hôte abstrait |
 | `agent/prompt.rs` | prompt système, assemblé selon les outils offerts |
 | `context.rs` | comptage de tokens, compaction, écartement des vieux tours |
