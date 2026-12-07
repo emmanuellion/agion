@@ -66,6 +66,7 @@ const CONFIG: Config = {
   },
   ui: { theme: "system", expert_mode: false, chat_width: "medium", starters: [] },
   projects: [],
+  scheduled_tasks: [],
 };
 
 function composer(running: boolean, extra: Partial<Parameters<typeof Composer>[0]> = {}) {

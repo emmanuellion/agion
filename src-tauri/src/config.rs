@@ -17,10 +17,54 @@ pub struct Config {
     pub model: ModelConfig,
     /// Settings of the collections used as projects, keyed by collection name.
     pub projects: Vec<ProjectConfig>,
+    /// Requests the agent runs by itself at set times.
+    pub scheduled_tasks: Vec<ScheduledTask>,
     /// Project of the conversation being run, set for one run and never saved.
     #[serde(skip)]
     pub run_project: Option<ProjectConfig>,
 }
+
+/// A request the agent runs by itself, in a new conversation, at set times.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScheduledTask {
+    /// Its last start is filed under it.
+    pub id: String,
+    /// Title of the conversations it starts.
+    pub name: String,
+    /// What the agent is asked each time.
+    pub prompt: String,
+    pub enabled: bool,
+    /// days: at `time` on `days`. hours: every `hours`, counted from its last start.
+    pub repeat: String,
+    /// HH:MM, local time.
+    pub time: String,
+    /// 1 = Monday to 7 = Sunday.
+    pub days: Vec<u8>,
+    pub hours: u32,
+    /// Times before this moment (ms) are not owed: its creation, or the last
+    /// change of its times. Set when the settings are saved.
+    pub since: i64,
+}
+
+impl Default for ScheduledTask {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            prompt: String::new(),
+            enabled: true,
+            repeat: "days".into(),
+            time: "09:00".into(),
+            days: (1..=7).collect(),
+            hours: 24,
+            since: 0,
+        }
+    }
+}
+
+/// Most scheduled tasks kept: each one may spend credit on its own.
+const MAX_TASKS: usize = 20;
 
 /// A collection of conversations that shares instructions and a folder.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -519,6 +563,31 @@ impl Config {
             .collect();
         self.agent.custom_instructions =
             crate::tools::truncate_chars(self.agent.custom_instructions.trim(), INSTRUCTIONS_CHARS).0;
+        // One entry per id. A task without a request is kept, and never starts.
+        let mut ids = std::collections::HashSet::new();
+        self.scheduled_tasks.truncate(MAX_TASKS);
+        self.scheduled_tasks.retain_mut(|task| {
+            task.name = crate::tools::truncate_chars(task.name.trim(), 60).0;
+            task.prompt = crate::tools::truncate_chars(task.prompt.trim(), INSTRUCTIONS_CHARS).0;
+            if task.id.trim().is_empty() {
+                task.id = uuid::Uuid::new_v4().to_string();
+            }
+            if task.repeat != "hours" {
+                task.repeat = "days".into();
+            }
+            if crate::schedule::parse_time(&task.time).is_none() {
+                task.time = "09:00".into();
+            }
+            task.days.retain(|day| (1..=7).contains(day));
+            task.days.sort_unstable();
+            task.days.dedup();
+            // No day at all would never start: every day instead.
+            if task.days.is_empty() {
+                task.days = (1..=7).collect();
+            }
+            task.hours = task.hours.clamp(1, 168);
+            ids.insert(task.id.clone())
+        });
         // One entry per name: an empty or repeated one would be ambiguous.
         let mut names = std::collections::HashSet::new();
         self.projects.retain_mut(|project| {
@@ -1123,6 +1192,42 @@ mod tests {
         // Importing twice is idempotent.
         let again = import_model(&models, &source).unwrap();
         assert_eq!(dest, again);
+    }
+
+    #[test]
+    fn scheduled_tasks_are_cleaned_when_saved() {
+        let task = |id: &str| ScheduledTask { id: id.into(), prompt: "Résume".into(), ..Default::default() };
+        let mut cfg = Config {
+            scheduled_tasks: vec![
+                ScheduledTask {
+                    name: "  Veille ".into(),
+                    repeat: "jamais".into(),
+                    time: "25:99".into(),
+                    days: vec![9, 5, 1, 5, 0],
+                    hours: 0,
+                    ..task("a")
+                },
+                // Same id: ambiguous, the first is kept.
+                task("a"),
+                ScheduledTask { days: Vec::new(), time: "7:05".into(), hours: 9_999, repeat: "hours".into(), ..task("") },
+            ],
+            ..Default::default()
+        };
+        cfg.normalize();
+        let [first, second] = cfg.scheduled_tasks.as_slice() else {
+            panic!("{:?}", cfg.scheduled_tasks);
+        };
+        assert_eq!((first.name.as_str(), first.repeat.as_str(), first.time.as_str()), ("Veille", "days", "09:00"));
+        assert_eq!((first.days.as_slice(), first.hours), (&[1, 5][..], 1));
+        assert!(!second.id.is_empty());
+        assert_eq!((second.repeat.as_str(), second.time.as_str(), second.hours), ("hours", "7:05", 168));
+        assert_eq!(second.days, (1..=7).collect::<Vec<u8>>());
+        // A settings file written before tasks existed has none.
+        let old: Config = serde_json::from_str("{}").unwrap();
+        assert!(old.scheduled_tasks.is_empty());
+        cfg.scheduled_tasks = (0..30).map(|n| task(&n.to_string())).collect();
+        cfg.normalize();
+        assert_eq!(cfg.scheduled_tasks.len(), MAX_TASKS);
     }
 
     #[test]

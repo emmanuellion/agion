@@ -711,6 +711,84 @@
   }
 }
 
+/* ----- Scheduled tasks: one block per task, its request then its times */
+
+.tasks {
+  display: grid;
+  gap: var(--s3);
+}
+
+.task {
+  display: grid;
+  gap: var(--s3);
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.task__head {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.task__head > input {
+  flex: 1;
+  min-width: 0;
+}
+
+.task__head .toggle {
+  flex: none;
+  gap: var(--s2);
+}
+
+.task__when {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+}
+
+.task__when input[type="time"] {
+  width: auto;
+}
+
+.task__every {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.task__every input {
+  width: 5em;
+}
+
+.task__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+}
+
+.task__state {
+  display: grid;
+  min-width: 0;
+  font-size: var(--text-s);
+}
+
+.task__last {
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.task__last.is-failed {
+  color: var(--danger);
+}
+
+.task__foot .button {
+  flex: none;
+}
+
 /* ----- Usage and credit of an API connection */
 
 .credit {

@@ -143,6 +143,17 @@ export default function App() {
     };
   }, [start]);
 
+  // A scheduled task that could not start has no conversation to say it in.
+  useEffect(() => {
+    const subscription = listen<{ name: string; error: string }>("agion://task", (event) =>
+      toast(
+        "error",
+        `La tâche planifiée « ${event.payload.name} » n'a pas pu démarrer : ${event.payload.error}`,
+      ),
+    );
+    return () => void subscription.then((unlisten) => unlisten());
+  }, [toast]);
+
   // Server events are the fast path, the poll catches a missed one.
   useEffect(() => {
     const subscription = listen<ServerStatus>("agion://server", (event) =>

@@ -1,0 +1,311 @@
+//! Scheduled tasks: requests the agent runs by itself, each in a new
+//! conversation, at the times set in the settings.
+//!
+//! They start only while Agion is open. A task missed meanwhile starts once
+//! when Agion is back, however many times it was owed.
+
+use jiff::tz::TimeZone;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+use tauri::Emitter;
+
+use crate::config::ScheduledTask;
+
+/// How often the tasks are checked: a task starts at most this late.
+const TICK: Duration = Duration::from_secs(30);
+const FILE: &str = "schedule.json";
+/// One writer at a time: the watch and "Lancer maintenant" both file starts.
+static LOCK: Mutex<()> = Mutex::new(());
+
+/// How the last start of a task went.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LastRun {
+    pub at: i64,
+    /// Conversation it started.
+    pub session_id: Option<String>,
+    /// Why it could not start.
+    pub error: Option<String>,
+}
+
+impl LastRun {
+    pub fn new(at: i64, outcome: &Result<String, String>) -> Self {
+        Self {
+            at,
+            session_id: outcome.as_ref().ok().cloned(),
+            error: outcome.as_ref().err().cloned(),
+        }
+    }
+}
+
+/// Last start of each task, by task id.
+pub type Runs = BTreeMap<String, LastRun>;
+
+/// An unreadable file is no history: nothing is caught up twice for it,
+/// since `since` still bounds what each task is owed.
+pub fn load(data_dir: &Path) -> Runs {
+    std::fs::read(data_dir.join(FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Files the last start of a task. With `known`, the tasks that no longer
+/// exist are forgotten.
+pub fn record(data_dir: &Path, id: &str, run: LastRun, known: Option<&[ScheduledTask]>) -> Result<(), String> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut runs = load(data_dir);
+    runs.insert(id.to_string(), run);
+    if let Some(known) = known {
+        runs.retain(|id, _| known.iter().any(|task| task.id == *id));
+    }
+    let path = data_dir.join(FILE);
+    let tmp = data_dir.join(format!("{FILE}.tmp"));
+    serde_json::to_vec_pretty(&runs)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| std::fs::write(&tmp, bytes))
+        .and_then(|()| std::fs::rename(&tmp, &path))
+        .map_err(|e| format!("enregistrement des tâches planifiées impossible : {e}"))
+}
+
+/// "08:30" as a time of day.
+pub fn parse_time(text: &str) -> Option<jiff::civil::Time> {
+    let (hour, minute) = text.trim().split_once(':')?;
+    jiff::civil::Time::new(hour.parse().ok()?, minute.parse().ok()?, 0, 0).ok()
+}
+
+/// The first moment after `after` (ms) the task is due, in `zone`.
+pub fn next_due(task: &ScheduledTask, after: i64, zone: &TimeZone) -> Option<i64> {
+    if task.repeat == "hours" {
+        return Some(after + i64::from(task.hours.max(1)) * 3_600_000);
+    }
+    let time = parse_time(&task.time)?;
+    let mut date = jiff::Timestamp::from_millisecond(after).ok()?.to_zoned(zone.clone()).date();
+    // Eight days reach a task of one day a week, whatever the day `after` is.
+    for _ in 0..8 {
+        let weekday = date.weekday().to_monday_one_offset() as u8;
+        if task.days.is_empty() || task.days.contains(&weekday) {
+            // An hour the clocks skip that day is taken after the change.
+            let at = date.to_datetime(time).to_zoned(zone.clone()).ok()?.timestamp().as_millisecond();
+            if at > after {
+                return Some(at);
+            }
+        }
+        date = date.tomorrow().ok()?;
+    }
+    None
+}
+
+/// Whether the task is owed a start now. One start pays for every time
+/// missed since `last`: nothing is run twice to catch up.
+pub fn is_due(task: &ScheduledTask, last: Option<i64>, now: i64, zone: &TimeZone) -> bool {
+    if !task.enabled || task.prompt.trim().is_empty() {
+        return false;
+    }
+    let from = last.unwrap_or(i64::MIN).max(task.since);
+    next_due(task, from, zone).is_some_and(|at| at <= now)
+}
+
+/// What each task is owed carries over a save of the settings, unless its
+/// times changed or it was switched back on: then it counts from now, and
+/// nothing is caught up. The `since` the interface sends is never trusted.
+pub fn rebase(old: &[ScheduledTask], new: &mut [ScheduledTask], now: i64) {
+    for task in new {
+        let kept = old.iter().find(|known| known.id == task.id).filter(|known| {
+            (known.enabled || !task.enabled)
+                && (&known.repeat, &known.time, &known.days, known.hours)
+                    == (&task.repeat, &task.time, &task.days, task.hours)
+        });
+        task.since = kept.map_or(now, |known| known.since);
+    }
+}
+
+/// Starts the tasks that are due, for as long as Agion runs.
+pub async fn watch(app: tauri::AppHandle, state: crate::state::AppState) {
+    // Starts of this session, should the file refuse to be written: never
+    // twice for the same time.
+    let mut started: BTreeMap<String, i64> = BTreeMap::new();
+    loop {
+        // Sleeping first leaves the local model the time to start at launch.
+        tokio::time::sleep(TICK).await;
+        let tasks = state.config.read().await.scheduled_tasks.clone();
+        if !tasks.iter().any(|task| task.enabled) {
+            continue;
+        }
+        let (now, zone) = (crate::sessions::now_ms(), TimeZone::system());
+        let runs = load(&state.paths.data_dir);
+        for task in &tasks {
+            let last = runs.get(&task.id).map(|run| run.at).max(started.get(&task.id).copied());
+            if !is_due(task, last, now, &zone) {
+                continue;
+            }
+            // Every place is taken, or the local model still loads: the task
+            // stays owed and is tried again at the next check.
+            if !crate::commands::can_start_run(&state).await {
+                break;
+            }
+            let outcome = crate::commands::run_task(&app, &state, task).await;
+            started.insert(task.id.clone(), now);
+            if let Err(error) = &outcome {
+                let _ = app.emit("agion://task", json!({"name": task.name, "error": error}));
+            }
+            let run = LastRun::new(now, &outcome);
+            if let Err(error) = record(&state.paths.data_dir, &task.id, run, Some(&tasks)) {
+                eprintln!("agion: {error}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str, zone: &TimeZone) -> i64 {
+        let local: jiff::civil::DateTime = text.parse().unwrap();
+        local.to_zoned(zone.clone()).unwrap().timestamp().as_millisecond()
+    }
+
+    fn task(time: &str, days: &[u8]) -> ScheduledTask {
+        ScheduledTask {
+            id: "t".into(),
+            prompt: "Résume mes notes".into(),
+            time: time.into(),
+            days: days.to_vec(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_daily_task_starts_at_its_time_and_once_for_all_it_missed() {
+        let utc = TimeZone::UTC;
+        // Created on Monday 7 December 2026 at 08:00.
+        let daily = ScheduledTask { since: at("2026-12-07T08:00", &utc), ..task("09:00", &[1, 2, 3, 4, 5, 6, 7]) };
+        assert_eq!(next_due(&daily, daily.since, &utc), Some(at("2026-12-07T09:00", &utc)));
+        assert!(!is_due(&daily, None, at("2026-12-07T08:59:59", &utc), &utc));
+        assert!(is_due(&daily, None, at("2026-12-07T09:00", &utc), &utc));
+
+        // Started: nothing more until the next day.
+        let started = at("2026-12-07T09:00:20", &utc);
+        assert!(!is_due(&daily, Some(started), at("2026-12-08T08:59", &utc), &utc));
+        assert!(is_due(&daily, Some(started), at("2026-12-08T09:00", &utc), &utc));
+
+        // Agion closed for three days: one start, then the usual time.
+        let back = at("2026-12-10T15:00", &utc);
+        assert!(is_due(&daily, Some(started), back, &utc));
+        assert!(!is_due(&daily, Some(back), at("2026-12-11T08:59", &utc), &utc));
+        assert!(is_due(&daily, Some(back), at("2026-12-11T09:00", &utc), &utc));
+
+        // A time created after today's: nothing is owed for today.
+        let late = ScheduledTask { since: at("2026-12-07T10:00", &utc), ..daily.clone() };
+        assert!(!is_due(&late, None, at("2026-12-07T23:00", &utc), &utc));
+        // A start older than the last change of its times does not count.
+        assert!(!is_due(&late, Some(at("2026-12-01T09:00", &utc)), at("2026-12-07T23:00", &utc), &utc));
+    }
+
+    #[test]
+    fn a_task_starts_only_on_its_days() {
+        let utc = TimeZone::UTC;
+        let some = task("18:30", &[1, 5]);
+        // Monday evening, after its time: Friday next.
+        assert_eq!(next_due(&some, at("2026-12-07T19:00", &utc), &utc), Some(at("2026-12-11T18:30", &utc)));
+        // Friday at its very time: Monday next.
+        assert_eq!(next_due(&some, at("2026-12-11T18:30", &utc), &utc), Some(at("2026-12-14T18:30", &utc)));
+        // One day a week, asked the same day after its time: a week later.
+        let weekly = task("06:00", &[1]);
+        assert_eq!(next_due(&weekly, at("2026-12-07T06:00", &utc), &utc), Some(at("2026-12-14T06:00", &utc)));
+        assert_eq!(next_due(&task("pas une heure", &[1]), 0, &utc), None);
+    }
+
+    #[test]
+    fn times_are_the_ones_of_the_clock_on_the_wall() {
+        let paris = TimeZone::get("Europe/Paris").unwrap();
+        let morning = task("09:00", &[]);
+        // Winter: 09:00 in Paris is 08:00 UTC.
+        let due = next_due(&morning, at("2026-12-07T00:00", &paris), &paris).unwrap();
+        assert_eq!(due, at("2026-12-07T08:00", &TimeZone::UTC));
+        // The night the clocks jump from 02:00 to 03:00, 02:30 does not exist: taken after the jump.
+        let night = task("02:30", &[]);
+        let due = next_due(&night, at("2027-03-27T12:00", &paris), &paris).unwrap();
+        assert_eq!(due, at("2027-03-28T03:30", &paris));
+        assert_eq!(due, at("2027-03-28T01:30", &TimeZone::UTC));
+    }
+
+    #[test]
+    fn an_interval_counts_from_the_last_start() {
+        let utc = TimeZone::UTC;
+        let every = ScheduledTask {
+            repeat: "hours".into(),
+            hours: 6,
+            since: at("2026-12-07T08:00", &utc),
+            ..task("09:00", &[1])
+        };
+        assert!(!is_due(&every, None, at("2026-12-07T13:59", &utc), &utc));
+        assert!(is_due(&every, None, at("2026-12-07T14:00", &utc), &utc));
+        let started = at("2026-12-07T14:00:10", &utc);
+        assert!(!is_due(&every, Some(started), at("2026-12-07T20:00", &utc), &utc));
+        assert!(is_due(&every, Some(started), at("2026-12-07T20:00:10", &utc), &utc));
+    }
+
+    #[test]
+    fn a_task_switched_off_or_without_a_request_never_starts() {
+        let utc = TimeZone::UTC;
+        let now = at("2026-12-09T12:00", &utc);
+        let owed = ScheduledTask { since: at("2026-12-07T08:00", &utc), ..task("09:00", &[]) };
+        assert!(is_due(&owed, None, now, &utc));
+        assert!(!is_due(&ScheduledTask { enabled: false, ..owed.clone() }, None, now, &utc));
+        assert!(!is_due(&ScheduledTask { prompt: "  ".into(), ..owed }, None, now, &utc));
+    }
+
+    #[test]
+    fn saving_the_settings_keeps_what_is_owed_unless_the_times_change() {
+        let known = ScheduledTask { since: 100, ..task("09:00", &[1, 2]) };
+        let with = |change: fn(&mut ScheduledTask)| {
+            // What the interface sends back is not trusted.
+            let mut edited = ScheduledTask { since: 5, ..known.clone() };
+            change(&mut edited);
+            let mut new = vec![edited];
+            rebase(std::slice::from_ref(&known), &mut new, 900);
+            new[0].since
+        };
+        assert_eq!(with(|_| {}), 100);
+        assert_eq!(with(|task| task.prompt = "Autre demande".into()), 100);
+        assert_eq!(with(|task| task.enabled = false), 100);
+        assert_eq!(with(|task| task.time = "10:00".into()), 900);
+        assert_eq!(with(|task| task.days = vec![1]), 900);
+        assert_eq!(with(|task| task.repeat = "hours".into()), 900);
+        assert_eq!(with(|task| task.id = "nouvelle".into()), 900);
+
+        // Switched back on: its past times are not caught up.
+        let off = ScheduledTask { enabled: false, ..known.clone() };
+        let mut new = vec![known.clone()];
+        rebase(&[off], &mut new, 900);
+        assert_eq!(new[0].since, 900);
+    }
+
+    #[test]
+    fn starts_are_filed_and_the_ones_of_deleted_tasks_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load(dir.path()).is_empty());
+        let ok = LastRun::new(10, &Ok("session".into()));
+        let failed = LastRun::new(20, &Err("pas de clé".into()));
+        record(dir.path(), "a", ok.clone(), None).unwrap();
+        record(dir.path(), "b", failed.clone(), None).unwrap();
+        assert_eq!(load(dir.path()), Runs::from([("a".into(), ok), ("b".into(), failed.clone())]));
+        assert_eq!((failed.session_id, failed.error.as_deref()), (None, Some("pas de clé")));
+
+        // "a" was deleted from the settings.
+        let kept = ScheduledTask { id: "b".into(), ..Default::default() };
+        record(dir.path(), "b", LastRun::new(30, &Ok("s2".into())), Some(&[kept])).unwrap();
+        let runs = load(dir.path());
+        assert_eq!(runs.keys().collect::<Vec<_>>(), ["b"]);
+        assert_eq!(runs["b"].at, 30);
+        // A damaged file is no history, and the next start writes a sound one.
+        std::fs::write(dir.path().join(FILE), "{").unwrap();
+        assert!(load(dir.path()).is_empty());
+    }
+}

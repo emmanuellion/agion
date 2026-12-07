@@ -1,0 +1,219 @@
+import { useCallback, useEffect, useState } from "react";
+import { Play, Trash2 } from "lucide-react";
+import type { ScheduledTask, TaskRun } from "../../lib/types";
+import { api, errorMessage } from "../../lib/api";
+import { cn } from "../../lib/format";
+import { MAX_TASKS, describeRun, describeSchedule, newTask } from "../../lib/schedule";
+import { Section, Segmented, Toggle, type TabProps } from "./fields";
+
+const REPEATS: Array<{ id: ScheduledTask["repeat"]; label: string }> = [
+  { id: "days", label: "À heure fixe" },
+  { id: "hours", label: "À intervalle" },
+];
+const DAYS = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
+
+/** What "Lancer maintenant" came to. */
+interface Launch {
+  text: string;
+  failed: boolean;
+}
+
+/** Requests the agent starts by itself, at the times set here. */
+export function TasksTab({ draft, update }: TabProps) {
+  const tasks = draft.scheduled_tasks;
+  const [runs, setRuns] = useState<Record<string, TaskRun>>({});
+  const [launches, setLaunches] = useState<Record<string, Launch>>({});
+
+  const refresh = useCallback(() => {
+    // Without them the tab still edits the tasks: only "last start" is missing.
+    api
+      .getTaskRuns()
+      .then(setRuns)
+      .catch(() => undefined);
+  }, []);
+  useEffect(refresh, [refresh]);
+
+  const set = (next: ScheduledTask[]) => update((config) => ({ ...config, scheduled_tasks: next }));
+  const patch = (id: string, change: Partial<ScheduledTask>) =>
+    set(tasks.map((task) => (task.id === id ? { ...task, ...change } : task)));
+
+  const launch = async (task: ScheduledTask) => {
+    const say = (text: string, failed = false) =>
+      setLaunches((previous) => ({ ...previous, [task.id]: { text, failed } }));
+    say("Lancement");
+    try {
+      await api.runTaskNow(task);
+      say("Lancée : sa conversation est dans la liste.");
+      refresh();
+    } catch (cause) {
+      say(errorMessage(cause), true);
+    }
+  };
+
+  return (
+    <Section
+      title="Lancements automatiques"
+      description="Des demandes que l'agent lance seul, chacune dans une nouvelle conversation. Elles partent seulement quand Agion est ouvert : une tâche manquée est lancée une fois à la réouverture."
+    >
+      <p className="hint">
+        La validation des actions s'applique comme d'habitude, et chaque lancement consomme du
+        crédit comme une conversation.
+      </p>
+      {tasks.length > 0 && (
+        <ul className="tasks">
+          {tasks.map((task, index) => (
+            <TaskEditor
+              key={task.id}
+              task={task}
+              position={index + 1}
+              run={runs[task.id]}
+              launch={launches[task.id]}
+              onChange={(change) => patch(task.id, change)}
+              onRemove={() => set(tasks.filter((item) => item.id !== task.id))}
+              onLaunch={() => void launch(task)}
+            />
+          ))}
+        </ul>
+      )}
+      <button
+        type="button"
+        className="button"
+        disabled={tasks.length >= MAX_TASKS}
+        onClick={() => set([...tasks, newTask()])}
+      >
+        Ajouter une tâche
+      </button>
+    </Section>
+  );
+}
+
+function TaskEditor({
+  task,
+  position,
+  run,
+  launch,
+  onChange,
+  onRemove,
+  onLaunch,
+}: {
+  task: ScheduledTask;
+  /** Its rank in the list, to tell the fields of one task from another's. */
+  position: number;
+  run: TaskRun | undefined;
+  launch: Launch | undefined;
+  onChange: (change: Partial<ScheduledTask>) => void;
+  onRemove: () => void;
+  onLaunch: () => void;
+}) {
+  const last = launch ?? describeRun(run);
+  const toggleDay = (day: number) => {
+    const days = task.days.includes(day)
+      ? task.days.filter((other) => other !== day)
+      : [...task.days, day].sort();
+    // A task with no day left would never start: the last one stays.
+    if (days.length > 0) onChange({ days });
+  };
+
+  return (
+    <li className="task">
+      <div className="task__head">
+        <input
+          value={task.name}
+          maxLength={60}
+          placeholder="Nom de la tâche"
+          aria-label={`Nom de la tâche ${position}`}
+          onChange={(event) => onChange({ name: event.target.value })}
+        />
+        <Toggle
+          checked={task.enabled}
+          onChange={(enabled) => onChange({ enabled })}
+          label="Active"
+        />
+        <button
+          type="button"
+          className="icon-button"
+          title="Supprimer"
+          aria-label={`Supprimer la tâche ${position}`}
+          onClick={onRemove}
+        >
+          <Trash2 size={15} aria-hidden />
+        </button>
+      </div>
+      <textarea
+        rows={3}
+        value={task.prompt}
+        maxLength={8000}
+        placeholder="Ce que l'agent doit faire à chaque lancement. Par exemple : « Résume les nouveaux fichiers du dossier Veille. »"
+        aria-label={`Demande de la tâche ${position}`}
+        onChange={(event) => onChange({ prompt: event.target.value })}
+      />
+      <div className="task__when">
+        <Segmented
+          label={`Répétition de la tâche ${position}`}
+          value={task.repeat}
+          options={REPEATS}
+          onChange={(repeat) => onChange({ repeat })}
+        />
+        {task.repeat === "days" ? (
+          <>
+            <input
+              type="time"
+              value={task.time}
+              aria-label={`Heure de la tâche ${position}`}
+              // Cleared, the field gives "": the task keeps its time.
+              onChange={(event) => event.target.value && onChange({ time: event.target.value })}
+            />
+            <div className="segmented" role="group" aria-label={`Jours de la tâche ${position}`}>
+              {DAYS.map((label, index) => (
+                <button
+                  type="button"
+                  key={label}
+                  aria-pressed={task.days.includes(index + 1)}
+                  className={cn(task.days.includes(index + 1) && "is-selected")}
+                  onClick={() => toggleDay(index + 1)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <label className="task__every">
+            Toutes les
+            <input
+              type="number"
+              min={1}
+              max={168}
+              value={task.hours}
+              aria-label={`Intervalle en heures de la tâche ${position}`}
+              onChange={(event) => onChange({ hours: Math.max(1, Number(event.target.value)) })}
+            />
+            heures
+          </label>
+        )}
+      </div>
+      <div className="task__foot">
+        <span className="task__state">
+          {describeSchedule(task)}
+          <span className={cn("task__last", last.failed && "is-failed")} role="status">
+            {last.text}
+          </span>
+        </span>
+        <button
+          type="button"
+          className="button button--small"
+          onClick={onLaunch}
+          disabled={!task.prompt.trim()}
+          title={
+            task.prompt.trim()
+              ? "Lance la tâche tout de suite, une fois"
+              : "Écris d'abord la demande"
+          }
+        >
+          <Play size={12} aria-hidden />
+          Lancer maintenant
+        </button>
+      </div>
+    </li>
+  );
+}

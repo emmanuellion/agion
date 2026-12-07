@@ -3,6 +3,7 @@ import {
   BookOpen,
   Bot,
   Brain,
+  CalendarClock,
   Cpu,
   Globe,
   Settings2,
@@ -21,6 +22,7 @@ import { ModelsTab } from "./ModelsTab";
 import { MemoryTab } from "./MemoryTab";
 import { PermissionsTab } from "./PermissionsTab";
 import { SkillsTab } from "./SkillsTab";
+import { TasksTab } from "./TasksTab";
 import { ToolsTab } from "./ToolsTab";
 import { WebTab } from "./WebTab";
 import { Toggle, type TabProps } from "./fields";
@@ -36,6 +38,7 @@ const GROUPS: Array<Array<[SettingsTab, string, LucideIcon]>> = [
     ["agent", "Agent", Bot],
     ["skills", "Compétences", BookOpen],
     ["memory", "Mémoire", Brain],
+    ["tasks", "Tâches planifiées", CalendarClock],
   ],
   [
     ["tools", "Outils", Wrench],
@@ -224,6 +227,8 @@ function TabContent({
       return <SkillsTab {...props} />;
     case "memory":
       return <MemoryTab />;
+    case "tasks":
+      return <TasksTab {...props} />;
     case "permissions":
       return <PermissionsTab {...props} />;
     case "general":

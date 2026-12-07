@@ -490,6 +490,12 @@ pub async fn list_sessions(state: State<'_, AppState>) -> Result<Vec<SessionSumm
 
 #[tauri::command]
 pub async fn create_session(state: State<'_, AppState>) -> Result<Session, String> {
+    new_session(state.inner(), None).await
+}
+
+/// A new, empty conversation, stored. `title` names it at once; otherwise
+/// its first message will.
+async fn new_session(state: &AppState, title: Option<&str>) -> Result<Session, String> {
     let cfg = state.config.read().await.clone();
     let model = match cfg.model.provider {
         ModelProvider::Api => cfg.model.active().map(|profile| profile.model.clone()),
@@ -499,7 +505,10 @@ pub async fn create_session(state: State<'_, AppState>) -> Result<Session, Strin
                 .map(|s| s.to_string_lossy().to_string())
         }),
     };
-    let session = Session::new(model);
+    let mut session = Session::new(model);
+    if let Some(title) = title {
+        session.title = title.to_string();
+    }
     sessions::save(&state.paths.sessions_dir, &session)
         .await
         .map_err(|e| format!("création de la session : {e}"))?;
@@ -527,15 +536,75 @@ pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<()
     if state.running.lock().await.contains(&id) {
         return Err("impossible de supprimer une conversation en cours de génération".into());
     }
-    state.sessions.write().await.remove(&id);
-    sessions::delete(&state.paths.sessions_dir, &id)
+    remove_session(state.inner(), &id).await
+}
+
+/// Forgets a conversation: its messages, its joined files, what it cost.
+async fn remove_session(state: &AppState, id: &str) -> Result<(), String> {
+    state.sessions.write().await.remove(id);
+    sessions::delete(&state.paths.sessions_dir, id)
         .await
         .map_err(|e| format!("suppression : {e}"))?;
-    if let Ok(dir) = crate::attachments::dir(&state.paths.data_dir, &id) {
+    if let Ok(dir) = crate::attachments::dir(&state.paths.data_dir, id) {
         let _ = tokio::fs::remove_dir_all(dir).await;
     }
-    crate::usage::forget_session(&state.paths.data_dir, &id);
+    crate::usage::forget_session(&state.paths.data_dir, id);
     Ok(())
+}
+
+/// Whether one more conversation can start generating right now: a place is
+/// free, and the local model is not still loading.
+pub(crate) async fn can_start_run(state: &AppState) -> bool {
+    let (limit, local) = {
+        let cfg = state.config.read().await;
+        (run_limit(&cfg).0, cfg.model.provider == ModelProvider::Local)
+    };
+    if local && state.server.lock().await.status().state == "starting" {
+        return false;
+    }
+    state.running.lock().await.len() < limit
+}
+
+/// Starts a scheduled task: a new conversation named after it, its request
+/// as the first message. Gives the conversation's id.
+pub(crate) async fn run_task(
+    app: &AppHandle,
+    state: &AppState,
+    task: &crate::config::ScheduledTask,
+) -> Result<String, String> {
+    let name = Some(task.name.trim()).filter(|name| !name.is_empty());
+    let id = new_session(state, Some(name.unwrap_or("Tâche planifiée"))).await?.id;
+    let started = start_run(app, state, id.clone(), Some(task.prompt.trim().to_string()), Vec::new()).await;
+    if let Err(error) = started {
+        // Nothing was said in it: an empty conversation would only puzzle.
+        let _ = remove_session(state, &id).await;
+        return Err(error);
+    }
+    Ok(id)
+}
+
+/// Last start of each scheduled task, by task id.
+#[tauri::command]
+pub async fn get_task_runs(state: State<'_, AppState>) -> Result<crate::schedule::Runs, String> {
+    Ok(crate::schedule::load(&state.paths.data_dir))
+}
+
+/// Starts a scheduled task now, as the settings form has it, saved or not.
+#[tauri::command]
+pub async fn run_task_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task: crate::config::ScheduledTask,
+) -> Result<String, String> {
+    if task.prompt.trim().is_empty() {
+        return Err("Écris d'abord la demande de la tâche.".into());
+    }
+    let outcome = run_task(&app, state.inner(), &task).await;
+    let run = crate::schedule::LastRun::new(sessions::now_ms(), &outcome);
+    if let Err(error) = crate::schedule::record(&state.paths.data_dir, &task.id, run, None) {
+        eprintln!("agion: {error}");
+    }
+    outcome
 }
 
 /// Applies `change` to a stored session and saves it.

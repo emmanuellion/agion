@@ -59,6 +59,7 @@ const CONFIG: Config = {
   },
   ui: { theme: "system", expert_mode: false, chat_width: "medium", starters: [] },
   projects: [],
+  scheduled_tasks: [],
 };
 
 /** Saves held until `finish()`; the stored config trims the workspace, like the backend normalizes. */

@@ -174,6 +174,11 @@ impl AppState {
 
     pub async fn update_config(&self, mut cfg: Config) -> Result<Config, String> {
         cfg.normalize();
+        crate::schedule::rebase(
+            &self.config.read().await.scheduled_tasks,
+            &mut cfg.scheduled_tasks,
+            sessions::now_ms(),
+        );
         let workspace = config::expand_tilde(&cfg.agent.workspace);
         std::fs::create_dir_all(&workspace)
             .map_err(|e| format!("impossible de créer l'espace de travail : {e}"))?;

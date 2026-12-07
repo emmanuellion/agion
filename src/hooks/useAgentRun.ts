@@ -137,6 +137,8 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
         case "run_started":
           setMark(id, { state: "running" });
           clearLive(id);
+          // Started elsewhere, by a scheduled task for one: the list must show it.
+          if (!shown) settledRef.current();
           break;
         case "delta":
           if (event.kind === "tool_call") break;

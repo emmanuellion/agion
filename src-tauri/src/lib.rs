@@ -15,6 +15,7 @@ pub mod mcp_oauth;
 pub mod memory;
 pub mod redact;
 pub mod sandbox;
+pub mod schedule;
 pub mod security;
 pub mod server;
 pub mod sessions;
@@ -90,6 +91,12 @@ pub fn run() {
                 let state = idle_handle.state::<AppState>().inner().clone();
                 server::idle_watch(idle_handle, state).await;
             });
+
+            let tasks_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = tasks_handle.state::<AppState>().inner().clone();
+                schedule::watch(tasks_handle, state).await;
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -132,6 +139,8 @@ pub fn run() {
             commands::undo_last,
             commands::list_backups,
             commands::undo_backup,
+            commands::get_task_runs,
+            commands::run_task_now,
             commands::workspace_tree,
             commands::test_api_connection,
             commands::mcp_list_tools,

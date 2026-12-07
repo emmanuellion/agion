@@ -279,6 +279,33 @@ export interface Config {
   tools: ToolsConfig;
   ui: UiConfig;
   projects: ProjectConfig[];
+  scheduled_tasks: ScheduledTask[];
+}
+
+/** A request the agent runs by itself, in a new conversation, at set times. */
+export interface ScheduledTask {
+  id: string;
+  /** Title of the conversations it starts. */
+  name: string;
+  prompt: string;
+  enabled: boolean;
+  /** days: at `time` on `days`. hours: every `hours`, counted from its last start. */
+  repeat: "days" | "hours";
+  /** HH:MM, local time. */
+  time: string;
+  /** 1 = Monday to 7 = Sunday. */
+  days: number[];
+  hours: number;
+  /** Set by the backend: times before this moment are not owed. */
+  since: number;
+}
+
+/** How the last start of a scheduled task went. */
+export interface TaskRun {
+  at: number;
+  session_id: string | null;
+  /** Why it could not start. */
+  error: string | null;
 }
 
 export interface Usage {
@@ -487,7 +514,7 @@ export interface Toast {
 }
 
 export type SettingsTab =
-  "models" | "agent" | "tools" | "web" | "skills" | "memory" | "permissions" | "general";
+  "models" | "agent" | "tasks" | "tools" | "web" | "skills" | "memory" | "permissions" | "general";
 
 export interface WorkspaceTreeEntry {
   name: string;
