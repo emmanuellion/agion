@@ -537,33 +537,73 @@ impl Config {
 
     /// Clamp user-provided values and make paths absolute.
     pub fn normalize(&mut self) {
-        self.server.ctx = self.server.ctx.clamp(512, 262_144);
-        self.server.parallel = self.server.parallel.clamp(1, 16);
-        self.server.threads = self.server.threads.min(256);
-        self.server.gpu_layers = self.server.gpu_layers.clamp(-1, 999);
-        self.server.startup_timeout_secs = self.server.startup_timeout_secs.clamp(10, 3600);
-        self.server.idle_unload_minutes = self.server.idle_unload_minutes.min(24 * 60);
-        if !matches!(self.server.kv_cache_type.as_str(), "f16" | "q8_0" | "q4_0") {
-            self.server.kv_cache_type = "f16".to_string();
-        }
-        if self.server.port < 1024 {
-            self.server.port = 18080;
-        }
-
+        self.normalize_server();
         self.normalize_profiles();
-        // A starter needs both its button and its request.
-        self.ui.starters = std::mem::take(&mut self.ui.starters)
-            .into_iter()
-            .map(|starter| Starter {
-                label: crate::tools::truncate_chars(starter.label.trim(), 40).0,
-                text: crate::tools::truncate_chars(starter.text.trim(), 2000).0,
-            })
-            .filter(|starter| !starter.label.is_empty() && !starter.text.is_empty())
-            .take(MAX_STARTERS)
-            .collect();
-        self.agent.custom_instructions =
-            crate::tools::truncate_chars(self.agent.custom_instructions.trim(), INSTRUCTIONS_CHARS).0;
-        // One entry per id. A task without a request is kept, and never starts.
+        self.normalize_agent();
+        self.normalize_paths();
+        self.normalize_tasks();
+        self.normalize_projects();
+        self.normalize_tools();
+        self.normalize_ui();
+    }
+
+    fn normalize_server(&mut self) {
+        let server = &mut self.server;
+        server.ctx = server.ctx.clamp(512, 262_144);
+        server.parallel = server.parallel.clamp(1, 16);
+        server.threads = server.threads.min(256);
+        server.gpu_layers = server.gpu_layers.clamp(-1, 999);
+        server.startup_timeout_secs = server.startup_timeout_secs.clamp(10, 3600);
+        server.idle_unload_minutes = server.idle_unload_minutes.min(24 * 60);
+        if !matches!(server.kv_cache_type.as_str(), "f16" | "q8_0" | "q4_0") {
+            server.kv_cache_type = "f16".to_string();
+        }
+        if server.port < 1024 {
+            server.port = 18080;
+        }
+    }
+
+    fn normalize_agent(&mut self) {
+        let agent = &mut self.agent;
+        agent.custom_instructions =
+            crate::tools::truncate_chars(agent.custom_instructions.trim(), INSTRUCTIONS_CHARS).0;
+        agent.max_steps = agent.max_steps.clamp(1, 100);
+        agent.temperature = agent.temperature.clamp(0.0, 2.0);
+        agent.top_p = agent.top_p.clamp(0.01, 1.0);
+        // 0 means automatic, sized from the context window.
+        if agent.max_tokens != 0 {
+            agent.max_tokens = agent.max_tokens.clamp(64, 128_000);
+        }
+        agent.max_tool_output_chars = agent.max_tool_output_chars.clamp(1_000, 200_000);
+        if !matches!(
+            agent.reasoning_effort.as_str(),
+            "none" | "low" | "medium" | "high"
+        ) {
+            agent.reasoning_effort = "medium".to_string();
+        }
+    }
+
+    /// The workspace and the local model, as absolute paths.
+    fn normalize_paths(&mut self) {
+        if self.agent.workspace.trim().is_empty() {
+            self.agent.workspace = default_workspace().to_string_lossy().to_string();
+        } else {
+            self.agent.workspace = expand_tilde(&self.agent.workspace)
+                .to_string_lossy()
+                .to_string();
+        }
+        if let Some(model) = self.model_path.take() {
+            let model = model.trim().to_string();
+            self.model_path = if model.is_empty() {
+                None
+            } else {
+                Some(expand_tilde(&model).to_string_lossy().to_string())
+            };
+        }
+    }
+
+    /// One entry per id. A task without a request is kept, and never starts.
+    fn normalize_tasks(&mut self) {
         let mut ids = std::collections::HashSet::new();
         self.scheduled_tasks.truncate(MAX_TASKS);
         self.scheduled_tasks.retain_mut(|task| {
@@ -588,7 +628,10 @@ impl Config {
             task.hours = task.hours.clamp(1, 168);
             ids.insert(task.id.clone())
         });
-        // One entry per name: an empty or repeated one would be ambiguous.
+    }
+
+    /// One entry per name: an empty or repeated one would be ambiguous.
+    fn normalize_projects(&mut self) {
         let mut names = std::collections::HashSet::new();
         self.projects.retain_mut(|project| {
             project.name = project.name.trim().to_string();
@@ -597,52 +640,40 @@ impl Config {
             project.workspace = project.workspace.trim().to_string();
             !project.name.is_empty() && names.insert(project.name.clone())
         });
-        self.agent.max_steps = self.agent.max_steps.clamp(1, 100);
-        self.agent.temperature = self.agent.temperature.clamp(0.0, 2.0);
-        self.agent.top_p = self.agent.top_p.clamp(0.01, 1.0);
-        // 0 means automatic, sized from the context window.
-        if self.agent.max_tokens != 0 {
-            self.agent.max_tokens = self.agent.max_tokens.clamp(64, 128_000);
-        }
-        self.agent.max_tool_output_chars = self.agent.max_tool_output_chars.clamp(1_000, 200_000);
-        if !matches!(
-            self.agent.reasoning_effort.as_str(),
-            "none" | "low" | "medium" | "high"
-        ) {
-            self.agent.reasoning_effort = "medium".to_string();
-        }
-        if self.agent.workspace.trim().is_empty() {
-            self.agent.workspace = default_workspace().to_string_lossy().to_string();
-        } else {
-            self.agent.workspace = expand_tilde(&self.agent.workspace)
-                .to_string_lossy()
-                .to_string();
-        }
-        if let Some(model) = self.model_path.take() {
-            let model = model.trim().to_string();
-            self.model_path = if model.is_empty() {
-                None
-            } else {
-                Some(expand_tilde(&model).to_string_lossy().to_string())
-            };
-        }
+    }
 
-        self.tools.max_results = self.tools.max_results.clamp(1, 10);
+    fn normalize_tools(&mut self) {
+        let tools = &mut self.tools;
+        tools.max_results = tools.max_results.clamp(1, 10);
         if !matches!(
-            self.tools.web_provider.as_str(),
+            tools.web_provider.as_str(),
             "duckduckgo" | "brave" | "tavily" | "searxng"
         ) {
-            self.tools.web_provider = "duckduckgo".to_string();
+            tools.web_provider = "duckduckgo".to_string();
         }
-        self.tools.disabled.retain(|name| !name.trim().is_empty());
-        self.tools.disabled.sort();
-        self.tools.disabled.dedup();
+        tools.disabled.retain(|name| !name.trim().is_empty());
+        tools.disabled.sort();
+        tools.disabled.dedup();
         self.rename_duplicate_mcp_servers();
-        if !matches!(self.ui.theme.as_str(), "system" | "dark" | "light") {
-            self.ui.theme = "system".to_string();
+    }
+
+    fn normalize_ui(&mut self) {
+        let ui = &mut self.ui;
+        // A starter needs both its button and its request.
+        ui.starters = std::mem::take(&mut ui.starters)
+            .into_iter()
+            .map(|starter| Starter {
+                label: crate::tools::truncate_chars(starter.label.trim(), 40).0,
+                text: crate::tools::truncate_chars(starter.text.trim(), 2000).0,
+            })
+            .filter(|starter| !starter.label.is_empty() && !starter.text.is_empty())
+            .take(MAX_STARTERS)
+            .collect();
+        if !matches!(ui.theme.as_str(), "system" | "dark" | "light") {
+            ui.theme = "system".to_string();
         }
-        if !matches!(self.ui.chat_width.as_str(), "narrow" | "medium" | "large") {
-            self.ui.chat_width = "medium".to_string();
+        if !matches!(ui.chat_width.as_str(), "narrow" | "medium" | "large") {
+            ui.chat_width = "medium".to_string();
         }
     }
 }
