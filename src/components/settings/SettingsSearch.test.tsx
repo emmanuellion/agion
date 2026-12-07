@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Config } from "../../lib/types";
+import { testConfig } from "../../lib/testConfig";
 import { SettingsDialog } from "./SettingsDialog";
 import { SETTINGS, searchSettings } from "./searchIndex";
 
@@ -22,61 +23,10 @@ vi.mock("../../lib/api", () => ({
 }));
 
 const CONFIG: Config = {
+  ...testConfig,
   // A local model in use: its settings are on screen in Modèles.
   model_path: "/m/petit.gguf",
-  model: { provider: "local", profiles: [], active_profile: "" },
-  server: {
-    port: 18080,
-    ctx: 8192,
-    gpu_layers: -1,
-    threads: 0,
-    parallel: 1,
-    flash_attn: true,
-    no_repack: false,
-    lazy_mode: false,
-    kv_cache_type: "f16",
-    auto_start: true,
-    extra_args: [],
-    mmproj: "",
-    startup_timeout_secs: 120,
-    idle_unload_minutes: 0,
-  },
-  agent: {
-    workspace: "/ws",
-    approval_mode: "auto_safe",
-    max_steps: 40,
-    temperature: 0.3,
-    top_p: 0.95,
-    max_tokens: 4096,
-    reasoning_effort: "medium",
-    shell_enabled: true,
-    sandbox_enabled: true,
-    structured_tools: false,
-    plan_mode: false,
-    python_enabled: true,
-    allow_outside_workspace: false,
-    extra_allowed_paths: [],
-    subagents_enabled: false,
-    enabled_skills: [],
-    preserve_reasoning: false,
-    max_tool_output_chars: 16000,
-    custom_instructions: "",
-  },
-  tools: {
-    web_provider: "duckduckgo",
-    brave_api_key: "",
-    tavily_api_key: "",
-    searxng_url: "",
-    allowed_domains: [],
-    max_results: 5,
-    search_enabled: true,
-    fetch_enabled: true,
-    disabled: [],
-    mcp_servers: [],
-  },
-  ui: { theme: "system", expert_mode: true, chat_width: "medium", starters: [] },
-  projects: [],
-  scheduled_tasks: [],
+  ui: { ...testConfig.ui, expert_mode: true },
 };
 
 afterEach(cleanup);
