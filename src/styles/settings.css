@@ -822,6 +822,19 @@
   width: 5em;
 }
 
+.task__options,
+.task__options label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+}
+
+.task__options select {
+  width: auto;
+  max-width: 100%;
+}
+
 .task__foot {
   display: flex;
   align-items: center;

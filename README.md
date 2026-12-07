@@ -81,7 +81,8 @@ Chaque outil se coupe individuellement dans les réglages avancés :
 - **Historique des modifications** — chaque écriture, déplacement ou
   suppression de l'agent est listé et s'annule séparément.
 - **Tâches planifiées** — une demande lancée seule dans une nouvelle
-  conversation, à heure fixe ou à intervalle, tant qu'Agion est ouvert.
+  conversation, à heure fixe ou à intervalle, tant qu'Agion est ouvert. Une
+  tâche peut démarrer dans un projet, avec son dossier et ses consignes.
 - **Prompts et ressources MCP** — les prompts des serveurs s'ajoutent au
   message depuis la zone de saisie ; l'agent liste et lit leurs ressources.
 - **Conversations épinglées, coût et crédit** — une conversation se garde en

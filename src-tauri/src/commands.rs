@@ -493,12 +493,16 @@ pub async fn list_sessions(state: State<'_, AppState>) -> Result<Vec<SessionSumm
 
 #[tauri::command]
 pub async fn create_session(state: State<'_, AppState>) -> Result<Session, String> {
-    new_session(state.inner(), None).await
+    new_session(state.inner(), None, None).await
 }
 
 /// A new, empty conversation, stored. `title` names it at once; otherwise
-/// its first message will.
-async fn new_session(state: &AppState, title: Option<&str>) -> Result<Session, String> {
+/// its first message will. `collection` files it under a project.
+async fn new_session(
+    state: &AppState,
+    title: Option<&str>,
+    collection: Option<&str>,
+) -> Result<Session, String> {
     let cfg = state.config.read().await.clone();
     let model = match cfg.model.provider {
         ModelProvider::Api => cfg.model.active().map(|profile| profile.model.clone()),
@@ -512,6 +516,7 @@ async fn new_session(state: &AppState, title: Option<&str>) -> Result<Session, S
     if let Some(title) = title {
         session.title = title.to_string();
     }
+    session.collection = collection.map(str::to_string);
     sessions::save(&state.paths.sessions_dir, &session)
         .await
         .map_err(|e| format!("création de la session : {e}"))?;
@@ -568,6 +573,22 @@ pub(crate) async fn can_start_run(state: &AppState) -> bool {
     state.running.lock().await.len() < limit
 }
 
+/// The conversation a scheduled task starts in: named after it, and filed
+/// under its project, whose folder and instructions then apply.
+async fn task_session(
+    state: &AppState,
+    task: &crate::config::ScheduledTask,
+) -> Result<Session, String> {
+    let name = Some(task.name.trim()).filter(|name| !name.is_empty());
+    // Dissolved since the task was saved: the task runs outside any project.
+    let known = {
+        let cfg = state.config.read().await;
+        cfg.projects.iter().any(|project| project.name == task.project)
+    };
+    let project = known.then_some(task.project.as_str());
+    new_session(state, Some(name.unwrap_or("Tâche planifiée")), project).await
+}
+
 /// Starts a scheduled task: a new conversation named after it, its request
 /// as the first message. Gives the conversation's id.
 pub(crate) async fn run_task(
@@ -575,8 +596,7 @@ pub(crate) async fn run_task(
     state: &AppState,
     task: &crate::config::ScheduledTask,
 ) -> Result<String, String> {
-    let name = Some(task.name.trim()).filter(|name| !name.is_empty());
-    let id = new_session(state, Some(name.unwrap_or("Tâche planifiée"))).await?.id;
+    let id = task_session(state, task).await?.id;
     let started = start_run(app, state, id.clone(), Some(task.prompt.trim().to_string()), Vec::new()).await;
     if let Err(error) = started {
         // Nothing was said in it: an empty conversation would only puzzle.
@@ -737,15 +757,25 @@ pub async fn rename_collection(
     // The project settings follow the name; a dissolved collection drops them.
     let mut cfg = state.config.read().await.clone();
     if let Some(index) = cfg.projects.iter().position(|project| project.name == from) {
-        match to {
-            Some(to) => cfg.projects[index].name = to,
-            None => {
-                cfg.projects.remove(index);
-            }
-        }
+        rename_project(&mut cfg, index, to);
         state.update_config(cfg).await?;
     }
     Ok(())
+}
+
+/// Gives the project at `index` its new name, or removes it with None. The
+/// scheduled tasks that start in it follow the name, or leave the project.
+fn rename_project(cfg: &mut Config, index: usize, to: Option<String>) {
+    let from = cfg.projects[index].name.clone();
+    for task in cfg.scheduled_tasks.iter_mut().filter(|task| task.project == from) {
+        task.project = to.clone().unwrap_or_default();
+    }
+    match to {
+        Some(to) => cfg.projects[index].name = to,
+        None => {
+            cfg.projects.remove(index);
+        }
+    }
 }
 
 /// Folder the agent works in for a conversation: its own, or the settings'.
@@ -1605,6 +1635,51 @@ mod tests {
         .unwrap();
         save_run_copy(&state, &copy).await.unwrap();
         assert!(!state.sessions.read().await[&session.id].pinned);
+    }
+
+    #[tokio::test]
+    async fn a_task_starts_in_its_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path().to_path_buf(), &Session::new(None));
+        let folder = dir.path().join("veille");
+        {
+            let mut cfg = state.config.write().await;
+            cfg.projects.push(config::ProjectConfig {
+                name: "Veille".into(),
+                workspace: folder.to_string_lossy().to_string(),
+                ..Default::default()
+            });
+        }
+        let task = |project: &str| crate::config::ScheduledTask {
+            name: "Veille du matin".into(),
+            project: project.into(),
+            ..Default::default()
+        };
+
+        let session = task_session(&state, &task("Veille")).await.unwrap();
+        assert_eq!(session.title, "Veille du matin");
+        assert_eq!(session.collection.as_deref(), Some("Veille"));
+        // Filed under the project: its folder is the one the agent works in.
+        assert_eq!(workspace_of(&state, Some(&session.id)).await, folder);
+        let saved = sessions::load_all_sync(&state.paths.sessions_dir);
+        assert!(saved.iter().any(|stored| stored.id == session.id && stored.collection.is_some()));
+
+        // No project, or one dissolved since: the folder of the settings.
+        for project in ["", "Dissous"] {
+            let session = task_session(&state, &task(project)).await.unwrap();
+            assert_eq!(session.collection, None, "{project}");
+        }
+
+        // A renamed project takes its tasks along; a dissolved one lets them go.
+        let mut cfg = state.config.read().await.clone();
+        cfg.scheduled_tasks = vec![task("Veille"), task("")];
+        rename_project(&mut cfg, 0, Some("Lectures".into()));
+        assert_eq!(cfg.projects[0].name, "Lectures");
+        assert_eq!(cfg.scheduled_tasks[0].project, "Lectures");
+        assert_eq!(cfg.scheduled_tasks[1].project, "");
+        rename_project(&mut cfg, 0, None);
+        assert!(cfg.projects.is_empty());
+        assert_eq!(cfg.scheduled_tasks[0].project, "");
     }
 
     #[test]

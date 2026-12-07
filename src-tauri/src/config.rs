@@ -45,6 +45,9 @@ pub struct ScheduledTask {
     /// Times before this moment (ms) are not owed: its creation, or the last
     /// change of its times. Set when the settings are saved.
     pub since: i64,
+    /// Project its conversations are filed under: they work in its folder,
+    /// with its instructions. Empty for none.
+    pub project: String,
 }
 
 impl Default for ScheduledTask {
@@ -59,6 +62,7 @@ impl Default for ScheduledTask {
             days: (1..=7).collect(),
             hours: 24,
             since: 0,
+            project: String::new(),
         }
     }
 }
@@ -541,8 +545,8 @@ impl Config {
         self.normalize_profiles();
         self.normalize_agent();
         self.normalize_paths();
-        self.normalize_tasks();
         self.normalize_projects();
+        self.normalize_tasks();
         self.normalize_tools();
         self.normalize_ui();
     }
@@ -603,10 +607,16 @@ impl Config {
     }
 
     /// One entry per id. A task without a request is kept, and never starts.
+    /// Runs after the projects are cleaned: a task follows only one of them.
     fn normalize_tasks(&mut self) {
         let mut ids = std::collections::HashSet::new();
+        let projects = &self.projects;
         self.scheduled_tasks.truncate(MAX_TASKS);
         self.scheduled_tasks.retain_mut(|task| {
+            task.project = task.project.trim().to_string();
+            if !projects.iter().any(|project| project.name == task.project) {
+                task.project.clear();
+            }
             task.name = crate::tools::truncate_chars(task.name.trim(), 60).0;
             task.prompt = crate::tools::truncate_chars(task.prompt.trim(), INSTRUCTIONS_CHARS).0;
             if task.id.trim().is_empty() {
@@ -1256,6 +1266,17 @@ mod tests {
         // A settings file written before tasks existed has none.
         let old: Config = serde_json::from_str("{}").unwrap();
         assert!(old.scheduled_tasks.is_empty());
+
+        // A task follows a project of the settings, or none.
+        let project = |name: &str| ProjectConfig { name: name.into(), ..Default::default() };
+        cfg.projects = vec![project("Veille")];
+        cfg.scheduled_tasks = vec![
+            ScheduledTask { project: " Veille ".into(), ..task("a") },
+            ScheduledTask { project: "Dissous".into(), ..task("b") },
+        ];
+        cfg.normalize();
+        let followed: Vec<&str> = cfg.scheduled_tasks.iter().map(|task| task.project.as_str()).collect();
+        assert_eq!(followed, ["Veille", ""]);
         cfg.scheduled_tasks = (0..30).map(|n| task(&n.to_string())).collect();
         cfg.normalize();
         assert_eq!(cfg.scheduled_tasks.len(), MAX_TASKS);

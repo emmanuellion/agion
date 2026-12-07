@@ -46,7 +46,8 @@ Toutes les évolutions notables d'Agion sont documentées ici.
   lance seul dans une nouvelle conversation, à heure fixe certains jours ou
   toutes les N heures. Elles partent seulement quand Agion est ouvert ; une
   tâche manquée est lancée une fois à la réouverture. « Lancer maintenant »
-  l'essaie tout de suite.
+  l'essaie tout de suite. Une tâche peut démarrer dans un projet : l'agent
+  travaille alors dans le dossier du projet, avec ses consignes.
 - MCP : les prompts des serveurs s'ajoutent au message depuis un menu
   « Prompts » de la zone de saisie, avec leurs arguments. Les ressources d'un
   serveur sont lisibles par l'agent, avec deux outils par serveur

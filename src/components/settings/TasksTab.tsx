@@ -68,6 +68,7 @@ export function TasksTab({ draft, update }: TabProps) {
               position={index + 1}
               run={runs[task.id]}
               launch={launches[task.id]}
+              projects={draft.projects.map((project) => project.name)}
               onChange={(change) => patch(task.id, change)}
               onRemove={() => set(tasks.filter((item) => item.id !== task.id))}
               onLaunch={() => void launch(task)}
@@ -92,6 +93,7 @@ function TaskEditor({
   position,
   run,
   launch,
+  projects,
   onChange,
   onRemove,
   onLaunch,
@@ -101,6 +103,8 @@ function TaskEditor({
   position: number;
   run: TaskRun | undefined;
   launch: Launch | undefined;
+  /** Names of the projects a task can start in. */
+  projects: string[];
   onChange: (change: Partial<ScheduledTask>) => void;
   onRemove: () => void;
   onLaunch: () => void;
@@ -192,6 +196,26 @@ function TaskEditor({
           </label>
         )}
       </div>
+      {projects.length > 0 && (
+        <div className="task__options">
+          <label>
+            Projet
+            <select
+              value={task.project}
+              aria-label={`Projet de la tâche ${position}`}
+              title="La conversation démarre dans ce projet : son dossier et ses consignes s'appliquent"
+              onChange={(event) => onChange({ project: event.target.value })}
+            >
+              <option value="">Aucun</option>
+              {projects.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
       <div className="task__foot">
         <span className="task__state">
           {describeSchedule(task)}

@@ -298,6 +298,8 @@ export interface ScheduledTask {
   hours: number;
   /** Set by the backend: times before this moment are not owed. */
   since: number;
+  /** Project its conversations start in, with its folder and instructions. Empty for none. */
+  project: string;
 }
 
 /** How the last start of a scheduled task went. */

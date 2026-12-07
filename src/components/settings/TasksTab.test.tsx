@@ -15,8 +15,11 @@ vi.mock("../../lib/api", () => ({
 /** The tasks as the tab last left them. */
 let tasks: ScheduledTask[] = [];
 
-function Harness({ initial }: { initial: ScheduledTask[] }) {
-  const [draft, setDraft] = useState({ scheduled_tasks: initial } as Config);
+function Harness({ initial, projects = [] }: { initial: ScheduledTask[]; projects?: string[] }) {
+  const [draft, setDraft] = useState({
+    scheduled_tasks: initial,
+    projects: projects.map((name) => ({ name, instructions: "", workspace: "" })),
+  } as Config);
   tasks = draft.scheduled_tasks;
   return <TasksTab draft={draft} update={setDraft} expert={false} />;
 }
@@ -53,6 +56,20 @@ test("a task is added, written, and given its days", () => {
   });
   expect(screen.getByText(/Du lundi au vendredi à 07:30/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Sam" }).getAttribute("aria-pressed")).toBe("false");
+});
+
+test("a task starts in the project picked for it, when there are projects", () => {
+  const { unmount } = render(<Harness initial={[VEILLE]} />);
+  expect(screen.queryByLabelText("Projet de la tâche 1")).toBeNull();
+  unmount();
+
+  render(<Harness initial={[VEILLE]} projects={["Veille", "Site perso"]} />);
+  const project = screen.getByLabelText("Projet de la tâche 1") as HTMLSelectElement;
+  expect(project.value).toBe("");
+  fireEvent.change(project, { target: { value: "Site perso" } });
+  expect(tasks[0].project).toBe("Site perso");
+  fireEvent.change(project, { target: { value: "" } });
+  expect(tasks[0].project).toBe("");
 });
 
 test("the last day of a task stays, and a cleared time keeps the one it had", () => {
