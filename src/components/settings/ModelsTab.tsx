@@ -6,6 +6,7 @@ import type { ApiProbe, ApiProfile, ModelCandidate, ServerConfig } from "../../l
 import { api, errorMessage } from "../../lib/api";
 import { cn, formatBytes, modelDisplayName } from "../../lib/format";
 import { Field, LinesField, NumberField, Section, Toggle, type TabProps } from "./fields";
+import { UsageSection } from "./UsageSection";
 
 /** Known services. Picking one fills the technical fields of a profile. */
 /** `keys` is the page where the user creates a key for that service. */
@@ -248,23 +249,26 @@ export function ModelsTab({ draft, update, expert, models, onRefreshModels, onOp
       </Section>
 
       {current ? (
-        <ApiProfileForm
-          key={current.id}
-          profile={current}
-          expert={expert}
-          // From the latest config: a connection test ends after edits made meanwhile.
-          onChange={(patch) =>
-            update((config) => ({
-              ...config,
-              model: {
-                ...config.model,
-                profiles: config.model.profiles.map((item) =>
-                  item.id === current.id ? { ...item, ...patch } : item,
-                ),
-              },
-            }))
-          }
-        />
+        <>
+          <ApiProfileForm
+            key={current.id}
+            profile={current}
+            expert={expert}
+            // From the latest config: a connection test ends after edits made meanwhile.
+            onChange={(patch) =>
+              update((config) => ({
+                ...config,
+                model: {
+                  ...config.model,
+                  profiles: config.model.profiles.map((item) =>
+                    item.id === current.id ? { ...item, ...patch } : item,
+                  ),
+                },
+              }))
+            }
+          />
+          <UsageSection key={`usage-${current.id}`} profile={current} expert={expert} />
+        </>
       ) : (
         <LocalModel
           draft={draft}

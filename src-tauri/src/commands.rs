@@ -770,7 +770,7 @@ async fn prepare_and_spawn(
 async fn chat_client(state: &AppState, cfg: &Config) -> Result<ChatClient, String> {
     match cfg.model.provider {
         ModelProvider::Local => local_client(state).await,
-        ModelProvider::Api => api_client(cfg, state.http.clone()),
+        ModelProvider::Api => api_client(cfg, state.http.clone(), &state.paths.data_dir),
     }
 }
 
@@ -795,7 +795,7 @@ fn check_server_ready(status: &ServerStatus) -> Result<(), String> {
     }
 }
 
-fn api_client(cfg: &Config, http: reqwest::Client) -> Result<ChatClient, String> {
+fn api_client(cfg: &Config, http: reqwest::Client, data_dir: &std::path::Path) -> Result<ChatClient, String> {
     let profile = cfg
         .model
         .active()
@@ -808,7 +808,11 @@ fn api_client(cfg: &Config, http: reqwest::Client) -> Result<ChatClient, String>
     };
     Ok(ChatClient::from_url(profile.base_url.clone(), http)
         .with_api_key(api_key)
-        .with_model(Some(profile.model.clone())))
+        .with_model(Some(profile.model.clone()))
+        .with_meter(crate::llm::Meter {
+            data_dir: data_dir.to_path_buf(),
+            profile: profile.id.clone(),
+        }))
 }
 
 /// Appends the user message, or with None drops everything after the last
@@ -989,6 +993,61 @@ pub async fn save_memory(
 #[tauri::command]
 pub async fn delete_memory(state: State<'_, AppState>, name: String) -> Result<(), String> {
     crate::memory::forget(&state.paths.data_dir, &name).map(|_| ())
+}
+
+/// What an API connection consumed, by model and period.
+#[tauri::command]
+pub async fn get_api_usage(
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<crate::usage::Summary, String> {
+    Ok(crate::usage::summary(&state.paths.data_dir, &profile_id))
+}
+
+/// Remembers the balance the user reads at the service right now.
+#[tauri::command]
+pub async fn set_credit_reference(
+    state: State<'_, AppState>,
+    profile_id: String,
+    amount: f64,
+    currency: String,
+    spent: Option<f64>,
+) -> Result<crate::usage::Summary, String> {
+    crate::usage::set_reference(&state.paths.data_dir, &profile_id, amount, &currency, spent)
+}
+
+#[tauri::command]
+pub async fn clear_credit_reference(
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<crate::usage::Summary, String> {
+    crate::usage::clear_reference(&state.paths.data_dir, &profile_id)
+}
+
+/// Price of a model per million tokens; None forgets it.
+#[tauri::command]
+pub async fn set_model_price(
+    state: State<'_, AppState>,
+    profile_id: String,
+    model: String,
+    price: Option<crate::usage::Price>,
+) -> Result<crate::usage::Summary, String> {
+    crate::usage::set_price(&state.paths.data_dir, &profile_id, &model, price)
+}
+
+/// What the service says is left on the account; None when it does not tell.
+#[tauri::command]
+pub async fn fetch_api_credit(
+    state: State<'_, AppState>,
+    base_url: String,
+    api_key: String,
+) -> Result<Option<crate::usage::Credit>, String> {
+    let key = if api_key.trim().is_empty() {
+        std::env::var("AGION_API_KEY").unwrap_or_default()
+    } else {
+        api_key.trim().to_string()
+    };
+    crate::usage::fetch_credit(&state.http, &base_url, &key).await
 }
 
 /// A file of the conversation's folder, read for the side panel.

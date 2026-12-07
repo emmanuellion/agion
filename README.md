@@ -70,6 +70,9 @@ Chaque outil se coupe individuellement dans les réglages avancés :
 - **Skills** — compétences réutilisables (rédaction, revue de code, analyse,
   recherche, pédagogie), activables et éditables depuis les réglages.
 - **Réglages avancés** — les paramètres techniques sont masqués par défaut.
+- **Consommation et crédit** — chaque connexion API affiche ses tokens
+  consommés et le crédit restant, lu chez le service (DeepSeek, OpenRouter) ou
+  estimé depuis un montant que vous saisissez.
 - **Modèle, réflexion et validation sous la zone de saisie** — on change de
   modèle, d'effort de raisonnement ou de mode d'approbation sans ouvrir les
   réglages.

@@ -21,6 +21,7 @@ pub mod sessions;
 pub mod skills;
 pub mod state;
 pub mod tools;
+pub mod usage;
 
 use tauri::{Emitter, Manager};
 
@@ -132,6 +133,11 @@ pub fn run() {
             commands::save_skill,
             commands::delete_skill,
             commands::search_sessions,
+            commands::get_api_usage,
+            commands::set_credit_reference,
+            commands::clear_credit_reference,
+            commands::set_model_price,
+            commands::fetch_api_credit,
             commands::list_memories,
             commands::read_memory,
             commands::save_memory,

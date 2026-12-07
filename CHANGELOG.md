@@ -18,6 +18,13 @@ Toutes les évolutions notables d'Agion sont documentées ici.
   remet. Il quitte aussi le sélecteur de la zone de saisie.
 - Menu « … » d'une conversation : raccourcis R (renommer) et D (supprimer),
   flèches pour naviguer.
+- Réglages, Modèles : chaque connexion API montre sa consommation (requêtes,
+  tokens en entrée, en cache et en sortie, du jour, sur 30 jours et depuis le
+  début) et le crédit restant. Le crédit est lu chez le service quand il le
+  donne (DeepSeek ; OpenRouter pour le plafond et la dépense de la clé).
+  Sinon tu saisis le montant lu sur son site : Agion retient l'instant et
+  déduit ce qui est consommé ensuite, aux prix par million de tokens que tu
+  renseignes pour le modèle. Le comptage commence avec cette version.
 
 ### Modifié
 

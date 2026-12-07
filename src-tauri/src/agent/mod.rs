@@ -1256,6 +1256,37 @@ mod tests {
             .collect()
     }
 
+    #[tokio::test]
+    async fn calls_of_a_metered_client_are_counted_for_its_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let counted = r#"data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":8,"total_tokens":128,"prompt_cache_hit_tokens":100}}"#;
+        let (client, server) = mock_model(vec![
+            tool_call("list_dir", json!({"path": "."})),
+            format!("data: {}\n\n{counted}\n\ndata: [DONE]", json!({"choices": [{"delta": {"content": "fini"}}]})),
+        ])
+        .await;
+        let client = client.with_model(Some("flash".into())).with_meter(crate::llm::Meter {
+            data_dir: dir.path().to_path_buf(),
+            profile: "p1".into(),
+        });
+        let cfg = config(dir.path());
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Liste"));
+        let host = TestHost::new(true);
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.abort();
+
+        // Two calls to the model: the tool call, sent without a count, then the answer.
+        let usage = crate::usage::summary(dir.path(), "p1");
+        assert_eq!(usage.models[0].model, "flash");
+        assert_eq!(
+            usage.models[0].total,
+            crate::usage::Counters { requests: 2, input: 20, cached: 100, output: 8 }
+        );
+    }
+
     /// Le journal reçoit le choix fait, et seulement s'il a été proposé.
     #[tokio::test]
     async fn an_approval_logs_only_an_offered_choice() {

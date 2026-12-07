@@ -8,7 +8,15 @@ import { ModelsTab } from "./ModelsTab";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
-vi.mock("../../lib/api", () => ({ api: { testApiConnection: vi.fn() }, errorMessage: String }));
+vi.mock("../../lib/api", () => ({
+  api: {
+    testApiConnection: vi.fn(),
+    // The usage section under each API connection loads these on mount.
+    getApiUsage: vi.fn(async () => ({ models: [], reference: null })),
+    fetchApiCredit: vi.fn(async () => null),
+  },
+  errorMessage: String,
+}));
 
 const deepseek = {
   id: "p1",

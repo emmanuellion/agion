@@ -65,6 +65,58 @@ export interface SearchHit {
   snippet: string;
 }
 
+/** Tokens of the calls an API connection made with one model. */
+export interface UsageCounters {
+  requests: number;
+  /** Prompt tokens the service processed. */
+  input: number;
+  /** Prompt tokens it read from its cache, usually billed less. */
+  cached: number;
+  output: number;
+}
+
+/** Price of a model per million tokens, in the currency of the credit. */
+export interface ModelPrice {
+  input: number;
+  /** Null: cached tokens cost the same as the others. */
+  cached: number | null;
+  output: number;
+}
+
+/** A balance the user read at the service, and when. */
+export interface CreditReference {
+  amount: number;
+  currency: string;
+  at: number;
+  /** What the service itself said was spent at that moment, when it tells. */
+  spent: number | null;
+}
+
+export interface ModelUsage {
+  model: string;
+  today: UsageCounters;
+  /** The last 30 days, today included. */
+  month: UsageCounters;
+  total: UsageCounters;
+  /** Since the balance was entered; null without one. */
+  since_reference: UsageCounters | null;
+  price: ModelPrice | null;
+}
+
+export interface UsageSummary {
+  models: ModelUsage[];
+  reference: CreditReference | null;
+}
+
+/** What a service says about the account behind a key. */
+export interface ApiCredit {
+  /** Money left; null when the service only tells what was spent. */
+  remaining: number | null;
+  currency: string;
+  spent: number | null;
+  source: string;
+}
+
 export interface MemoryEntry {
   name: string;
   title: string;

@@ -110,6 +110,15 @@ pub struct ChatClient {
     local: bool,
     /// Parameters this endpoint rejected, left out of the following requests.
     rejected: Arc<Mutex<HashSet<&'static str>>>,
+    /// Where the tokens of each call are counted, for an API connection.
+    meter: Option<Arc<Meter>>,
+}
+
+/// The API connection a client answers for, and the folder of its usage file.
+#[derive(Debug)]
+pub struct Meter {
+    pub data_dir: std::path::PathBuf,
+    pub profile: String,
 }
 
 impl ChatClient {
@@ -122,6 +131,7 @@ impl ChatClient {
             model: None,
             local: true,
             rejected: Arc::default(),
+            meter: None,
         }
     }
 
@@ -136,6 +146,7 @@ impl ChatClient {
             model: None,
             local: false,
             rejected: Arc::default(),
+            meter: None,
         }
     }
 
@@ -147,6 +158,19 @@ impl ChatClient {
     pub fn with_model(mut self, model: Option<String>) -> Self {
         self.model = model.filter(|value| !value.trim().is_empty());
         self
+    }
+
+    /// Counts every call of this client on the usage of an API connection.
+    pub fn with_meter(mut self, meter: Meter) -> Self {
+        self.meter = Some(Arc::new(meter));
+        self
+    }
+
+    fn count(&self, usage: Usage) {
+        if let Some(meter) = &self.meter {
+            let model = self.model.as_deref().unwrap_or_default();
+            crate::usage::record(&meter.data_dir, &meter.profile, model, usage);
+        }
     }
 
     pub fn with_local(mut self, local: bool) -> Self {
@@ -262,6 +286,7 @@ impl ChatClient {
             .json()
             .await
             .map_err(|e| LlmError::Parse(e.to_string()))?;
+        self.count(parse_usage(&value["usage"]));
         value["choices"][0]["message"]["content"]
             .as_str()
             .map(|content| content.trim().to_string())
@@ -354,7 +379,10 @@ impl ChatClient {
             }
         }
 
-        parser.finish()
+        // An answer cut short carries no count: only finished calls are metered.
+        let turn = parser.finish()?;
+        self.count(turn.usage);
+        Ok(turn)
     }
 
     /// Sends the chat request until the endpoint accepts it, leaving out the
@@ -720,7 +748,10 @@ mod tests {
             let replies = [
                 ("400 Bad Request", r#"{"error":{"message":"Unsupported parameter: 'max_tokens'"}}"#),
                 ("400 Bad Request", r#"{"error":{"message":"Unsupported value: 'temperature'"}}"#),
-                ("200 OK", r#"{"choices":[{"message":{"content":"résumé"}}]}"#),
+                (
+                    "200 OK",
+                    r#"{"choices":[{"message":{"content":"résumé"}}],"usage":{"prompt_tokens":40,"completion_tokens":6,"prompt_tokens_details":{"cached_tokens":10}}}"#,
+                ),
             ];
             let mut bodies = Vec::new();
             for (status, reply) in replies {
@@ -751,8 +782,17 @@ mod tests {
             }
             bodies
         });
-        let client = ChatClient::from_url(format!("http://{address}"), reqwest::Client::new());
+        let dir = tempfile::tempdir().unwrap();
+        let client = ChatClient::from_url(format!("http://{address}"), reqwest::Client::new())
+            .with_model(Some("flash".into()))
+            .with_meter(Meter { data_dir: dir.path().to_path_buf(), profile: "p1".into() });
         assert_eq!(client.complete("s", "u", 50).await.unwrap(), "résumé");
+        // Refused requests cost nothing: only the answered one is counted.
+        let counted = crate::usage::summary(dir.path(), "p1");
+        assert_eq!(
+            counted.models[0].total,
+            crate::usage::Counters { requests: 1, input: 30, cached: 10, output: 6 }
+        );
         let bodies = server.await.unwrap();
         assert_eq!(bodies[0]["max_tokens"], 50);
         assert_eq!(bodies[2]["max_completion_tokens"], 50);

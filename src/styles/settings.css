@@ -686,3 +686,101 @@
   font-size: var(--text-xs);
   font-weight: 400;
 }
+
+/* ----- Usage and credit of an API connection */
+
+.credit {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s4);
+}
+
+.credit__main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.credit__label {
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.credit__amount {
+  font-size: 24px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+}
+
+.credit__amount.is-out {
+  color: var(--danger);
+}
+
+.credit__main .hint {
+  max-width: 62ch;
+}
+
+/* The amount takes the room: the currency is three letters, the buttons keep their text. */
+.statement > select {
+  flex: none;
+  width: 84px;
+}
+
+.statement > .button {
+  flex: none;
+}
+
+.usage {
+  border-collapse: collapse;
+  font-size: var(--text-s);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage th,
+.usage td {
+  padding: 7px var(--s3);
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.usage th:first-child {
+  padding-left: 0;
+  text-align: left;
+}
+
+.usage td:last-child,
+.usage th:last-child {
+  padding-right: 0;
+}
+
+.usage thead th {
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+.usage tbody th {
+  font-weight: 500;
+}
+
+.usage tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+/* Three prices and their button on one line, the button on the baseline of the fields. */
+.prices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  gap: var(--s3);
+  align-items: end;
+}
+
+@media (max-width: 760px) {
+  .prices {
+    grid-template-columns: 1fr;
+  }
+}

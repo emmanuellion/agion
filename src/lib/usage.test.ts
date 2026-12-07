@@ -1,0 +1,84 @@
+import { expect, test } from "vitest";
+import type { ModelUsage, UsageCounters, UsageSummary } from "./types";
+import { cost, formatMoney, formatTokens, periodTotals, remaining } from "./usage";
+
+const none: UsageCounters = { requests: 0, input: 0, cached: 0, output: 0 };
+const model = (patch: Partial<ModelUsage>): ModelUsage => ({
+  model: "flash",
+  today: none,
+  month: none,
+  total: none,
+  since_reference: null,
+  price: null,
+  ...patch,
+});
+const million: UsageCounters = { requests: 3, input: 1_000_000, cached: 2_000_000, output: 500_000 };
+
+test("cached tokens cost their own price, or the input price without one", () => {
+  expect(cost(million, { input: 2, cached: 0.5, output: 8 })).toBeCloseTo(2 + 1 + 4);
+  expect(cost(million, { input: 2, cached: null, output: 8 })).toBeCloseTo(2 + 4 + 4);
+});
+
+test("a period adds every model, and names the ones consumed without a price", () => {
+  const summary: UsageSummary = {
+    reference: null,
+    models: [
+      model({ model: "flash", month: million, price: { input: 2, cached: null, output: 8 } }),
+      model({ model: "pro", month: { requests: 1, input: 10, cached: 0, output: 5 } }),
+      model({ model: "idle", price: { input: 1, cached: null, output: 1 } }),
+    ],
+  };
+  const month = periodTotals(summary, "month");
+  expect(month.counters).toEqual({ requests: 4, input: 1_000_010, cached: 2_000_000, output: 500_005 });
+  expect(month.cost).toBeCloseTo(10);
+  expect(month.unpriced).toEqual(["pro"]);
+  // Nothing consumed today: no cost to show, and no model to complain about.
+  expect(periodTotals(summary, "today")).toEqual({ counters: none, cost: null, unpriced: [] });
+});
+
+test("the service's balance wins over an entered amount", () => {
+  const summary: UsageSummary = {
+    models: [],
+    reference: { amount: 5, currency: "EUR", at: 1, spent: null },
+  };
+  const credit = { remaining: 12.34, currency: "USD", spent: null, source: "DeepSeek" };
+  expect(remaining(summary, credit)).toEqual({ kind: "service", amount: 12.34, currency: "USD" });
+  expect(remaining({ models: [], reference: null }, null)).toEqual({ kind: "unknown" });
+});
+
+test("an entered amount loses what the service says was spent since", () => {
+  const summary: UsageSummary = {
+    models: [model({ since_reference: million })],
+    reference: { amount: 10, currency: "USD", at: 1, spent: 3 },
+  };
+  const credit = { remaining: null, currency: "USD", spent: 4.5, source: "OpenRouter" };
+  expect(remaining(summary, credit)).toEqual({
+    kind: "estimate",
+    amount: 8.5,
+    currency: "USD",
+    spent: 1.5,
+    exact: true,
+    unpriced: [],
+  });
+});
+
+test("without the service's count, prices do the sum and unpriced models are named", () => {
+  const summary: UsageSummary = {
+    models: [
+      model({ since_reference: million, price: { input: 2, cached: 0.5, output: 8 } }),
+      model({ model: "pro", since_reference: { requests: 1, input: 9, cached: 0, output: 9 } }),
+    ],
+    reference: { amount: 10, currency: "EUR", at: 1, spent: null },
+  };
+  const left = remaining(summary, null);
+  expect(left).toMatchObject({ kind: "estimate", currency: "EUR", exact: false, unpriced: ["pro"] });
+  expect(left.kind === "estimate" && left.amount).toBeCloseTo(3);
+});
+
+test("money and tokens are written the French way, small sums with more decimals", () => {
+  expect(formatMoney(12.345, "EUR").replace(/\s/g, " ")).toBe("12,35 €");
+  expect(formatMoney(0.0123, "EUR").replace(/\s/g, " ")).toBe("0,0123 €");
+  expect(formatMoney(3, "pas une devise")).toBe("3.00 pas une devise");
+  expect(formatTokens(950)).toBe("950");
+  expect(formatTokens(12_700).replace(/\s/g, " ")).toBe("12,7 k");
+});

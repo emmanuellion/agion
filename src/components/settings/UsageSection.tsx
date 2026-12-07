@@ -1,0 +1,345 @@
+import { useEffect, useRef, useState } from "react";
+import type { ApiCredit, ApiProfile, ModelPrice, UsageSummary } from "../../lib/types";
+import { api, errorMessage } from "../../lib/api";
+import { formatNumber } from "../../lib/format";
+import {
+  formatMoney,
+  formatTokens,
+  periodTotals,
+  remaining,
+  type Period,
+  type Remaining,
+} from "../../lib/usage";
+import { Section } from "./fields";
+
+const CURRENCIES = ["USD", "EUR", "GBP", "CNY"];
+const PERIODS: Array<[Period, string]> = [
+  ["today", "Aujourd'hui"],
+  ["month", "30 derniers jours"],
+  ["total", "Depuis le début"],
+];
+const moment = new Intl.DateTimeFormat("fr-FR", {
+  day: "numeric",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+const hour = new Intl.DateTimeFormat("fr-FR", { hour: "2-digit", minute: "2-digit" });
+const NO_USAGE: UsageSummary = { models: [], reference: null };
+
+/** « 12,5 », « 12.5 » or « 1 000,50 » to a number; null for anything else, or below zero. */
+function amountOf(text: string): number | null {
+  const digits = text.replace(/\s/g, "").replace(",", ".");
+  const value = Number(digits);
+  return digits !== "" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/**
+ * What an API connection consumed through Agion, and what is left on its
+ * account. Changes save at once: they are records, not part of the settings draft.
+ */
+export function UsageSection({ profile, expert }: { profile: ApiProfile; expert: boolean }) {
+  const [summary, setSummary] = useState<UsageSummary | null>(null);
+  const [credit, setCredit] = useState<ApiCredit | null>(null);
+  const [readAt, setReadAt] = useState<number | null>(null);
+  const [creditError, setCreditError] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [amount, setAmount] = useState("");
+  const [currency, setCurrency] = useState("USD");
+  const alive = useRef(true);
+
+  const askService = async () => {
+    if (!profile.base_url.trim()) return;
+    setAsking(true);
+    setCreditError(null);
+    try {
+      const fresh = await api.fetchApiCredit(profile.base_url, profile.api_key);
+      if (!alive.current) return;
+      setCredit(fresh);
+      setReadAt(fresh ? Date.now() : null);
+    } catch (cause) {
+      if (!alive.current) return;
+      setCredit(null);
+      setCreditError(errorMessage(cause));
+    }
+    setAsking(false);
+  };
+
+  const refresh = () => {
+    api
+      .getApiUsage(profile.id)
+      .then((fresh) => alive.current && setSummary(fresh))
+      .catch((cause) => alive.current && setError(errorMessage(cause)));
+    void askService();
+  };
+
+  // Once per connection: typing a key above must not call the service at each letter.
+  useEffect(() => {
+    alive.current = true;
+    refresh();
+    return () => {
+      alive.current = false;
+    };
+  }, [profile.id]);
+
+  const change = async (request: Promise<UsageSummary>) => {
+    setError(null);
+    try {
+      setSummary(await request);
+      return true;
+    } catch (cause) {
+      setError(errorMessage(cause));
+      return false;
+    }
+  };
+
+  const usage = summary ?? NO_USAGE;
+  const left = remaining(usage, credit);
+  const reference = usage.reference;
+  const typed = amountOf(amount);
+  // Prices are in the currency of the credit: the one known, else the one being typed.
+  const money = left.kind === "unknown" ? currency : left.currency;
+  const periods: Array<[Period, string]> = reference
+    ? [...PERIODS, ["since_reference", "Depuis le relevé"]]
+    : PERIODS;
+  const rows = periods.map(([period, label]) => ({ label, ...periodTotals(usage, period) }));
+  // Without a price anywhere, a column of dashes says nothing.
+  const priced = rows.some((row) => row.cost !== null);
+  // Prices only matter when they do the sum: no balance and no spending from the service.
+  const pricesCount = left.kind === "unknown" || (left.kind === "estimate" && !left.exact);
+
+  return (
+    <Section
+      title="Consommation et crédit"
+      description="Ce que cette connexion a consommé depuis Agion, et ce qu'il reste sur le compte. Le comptage commence avec cette version ; une réponse interrompue n'est pas comptée."
+    >
+      <div className="credit">
+        <div className="credit__main">
+          <span className="credit__label">Crédit restant</span>
+          <strong className={amountClass(left)}>{amountText(left)}</strong>
+          <span className="hint">
+            {sourceText(left, credit, reference, readAt, creditError !== null)}
+          </span>
+          {creditError && <span className="form-error">Lecture du crédit : {creditError}</span>}
+        </div>
+        <button type="button" className="button" onClick={refresh} disabled={asking}>
+          {asking ? "Lecture" : "Actualiser"}
+        </button>
+      </div>
+
+      {left.kind !== "service" && (
+        <div className="field">
+          <span className="field__label">
+            {reference ? "Nouveau relevé" : "Montant restant, lu sur le site du service"}
+          </span>
+          <div className="field-row statement">
+            <input
+              value={amount}
+              inputMode="decimal"
+              placeholder="10,00"
+              aria-label="Montant restant"
+              onChange={(event) => setAmount(event.target.value)}
+            />
+            <select
+              value={currency}
+              aria-label="Devise"
+              onChange={(event) => setCurrency(event.target.value)}
+            >
+              {CURRENCIES.map((code) => (
+                <option key={code}>{code}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="button"
+              disabled={typed === null}
+              onClick={async () => {
+                if (typed === null) return;
+                const saved = await change(
+                  api.setCreditReference(profile.id, typed, currency, credit?.spent ?? null),
+                );
+                if (saved) setAmount("");
+              }}
+            >
+              Enregistrer le relevé
+            </button>
+            {reference && (
+              <button
+                type="button"
+                className="button button--quiet-danger"
+                onClick={() => void change(api.clearCreditReference(profile.id))}
+              >
+                Oublier
+              </button>
+            )}
+          </div>
+          <span className="hint">
+            Agion retient l'instant du relevé et en déduit ce qui est consommé ensuite.
+          </span>
+        </div>
+      )}
+
+      <table className="usage">
+        <thead>
+          <tr>
+            <th scope="col">Période</th>
+            <th scope="col">Requêtes</th>
+            <th scope="col">Entrée</th>
+            <th scope="col">dont cache</th>
+            <th scope="col">Sortie</th>
+            {priced && <th scope="col">Coût</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ label, counters, cost }) => (
+            <tr key={label}>
+              <th scope="row">{label}</th>
+              <td>{formatNumber(counters.requests)}</td>
+              <td>{formatTokens(counters.input + counters.cached)}</td>
+              <td>{formatTokens(counters.cached)}</td>
+              <td>{formatTokens(counters.output)}</td>
+              {priced && <td>{cost === null ? "—" : formatMoney(cost, money)}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      {profile.model && (pricesCount || expert) && (
+        <PriceForm
+          // Starts again from the saved price when the model changes or once it is loaded;
+          // not after a save, which would wipe its own confirmation.
+          key={`${profile.model}:${summary !== null}`}
+          model={profile.model}
+          currency={money}
+          price={priceOf(usage, profile.model)}
+          needed={pricesCount}
+          onSave={(price) => change(api.setModelPrice(profile.id, profile.model, price))}
+        />
+      )}
+      {error && <p className="form-error">{error}</p>}
+    </Section>
+  );
+}
+
+function priceOf(usage: UsageSummary, model: string): ModelPrice | null {
+  return usage.models.find((item) => item.model === model)?.price ?? null;
+}
+
+function amountClass(left: Remaining): string {
+  return left.kind !== "unknown" && left.amount <= 0 ? "credit__amount is-out" : "credit__amount";
+}
+
+function amountText(left: Remaining): string {
+  if (left.kind === "unknown") return "Inconnu";
+  const text = formatMoney(left.amount, left.currency);
+  // An estimate from prices is only as good as the prices.
+  return left.kind === "estimate" && !left.exact ? `Environ ${text}` : text;
+}
+
+function sourceText(
+  left: Remaining,
+  credit: ApiCredit | null,
+  reference: UsageSummary["reference"],
+  readAt: number | null,
+  /** The service has an address for its credit, but did not answer this time. */
+  failed: boolean,
+): string {
+  const read = readAt ? ` à ${hour.format(readAt)}` : "";
+  if (left.kind === "service") {
+    // A service that also tells the spending gives the rest under the key's own cap.
+    return credit?.spent != null
+      ? `Reste sous le plafond de cette clé, lu chez ${credit.source}${read}.`
+      : `Lu chez ${credit?.source}${read}.`;
+  }
+  if (left.kind === "unknown") {
+    if (failed) return "En attendant, tu peux saisir le montant affiché sur le site du service.";
+    return credit
+      ? `${credit.source} indique la dépense de la clé, pas le solde du compte. Saisis le montant affiché sur son site.`
+      : "Ce service n'indique pas le crédit. Saisis le montant affiché sur son site.";
+  }
+  const base = `${formatMoney(reference?.amount ?? 0, left.currency)} relevés le ${moment.format(reference?.at ?? 0)}`;
+  if (left.exact) {
+    return `${base}, moins ${formatMoney(left.spent, left.currency)} dépensés depuis selon ${credit?.source}.`;
+  }
+  const missing = left.unpriced.length
+    ? ` Prix manquant pour ${left.unpriced.join(", ")} : sa consommation n'est pas déduite.`
+    : "";
+  return `${base}, moins ${formatMoney(left.spent, left.currency)} consommés depuis, aux prix renseignés.${missing}`;
+}
+
+/** Price of the connection's model. Saving three empty fields forgets it. */
+function PriceForm({
+  model,
+  currency,
+  price,
+  needed,
+  onSave,
+}: {
+  model: string;
+  currency: string;
+  price: ModelPrice | null;
+  /** The remaining credit is computed from these prices. */
+  needed: boolean;
+  onSave: (price: ModelPrice | null) => Promise<boolean>;
+}) {
+  const text = (value: number | null | undefined) => (value == null ? "" : String(value));
+  const [input, setInput] = useState(text(price?.input));
+  const [cached, setCached] = useState(text(price?.cached));
+  const [output, setOutput] = useState(text(price?.output));
+  const [saved, setSaved] = useState(false);
+  const empty = !input.trim() && !cached.trim() && !output.trim();
+  const values = { input: amountOf(input), cached: amountOf(cached), output: amountOf(output) };
+  const valid =
+    empty ||
+    (values.input !== null && values.output !== null && (!cached.trim() || values.cached !== null));
+  const fields: Array<[string, string, (value: string) => void, string]> = [
+    ["Entrée", input, setInput, "0,00"],
+    ["Entrée en cache", cached, setCached, "comme l'entrée"],
+    ["Sortie", output, setOutput, "0,00"],
+  ];
+
+  return (
+    <div className="field">
+      <span className="field__label">
+        Prix de {model}, par million de tokens ({currency})
+      </span>
+      <div className="prices">
+        {fields.map(([label, value, set, placeholder]) => (
+          <label className="field" key={label}>
+            <span className="hint">{label}</span>
+            <input
+              value={value}
+              inputMode="decimal"
+              placeholder={placeholder}
+              onChange={(event) => {
+                set(event.target.value);
+                setSaved(false);
+              }}
+            />
+          </label>
+        ))}
+        <button
+          type="button"
+          className="button"
+          disabled={!valid}
+          onClick={async () => {
+            const next = empty
+              ? null
+              : { input: values.input ?? 0, cached: values.cached, output: values.output ?? 0 };
+            setSaved(await onSave(next));
+          }}
+        >
+          Enregistrer les prix
+        </button>
+      </div>
+      <span className="hint" role="status">
+        {saved
+          ? "Prix enregistrés."
+          : needed
+            ? "Ils servent à déduire la consommation du relevé. Copie-les depuis la page des tarifs du service."
+            : "Ils servent à chiffrer la consommation. Copie-les depuis la page des tarifs du service."}
+      </span>
+    </div>
+  );
+}

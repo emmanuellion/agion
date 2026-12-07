@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppInfo,
+  ApiCredit,
   ApiProbe,
   Attachment,
   FilePreview,
@@ -16,7 +17,9 @@ import type {
   McpAuthStatus,
   McpServer,
   McpTool,
+  ModelPrice,
   ToolInfo,
+  UsageSummary,
   WorkspaceTreeEntry,
 } from "./types";
 
@@ -89,6 +92,19 @@ export const api = {
     invoke<void>("resolve_approval", { callId, allow, choice }),
 
   getAuditTail: (limit = 100) => invoke<string>("get_audit_tail", { limit }),
+
+  getApiUsage: (profileId: string) => invoke<UsageSummary>("get_api_usage", { profileId }),
+  /** `spent`: what the service says was spent so far, when it tells. */
+  setCreditReference: (profileId: string, amount: number, currency: string, spent: number | null) =>
+    invoke<UsageSummary>("set_credit_reference", { profileId, amount, currency, spent }),
+  clearCreditReference: (profileId: string) =>
+    invoke<UsageSummary>("clear_credit_reference", { profileId }),
+  /** A null price forgets the one of this model. */
+  setModelPrice: (profileId: string, model: string, price: ModelPrice | null) =>
+    invoke<UsageSummary>("set_model_price", { profileId, model, price }),
+  /** Null when the service has no address that tells its credit. */
+  fetchApiCredit: (baseUrl: string, apiKey: string) =>
+    invoke<ApiCredit | null>("fetch_api_credit", { baseUrl, apiKey }),
 };
 
 export function errorMessage(error: unknown): string {
