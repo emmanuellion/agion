@@ -300,6 +300,8 @@ export interface ScheduledTask {
   since: number;
   /** Project its conversations start in, with its folder and instructions. Empty for none. */
   project: string;
+  /** Approval mode of the run it starts. Null follows the settings. */
+  approval: ApprovalMode | null;
 }
 
 /** How the last start of a scheduled task went. */

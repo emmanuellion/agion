@@ -47,7 +47,10 @@ Toutes les évolutions notables d'Agion sont documentées ici.
   toutes les N heures. Elles partent seulement quand Agion est ouvert ; une
   tâche manquée est lancée une fois à la réouverture. « Lancer maintenant »
   l'essaie tout de suite. Une tâche peut démarrer dans un projet : l'agent
-  travaille alors dans le dossier du projet, avec ses consignes.
+  travaille alors dans le dossier du projet, avec ses consignes. Elle peut
+  aussi avoir son propre mode de validation, pour ce lancement seulement :
+  une tâche de confiance agit seule sans passer toutes les conversations en
+  « Sans validation ».
 - MCP : les prompts des serveurs s'ajoutent au message depuis un menu
   « Prompts » de la zone de saisie, avec leurs arguments. Les ressources d'un
   serveur sont lisibles par l'agent, avec deux outils par serveur

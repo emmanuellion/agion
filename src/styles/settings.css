@@ -835,6 +835,12 @@
   max-width: 100%;
 }
 
+.task__alone {
+  color: var(--danger);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+
 .task__foot {
   display: flex;
   align-items: center;

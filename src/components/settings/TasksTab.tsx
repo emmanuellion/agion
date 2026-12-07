@@ -11,6 +11,12 @@ const REPEATS: Array<{ id: ScheduledTask["repeat"]; label: string }> = [
   { id: "hours", label: "À intervalle" },
 ];
 const DAYS = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
+// The names the modes have in Réglages, Autorisations.
+const APPROVALS: Array<{ id: NonNullable<ScheduledTask["approval"]>; label: string }> = [
+  { id: "auto_safe", label: "Valider les modifications" },
+  { id: "always_ask", label: "Tout valider" },
+  { id: "auto_all", label: "Sans validation" },
+];
 
 /** What "Lancer maintenant" came to. */
 interface Launch {
@@ -56,8 +62,8 @@ export function TasksTab({ draft, update }: TabProps) {
       description="Des demandes que l'agent lance seul, chacune dans une nouvelle conversation. Elles partent seulement quand Agion est ouvert : une tâche manquée est lancée une fois à la réouverture."
     >
       <p className="hint">
-        La validation des actions s'applique comme d'habitude, et chaque lancement consomme du
-        crédit comme une conversation.
+        Une tâche suit la validation des actions de tes réglages, sauf si tu lui en choisis une.
+        Chaque lancement consomme du crédit comme une conversation.
       </p>
       {tasks.length > 0 && (
         <ul className="tasks">
@@ -196,8 +202,8 @@ function TaskEditor({
           </label>
         )}
       </div>
-      {projects.length > 0 && (
-        <div className="task__options">
+      <div className="task__options">
+        {projects.length > 0 && (
           <label>
             Projet
             <select
@@ -214,7 +220,37 @@ function TaskEditor({
               ))}
             </select>
           </label>
-        </div>
+        )}
+        <label>
+          Validation
+          <select
+            value={task.approval ?? ""}
+            aria-label={`Validation de la tâche ${position}`}
+            title="Ce que l'agent peut faire sans ton accord pendant ce lancement"
+            onChange={(event) =>
+              onChange({ approval: (event.target.value || null) as ScheduledTask["approval"] })
+            }
+          >
+            <option value="">Comme mes réglages</option>
+            {APPROVALS.map((mode) => (
+              <option key={mode.id} value={mode.id}>
+                {mode.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {task.approval === "auto_all" && (
+        <p className="task__alone" role="note">
+          Cette tâche agira seule : elle écrit, supprime et lance des commandes sans demander, même
+          si tes réglages valident les modifications.
+        </p>
+      )}
+      {task.approval === "always_ask" && (
+        <p className="hint" role="note">
+          Sans réponse au bout de cinq minutes, une demande est refusée : cette tâche n'avance que
+          si tu es là.
+        </p>
       )}
       <div className="task__foot">
         <span className="task__state">

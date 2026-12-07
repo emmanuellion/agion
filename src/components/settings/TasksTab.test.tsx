@@ -72,6 +72,25 @@ test("a task starts in the project picked for it, when there are projects", () =
   expect(tasks[0].project).toBe("");
 });
 
+test("a task follows the approval of the settings unless it is given its own", () => {
+  render(<Harness initial={[VEILLE]} />);
+  const approval = screen.getByLabelText("Validation de la tâche 1") as HTMLSelectElement;
+  expect(approval.value).toBe("");
+  expect(tasks[0].approval).toBeNull();
+  expect(screen.queryByRole("note")).toBeNull();
+
+  // Acting alone is said in the form, before the task is saved.
+  fireEvent.change(approval, { target: { value: "auto_all" } });
+  expect(tasks[0].approval).toBe("auto_all");
+  expect(screen.getByRole("note").textContent).toContain("agira seule");
+
+  fireEvent.change(approval, { target: { value: "auto_safe" } });
+  expect(tasks[0].approval).toBe("auto_safe");
+  expect(screen.queryByRole("note")).toBeNull();
+  fireEvent.change(approval, { target: { value: "" } });
+  expect(tasks[0].approval).toBeNull();
+});
+
 test("the last day of a task stays, and a cleared time keeps the one it had", () => {
   render(<Harness initial={[{ ...VEILLE, days: [3] }]} />);
   fireEvent.click(screen.getByRole("button", { name: "Mer" }));

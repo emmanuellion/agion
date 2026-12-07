@@ -219,9 +219,10 @@ demande une validation, sauf en mode **Tout autoriser**.
   l'app, en clair comme les clés d'API.
   Un outil MCP qui ne se déclare pas en lecture seule compte comme une écriture
   (validation demandée en mode sûr, refusé en mode plan).
-- **Tâches planifiées** : lancées sans personne devant l'écran, avec le mode
-  de validation en cours. En mode sûr, une modification attend votre accord ;
-  en mode « tout autoriser », la tâche agit seule.
+- **Tâches planifiées** : lancées sans personne devant l'écran. Chaque tâche
+  suit le mode de validation des réglages, ou celui choisi pour elle seule.
+  En « Valider les modifications », une écriture attend votre accord cinq
+  minutes, puis est refusée ; en « Sans validation », la tâche agit seule.
 - **Aucune télémétrie**.
 
 Détails : [SECURITY.md](SECURITY.md).

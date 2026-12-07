@@ -25,6 +25,7 @@ export function newTask(): ScheduledTask {
     hours: 24,
     since: 0,
     project: "",
+    approval: null,
   };
 }
 

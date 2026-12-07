@@ -48,6 +48,8 @@ pub struct ScheduledTask {
     /// Project its conversations are filed under: they work in its folder,
     /// with its instructions. Empty for none.
     pub project: String,
+    /// Approval mode of the run it starts. None follows the settings.
+    pub approval: Option<ApprovalMode>,
 }
 
 impl Default for ScheduledTask {
@@ -63,6 +65,7 @@ impl Default for ScheduledTask {
             hours: 24,
             since: 0,
             project: String::new(),
+            approval: None,
         }
     }
 }

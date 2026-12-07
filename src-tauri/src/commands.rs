@@ -597,7 +597,8 @@ pub(crate) async fn run_task(
     task: &crate::config::ScheduledTask,
 ) -> Result<String, String> {
     let id = task_session(state, task).await?.id;
-    let started = start_run(app, state, id.clone(), Some(task.prompt.trim().to_string()), Vec::new()).await;
+    let prompt = Some(task.prompt.trim().to_string());
+    let started = start_run(app, state, id.clone(), prompt, Vec::new(), task.approval).await;
     if let Err(error) = started {
         // Nothing was said in it: an empty conversation would only puzzle.
         let _ = remove_session(state, &id).await;
@@ -835,7 +836,7 @@ pub async fn send_message(
             return Ok(true);
         }
     }
-    start_run(&app, state.inner(), session_id, Some(content), attachments)
+    start_run(&app, state.inner(), session_id, Some(content), attachments, None)
         .await
         .map(|()| false)
 }
@@ -847,24 +848,27 @@ pub async fn regenerate(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<(), String> {
-    start_run(&app, state.inner(), session_id, None, Vec::new()).await
+    start_run(&app, state.inner(), session_id, None, Vec::new(), None).await
 }
 
 /// Starts a run on a session. With `content` it appends a user message,
-/// without it the last user message is answered again.
+/// without it the last user message is answered again. `approval` is the
+/// mode a scheduled task asks for its own run; None follows the settings.
 async fn start_run(
     app: &AppHandle,
     state: &AppState,
     session_id: String,
     content: Option<String>,
     attachments: Vec<crate::attachments::Attachment>,
+    approval: Option<config::ApprovalMode>,
 ) -> Result<(), String> {
     {
         let limit = run_limit(&*state.config.read().await);
         let mut running = state.running.lock().await;
         reserve_run(&mut running, &session_id, limit)?;
     }
-    let result = prepare_and_spawn(app, state, session_id.clone(), content, attachments).await;
+    let result =
+        prepare_and_spawn(app, state, session_id.clone(), content, attachments, approval).await;
     if result.is_err() {
         state.running.lock().await.remove(&session_id);
     }
@@ -906,23 +910,13 @@ fn reserve_run(
     Ok(())
 }
 
-async fn prepare_and_spawn(
-    app: &AppHandle,
-    state: &AppState,
-    session_id: String,
-    content: Option<String>,
-    attachments: Vec<crate::attachments::Attachment>,
-) -> Result<(), String> {
-    let mut session = {
-        let sessions = state.sessions.read().await;
-        sessions
-            .get(&session_id)
-            .cloned()
-            .ok_or_else(|| "session introuvable".to_string())?
-    };
-    let mut cfg = state.config.read().await.clone();
+/// Settings of one run: those of the app, in the folder and with the
+/// instructions of the conversation's project. `approval` replaces the
+/// approval mode for this run alone: the settings keep theirs.
+fn run_config(cfg: &Config, session: &Session, approval: Option<config::ApprovalMode>) -> Config {
+    let mut cfg = cfg.clone();
     // Folder: the conversation's own, else its project's, else the settings'.
-    let project = project_of(&cfg, &session);
+    let project = project_of(&cfg, session);
     if let Some(workspace) = session.workspace.clone().or_else(|| {
         project
             .as_ref()
@@ -932,6 +926,28 @@ async fn prepare_and_spawn(
         cfg.agent.workspace = workspace;
     }
     cfg.run_project = project;
+    if let Some(mode) = approval {
+        cfg.agent.approval_mode = mode;
+    }
+    cfg
+}
+
+async fn prepare_and_spawn(
+    app: &AppHandle,
+    state: &AppState,
+    session_id: String,
+    content: Option<String>,
+    attachments: Vec<crate::attachments::Attachment>,
+    approval: Option<config::ApprovalMode>,
+) -> Result<(), String> {
+    let mut session = {
+        let sessions = state.sessions.read().await;
+        sessions
+            .get(&session_id)
+            .cloned()
+            .ok_or_else(|| "session introuvable".to_string())?
+    };
+    let mut cfg = run_config(&*state.config.read().await, &session, approval);
     // Joined files live outside the workspace: the agent may read them anyway.
     let attachments_dir = crate::attachments::dir(&state.paths.data_dir, &session_id)?;
     cfg.agent
@@ -1635,6 +1651,41 @@ mod tests {
         .unwrap();
         save_run_copy(&state, &copy).await.unwrap();
         assert!(!state.sessions.read().await[&session.id].pinned);
+    }
+
+    #[test]
+    fn a_task_runs_with_its_own_approval_mode() {
+        use crate::config::{ApprovalMode, ScheduledTask};
+        let mut cfg = Config::default();
+        let mut session = Session::new(None);
+        assert_eq!(cfg.agent.approval_mode, ApprovalMode::AutoSafe);
+        // A message of the user, or a task that follows the settings.
+        assert_eq!(run_config(&cfg, &session, None).agent.approval_mode, ApprovalMode::AutoSafe);
+        // Its own mode, for this run alone: the settings keep theirs.
+        let run = run_config(&cfg, &session, Some(ApprovalMode::AutoAll));
+        assert_eq!(run.agent.approval_mode, ApprovalMode::AutoAll);
+        assert_eq!(cfg.agent.approval_mode, ApprovalMode::AutoSafe);
+        // Stricter than the settings works the same way.
+        cfg.agent.approval_mode = ApprovalMode::AutoAll;
+        let run = run_config(&cfg, &session, Some(ApprovalMode::AutoSafe));
+        assert_eq!(run.agent.approval_mode, ApprovalMode::AutoSafe);
+
+        // The mode is saved with the task; a task written before has none.
+        let task: ScheduledTask = serde_json::from_str(r#"{"approval":"auto_all"}"#).unwrap();
+        assert_eq!(task.approval, Some(ApprovalMode::AutoAll));
+        let old: ScheduledTask = serde_json::from_str(r#"{"prompt":"Résume"}"#).unwrap();
+        assert_eq!(old.approval, None);
+
+        // The run still works in the folder of the conversation's project.
+        cfg.projects.push(config::ProjectConfig {
+            name: "Veille".into(),
+            workspace: "/veille".into(),
+            instructions: "Sois bref.".into(),
+        });
+        session.collection = Some("Veille".into());
+        let run = run_config(&cfg, &session, None);
+        assert_eq!(run.agent.workspace, "/veille");
+        assert_eq!(run.run_project.map(|project| project.instructions).as_deref(), Some("Sois bref."));
     }
 
     #[tokio::test]
