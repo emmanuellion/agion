@@ -22,6 +22,19 @@ struct Manifest {
     entries: Vec<Entry>,
 }
 
+/// The time in milliseconds, never twice the same in this process: undo sorts
+/// on it, and two snapshots of the same millisecond would come back in the
+/// order of the folder listing, not the order they were taken in.
+fn next_stamp() -> i64 {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    let now = crate::sessions::now_ms();
+    let previous = LAST
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |last| Some(now.max(last + 1)))
+        .unwrap_or(now);
+    now.max(previous + 1)
+}
+
 fn backups_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("backups")
 }
@@ -135,7 +148,7 @@ pub fn snapshot(data_dir: &Path, paths: &[&Path], label: &str) -> std::io::Resul
     let manifest = Manifest {
         id,
         label: label.to_string(),
-        created_at: crate::sessions::now_ms(),
+        created_at: next_stamp(),
         restored: false,
         entries,
     };
@@ -296,6 +309,24 @@ mod tests {
             std::fs::read_to_string(workspace.join("mien.txt")).unwrap(),
             "à garder"
         );
+    }
+
+    #[test]
+    fn snapshots_in_the_same_millisecond_are_undone_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "v0").unwrap();
+        // Far more snapshots than a millisecond can keep apart.
+        for step in 1..=30 {
+            snapshot(&data, &[&file], &format!("étape {step}")).unwrap();
+            std::fs::write(&file, format!("v{step}")).unwrap();
+        }
+        for step in (1..=30).rev() {
+            let message = undo_last(&data).unwrap();
+            assert!(message.ends_with(&format!(" : étape {step}")), "{message}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("v{}", step - 1));
+        }
     }
 
     #[test]
