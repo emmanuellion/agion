@@ -6,11 +6,11 @@
 //! exit 0, exactly like the hook at the top of src/main.rs.
 
 fn main() {
-    if std::env::var_os("SANDBOXRS_PROBE_SELF").is_some() {
-        return;
-    }
+    // The probe relaunch only has to exit at once.
     #[cfg(windows)]
-    tokio::runtime::Runtime::new().unwrap().block_on(windows::run());
+    if std::env::var_os("SANDBOXRS_PROBE_SELF").is_none() {
+        tokio::runtime::Runtime::new().unwrap().block_on(windows::run());
+    }
 }
 
 #[cfg(windows)]
