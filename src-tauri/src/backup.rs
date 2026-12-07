@@ -26,13 +26,10 @@ struct Manifest {
 /// on it, and two snapshots of the same millisecond would come back in the
 /// order of the folder listing, not the order they were taken in.
 fn next_stamp() -> i64 {
-    use std::sync::atomic::{AtomicI64, Ordering};
-    static LAST: AtomicI64 = AtomicI64::new(0);
-    let now = crate::sessions::now_ms();
-    let previous = LAST
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |last| Some(now.max(last + 1)))
-        .unwrap_or(now);
-    now.max(previous + 1)
+    static LAST: std::sync::Mutex<i64> = std::sync::Mutex::new(0);
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *last = crate::sessions::now_ms().max(*last + 1);
+    *last
 }
 
 fn backups_dir(data_dir: &Path) -> PathBuf {
