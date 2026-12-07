@@ -4,6 +4,7 @@ import type {
   ApiCredit,
   ApiProbe,
   Attachment,
+  BackupInfo,
   FilePreview,
   MemoryEntry,
   SearchHit,
@@ -35,6 +36,8 @@ export const api = {
     invoke<void>("open_local_path", { path, force, sessionId }),
   readPreview: (path: string) => invoke<string>("read_preview", { path }),
   undoLast: () => invoke<string>("undo_last"),
+  listBackups: () => invoke<BackupInfo[]>("list_backups"),
+  undoBackup: (id: string) => invoke<string>("undo_backup", { id }),
   workspaceTree: (sessionId: string | null, path?: string, depth = 2) =>
     invoke<WorkspaceTreeEntry[]>("workspace_tree", { path, depth, sessionId }),
   testApiConnection: (baseUrl: string, apiKey: string) =>

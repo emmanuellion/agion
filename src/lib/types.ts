@@ -112,6 +112,20 @@ export interface UsageSummary {
   alert_below?: number | null;
 }
 
+/** One file operation of the agent that was saved before it ran. */
+export interface BackupInfo {
+  id: string;
+  label: string;
+  created_at: number;
+  /** Already undone. */
+  restored: boolean;
+  /** False when its files were too large to save: nothing to go back to. */
+  undoable: boolean;
+  paths: string[];
+  /** Later operations, not undone, on the same files. */
+  later: string[];
+}
+
 /** What a conversation cost, at the prices set for its connections. */
 export interface SessionCost {
   /** One sum per currency: connections may be billed in different ones. */

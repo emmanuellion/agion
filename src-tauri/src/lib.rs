@@ -130,6 +130,8 @@ pub fn run() {
             commands::open_local_path,
             commands::read_preview,
             commands::undo_last,
+            commands::list_backups,
+            commands::undo_backup,
             commands::workspace_tree,
             commands::test_api_connection,
             commands::mcp_list_tools,

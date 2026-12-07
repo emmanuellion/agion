@@ -1,7 +1,14 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, ChevronRight, ExternalLink, File, Folder, Undo2, X } from "lucide-react";
 import { api, errorMessage } from "../../lib/api";
-import type { FilePreview, Message, SessionCost, WorkspaceTreeEntry } from "../../lib/types";
+import type {
+  BackupInfo,
+  FilePreview,
+  Message,
+  SessionCost,
+  WorkspaceTreeEntry,
+} from "../../lib/types";
+import { HistoryList } from "./HistoryList";
 import { sessionCostFigure } from "../../lib/usage";
 import { Markdown } from "../chat/Markdown";
 import {
@@ -49,7 +56,15 @@ interface Props {
   onClose: () => void;
   onOpenPath: (path: string) => void;
   onUndo: () => void;
+  /** Undoes one operation of the history. */
+  onUndoBackup: (entry: BackupInfo) => void;
 }
+
+const TITLES: Record<SidePanelKind, string> = {
+  files: "Espace de travail",
+  activity: "Activité",
+  history: "Modifications",
+};
 
 export function SidePanel({
   kind,
@@ -61,6 +76,7 @@ export function SidePanel({
   onClose,
   onOpenPath,
   onUndo,
+  onUndoBackup,
 }: Props) {
   // A file of the tree read in place; the panel widens to show it.
   const [previewed, setPreviewed] = useState<string | null>(null);
@@ -98,9 +114,9 @@ export function SidePanel({
   }
 
   return (
-    <aside className="panel" aria-label={kind === "files" ? "Fichiers" : "Activité"}>
+    <aside className="panel" aria-label={TITLES[kind]}>
       <header className="panel__head">
-        <h2>{kind === "files" ? "Espace de travail" : "Activité"}</h2>
+        <h2>{TITLES[kind]}</h2>
         {kind === "files" && (
           <button
             type="button"
@@ -130,6 +146,8 @@ export function SidePanel({
             workspace={workspace}
             onOpenPath={setPreviewed}
           />
+        ) : kind === "history" ? (
+          <HistoryList revision={revision} onUndo={onUndoBackup} />
         ) : (
           <>
             {stats && <Figures stats={stats} cost={cost} />}

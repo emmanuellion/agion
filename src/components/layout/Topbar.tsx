@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { ChevronRight, Folder, FolderTree, History, PanelLeft } from "lucide-react";
+import { ChevronRight, Folder, FolderTree, History, PanelLeft, Undo2 } from "lucide-react";
 import { cn } from "../../lib/format";
 import { Menu } from "../ui/Menu";
 
-export type SidePanelKind = "files" | "activity";
+export type SidePanelKind = "files" | "activity" | "history";
 
 interface Props {
   title: string;
@@ -140,6 +140,16 @@ export function Topbar({
         aria-label="Activité de la conversation"
       >
         <History size={16} aria-hidden />
+      </button>
+      <button
+        type="button"
+        className={cn("icon-button", panel === "history" && "is-on")}
+        onClick={() => toggle("history")}
+        aria-pressed={panel === "history"}
+        title="Historique des modifications de fichiers"
+        aria-label="Historique des modifications de fichiers"
+      >
+        <Undo2 size={16} aria-hidden />
       </button>
     </header>
   );

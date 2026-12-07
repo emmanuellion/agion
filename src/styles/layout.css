@@ -607,6 +607,48 @@
 }
 
 /* Figures of the conversation, above the actions: the shared .facts list, tightened. */
+/* History of the agent's file operations: what it did, when, and a way back. */
+.history {
+  display: grid;
+}
+
+.history__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  padding: var(--s2) 0;
+}
+
+.history__item + .history__item {
+  border-top: 1px solid var(--line);
+}
+
+.history__text {
+  display: grid;
+  min-width: 0;
+}
+
+.history__label {
+  overflow: hidden;
+  font-size: var(--text-s);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history__meta,
+.history__state {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history__state {
+  flex: none;
+}
+
 .panel__figures {
   gap: var(--s1);
   margin-bottom: var(--s2);

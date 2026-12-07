@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AppInfo,
+  BackupInfo,
   Config,
   Attachment,
   ModelCandidate,
@@ -270,6 +271,29 @@ export default function App() {
     }
   }, [toast]);
 
+  /** Undoes one operation of the history, asking first when later ones touched the same files. */
+  const undoBackup = useCallback(
+    (entry: BackupInfo) => {
+      const run = () =>
+        api
+          .undoBackup(entry.id)
+          .then((message) => {
+            toast("success", message);
+            setRevision((value) => value + 1);
+          })
+          .catch((cause) => toast("error", errorMessage(cause)));
+      if (entry.later.length === 0) return void run();
+      setConfirmation({
+        title: "Annuler cette modification ?",
+        body: `Des modifications plus récentes touchent les mêmes fichiers : ${entry.later.join(", ")}. Annuler « ${entry.label} » écrasera ce qu'elles ont fait.`,
+        confirmLabel: "Annuler quand même",
+        danger: true,
+        onConfirm: () => void run(),
+      });
+    },
+    [toast, setRevision],
+  );
+
   const startServer = useCallback(() => {
     api.serverStart().catch((cause) => {
       toast("error", errorMessage(cause));
@@ -435,6 +459,12 @@ export default function App() {
       group: "Affichage",
       label: "Afficher l'activité de la conversation",
       run: () => setPanel("activity"),
+    },
+    {
+      id: "history",
+      group: "Affichage",
+      label: "Afficher l'historique des modifications de fichiers",
+      run: () => setPanel("history"),
     },
     {
       id: "sidebar",
@@ -604,6 +634,7 @@ export default function App() {
           onClose={() => setPanel(null)}
           onOpenPath={(path) => void openPath(path)}
           onUndo={() => void undo()}
+          onUndoBackup={undoBackup}
         />
       )}
 

@@ -1375,6 +1375,20 @@ pub async fn undo_last(state: State<'_, AppState>) -> Result<String, String> {
     crate::backup::undo_last(&state.paths.data_dir)
 }
 
+/// Every file operation that can still be undone, the most recent first.
+#[tauri::command]
+pub async fn list_backups(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::backup::BackupInfo>, String> {
+    Ok(crate::backup::list(&state.paths.data_dir))
+}
+
+/// Undoes one operation of the history, whatever came after it.
+#[tauri::command]
+pub async fn undo_backup(state: State<'_, AppState>, id: String) -> Result<String, String> {
+    crate::backup::undo(&state.paths.data_dir, &id)
+}
+
 #[tauri::command]
 pub async fn get_audit_tail(
     state: State<'_, AppState>,

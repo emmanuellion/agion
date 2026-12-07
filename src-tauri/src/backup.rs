@@ -170,7 +170,89 @@ pub fn undo_last(data_dir: &Path) -> Result<String, String> {
     let Some(mut manifest) = manifests.pop() else {
         return Err("aucune modification à annuler".into());
     };
+    restore(&root, &mut manifest)
+}
 
+/// Undo one operation of the history, whatever came after it.
+pub fn undo(data_dir: &Path, id: &str) -> Result<String, String> {
+    // The id names a folder: nothing but the ids this module creates.
+    if uuid::Uuid::parse_str(id).is_err() {
+        return Err("modification introuvable".into());
+    }
+    let root = backups_dir(data_dir);
+    let mut manifest =
+        read_manifest(&root.join(id)).ok_or_else(|| "modification introuvable".to_string())?;
+    if manifest.restored {
+        return Err("cette modification est déjà annulée".into());
+    }
+    restore(&root, &mut manifest)
+}
+
+/// One operation of the history, as the interface lists it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BackupInfo {
+    pub id: String,
+    pub label: String,
+    pub created_at: i64,
+    /// Already undone.
+    pub restored: bool,
+    /// False when its files were too large to save: nothing to go back to.
+    pub undoable: bool,
+    pub paths: Vec<String>,
+    /// Later operations, not undone, on the same files: undoing this one
+    /// writes over what they did.
+    pub later: Vec<String>,
+}
+
+/// Every operation still on disk, the most recent first.
+pub fn list(data_dir: &Path) -> Vec<BackupInfo> {
+    let Ok(read) = std::fs::read_dir(backups_dir(data_dir)) else {
+        return Vec::new();
+    };
+    let mut manifests: Vec<Manifest> = read
+        .flatten()
+        .filter_map(|entry| read_manifest(&entry.path()))
+        .collect();
+    manifests.sort_by_key(|manifest| std::cmp::Reverse(manifest.created_at));
+    let touches = |a: &Manifest, b: &Manifest| {
+        a.entries.iter().any(|x| {
+            b.entries
+                .iter()
+                .any(|y| x.original.starts_with(&y.original) || y.original.starts_with(&x.original))
+        })
+    };
+    manifests
+        .iter()
+        .map(|manifest| BackupInfo {
+            id: manifest.id.clone(),
+            label: manifest.label.clone(),
+            created_at: manifest.created_at,
+            restored: manifest.restored,
+            undoable: !manifest
+                .entries
+                .iter()
+                .any(|entry| entry.existed && entry.backup.is_none()),
+            paths: manifest
+                .entries
+                .iter()
+                .map(|entry| entry.original.to_string_lossy().to_string())
+                .collect(),
+            later: manifests
+                .iter()
+                .filter(|other| {
+                    !other.restored
+                        && !manifest.restored
+                        && other.created_at > manifest.created_at
+                        && touches(manifest, other)
+                })
+                .map(|other| other.label.clone())
+                .collect(),
+        })
+        .collect()
+}
+
+/// Puts back what `manifest` saved, then marks it as undone.
+fn restore(root: &Path, manifest: &mut Manifest) -> Result<String, String> {
     let mark_restored = |manifest: &mut Manifest| -> Result<(), String> {
         manifest.restored = true;
         std::fs::write(
@@ -187,7 +269,7 @@ pub fn undo_last(data_dir: &Path) -> Result<String, String> {
     {
         // Consumed either way: a failed undo must not block the earlier ones.
         // (A restore that fails below stays pending: its backup is kept for a retry.)
-        mark_restored(&mut manifest)?;
+        mark_restored(manifest)?;
         return Err(format!(
             "« {} » n'a pas pu être sauvegardé (trop de données ou fichier illisible) : cette modification ne peut pas être annulée. Le prochain essai annulera la précédente.",
             manifest.label
@@ -235,7 +317,7 @@ pub fn undo_last(data_dir: &Path) -> Result<String, String> {
             }
         }
     }
-    mark_restored(&mut manifest)?;
+    mark_restored(manifest)?;
     Ok(format!(
         "Dernière modification annulée : {}",
         manifest.label
@@ -306,6 +388,45 @@ mod tests {
             std::fs::read_to_string(workspace.join("mien.txt")).unwrap(),
             "à garder"
         );
+    }
+
+    #[test]
+    fn the_history_lists_every_operation_and_undoes_the_chosen_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let notes = dir.path().join("notes.txt");
+        let other = dir.path().join("autre.txt");
+        std::fs::write(&notes, "v0").unwrap();
+        std::fs::write(&other, "a0").unwrap();
+        snapshot(&data, &[&notes], "premier").unwrap();
+        std::fs::write(&notes, "v1").unwrap();
+        snapshot(&data, &[&other], "ailleurs").unwrap();
+        std::fs::write(&other, "a1").unwrap();
+        snapshot(&data, &[&notes], "second").unwrap();
+        std::fs::write(&notes, "v2").unwrap();
+
+        let history = list(&data);
+        let labels: Vec<&str> = history.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, ["second", "ailleurs", "premier"]);
+        assert!(history.iter().all(|item| item.undoable && !item.restored));
+        // "second" came later on the same file: undoing "premier" writes over it.
+        assert_eq!(history[2].later, ["second"]);
+        assert!(history[1].later.is_empty() && history[0].later.is_empty());
+        assert!(history[2].paths[0].ends_with("notes.txt"));
+
+        // The middle one, alone: the other file goes back, notes are left as they are.
+        let message = undo(&data, &history[1].id).unwrap();
+        assert!(message.ends_with("ailleurs"), "{message}");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "a0");
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "v2");
+        assert!(list(&data)[1].restored);
+        assert!(undo(&data, &history[1].id).unwrap_err().contains("déjà annulée"));
+
+        // The oldest, over the later one.
+        undo(&data, &history[2].id).unwrap();
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "v0");
+        assert!(undo(&data, "../ailleurs").is_err());
+        assert!(undo(&data, &uuid::Uuid::new_v4().to_string()).is_err());
     }
 
     #[test]
