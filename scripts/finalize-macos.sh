@@ -3,9 +3,14 @@
 # clean DMG. Tauri's default linker signature does not seal added resources.
 set -eu
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$ROOT/src-tauri/target/release/bundle/macos/Agion.app"
-DMG="$ROOT/src-tauri/target/release/bundle/dmg/Agion_0.1.0_aarch64.dmg"
+# Same name as the DMG Tauri just wrote, so this one replaces it.
+VERSION="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$ROOT/src-tauri/tauri.conf.json" | head -1)"
+case "$(uname -m)" in arm64 | aarch64) ARCH=aarch64 ;; *) ARCH=x64 ;; esac
+DMG="$ROOT/src-tauri/target/release/bundle/dmg/Agion_${VERSION}_${ARCH}.dmg"
+
+[ -n "$VERSION" ] || { echo "version introuvable dans tauri.conf.json" >&2; exit 1; }
 
 [ -d "$APP" ] || { echo "Agion.app introuvable" >&2; exit 1; }
 [ "$(uname -s)" = "Darwin" ] || exit 0
