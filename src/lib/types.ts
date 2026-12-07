@@ -23,7 +23,7 @@ export interface ServerConfig {
   idle_unload_minutes: number;
 }
 
-export interface AgentConfig {
+interface AgentConfig {
   workspace: string;
   approval_mode: ApprovalMode;
   max_steps: number;
@@ -86,7 +86,7 @@ export interface ModelPrice {
 }
 
 /** A balance the user read at the service, and when. */
-export interface CreditReference {
+interface CreditReference {
   amount: number;
   currency: string;
   at: number;
@@ -161,7 +161,7 @@ export interface FilePreview {
   truncated: boolean;
 }
 
-export interface ToolsConfig {
+interface ToolsConfig {
   web_provider: WebProvider;
   brave_api_key: string;
   tavily_api_key: string;
@@ -239,14 +239,14 @@ export interface Starter {
   text: string;
 }
 
-export interface UiConfig {
+interface UiConfig {
   theme: Theme;
   expert_mode: boolean;
   chat_width: ChatWidth;
   starters: Starter[];
 }
 
-export type ModelProvider = "local" | "api";
+type ModelProvider = "local" | "api";
 
 export interface ApiProfile {
   id: string;
@@ -259,7 +259,7 @@ export interface ApiProfile {
   vision: boolean;
 }
 
-export interface ModelConfig {
+interface ModelConfig {
   provider: ModelProvider;
   profiles: ApiProfile[];
   active_profile: string;
@@ -312,7 +312,7 @@ export interface TaskRun {
   error: string | null;
 }
 
-export interface Usage {
+interface Usage {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
@@ -320,7 +320,7 @@ export interface Usage {
   cached_tokens?: number;
 }
 
-export interface ToolCall {
+interface ToolCall {
   id: string;
   type?: string;
   function: { name: string; arguments: string };
@@ -420,7 +420,7 @@ export interface PathInfo {
   dangerous: boolean;
 }
 
-export interface ModelInfo {
+interface ModelInfo {
   path: string;
   exists: boolean;
   size: number;

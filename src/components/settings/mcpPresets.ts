@@ -108,7 +108,7 @@ export const MCP_PRESETS: McpPreset[] = [
   },
 ];
 
-export function blankServer(name: string): McpServer {
+function blankServer(name: string): McpServer {
   return {
     name,
     transport: "stdio",

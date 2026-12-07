@@ -456,7 +456,6 @@ pub async fn monitor(
     let _ = app.emit("agion://server", &status);
 }
 
-/// Kills a llama-server left behind by a crashed/force-quit previous run.
 /// Unloads the local model once it has stayed unused for the time of the
 /// settings. Runs for the life of the app.
 pub async fn idle_watch(app: AppHandle, state: AppState) {
@@ -490,6 +489,7 @@ pub async fn idle_watch(app: AppHandle, state: AppState) {
     }
 }
 
+/// Kills a llama-server left behind by a crashed/force-quit previous run.
 pub fn cleanup_stale_server(paths: &AppPaths) {
     let pid_file = paths.data_dir.join("server.json");
     let Ok(data) = std::fs::read(&pid_file) else {
