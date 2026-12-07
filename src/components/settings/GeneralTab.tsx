@@ -1,8 +1,11 @@
+import { useEffect, useState } from "react";
+import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Trash2 } from "lucide-react";
 import type { AppInfo, ChatWidth, Starter, Theme } from "../../lib/types";
-import { Section, Segmented, patchAgent, type TabProps } from "./fields";
+import { errorMessage } from "../../lib/api";
+import { Section, Segmented, Toggle, patchAgent, type TabProps } from "./fields";
 
 const THEMES: Array<{ id: Theme; label: string }> = [
   { id: "system", label: "Comme le système" },
@@ -93,6 +96,21 @@ export function GeneralTab({
         </div>
       </Section>
 
+      <Section
+        title="Démarrage et arrière-plan"
+        description="Pour que les tâches planifiées partent à leur heure sans avoir à garder la fenêtre ouverte."
+      >
+        <LoginToggle />
+        <Toggle
+          checked={draft.ui.keep_running}
+          onChange={(keep_running) =>
+            update((config) => ({ ...config, ui: { ...config.ui, keep_running } }))
+          }
+          label="Garder Agion actif quand je ferme la fenêtre"
+          description="Tant qu'une tâche planifiée est active, fermer la fenêtre ne quitte plus Agion. Une icône reste dans la barre des menus ou la zone de notification, pour le rouvrir ou le quitter."
+        />
+      </Section>
+
       {expert && (
         <Section
           title="Emplacements"
@@ -124,6 +142,48 @@ export function GeneralTab({
       <p className="hint">
         Agion {appInfo?.version ?? ""}, {appInfo?.os} {appInfo?.arch}
       </p>
+    </>
+  );
+}
+
+/**
+ * Whether the session opens Agion. The system keeps this, not the settings:
+ * the switch shows what it says, and a change applies at once.
+ */
+function LoginToggle() {
+  const [enabled, setEnabled] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    // Outside the app (tests, a browser) there is nothing to ask: the switch stays off.
+    isEnabled()
+      .then((on) => current && setEnabled(on))
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, []);
+
+  const change = async (on: boolean) => {
+    setError(null);
+    try {
+      await (on ? enable() : disable());
+      setEnabled(await isEnabled());
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  };
+
+  return (
+    <>
+      <Toggle
+        checked={enabled}
+        onChange={(on) => void change(on)}
+        label="Lancer Agion à l'ouverture de session"
+        description="Appliqué tout de suite, sans « Enregistrer ». Avec l'option ci-dessous et une tâche planifiée active, Agion démarre alors sans fenêtre."
+      />
+      {error && <p className="form-error">{error}</p>}
     </>
   );
 }

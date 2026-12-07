@@ -259,6 +259,8 @@ interface UiConfig {
   expert_mode: boolean;
   chat_width: ChatWidth;
   starters: Starter[];
+  /** Closing the window leaves Agion running while a scheduled task is on. */
+  keep_running: boolean;
 }
 
 type ModelProvider = "local" | "api";

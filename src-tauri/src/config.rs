@@ -364,6 +364,8 @@ pub struct UiConfig {
     pub chat_width: String,
     /// Requests offered on the welcome screen. Empty: none is shown.
     pub starters: Vec<Starter>,
+    /// Closing the window leaves Agion running while a scheduled task is on.
+    pub keep_running: bool,
 }
 
 impl Default for UiConfig {
@@ -373,6 +375,7 @@ impl Default for UiConfig {
             theme: "system".to_string(),
             expert_mode: false,
             chat_width: "medium".to_string(),
+            keep_running: false,
             starters: vec![
                 starter(
                     "Ranger mes fichiers",

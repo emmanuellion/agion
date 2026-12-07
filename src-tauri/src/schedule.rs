@@ -124,6 +124,13 @@ pub fn rebase(old: &[ScheduledTask], new: &mut [ScheduledTask], now: i64) {
     }
 }
 
+/// Whether Agion goes on without its window: the user asked for it, and a
+/// task waits for its time. Without such a task, closing the window quits.
+pub fn stays_alive(cfg: &crate::config::Config) -> bool {
+    cfg.ui.keep_running
+        && cfg.scheduled_tasks.iter().any(|task| task.enabled && !task.prompt.trim().is_empty())
+}
+
 /// What a check asks of the app. Behind a trait: the rules of a check are
 /// tested without a window.
 #[async_trait::async_trait]
@@ -354,6 +361,24 @@ mod tests {
         std::fs::write(dir.path().join(FILE), "{").unwrap();
         assert!(load(dir.path()).is_empty());
     }
+    #[test]
+    fn the_app_stays_alive_only_while_a_task_can_start() {
+        let mut cfg =
+            crate::config::Config { scheduled_tasks: vec![morning("a")], ..Default::default() };
+        // Off unless asked for: closing the window quits, as it always did.
+        assert!(!stays_alive(&cfg));
+        cfg.ui.keep_running = true;
+        assert!(stays_alive(&cfg));
+
+        // Nothing to wait for: no reason to stay.
+        cfg.scheduled_tasks[0].enabled = false;
+        assert!(!stays_alive(&cfg));
+        cfg.scheduled_tasks[0] = ScheduledTask { prompt: "  ".into(), ..morning("a") };
+        assert!(!stays_alive(&cfg));
+        cfg.scheduled_tasks.clear();
+        assert!(!stays_alive(&cfg));
+    }
+
     /// The app as a check sees it: places free or not, starts that work or not.
     #[derive(Default)]
     struct Fake {

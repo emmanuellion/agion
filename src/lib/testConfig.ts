@@ -56,7 +56,13 @@ export const testConfig: Config = {
     disabled: [],
     mcp_servers: [],
   },
-  ui: { theme: "system", expert_mode: false, chat_width: "medium", starters: [] },
+  ui: {
+    theme: "system",
+    expert_mode: false,
+    chat_width: "medium",
+    starters: [],
+    keep_running: false,
+  },
   projects: [],
   scheduled_tasks: [],
 };

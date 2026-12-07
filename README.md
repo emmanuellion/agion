@@ -81,8 +81,9 @@ Chaque outil se coupe individuellement dans les réglages avancés :
 - **Historique des modifications** — chaque écriture, déplacement ou
   suppression de l'agent est listé et s'annule séparément.
 - **Tâches planifiées** — une demande lancée seule dans une nouvelle
-  conversation, à heure fixe ou à intervalle, tant qu'Agion est ouvert. Une
+  conversation, à heure fixe ou à intervalle, tant qu'Agion tourne. Une
   tâche peut démarrer dans un projet, avec son dossier et ses consignes.
+  Agion peut se lancer avec la session et rester actif fenêtre fermée.
 - **Prompts et ressources MCP** — depuis le menu « MCP » de la zone de
   saisie, un prompt d'un serveur s'ajoute au message et une ressource s'y
   joint comme un fichier ; l'agent liste et lit aussi les ressources seul.
@@ -342,8 +343,10 @@ scripts/              build, packaging, runtime Python
 - Pas de contrôle GUI (souris, clavier, captures d'écran).
 - L'installateur Windows est cross-compilé et doit être testé sur une machine
   Windows avant une diffusion large.
-- Les tâches planifiées ne partent que si Agion est ouvert. Une tâche manquée
-  est lancée une fois à la réouverture.
+- Les tâches planifiées ne partent que si Agion tourne. Deux réglages de
+  Général évitent d'y penser : le lancer à l'ouverture de session, et le
+  garder actif quand la fenêtre est fermée. Une tâche manquée est lancée une
+  fois au retour. L'arrière-plan n'a pas encore été essayé sous Windows.
 - Le modèle n'est pas distribué avec l'application.
 
 ## Licence

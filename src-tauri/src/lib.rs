@@ -24,25 +24,99 @@ pub mod state;
 pub mod tools;
 pub mod usage;
 
-use tauri::{Emitter, Manager};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::events::ServerStatus;
 use crate::state::AppState;
 
+/// Given to Agion when the session opens it: with a scheduled task to wait
+/// for, it starts without its window.
+const BACKGROUND_ARG: &str = "--background";
+/// Id of the icon Agion leaves in the menu bar or the notification area
+/// while it runs without its window.
+const TRAY: &str = "background";
+
+/// Hides the window and leaves an icon behind: the way back to the window,
+/// and the way out.
+fn go_to_background(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    if app.tray_by_id(TRAY).is_some() {
+        return;
+    }
+    let build = || -> tauri::Result<()> {
+        let open = MenuItem::with_id(app, "open", "Ouvrir Agion", true, None::<&str>)?;
+        let quit = MenuItem::with_id(app, "quit", "Quitter Agion", true, None::<&str>)?;
+        let mut tray = TrayIconBuilder::with_id(TRAY)
+            .tooltip("Agion : des tâches planifiées attendent leur heure")
+            .menu(&Menu::with_items(app, &[&open, &quit])?)
+            .on_menu_event(|app, event| match event.id.as_ref() {
+                "open" => come_back(app),
+                "quit" => app.exit(0),
+                _ => {}
+            })
+            .on_tray_icon_event(|tray, event| {
+                // Outside macOS a click on the icon opens the app; there, it opens the menu.
+                let clicked = matches!(
+                    event,
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    }
+                );
+                if clicked && !cfg!(target_os = "macos") {
+                    come_back(tray.app_handle());
+                }
+            });
+        if let Some(icon) = app.default_window_icon() {
+            tray = tray.icon(icon.clone());
+        }
+        tray.build(app).map(|_| ())
+    };
+    // Without the icon, opening Agion again still brings the window back.
+    if let Err(error) = build() {
+        eprintln!("agion: icône d'arrière-plan impossible : {error}");
+    }
+}
+
+/// Shows the window again: the icon of the background has no use any more.
+fn come_back(app: &AppHandle) {
+    let handle = app.clone();
+    // A second launch calls this from another thread, and the system takes
+    // its icon back on the main one only: anywhere else, Agion crashes.
+    let _ = app.run_on_main_thread(move || {
+        let _ = handle.remove_tray_by_id(TRAY);
+        if let Some(window) = handle.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+    });
+}
+
+/// Whether Agion goes on without its window, by the settings of this moment.
+fn stays_alive(state: &AppState) -> bool {
+    tauri::async_runtime::block_on(async { schedule::stays_alive(&*state.config.read().await) })
+}
+
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
-        }))
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| come_back(app)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_autostart::Builder::new().arg(BACKGROUND_ARG).build())
         .setup(|app| {
             let handle = app.handle().clone();
             let state = AppState::new(&handle);
+            // Opened with the session while a task waits for its time: no window to put away.
+            if std::env::args().any(|arg| arg == BACKGROUND_ARG) && stays_alive(&state) {
+                go_to_background(&handle);
+            }
             app.manage(state);
 
             // Graceful shutdown for SIGTERM / Ctrl+C (force-quit is handled by
@@ -100,8 +174,15 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle().clone();
+                // Asked for in the settings, and a task waits for its time:
+                // the window goes, Agion stays.
+                if stays_alive(app.state::<AppState>().inner()) {
+                    api.prevent_close();
+                    go_to_background(&app);
+                    return;
+                }
                 tauri::async_runtime::spawn(async move {
                     app.state::<AppState>().shutdown().await;
                 });
@@ -182,12 +263,7 @@ pub fn run() {
                 });
             }
             #[cfg(target_os = "macos")]
-            tauri::RunEvent::Reopen { .. } => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            }
+            tauri::RunEvent::Reopen { .. } => come_back(app),
             _ => {}
         });
 }

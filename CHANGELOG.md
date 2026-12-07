@@ -51,6 +51,11 @@ Toutes les évolutions notables d'Agion sont documentées ici.
   aussi avoir son propre mode de validation, pour ce lancement seulement :
   une tâche de confiance agit seule sans passer toutes les conversations en
   « Sans validation ».
+- Réglages, Général, « Démarrage et arrière-plan » : Agion peut se lancer à
+  l'ouverture de session, et rester actif quand la fenêtre est fermée tant
+  qu'une tâche planifiée est active. Une icône dans la barre des menus
+  (macOS) ou la zone de notification (Windows) le rouvre ou le quitte. Les
+  deux réglages sont désactivés par défaut.
 - MCP : un menu « MCP » de la zone de saisie liste les prompts et les
   ressources des serveurs. Un prompt s'ajoute au message, avec ses
   arguments ; une ressource s'y joint comme un fichier, images et PDF

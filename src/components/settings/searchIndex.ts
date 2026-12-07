@@ -33,6 +33,16 @@ export const SETTINGS: SettingEntry[] = [
   { tab: "general", label: "Espace de travail", keywords: "dossier répertoire workspace" },
   {
     tab: "general",
+    label: "Lancer Agion à l'ouverture de session",
+    keywords: "démarrage automatique login tâches planifiées",
+  },
+  {
+    tab: "general",
+    label: "Garder Agion actif quand je ferme la fenêtre",
+    keywords: "arrière-plan fond quitter fermer tâches planifiées",
+  },
+  {
+    tab: "general",
     label: "Emplacements",
     expert: true,
     keywords: "données journaux logs fichiers conversations sauvegarde",
