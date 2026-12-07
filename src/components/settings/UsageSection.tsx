@@ -28,6 +28,8 @@ const moment = new Intl.DateTimeFormat("fr-FR", {
 });
 const hour = new Intl.DateTimeFormat("fr-FR", { hour: "2-digit", minute: "2-digit" });
 const NO_USAGE: UsageSummary = { models: [], reference: null };
+const STATEMENT_HINT =
+  "Agion retient l'instant du relevé et en déduit ce qui est consommé ensuite.";
 
 /** « 12,5 », « 12.5 » or « 1 000,50 » to a number; null for anything else, or below zero. */
 function amountOf(text: string): number | null {
@@ -36,19 +38,14 @@ function amountOf(text: string): number | null {
   return digits !== "" && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-/**
- * What an API connection consumed through Agion, and what is left on its
- * account. Changes save at once: they are records, not part of the settings draft.
- */
-export function UsageSection({ profile, expert }: { profile: ApiProfile; expert: boolean }) {
+/** Reads what a connection consumed and what its service says is left, once per connection. */
+function useUsage(profile: ApiProfile) {
   const [summary, setSummary] = useState<UsageSummary | null>(null);
   const [credit, setCredit] = useState<ApiCredit | null>(null);
   const [readAt, setReadAt] = useState<number | null>(null);
   const [creditError, setCreditError] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [amount, setAmount] = useState("");
-  const [currency, setCurrency] = useState("USD");
   const alive = useRef(true);
 
   const askService = async () => {
@@ -85,6 +82,7 @@ export function UsageSection({ profile, expert }: { profile: ApiProfile; expert:
     };
   }, [profile.id]);
 
+  /** Saves a record and shows the usage it gives back. False when the save failed. */
   const change = async (request: Promise<UsageSummary>) => {
     setError(null);
     try {
@@ -96,18 +94,23 @@ export function UsageSection({ profile, expert }: { profile: ApiProfile; expert:
     }
   };
 
+  return { summary, credit, readAt, creditError, asking, error, refresh, change };
+}
+
+/**
+ * What an API connection consumed through Agion, and what is left on its
+ * account. Changes save at once: they are records, not part of the settings draft.
+ */
+export function UsageSection({ profile, expert }: { profile: ApiProfile; expert: boolean }) {
+  const { summary, credit, readAt, creditError, asking, error, refresh, change } =
+    useUsage(profile);
+  const [currency, setCurrency] = useState("USD");
+
   const usage = summary ?? NO_USAGE;
   const left = remaining(usage, credit);
   const reference = usage.reference;
-  const typed = amountOf(amount);
   // Prices are in the currency of the credit: the one known, else the one being typed.
   const money = left.kind === "unknown" ? currency : left.currency;
-  const periods: Array<[Period, string]> = reference
-    ? [...PERIODS, ["since_reference", "Depuis le relevé"]]
-    : PERIODS;
-  const rows = periods.map(([period, label]) => ({ label, ...periodTotals(usage, period) }));
-  // Without a price anywhere, a column of dashes says nothing.
-  const priced = rows.some((row) => row.cost !== null);
   // Prices only matter when they do the sum: no balance and no spending from the service.
   const pricesCount = left.kind === "unknown" || (left.kind === "estimate" && !left.exact);
 
@@ -131,55 +134,15 @@ export function UsageSection({ profile, expert }: { profile: ApiProfile; expert:
       </div>
 
       {left.kind !== "service" && (
-        <div className="field">
-          <span className="field__label">
-            {reference ? "Nouveau relevé" : "Montant restant, lu sur le site du service"}
-          </span>
-          <div className="field-row statement">
-            <input
-              value={amount}
-              inputMode="decimal"
-              placeholder="10,00"
-              aria-label="Montant restant"
-              onChange={(event) => setAmount(event.target.value)}
-            />
-            <select
-              value={currency}
-              aria-label="Devise"
-              onChange={(event) => setCurrency(event.target.value)}
-            >
-              {CURRENCIES.map((code) => (
-                <option key={code}>{code}</option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className="button"
-              disabled={typed === null}
-              onClick={async () => {
-                if (typed === null) return;
-                const saved = await change(
-                  api.setCreditReference(profile.id, typed, currency, credit?.spent ?? null),
-                );
-                if (saved) setAmount("");
-              }}
-            >
-              Enregistrer le relevé
-            </button>
-            {reference && (
-              <button
-                type="button"
-                className="button button--quiet-danger"
-                onClick={() => void change(api.clearCreditReference(profile.id))}
-              >
-                Oublier
-              </button>
-            )}
-          </div>
-          <span className="hint">
-            Agion retient l'instant du relevé et en déduit ce qui est consommé ensuite.
-          </span>
-        </div>
+        <StatementForm
+          known={reference !== null}
+          currency={currency}
+          onCurrency={setCurrency}
+          onSave={(amount) =>
+            change(api.setCreditReference(profile.id, amount, currency, credit?.spent ?? null))
+          }
+          onForget={() => void change(api.clearCreditReference(profile.id))}
+        />
       )}
 
       {left.kind !== "unknown" && (
@@ -192,30 +155,7 @@ export function UsageSection({ profile, expert }: { profile: ApiProfile; expert:
         />
       )}
 
-      <table className="usage">
-        <thead>
-          <tr>
-            <th scope="col">Période</th>
-            <th scope="col">Requêtes</th>
-            <th scope="col">Entrée</th>
-            <th scope="col">dont cache</th>
-            <th scope="col">Sortie</th>
-            {priced && <th scope="col">Coût</th>}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(({ label, counters, cost }) => (
-            <tr key={label}>
-              <th scope="row">{label}</th>
-              <td>{formatNumber(counters.requests)}</td>
-              <td>{formatTokens(counters.input + counters.cached)}</td>
-              <td>{formatTokens(counters.cached)}</td>
-              <td>{formatTokens(counters.output)}</td>
-              {priced && <td>{cost === null ? "—" : formatMoney(cost, money)}</td>}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <UsageTable usage={usage} currency={money} />
 
       {profile.model && (pricesCount || expert) && (
         <PriceForm
@@ -231,6 +171,102 @@ export function UsageSection({ profile, expert }: { profile: ApiProfile; expert:
       )}
       {error && <p className="form-error">{error}</p>}
     </Section>
+  );
+}
+
+/** The amount read on the service's site, from which what is consumed next is deducted. */
+function StatementForm({
+  known,
+  currency,
+  onCurrency,
+  onSave,
+  onForget,
+}: {
+  /** A statement is already on record. */
+  known: boolean;
+  currency: string;
+  onCurrency: (code: string) => void;
+  onSave: (amount: number) => Promise<boolean>;
+  onForget: () => void;
+}) {
+  const [amount, setAmount] = useState("");
+  const typed = amountOf(amount);
+  return (
+    <div className="field">
+      <span className="field__label">
+        {known ? "Nouveau relevé" : "Montant restant, lu sur le site du service"}
+      </span>
+      <div className="field-row statement">
+        <input
+          value={amount}
+          inputMode="decimal"
+          placeholder="10,00"
+          aria-label="Montant restant"
+          onChange={(event) => setAmount(event.target.value)}
+        />
+        <select
+          value={currency}
+          aria-label="Devise"
+          onChange={(event) => onCurrency(event.target.value)}
+        >
+          {CURRENCIES.map((code) => (
+            <option key={code}>{code}</option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="button"
+          disabled={typed === null}
+          onClick={async () => {
+            if (typed !== null && (await onSave(typed))) setAmount("");
+          }}
+        >
+          Enregistrer le relevé
+        </button>
+        {known && (
+          <button type="button" className="button button--quiet-danger" onClick={onForget}>
+            Oublier
+          </button>
+        )}
+      </div>
+      <span className="hint">{STATEMENT_HINT}</span>
+    </div>
+  );
+}
+
+/** Requests and tokens by period, with their cost once a price is known. */
+function UsageTable({ usage, currency }: { usage: UsageSummary; currency: string }) {
+  const periods: Array<[Period, string]> = usage.reference
+    ? [...PERIODS, ["since_reference", "Depuis le relevé"]]
+    : PERIODS;
+  const rows = periods.map(([period, label]) => ({ label, ...periodTotals(usage, period) }));
+  // Without a price anywhere, a column of dashes says nothing.
+  const priced = rows.some((row) => row.cost !== null);
+  return (
+    <table className="usage">
+      <thead>
+        <tr>
+          <th scope="col">Période</th>
+          <th scope="col">Requêtes</th>
+          <th scope="col">Entrée</th>
+          <th scope="col">dont cache</th>
+          <th scope="col">Sortie</th>
+          {priced && <th scope="col">Coût</th>}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(({ label, counters, cost }) => (
+          <tr key={label}>
+            <th scope="row">{label}</th>
+            <td>{formatNumber(counters.requests)}</td>
+            <td>{formatTokens(counters.input + counters.cached)}</td>
+            <td>{formatTokens(counters.cached)}</td>
+            <td>{formatTokens(counters.output)}</td>
+            {priced && <td>{cost === null ? "—" : formatMoney(cost, currency)}</td>}
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
