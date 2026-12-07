@@ -1,17 +1,4 @@
-const STARTERS = [
-  {
-    label: "Ranger mes fichiers",
-    text: "Liste les fichiers de mon espace de travail et propose un rangement par thème.",
-  },
-  {
-    label: "Résumer un document",
-    text: "Résume le document le plus récent de mon espace de travail en dix lignes.",
-  },
-  {
-    label: "Faire une veille",
-    text: "Cherche les nouveautés de llama.cpp de ce mois-ci et cite tes sources.",
-  },
-];
+import type { Starter } from "../../lib/types";
 
 function greeting(hour = new Date().getHours()): string {
   return hour >= 5 && hour < 18 ? "Bonjour" : "Bonsoir";
@@ -26,13 +13,20 @@ export function EmptyState() {
   );
 }
 
-/** Ready-made requests, under the composer of an empty conversation. */
-export function Starters({ onPick }: { onPick: (text: string) => void }) {
+/** Ready-made requests, under the composer of an empty conversation. They come from the settings. */
+export function Starters({
+  starters,
+  onPick,
+}: {
+  starters: Starter[];
+  onPick: (text: string) => void;
+}) {
+  if (starters.length === 0) return null;
   return (
     <div className="starters">
       <ul>
-        {STARTERS.map((starter) => (
-          <li key={starter.label}>
+        {starters.map((starter, index) => (
+          <li key={`${index}-${starter.label}`}>
             <button type="button" onClick={() => onPick(starter.text)} title={starter.text}>
               {starter.label}
             </button>

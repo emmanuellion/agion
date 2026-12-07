@@ -198,10 +198,19 @@ export interface McpTool {
 
 export type ChatWidth = "narrow" | "medium" | "large";
 
+/** A ready-made request, offered under the composer of an empty conversation. */
+export interface Starter {
+  /** Text of its button. */
+  label: string;
+  /** What it writes in the composer. */
+  text: string;
+}
+
 export interface UiConfig {
   theme: Theme;
   expert_mode: boolean;
   chat_width: ChatWidth;
+  starters: Starter[];
 }
 
 export type ModelProvider = "local" | "api";

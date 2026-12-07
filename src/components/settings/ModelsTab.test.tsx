@@ -37,7 +37,7 @@ const draft = {
     kv_cache_type: "f16",
     extra_args: [],
   },
-  ui: { theme: "system", expert_mode: false, chat_width: "medium" },
+  ui: { theme: "system", expert_mode: false, chat_width: "medium", starters: [] },
 } as unknown as Config;
 
 const show = (expert: boolean) =>

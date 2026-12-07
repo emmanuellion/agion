@@ -1,6 +1,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import type { AppInfo, ChatWidth, Theme } from "../../lib/types";
+import { Trash2 } from "lucide-react";
+import type { AppInfo, ChatWidth, Starter, Theme } from "../../lib/types";
 import { Section, Segmented, patchAgent, type TabProps } from "./fields";
 
 const THEMES: Array<{ id: Theme; label: string }> = [
@@ -64,6 +65,18 @@ export function GeneralTab({
       </Section>
 
       <Section
+        title="Suggestions d'accueil"
+        description="Les demandes proposées sous la zone de saisie d'une conversation vide. Six au plus ; une suggestion sans bouton ou sans demande n'est pas gardée."
+      >
+        <StartersEditor
+          starters={draft.ui.starters}
+          onChange={(starters) =>
+            update((config) => ({ ...config, ui: { ...config.ui, starters } }))
+          }
+        />
+      </Section>
+
+      <Section
         title="Espace de travail"
         description="Dossier par défaut des nouvelles conversations. Chacune peut choisir le sien dans la barre du haut."
       >
@@ -111,6 +124,63 @@ export function GeneralTab({
       <p className="hint">
         Agion {appInfo?.version ?? ""}, {appInfo?.os} {appInfo?.arch}
       </p>
+    </>
+  );
+}
+
+const MAX_STARTERS = 6;
+
+/** One row per suggestion: the text of its button, then what it writes in the composer. */
+function StartersEditor({
+  starters,
+  onChange,
+}: {
+  starters: Starter[];
+  onChange: (next: Starter[]) => void;
+}) {
+  const patch = (index: number, change: Partial<Starter>) =>
+    onChange(starters.map((item, at) => (at === index ? { ...item, ...change } : item)));
+  return (
+    <>
+      {starters.length > 0 && (
+        <ul className="starter-list">
+          {starters.map((starter, index) => (
+            <li key={index} className="starter-edit">
+              <input
+                value={starter.label}
+                maxLength={40}
+                placeholder="Texte du bouton"
+                aria-label={`Bouton de la suggestion ${index + 1}`}
+                onChange={(event) => patch(index, { label: event.target.value })}
+              />
+              <input
+                value={starter.text}
+                maxLength={2000}
+                placeholder="Demande écrite dans la zone de saisie"
+                aria-label={`Demande de la suggestion ${index + 1}`}
+                onChange={(event) => patch(index, { text: event.target.value })}
+              />
+              <button
+                type="button"
+                className="icon-button"
+                title="Supprimer"
+                aria-label={`Supprimer la suggestion ${index + 1}`}
+                onClick={() => onChange(starters.filter((_, at) => at !== index))}
+              >
+                <Trash2 size={15} aria-hidden />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <button
+        type="button"
+        className="button"
+        disabled={starters.length >= MAX_STARTERS}
+        onClick={() => onChange([...starters, { label: "", text: "" }])}
+      >
+        Ajouter une suggestion
+      </button>
     </>
   );
 }

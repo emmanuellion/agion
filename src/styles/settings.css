@@ -687,6 +687,30 @@
   font-weight: 400;
 }
 
+/* ----- Welcome suggestions: the button, its request, a way out */
+
+.starter-list {
+  display: grid;
+  gap: var(--s2);
+}
+
+.starter-edit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: var(--s2);
+  align-items: center;
+}
+
+@media (max-width: 760px) {
+  .starter-edit {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .starter-edit > input:first-child {
+    grid-column: 1 / -1;
+  }
+}
+
 /* ----- Usage and credit of an API connection */
 
 .credit {

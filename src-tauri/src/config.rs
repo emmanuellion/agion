@@ -286,6 +286,19 @@ pub struct McpAuth {
     pub issuer: String,
 }
 
+/// A ready-made request, offered under the composer of an empty conversation.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Starter {
+    /// Text of its button.
+    pub label: String,
+    /// What it writes in the composer.
+    pub text: String,
+}
+
+/// Most starters the welcome screen shows on one line.
+const MAX_STARTERS: usize = 6;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
@@ -295,14 +308,31 @@ pub struct UiConfig {
     pub expert_mode: bool,
     /// narrow | medium | large: maximum width of the conversation column.
     pub chat_width: String,
+    /// Requests offered on the welcome screen. Empty: none is shown.
+    pub starters: Vec<Starter>,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
+        let starter = |label: &str, text: &str| Starter { label: label.into(), text: text.into() };
         Self {
             theme: "system".to_string(),
             expert_mode: false,
             chat_width: "medium".to_string(),
+            starters: vec![
+                starter(
+                    "Ranger mes fichiers",
+                    "Liste les fichiers de mon espace de travail et propose un rangement par thème.",
+                ),
+                starter(
+                    "Résumer un document",
+                    "Résume le document le plus récent de mon espace de travail en dix lignes.",
+                ),
+                starter(
+                    "Faire une veille",
+                    "Cherche les nouveautés de llama.cpp de ce mois-ci et cite tes sources.",
+                ),
+            ],
         }
     }
 }
@@ -473,6 +503,16 @@ impl Config {
         }
 
         self.normalize_profiles();
+        // A starter needs both its button and its request.
+        self.ui.starters = std::mem::take(&mut self.ui.starters)
+            .into_iter()
+            .map(|starter| Starter {
+                label: crate::tools::truncate_chars(starter.label.trim(), 40).0,
+                text: crate::tools::truncate_chars(starter.text.trim(), 2000).0,
+            })
+            .filter(|starter| !starter.label.is_empty() && !starter.text.is_empty())
+            .take(MAX_STARTERS)
+            .collect();
         self.agent.custom_instructions =
             crate::tools::truncate_chars(self.agent.custom_instructions.trim(), INSTRUCTIONS_CHARS).0;
         // One entry per name: an empty or repeated one would be ambiguous.
@@ -1079,6 +1119,26 @@ mod tests {
         // Importing twice is idempotent.
         let again = import_model(&models, &source).unwrap();
         assert_eq!(dest, again);
+    }
+
+    #[test]
+    fn starters_come_with_defaults_and_are_cleaned_when_saved() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.ui.starters.len(), 3);
+        // A settings file written before starters existed gets the defaults too.
+        let old: UiConfig = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(old.starters, cfg.ui.starters);
+        // Emptied on purpose: it stays empty.
+        let none: UiConfig = serde_json::from_str(r#"{"starters":[]}"#).unwrap();
+        assert!(none.starters.is_empty());
+
+        let starter = |label: &str, text: &str| Starter { label: label.into(), text: text.into() };
+        cfg.ui.starters = vec![starter("  Veille ", " Cherche. "), starter("", "sans bouton"), starter("sans demande", " ")];
+        cfg.ui.starters.extend((0..8).map(|n| starter(&format!("n{n}"), "x")));
+        cfg.normalize();
+        assert_eq!(cfg.ui.starters[0], starter("Veille", "Cherche."));
+        assert_eq!(cfg.ui.starters.len(), MAX_STARTERS);
+        assert!(cfg.ui.starters.iter().all(|s| !s.label.is_empty() && !s.text.is_empty()));
     }
 
     #[test]

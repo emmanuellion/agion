@@ -56,7 +56,7 @@ const CONFIG: Config = {
     disabled: [],
     mcp_servers: [],
   },
-  ui: { theme: "system", expert_mode: false, chat_width: "medium" },
+  ui: { theme: "system", expert_mode: false, chat_width: "medium", starters: [] },
   projects: [],
 };
 

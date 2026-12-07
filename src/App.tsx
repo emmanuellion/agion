@@ -575,6 +575,7 @@ export default function App() {
         />
         {run.messages.length === 0 && !running && !run.error && (
           <Starters
+            starters={config.ui.starters}
             onPick={(text) =>
               currentId && setDrafts((previous) => ({ ...previous, [currentId]: text }))
             }
