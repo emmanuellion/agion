@@ -4,6 +4,7 @@ import {
   cost,
   formatMoney,
   formatTokens,
+  isLow,
   periodTotals,
   remaining,
   sessionCostFigure,
@@ -121,4 +122,13 @@ test("a conversation shows its cost, asks for prices, or shows nothing", () => {
   });
   expect(both?.value.replace(/\s/g, " ")).toBe("6,00 € + 1,50 $US");
   expect(both?.title).toContain("non comptés : pro");
+});
+
+test("a credit is low at or under the threshold, the default one without a choice", () => {
+  const left = (amount: number) => ({ kind: "service", amount, currency: "USD" }) as const;
+  expect(isLow(left(1), null)).toBe(true);
+  expect(isLow(left(1.01), undefined)).toBe(false);
+  expect(isLow(left(4), 5)).toBe(true);
+  expect(isLow(left(0.5), 0)).toBe(false);
+  expect(isLow({ kind: "unknown" }, 100)).toBe(false);
 });

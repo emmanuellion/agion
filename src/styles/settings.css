@@ -733,6 +733,13 @@
   flex: none;
 }
 
+.statement__unit {
+  flex: none;
+  align-self: center;
+  color: var(--text-2);
+  font-size: var(--text-s);
+}
+
 .usage {
   border-collapse: collapse;
   font-size: var(--text-s);

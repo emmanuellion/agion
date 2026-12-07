@@ -104,6 +104,9 @@ export const api = {
   /** A null price forgets the one of this model. `currency`: the one the prices are in. */
   setModelPrice: (profileId: string, model: string, price: ModelPrice | null, currency: string) =>
     invoke<UsageSummary>("set_model_price", { profileId, model, price, currency }),
+  /** A null amount goes back to the default threshold. */
+  setCreditAlert: (profileId: string, amount: number | null) =>
+    invoke<UsageSummary>("set_credit_alert", { profileId, amount }),
   getSessionCost: (sessionId: string) => invoke<SessionCost>("get_session_cost", { sessionId }),
   /** Null when the service has no address that tells its credit. */
   fetchApiCredit: (baseUrl: string, apiKey: string) =>

@@ -164,3 +164,32 @@ test("the letter P pins from the menu", () => {
   fireEvent.keyDown(screen.getByRole("menu"), { key: "p" });
   expect(onPin).toHaveBeenCalledWith("b", true);
 });
+
+test("the credit of the service in use shows under the model, in red when it is low", () => {
+  const props = {
+    sessions: [session("a", "Site perso")],
+    currentId: "a",
+    runs: {},
+    server: null,
+    modelName: "deepseek-flash",
+    serviceName: "DeepSeek",
+    onNew: () => {},
+    onSelect: () => {},
+    onDelete: () => {},
+    onRename: () => {},
+    onMove: () => {},
+    onPin: () => {},
+    onOpenProject: () => {},
+    onNewInProject: () => {},
+    onOpenSettings: () => {},
+    onOpenServer: () => {},
+  };
+  const { rerender } = render(
+    <Sidebar {...props} credit={{ text: "8,43 $US", low: false, title: "Crédit restant." }} />,
+  );
+  expect(screen.getByText("8,43 $US").className).not.toContain("is-low");
+  rerender(<Sidebar {...props} credit={{ text: "0,40 $US", low: true, title: "Crédit bas." }} />);
+  expect(screen.getByText("0,40 $US").className).toContain("is-low");
+  rerender(<Sidebar {...props} credit={null} />);
+  expect(screen.queryByText(/\$US/)).toBeNull();
+});

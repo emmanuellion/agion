@@ -12,6 +12,7 @@ vi.mock("../../lib/api", () => ({
     setCreditReference: vi.fn(),
     clearCreditReference: vi.fn(),
     setModelPrice: vi.fn(),
+    setCreditAlert: vi.fn(),
   },
   errorMessage: String,
 }));
@@ -178,4 +179,32 @@ test("a refused key is said, with a way to ask again", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Actualiser" }));
   await waitFor(() => expect(screen.getByText(/^Lu chez DeepSeek/)).toBeTruthy());
   expect(screen.queryByText(/clé refusée/)).toBeNull();
+});
+
+test("the alert threshold is saved, and an empty field goes back to the default", async () => {
+  vi.mocked(api.fetchApiCredit).mockResolvedValue({
+    remaining: 3,
+    currency: "EUR",
+    spent: null,
+    source: "DeepSeek",
+  });
+  usage({ models: [], reference: null, alert_below: 5 });
+  vi.mocked(api.setCreditAlert).mockResolvedValue({ models: [], reference: null, alert_below: 2 });
+  render(<UsageSection profile={profile} expert={false} />);
+
+  const field = (await screen.findByLabelText(
+    "Me prévenir quand il reste moins de",
+  )) as HTMLInputElement;
+  await waitFor(() => expect(field.value).toBe("5"));
+  // 3 € left under a threshold of 5: the amount is shown as low.
+  expect(screen.getByText(/^3,00/).className).toContain("is-out");
+
+  fireEvent.change(field, { target: { value: "2,5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Enregistrer le seuil" }));
+  await waitFor(() => expect(api.setCreditAlert).toHaveBeenCalledWith("p1", 2.5));
+  await waitFor(() => expect(screen.getByText("Seuil enregistré.")).toBeTruthy());
+
+  fireEvent.change(field, { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: "Enregistrer le seuil" }));
+  await waitFor(() => expect(api.setCreditAlert).toHaveBeenLastCalledWith("p1", null));
 });

@@ -383,6 +383,16 @@
   white-space: nowrap;
 }
 
+.sidebar__credit {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Under the alert threshold: the one figure of the sidebar that asks for attention. */
+.sidebar__credit.is-low {
+  color: var(--danger);
+  font-weight: 550;
+}
+
 /* ----- Top bar */
 
 .topbar {

@@ -19,6 +19,7 @@ import { useRunNotifications } from "./hooks/useRunNotifications";
 import { useSessions } from "./hooks/useSessions";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { useTheme } from "./hooks/useTheme";
+import { useCredit } from "./hooks/useCredit";
 import { useToasts } from "./hooks/useToasts";
 import { Composer, type ModelChoice } from "./components/chat/Composer";
 import { EmptyState, Starters } from "./components/chat/EmptyState";
@@ -116,6 +117,13 @@ export default function App() {
   const stats = conversationStats(run);
 
   useTheme(config?.ui.theme ?? "system");
+  // Read again after each run, and when the settings open or close: a price or
+  // a statement may have changed there.
+  const credit = useCredit(
+    config?.model.provider === "api" ? activeProfile(config) : undefined,
+    revision * 2 + (settingsTab ? 1 : 0),
+    toast,
+  );
   const apiModels = useApiModels(config?.model.profiles ?? []);
   useRunNotifications(run.runs, sessions, run.error !== null, selectSession);
 
@@ -475,6 +483,7 @@ export default function App() {
         server={usesApi ? null : server}
         modelName={activeModelName(config)}
         serviceName={usesApi ? (activeProfile(config)?.name ?? null) : null}
+        credit={credit}
         onNew={() => void newChat()}
         onSelect={selectSession}
         onDelete={(target) =>

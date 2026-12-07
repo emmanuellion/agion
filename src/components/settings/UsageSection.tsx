@@ -3,8 +3,10 @@ import type { ApiCredit, ApiProfile, ModelPrice, UsageSummary } from "../../lib/
 import { api, errorMessage } from "../../lib/api";
 import { formatNumber } from "../../lib/format";
 import {
+  DEFAULT_ALERT,
   formatMoney,
   formatTokens,
+  isLow,
   periodTotals,
   remaining,
   type Period,
@@ -117,7 +119,7 @@ export function UsageSection({ profile, expert }: { profile: ApiProfile; expert:
       <div className="credit">
         <div className="credit__main">
           <span className="credit__label">Crédit restant</span>
-          <strong className={amountClass(left)}>{amountText(left)}</strong>
+          <strong className={amountClass(left, usage.alert_below)}>{amountText(left)}</strong>
           <span className="hint">
             {sourceText(left, credit, reference, readAt, creditError !== null)}
           </span>
@@ -180,6 +182,16 @@ export function UsageSection({ profile, expert }: { profile: ApiProfile; expert:
         </div>
       )}
 
+      {left.kind !== "unknown" && (
+        <AlertForm
+          // Starts again from the saved threshold once it is loaded.
+          key={String(summary !== null)}
+          currency={left.currency}
+          threshold={usage.alert_below ?? null}
+          onSave={(amount) => change(api.setCreditAlert(profile.id, amount))}
+        />
+      )}
+
       <table className="usage">
         <thead>
           <tr>
@@ -226,8 +238,8 @@ function priceOf(usage: UsageSummary, model: string): ModelPrice | null {
   return usage.models.find((item) => item.model === model)?.price ?? null;
 }
 
-function amountClass(left: Remaining): string {
-  return left.kind !== "unknown" && left.amount <= 0 ? "credit__amount is-out" : "credit__amount";
+function amountClass(left: Remaining, alertBelow: number | null | undefined): string {
+  return isLow(left, alertBelow) ? "credit__amount is-out" : "credit__amount";
 }
 
 function amountText(left: Remaining): string {
@@ -266,6 +278,55 @@ function sourceText(
     ? ` Prix manquant pour ${left.unpriced.join(", ")} : sa consommation n'est pas déduite.`
     : "";
   return `${base}, moins ${formatMoney(left.spent, left.currency)} consommés depuis, aux prix renseignés.${missing}`;
+}
+
+/** Credit under which the sidebar turns red and a message warns. Empty: the default. */
+function AlertForm({
+  currency,
+  threshold,
+  onSave,
+}: {
+  currency: string;
+  threshold: number | null;
+  onSave: (amount: number | null) => Promise<boolean>;
+}) {
+  const [text, setText] = useState(threshold === null ? "" : String(threshold));
+  const [saved, setSaved] = useState(false);
+  const value = amountOf(text);
+  const valid = text.trim() === "" || value !== null;
+  return (
+    <div className="field">
+      <label className="field__label" htmlFor="credit-alert">
+        Me prévenir quand il reste moins de
+      </label>
+      <div className="field-row statement">
+        <input
+          id="credit-alert"
+          value={text}
+          inputMode="decimal"
+          placeholder={DEFAULT_ALERT.toFixed(2).replace(".", ",")}
+          onChange={(event) => {
+            setText(event.target.value);
+            setSaved(false);
+          }}
+        />
+        <span className="statement__unit">{currency}</span>
+        <button
+          type="button"
+          className="button"
+          disabled={!valid}
+          onClick={async () => setSaved(await onSave(text.trim() === "" ? null : value))}
+        >
+          Enregistrer le seuil
+        </button>
+      </div>
+      <span className="hint" role="status">
+        {saved
+          ? "Seuil enregistré."
+          : "Sous ce montant, le crédit passe en rouge dans la barre latérale et un message te prévient."}
+      </span>
+    </div>
+  );
 }
 
 /** Price of the connection's model. Saving three empty fields forgets it. */

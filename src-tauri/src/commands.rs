@@ -1065,6 +1065,16 @@ pub async fn set_model_price(
     )
 }
 
+/// Credit under which the user is warned; None goes back to the default.
+#[tauri::command]
+pub async fn set_credit_alert(
+    state: State<'_, AppState>,
+    profile_id: String,
+    amount: Option<f64>,
+) -> Result<crate::usage::Summary, String> {
+    crate::usage::set_alert(&state.paths.data_dir, &profile_id, amount)
+}
+
 /// What a conversation cost, at the prices set for its connections.
 #[tauri::command]
 pub async fn get_session_cost(

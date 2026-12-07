@@ -80,6 +80,8 @@ struct Profile {
     prices: BTreeMap<String, Price>,
     /// Currency the prices are in: the one of the credit.
     currency: Option<String>,
+    /// The user is warned when the credit goes under this; None uses the default.
+    alert_below: Option<f64>,
 }
 
 impl Profile {
@@ -148,6 +150,7 @@ pub struct ModelUsage {
 pub struct Summary {
     pub models: Vec<ModelUsage>,
     pub reference: Option<Reference>,
+    pub alert_below: Option<f64>,
 }
 
 fn file(data_dir: &Path) -> PathBuf {
@@ -321,7 +324,19 @@ fn summarize(profile: Option<&Profile>, today: jiff::civil::Date) -> Summary {
             usage
         })
         .collect();
-    Summary { models, reference: profile.reference.clone() }
+    Summary { models, reference: profile.reference.clone(), alert_below: profile.alert_below }
+}
+
+/// Credit under which the user is warned; None goes back to the default.
+pub fn set_alert(data_dir: &Path, profile: &str, amount: Option<f64>) -> Result<Summary, String> {
+    if amount.is_some_and(|value| !value.is_finite() || value < 0.0) {
+        return Err("seuil invalide : un nombre positif est attendu".into());
+    }
+    change(data_dir, |ledger| {
+        let entry = ledger.profiles.entry(profile.to_string()).or_default();
+        entry.alert_below = amount;
+        summarize(Some(entry), today())
+    })
 }
 
 /// Remembers the balance the user reads right now at the service.
@@ -567,6 +582,9 @@ mod tests {
         assert_eq!((summary.models[0].model.as_str(), summary.models[0].price), ("flash", Some(price)));
         assert!(set_price(path, "p1", "flash", Some(Price { input: -1.0, ..price }), None).is_err());
         assert!(set_price(path, "p1", "", Some(price), None).is_err());
+        assert_eq!(set_alert(path, "p1", Some(2.5)).unwrap().alert_below, Some(2.5));
+        assert!(set_alert(path, "p1", Some(-1.0)).is_err());
+        assert_eq!(set_alert(path, "p1", None).unwrap().alert_below, None);
         assert!(set_price(path, "p1", "flash", None, None).unwrap().models.is_empty());
     }
 

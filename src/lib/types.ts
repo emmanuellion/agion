@@ -106,6 +106,8 @@ export interface ModelUsage {
 export interface UsageSummary {
   models: ModelUsage[];
   reference: CreditReference | null;
+  /** Credit under which the user is warned; null uses the default. */
+  alert_below?: number | null;
 }
 
 /** What a conversation cost, at the prices set for its connections. */

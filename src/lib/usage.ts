@@ -85,6 +85,14 @@ export function remaining(summary: UsageSummary, credit: ApiCredit | null): Rema
   };
 }
 
+/** Credit under which the user is warned, when they set no threshold of their own. */
+export const DEFAULT_ALERT = 1;
+
+/** True when what is left is at or under the threshold. An unknown credit is never low. */
+export function isLow(left: Remaining, alertBelow: number | null | undefined): boolean {
+  return left.kind !== "unknown" && left.amount <= (alertBelow ?? DEFAULT_ALERT);
+}
+
 /** « 12,34 $US », with more decimals for the small sums a few calls cost. */
 export function formatMoney(amount: number, currency: string): string {
   const digits = amount !== 0 && Math.abs(amount) < 1 ? 4 : 2;

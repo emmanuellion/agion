@@ -12,6 +12,7 @@ import {
 import type { ServerStatus, SessionSummary } from "../../lib/types";
 import { api } from "../../lib/api";
 import type { RunMark } from "../../hooks/useAgentRun";
+import type { CreditBadge } from "../../hooks/useCredit";
 import { cn, dayBucket, shortcut } from "../../lib/format";
 import { useDismiss } from "../../hooks/useDismiss";
 
@@ -25,6 +26,8 @@ interface Props {
   modelName: string;
   /** Name of the API service in use; null for the local model. */
   serviceName: string | null;
+  /** Credit left on that service, when it is known. */
+  credit?: CreditBadge | null;
   onNew: () => void;
   onSelect: (id: string) => void;
   onDelete: (session: SessionSummary) => void;
@@ -57,6 +60,7 @@ export function Sidebar({
   server,
   modelName,
   serviceName,
+  credit,
   onNew,
   onSelect,
   onDelete,
@@ -264,6 +268,17 @@ export function Sidebar({
               {server
                 ? (SERVER_LABELS[state] ?? SERVER_LABELS.stopped)
                 : (serviceName ?? "Service en ligne")}
+              {!server && credit && (
+                <>
+                  <span aria-hidden>{" · "}</span>
+                  <span
+                    className={cn("sidebar__credit", credit.low && "is-low")}
+                    title={credit.title}
+                  >
+                    {credit.text}
+                  </span>
+                </>
+              )}
             </span>
           </span>
         </button>
