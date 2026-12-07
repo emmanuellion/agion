@@ -8,7 +8,12 @@ Agion est une application Tauri 2 :
 - **backend** Rust, seul à parler au système de fichiers, au réseau et au processus `llama-server` ;
 - **sidecar** `llama-server` compilé depuis le fork `llama.cpp-olala`, empaqueté avec l'application.
 
-Le backend expose des commandes `invoke` et pousse des événements (`agion://agent`, `agion://server`) vers la WebView.
+Le backend expose des commandes `invoke` et pousse des événements (`agion://agent`, `agion://server`, `agion://task`) vers la WebView.
+
+Deux boucles de fond tournent tant que l'application est ouverte :
+`server::idle_watch` décharge le modèle local resté sans message, et
+`schedule::watch` lance les tâches planifiées arrivées à échéance (toutes les
+30 secondes ; leur dernier lancement est noté dans `schedule.json`).
 
 ## Cycle de vie
 

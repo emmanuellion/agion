@@ -25,6 +25,39 @@ Toutes les évolutions notables d'Agion sont documentées ici.
   Sinon tu saisis le montant lu sur son site : Agion retient l'instant et
   déduit ce qui est consommé ensuite, aux prix par million de tokens que tu
   renseignes pour le modèle. Le comptage commence avec cette version.
+- Crédit visible hors des réglages : celui de la connexion en cours s'affiche
+  en bas de la barre latérale. Une alerte prévient quand il passe sous un
+  seuil réglable dans Réglages, Modèles (1 par défaut).
+- Coût d'une conversation, dans le panneau d'activité, aux prix renseignés
+  pour ses modèles.
+- Conversations épinglées : « Épingler » dans le menu « … » (touche P) garde
+  une conversation en tête de liste.
+- Plusieurs conversations génèrent en même temps : quatre au plus avec une
+  API ; avec le modèle local, autant que « Requêtes en parallèle ».
+- Écrire à l'agent pendant qu'il travaille : le message attend au-dessus de la
+  zone de saisie et l'agent le lit à son étape suivante, sans attendre la fin
+  de sa réponse. S'il s'arrête avant, le message revient dans la zone de
+  saisie.
+- Historique des modifications de fichiers : un panneau liste chaque
+  écriture, déplacement ou suppression fait par l'agent et annule celle de
+  ton choix. Il prévient quand des modifications plus récentes touchent les
+  mêmes fichiers.
+- Tâches planifiées (Réglages, Tâches planifiées) : une demande que l'agent
+  lance seul dans une nouvelle conversation, à heure fixe certains jours ou
+  toutes les N heures. Elles partent seulement quand Agion est ouvert ; une
+  tâche manquée est lancée une fois à la réouverture. « Lancer maintenant »
+  l'essaie tout de suite.
+- MCP : les prompts des serveurs s'ajoutent au message depuis un menu
+  « Prompts » de la zone de saisie, avec leurs arguments. Les ressources d'un
+  serveur sont lisibles par l'agent, avec deux outils par serveur
+  (`list_resources`, `read_resource`). Un serveur qui n'offre que des
+  ressources ou des prompts est accepté.
+- Suggestions d'accueil personnalisables dans Réglages, Général (six au plus).
+- Recherche dans les réglages : un champ en haut des onglets trouve un
+  réglage par son nom ou un mot voisin, ouvre son onglet, les réglages
+  avancés ou la connexion qui le contient, et le met en évidence.
+- Modèle local déchargé après un temps sans message (Réglages, Modèles :
+  jamais, 5, 15, 30 ou 60 minutes), puis rechargé au message suivant.
 
 ### Modifié
 

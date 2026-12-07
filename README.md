@@ -73,6 +73,23 @@ Chaque outil se coupe individuellement dans les réglages avancés :
 - **Consommation et crédit** — chaque connexion API affiche ses tokens
   consommés et le crédit restant, lu chez le service (DeepSeek, OpenRouter) ou
   estimé depuis un montant que vous saisissez.
+- **Plusieurs conversations à la fois** — jusqu'à quatre conversations
+  génèrent en même temps avec une API ; en local, autant que le réglage
+  « Requêtes en parallèle ».
+- **Écrire pendant que l'agent travaille** — le message est lu à l'étape
+  suivante, sans attendre la fin de la réponse.
+- **Historique des modifications** — chaque écriture, déplacement ou
+  suppression de l'agent est listé et s'annule séparément.
+- **Tâches planifiées** — une demande lancée seule dans une nouvelle
+  conversation, à heure fixe ou à intervalle, tant qu'Agion est ouvert.
+- **Prompts et ressources MCP** — les prompts des serveurs s'ajoutent au
+  message depuis la zone de saisie ; l'agent liste et lit leurs ressources.
+- **Conversations épinglées, coût et crédit** — une conversation se garde en
+  tête de liste, affiche ce qu'elle a coûté, et le crédit restant de la
+  connexion reste visible dans la barre latérale, avec une alerte sous un
+  seuil.
+- **Recherche dans les réglages** — un réglage se trouve par son nom ou un mot
+  voisin.
 - **Modèle, réflexion et validation sous la zone de saisie** — on change de
   modèle, d'effort de raisonnement ou de mode d'approbation sans ouvrir les
   réglages.
@@ -163,6 +180,7 @@ Placez un fichier `.gguf` compatible dans l'un des dossiers scannés
 | `update_plan` | Plan de la tâche, affiché au-dessus de la zone de saisie |
 | `delegate` | Sous-agent en lecture seule, dans un contexte séparé |
 | `mcp__<serveur>__<outil>` | Outils des serveurs MCP ajoutés dans **Réglages, Outils** : GitHub, Gmail, Google Drive, Google Agenda prêts à connecter, ou tout serveur local (stdio) ou en ligne (HTTP, jeton ou OAuth) |
+| `mcp__<serveur>__list_resources`, `mcp__<serveur>__read_resource` | Ressources d'un serveur MCP qui en propose : la liste avec leurs uri, puis le texte de l'une d'elles |
 
 Chaque outil est déclaré une seule fois dans
 [`src-tauri/src/tools/catalog.rs`](src-tauri/src/tools/catalog.rs) et se
@@ -200,6 +218,9 @@ demande une validation, sauf en mode **Tout autoriser**.
   l'app, en clair comme les clés d'API.
   Un outil MCP qui ne se déclare pas en lecture seule compte comme une écriture
   (validation demandée en mode sûr, refusé en mode plan).
+- **Tâches planifiées** : lancées sans personne devant l'écran, avec le mode
+  de validation en cours. En mode sûr, une modification attend votre accord ;
+  en mode « tout autoriser », la tâche agit seule.
 - **Aucune télémétrie**.
 
 Détails : [SECURITY.md](SECURITY.md).
@@ -318,6 +339,8 @@ scripts/              build, packaging, runtime Python
 - Pas de contrôle GUI (souris, clavier, captures d'écran).
 - L'installateur Windows est cross-compilé et doit être testé sur une machine
   Windows avant une diffusion large.
+- Les tâches planifiées ne partent que si Agion est ouvert. Une tâche manquée
+  est lancée une fois à la réouverture.
 - Le modèle n'est pas distribué avec l'application.
 
 ## Licence
