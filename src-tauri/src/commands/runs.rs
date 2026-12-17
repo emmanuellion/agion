@@ -383,6 +383,7 @@ async fn prepare_and_spawn(
         .extra_allowed_paths
         .push(attachments_dir.to_string_lossy().to_string());
 
+    fit_local_context(&mut cfg, &state.http).await;
     let client = chat_client(app, state, &cfg, &session_id).await?;
 
     let added = content.is_some();
@@ -412,6 +413,31 @@ async fn prepare_and_spawn(
 
     spawn_run(app, state, cfg, client, session).await;
     Ok(())
+}
+
+/// A local server knows its own context size (`--ctx`): a larger window in the
+/// profile would let the history overflow it. Takes the smaller of the two.
+async fn fit_local_context(cfg: &mut Config, http: &reqwest::Client) {
+    let Some(profile) = cfg
+        .model
+        .profiles
+        .iter_mut()
+        .find(|profile| profile.id == cfg.model.active_profile)
+        .filter(|profile| cfg.model.provider == ModelProvider::Api && profile.is_local())
+    else {
+        return;
+    };
+    let request = http
+        .get(format!("{}/models", profile.base_url))
+        .timeout(std::time::Duration::from_secs(3));
+    let Ok(response) = request.send().await else { return };
+    let Ok(value) = response.json::<serde_json::Value>().await else { return };
+    let (_, windows) = crate::commands::models::parse_models(&value);
+    if let Some(&served) = windows.get(&profile.model) {
+        if served >= 2_048 && served < profile.context_window as u64 {
+            profile.context_window = served as u32;
+        }
+    }
 }
 
 /// Client for the provider of the settings: the local server or the API.

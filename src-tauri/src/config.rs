@@ -73,6 +73,12 @@ impl Default for ScheduledTask {
 /// Most scheduled tasks kept: each one may spend credit on its own.
 const MAX_TASKS: usize = 20;
 
+/// Highest step count per message: long local runs edit many files one at a time.
+pub const MAX_STEPS_LIMIT: u32 = 500;
+
+/// Steps of a local profile left at 0: a site or a refactor takes dozens of tool calls.
+pub const LOCAL_STEPS: u32 = 100;
+
 /// A collection of conversations that shares instructions and a folder.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -109,6 +115,29 @@ pub struct ApiProfile {
     pub keep_reasoning: bool,
     /// The model reads images: enables view_image.
     pub vision: bool,
+    /// Steps per message for this profile; 0 follows the agent setting.
+    pub max_steps: u32,
+    /// Answer length for this profile; 0 follows the agent setting.
+    pub max_tokens: u32,
+}
+
+impl ApiProfile {
+    /// The server runs on this computer (ds4, llama.cpp, LM Studio, Ollama…).
+    pub fn is_local(&self) -> bool {
+        let rest = self
+            .base_url
+            .split_once("://")
+            .map_or(self.base_url.as_str(), |(_, rest)| rest);
+        let host = rest.split('/').next().unwrap_or("");
+        let host = match host.strip_prefix('[') {
+            Some(v6) => v6.split(']').next().unwrap_or(""),
+            None => host.split(':').next().unwrap_or(""),
+        };
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    }
 }
 
 impl Default for ApiProfile {
@@ -122,6 +151,8 @@ impl Default for ApiProfile {
             context_window: 128_000,
             keep_reasoning: false,
             vision: false,
+            max_steps: 0,
+            max_tokens: 0,
         }
     }
 }
@@ -472,13 +503,46 @@ impl Config {
     }
 
     /// Whether earlier reasoning goes back to the model with the history.
+    /// A local profile decides alone: old reasoning can quote instructions that
+    /// no longer apply (plan mode), and it breaks the server's prompt cache.
     pub fn preserve_reasoning(&self) -> bool {
-        self.agent.preserve_reasoning
-            || (self.model.provider == ModelProvider::Api
-                && self
-                    .model
-                    .active()
-                    .is_some_and(|profile| profile.keep_reasoning))
+        match self.active_api_profile() {
+            Some(profile) if profile.is_local() => profile.keep_reasoning,
+            Some(profile) => self.agent.preserve_reasoning || profile.keep_reasoning,
+            None => self.agent.preserve_reasoning,
+        }
+    }
+
+    /// Steps per message. A local profile has its own (0 = LOCAL_STEPS);
+    /// a remote one may override the agent setting.
+    pub fn max_steps(&self) -> u32 {
+        match self.active_api_profile() {
+            Some(profile) if profile.is_local() && profile.max_steps == 0 => LOCAL_STEPS,
+            Some(profile) if profile.max_steps > 0 => profile.max_steps,
+            _ => self.agent.max_steps,
+        }
+        .max(1)
+    }
+
+    /// Answer length setting, 0 = automatic. A local profile has its own
+    /// (0 stays automatic); a remote one may override the agent setting.
+    pub fn max_tokens(&self) -> u32 {
+        match self.active_api_profile() {
+            Some(profile) if profile.is_local() || profile.max_tokens > 0 => profile.max_tokens,
+            _ => self.agent.max_tokens,
+        }
+    }
+
+    /// The model runs on this computer: the bundled llama.cpp or a local API server.
+    pub fn local_model(&self) -> bool {
+        self.model.provider == ModelProvider::Local
+            || self.active_api_profile().is_some_and(ApiProfile::is_local)
+    }
+
+    fn active_api_profile(&self) -> Option<&ApiProfile> {
+        (self.model.provider == ModelProvider::Api)
+            .then(|| self.model.active())
+            .flatten()
     }
 
     fn normalize_profiles(&mut self) {
@@ -516,6 +580,10 @@ impl Config {
             profile.model = profile.model.trim().to_string();
             profile.api_key = profile.api_key.trim().to_string();
             profile.context_window = profile.context_window.clamp(2_048, 2_000_000);
+            profile.max_steps = profile.max_steps.min(MAX_STEPS_LIMIT);
+            if profile.max_tokens != 0 {
+                profile.max_tokens = profile.max_tokens.clamp(64, 128_000);
+            }
         }
         if model.active().is_none() {
             model.active_profile = model
@@ -577,7 +645,7 @@ impl Config {
         let agent = &mut self.agent;
         agent.custom_instructions =
             crate::tools::truncate_chars(agent.custom_instructions.trim(), INSTRUCTIONS_CHARS).0;
-        agent.max_steps = agent.max_steps.clamp(1, 100);
+        agent.max_steps = agent.max_steps.clamp(1, MAX_STEPS_LIMIT);
         agent.temperature = agent.temperature.clamp(0.0, 2.0);
         agent.top_p = agent.top_p.clamp(0.01, 1.0);
         // 0 means automatic, sized from the context window.
@@ -1372,4 +1440,50 @@ mod tests {
         let home = dirs::home_dir().unwrap();
         assert_eq!(expand_tilde("~/x"), home.join("x"));
     }
+
+    #[test]
+    fn a_profile_on_this_computer_is_local() {
+        let local = |url: &str| ApiProfile { base_url: url.into(), ..ApiProfile::default() }.is_local();
+        assert!(local("http://127.0.0.1:8000/v1"));
+        assert!(local("http://localhost:11434/v1"));
+        assert!(local("http://[::1]:8080/v1"));
+        assert!(!local("https://api.deepseek.com"));
+        assert!(!local("http://127.example.com/v1"));
+        assert!(local("http://127.0.0.2:9000"));
+        assert!(!local("http://192.168.1.10:8000/v1"));
+    }
+
+    #[test]
+    fn a_local_profile_brings_its_own_limits_and_ignores_the_global_reasoning() {
+        let mut cfg = Config::default();
+        cfg.model.provider = ModelProvider::Api;
+        cfg.agent.max_steps = 10;
+        cfg.agent.max_tokens = 2048;
+        cfg.agent.preserve_reasoning = true;
+        cfg.model.profiles = vec![ApiProfile {
+            id: "ds4".into(),
+            base_url: "http://127.0.0.1:8000/v1".into(),
+            model: "m".into(),
+            max_steps: 120,
+            max_tokens: 16_384,
+            ..ApiProfile::default()
+        }];
+        cfg.model.active_profile = "ds4".into();
+        assert_eq!(cfg.max_steps(), 120);
+        assert_eq!(cfg.max_tokens(), 16_384);
+        assert!(cfg.local_model());
+        assert!(!cfg.preserve_reasoning());
+        // 0 on a local profile: its own defaults, not the Agent tab's.
+        cfg.model.profiles[0].max_steps = 0;
+        cfg.model.profiles[0].max_tokens = 0;
+        assert_eq!(cfg.max_steps(), LOCAL_STEPS);
+        assert_eq!(cfg.max_tokens(), 0);
+        // A remote profile at 0 follows the agent settings and the global reasoning switch.
+        cfg.model.profiles[0].base_url = "https://api.example.com/v1".into();
+        assert_eq!(cfg.max_steps(), 10);
+        assert_eq!(cfg.max_tokens(), 2048);
+        assert!(cfg.preserve_reasoning());
+        assert!(!cfg.local_model());
+    }
+
 }

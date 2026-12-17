@@ -54,7 +54,7 @@ export function AgentTab({ draft, update, expert }: TabProps) {
               hint="Nombre maximum d'allers-retours entre le modèle et ses outils."
               value={agent.max_steps}
               min={1}
-              max={100}
+              max={500}
               onChange={(max_steps) => set({ max_steps })}
             />
             <div className="field">
@@ -129,7 +129,7 @@ export function AgentTab({ draft, update, expert }: TabProps) {
             checked={agent.preserve_reasoning}
             onChange={(preserve_reasoning) => set({ preserve_reasoning })}
             label="Renvoyer la réflexion au modèle"
-            description="Le modèle relit ses réflexions précédentes. Meilleure continuité, contexte rempli plus vite."
+            description="Le modèle relit ses réflexions précédentes. Meilleure continuité, contexte rempli plus vite. Un modèle local a son propre réglage, dans l'onglet Modèles."
           />
           <Toggle
             checked={agent.structured_tools}

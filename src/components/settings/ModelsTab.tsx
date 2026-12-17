@@ -5,7 +5,7 @@ import { Check, ChevronRight, Plus, Trash2 } from "lucide-react";
 import type { ApiProbe, ApiProfile, ModelCandidate, ServerConfig } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
 import { cn, formatBytes, modelDisplayName } from "../../lib/format";
-import { Field, LinesField, NumberField, Section, Toggle, type TabProps } from "./fields";
+import { Field, LinesField, NumberField, Section, Segmented, Toggle, type TabProps } from "./fields";
 import { UsageSection } from "./UsageSection";
 
 /** Known services. Picking one fills the technical fields of a profile. */
@@ -65,6 +65,8 @@ const BLANK: ApiProfile = {
   context_window: 128_000,
   keep_reasoning: false,
   vision: false,
+  max_steps: 0,
+  max_tokens: 0,
 };
 
 /** Id of the local llama.cpp entry in the list; API profiles use their own id. */
@@ -75,6 +77,19 @@ interface Props extends TabProps {
   onRefreshModels: () => Promise<void>;
   onOpenServer: () => void;
 }
+
+/** The server runs on this computer: same rule as ApiProfile::is_local. */
+export function isLocalUrl(url: string): boolean {
+  try {
+    const name = new URL(url).hostname.replace(/^\[|\]$/g, "");
+    return name === "localhost" || name === "::1" || /^127(\.\d{1,3}){3}$/.test(name);
+  } catch {
+    return false;
+  }
+}
+
+/** Steps of a local profile left at 0, as LOCAL_STEPS in config.rs. */
+const LOCAL_STEPS = 100;
 
 function host(url: string): string {
   try {
@@ -341,6 +356,7 @@ function ApiProfileForm({
     : null;
 
   const onThisComputer = Boolean(service?.base_url.startsWith("http://127.0.0.1"));
+  const local = isLocalUrl(profile.base_url);
   const keyHint = service?.keys ? (
     <button type="button" className="link" onClick={() => void openUrl(service.keys!)}>
       Créer une clé sur {host(service.keys)}
@@ -449,7 +465,7 @@ function ApiProfileForm({
             />
           )}
         </Field>
-        {expert && (
+        {expert && !local && (
           <NumberField
             label="Fenêtre de contexte"
             hint="En tokens. Remplie par la vérification quand le service la donne. Sert à décider quand résumer la conversation."
@@ -461,7 +477,7 @@ function ApiProfileForm({
           />
         )}
       </div>
-      {(expert || profile.keep_reasoning) && (
+      {!local && (expert || profile.keep_reasoning) && (
         <Toggle
           checked={profile.keep_reasoning}
           onChange={(keep_reasoning) => onChange({ keep_reasoning })}
@@ -475,7 +491,100 @@ function ApiProfileForm({
         label="Le modèle lit les images"
         description="L'agent peut regarder ses captures et ses aperçus. À n'activer que si le modèle accepte les images, sinon le service refusera la requête."
       />
+      {local && (
+        <LocalLimits
+          profile={profile}
+          onChange={onChange}
+          onReadServer={() => void test()}
+          reading={probing}
+        />
+      )}
     </Section>
+  );
+}
+
+/** Limits of a model served on this computer: they replace the Agent tab's for it. */
+function LocalLimits({
+  profile,
+  onChange,
+  onReadServer,
+  reading,
+}: {
+  profile: ApiProfile;
+  onChange: (patch: Partial<ApiProfile>) => void;
+  onReadServer: () => void;
+  reading: boolean;
+}) {
+  const auto = profile.max_tokens === 0;
+  return (
+    <div className="field field--wide" role="group" aria-label="Limites du modèle local">
+      <span className="field__label">Limites du modèle local</span>
+      <span className="hint">
+        Ce modèle tourne sur cet ordinateur. Ces réglages remplacent ceux de l'onglet Agent
+        pour lui seul.
+      </span>
+      <div className="grid">
+        <NumberField
+          label="Étapes par message"
+          hint="Allers-retours entre le modèle et ses outils. Un site ou une refonte en demande des dizaines : un fichier par étape."
+          value={profile.max_steps || LOCAL_STEPS}
+          min={1}
+          max={500}
+          onChange={(max_steps) => onChange({ max_steps })}
+        />
+        <div className="field">
+          <NumberField
+            label="Taille du contexte"
+            hint="En tokens, celle du serveur (--ctx). Si elle est plus grande, Agion la ramène à celle du serveur à chaque message."
+            value={profile.context_window}
+            min={2048}
+            max={2_000_000}
+            step={1024}
+            onChange={(context_window) => onChange({ context_window })}
+          />
+          <button type="button" className="link" onClick={onReadServer} disabled={reading}>
+            {reading ? "Lecture du serveur" : "Lire la taille sur le serveur"}
+          </button>
+        </div>
+        <div className="field">
+          <span className="field__label">Longueur d'une réponse</span>
+          <Segmented
+            label="Longueur d'une réponse du modèle local"
+            value={auto ? "auto" : "fixed"}
+            options={[
+              { id: "auto", label: "Automatique" },
+              { id: "fixed", label: "Fixe" },
+            ]}
+            onChange={(mode) => {
+              if (mode === "auto") onChange({ max_tokens: 0 });
+              else if (auto) onChange({ max_tokens: Math.min(32_768, profile.context_window / 4) });
+            }}
+          />
+          {auto ? (
+            <span className="hint">
+              Un quart du contexte ({Math.floor(profile.context_window / 4)} tokens), réflexion
+              comprise.
+            </span>
+          ) : (
+            <input
+              type="number"
+              aria-label="Longueur d'une réponse du modèle local en tokens"
+              value={profile.max_tokens}
+              min={64}
+              max={Math.floor(profile.context_window / 4)}
+              step={256}
+              onChange={(event) => onChange({ max_tokens: Number(event.target.value) })}
+            />
+          )}
+        </div>
+      </div>
+      <Toggle
+        checked={profile.keep_reasoning}
+        onChange={(keep_reasoning) => onChange({ keep_reasoning })}
+        label="Renvoyer la réflexion au modèle"
+        description="Déconseillé en local : une vieille réflexion peut citer une consigne qui ne vaut plus (mode plan), et elle empêche le serveur de réutiliser son cache."
+      />
+    </div>
   );
 }
 

@@ -122,6 +122,9 @@ struct Run<'a> {
     mutations: HashMap<String, u32>,
     repeats: u32,
     answer_only: bool,
+    /// Sent once after the last message, never stored: keeps the history and
+    /// the server's prompt cache as they are.
+    nudge: Option<String>,
     usage: Usage,
     /// Tokens written and the time spent writing them, summed over steps.
     decode: (u64, Duration),
@@ -141,8 +144,8 @@ impl<'a> Run<'a> {
         mcp: crate::mcp::Tools,
     ) -> Self {
         let window = cfg.context_window();
-        let local = cfg.model.provider == crate::config::ModelProvider::Local;
-        let max_tokens = output_limit(cfg.agent.max_tokens, window, local);
+        let local = cfg.local_model();
+        let max_tokens = output_limit(cfg.max_tokens(), window, local);
         let budget = window.saturating_sub(max_tokens as usize + 512).max(1024);
         let mut tools = ToolContext::from_config(cfg, data_dir, resource_dir);
         tools.subagents &= mode == Mode::Normal && window >= SUBAGENT_MIN_WINDOW;
@@ -167,6 +170,7 @@ impl<'a> Run<'a> {
             mutations: HashMap::new(),
             repeats: 0,
             answer_only: false,
+            nudge: None,
             usage: Usage::default(),
             decode: (0, Duration::ZERO),
             prefill: (0, Duration::ZERO),
@@ -187,9 +191,10 @@ impl<'a> Run<'a> {
     }
 
     async fn drive(mut self, session: &mut Session) -> Result<Usage, AgentError> {
-        let max_steps = self.cfg.agent.max_steps.max(1);
+        let max_steps = self.cfg.max_steps();
         let mut last_answer: Option<String> = None;
         let mut steps = 0;
+        let mut relaunched = false;
 
         for step in 1..=max_steps {
             self.check_cancelled()?;
@@ -198,6 +203,7 @@ impl<'a> Run<'a> {
                 // A new request: the model may use its tools again.
                 self.answer_only = false;
                 last_answer = None;
+                relaunched = false;
             }
             // The last step is kept for the answer.
             if step == max_steps {
@@ -209,7 +215,8 @@ impl<'a> Run<'a> {
                 max_steps,
             });
 
-            let (turn, waiting, writing) = self.ask_model(session, step).await?;
+            let nudge = self.nudge.take();
+            let (turn, waiting, writing) = self.ask_model(session, step, nudge).await?;
             self.record_turn(session, &turn, waiting, writing);
             let truncated = turn.finish_reason.as_deref() == Some("length");
             let AssistantTurn {
@@ -248,10 +255,19 @@ impl<'a> Run<'a> {
                     last_answer = None;
                     continue;
                 }
-                self.report_silent_end(session, truncated, has_answer, ignored_calls);
+                // Cut while thinking: a long plan in the reasoning ate the answer.
+                // Ask once more, to act a step at a time.
+                if truncated && !has_answer && !relaunched && step < max_steps {
+                    relaunched = true;
+                    self.nudge = Some(cut_in_reasoning_nudge(self.max_tokens));
+                    continue;
+                }
+                self.report_silent_end(session, truncated, has_answer, ignored_calls, (step == max_steps).then_some(max_steps));
                 break;
             }
             self.run_calls(session, tool_calls, truncated).await?;
+            // Progress made: a later cut may be relaunched again.
+            relaunched = false;
         }
 
         self.host.emit(AgentEvent::RunFinished {
@@ -347,17 +363,30 @@ impl<'a> Run<'a> {
         truncated: bool,
         has_answer: bool,
         ignored_calls: bool,
+        step_limit: Option<u32>,
     ) {
+        // A local profile carries its own limits, in its own settings.
+        let settings = if self.cfg.local_model() {
+            "dans Réglages > Modèles, section « Limites du modèle local »"
+        } else {
+            "dans Réglages > Agent"
+        };
         // Cut at the token limit with nothing to run: the run would
         // end in silence, mid-sentence or mid-thought.
         let message = if truncated {
-            let place = if has_answer { "" } else { " pendant la réflexion" };
+            let place = if has_answer { "" } else { " pendant la réflexion, même après une relance" };
             format!(
-                "La réponse a été coupée à la limite de {} tokens{place}. Passe « Longueur d'une réponse » sur Automatique dans Réglages > Agent, ou augmente-la, puis relance.",
+                "La réponse a été coupée à la limite de {} tokens{place}. Augmente « Longueur d'une réponse » {settings}, ou baisse l'effort de réflexion, puis envoie « continue ».",
                 self.max_tokens
             )
         } else if ignored_calls && !has_answer {
-            "Le modèle s'est arrêté sans réponse finale (limite d'étapes atteinte ou appels répétés). Envoie un message pour continuer.".into()
+            if let Some(max_steps) = step_limit {
+                format!(
+                    "Limite de {max_steps} étapes atteinte. Le travail fait est conservé : envoie « continue » pour reprendre, ou augmente « Étapes par message » {settings}."
+                )
+            } else {
+                "Le modèle s'est arrêté sans réponse finale (appels répétés). Envoie un message pour continuer.".into()
+            }
         } else {
             return;
         };
@@ -422,6 +451,7 @@ impl<'a> Run<'a> {
         &self,
         session: &mut Session,
         step: u32,
+        nudge: Option<String>,
     ) -> Result<(AssistantTurn, Duration, Duration), AgentError> {
         let definitions: &[Value] = if self.answer_only {
             &[]
@@ -449,8 +479,12 @@ impl<'a> Run<'a> {
         let params = self.chat_params(definitions, structured);
         // With the envelope protocol the tools live in the prompt.
         let wire_tools: &[Value] = if structured { &[] } else { definitions };
+        let mut messages = prepared.messages;
+        if let Some(nudge) = nudge {
+            messages.push(json!({"role": "user", "content": nudge}));
+        }
         let (mut turn, waiting, writing) = self
-            .stream_with_retries(&session.id, &prepared.messages, wire_tools, &params)
+            .stream_with_retries(&session.id, &messages, wire_tools, &params)
             .await?;
         if structured && turn.tool_calls.is_empty() {
             apply_envelope(&mut turn, step)?;
@@ -863,7 +897,11 @@ impl<'a> Run<'a> {
         Box::pin(async move {
             let task = crate::tools::str_arg(args, "task")?;
             let mut cfg = self.cfg.clone();
-            cfg.agent.max_steps = SUBAGENT_STEPS.min(cfg.agent.max_steps);
+            cfg.agent.max_steps = SUBAGENT_STEPS.min(cfg.max_steps());
+            // The profile's own count would win over the sub-agent cap.
+            for profile in &mut cfg.model.profiles {
+                profile.max_steps = 0;
+            }
             let host = SubHost {
                 parent: self.host,
                 session_id: session.id.clone(),
@@ -999,6 +1037,16 @@ impl AgentHost for SubHost<'_> {
 /// for a local model, whose small window must still fit whole files; for an
 /// API, Claude's ratio (128k out of a 1M window), 4096 at least. No answer
 /// gets more than a quarter of the window.
+/// Asked once when the answer was cut in the reasoning: the model planned
+/// whole files in its head instead of writing them with the tools.
+fn cut_in_reasoning_nudge(max_tokens: u32) -> String {
+    format!(
+        "(Agion) Ta réponse précédente a été coupée pendant ta réflexion, à la limite de {max_tokens} tokens. \
+         Réfléchis brièvement, puis agis tout de suite : un appel d'outil à la fois. \
+         N'écris pas le contenu des fichiers dans ta réflexion, écris-le directement avec l'outil."
+    )
+}
+
 fn output_limit(setting: u32, window: usize, local: bool) -> u32 {
     let wanted = match setting {
         0 if local => window / 4,
@@ -1896,6 +1944,56 @@ mod tests {
         assert!(finished);
     }
 
+    /// Streams reasoning only, cut at the token limit.
+    fn cut_reasoning(text: &str) -> String {
+        let delta = json!({"choices": [{"delta": {"reasoning_content": text}}]});
+        format!("data: {delta}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"length\"}}]}}\n\ndata: [DONE]")
+    }
+
+    /// Cut while thinking: asked once more with a note that is sent, not stored.
+    #[tokio::test]
+    async fn a_cut_in_the_reasoning_is_relaunched_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, server, requests) =
+            recording_model(vec![cut_reasoning("Je planifie tout le site…"), answer("fini")]).await;
+        let cfg = config(dir.path());
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Fais un site"));
+        let host = TestHost::new(true);
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let last = requests[1]["messages"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last["role"], "user");
+        assert!(last["content"].as_str().unwrap().contains("coupée pendant ta réflexion"));
+        assert!(session.messages.iter().all(|m| !m.content.as_deref().unwrap_or("").contains("(Agion)")));
+        assert_eq!(session.messages.last().unwrap().content.as_deref(), Some("fini"));
+        assert!(errors(&host).is_empty(), "{:?}", errors(&host));
+    }
+
+    /// Two cuts in a row: reported, not relaunched forever.
+    #[tokio::test]
+    async fn a_second_cut_in_the_reasoning_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, server, requests) =
+            recording_model(vec![cut_reasoning("plan"), cut_reasoning("plan encore")]).await;
+        let cfg = config(dir.path());
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Fais un site"));
+        let host = TestHost::new(true);
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        let errors = errors(&host);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("même après une relance"), "{}", errors[0]);
+    }
+
     /// Arguments cut by the token limit get a hint, not the JSON error.
     #[tokio::test]
     async fn cut_arguments_explain_the_limit() {
@@ -1938,7 +2036,7 @@ mod tests {
         assert!(!offers_tools(&requests.lock().unwrap()[0]));
         let errors = errors(&host);
         assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(errors[0].contains("sans réponse finale"), "{}", errors[0]);
+        assert!(errors[0].contains("Limite de 1 étapes atteinte"), "{}", errors[0]);
     }
 
     /// An identical read is served from the cache with a note; after

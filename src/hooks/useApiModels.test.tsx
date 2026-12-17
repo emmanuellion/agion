@@ -19,6 +19,8 @@ function profile(base_url: string): ApiProfile {
     context_window: 0,
     keep_reasoning: false,
     vision: false,
+    max_steps: 0,
+    max_tokens: 0,
   };
 }
 

@@ -65,7 +65,7 @@ pub async fn test_api_connection(
 
 /// Model ids of a /models answer, with the context window of those that
 /// publish it.
-fn parse_models(value: &Value) -> (Vec<String>, std::collections::HashMap<String, u64>) {
+pub(crate) fn parse_models(value: &Value) -> (Vec<String>, std::collections::HashMap<String, u64>) {
     let mut models = Vec::new();
     let mut context_windows = std::collections::HashMap::new();
     let items = ["data", "models"]

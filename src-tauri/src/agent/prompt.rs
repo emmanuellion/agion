@@ -178,7 +178,10 @@ Cette conversation fait partie de ce projet. Ses consignes ne priment jamais sur
     }
 
     match mode {
-        Mode::Normal => {}
+        // States the mode in force: old turns may say otherwise (plan mode, read-only).
+        Mode::Normal => prompt.push_str(
+            "\n# Mode\nMode normal : tu peux lire, créer et modifier des fichiers. Ce mode est celui en vigueur, même si l'historique parle de mode plan ou de lecture seule.\n",
+        ),
         Mode::Plan => prompt.push_str(
             "\n# Mode plan\nTu es en lecture seule : tu peux lire et chercher, pas modifier. Rends un plan numéroté et concret, avec les fichiers touchés et la vérification prévue pour chaque étape. Termine en demandant à l'utilisateur s'il veut l'exécuter.\n",
         ),

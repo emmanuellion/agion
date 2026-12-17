@@ -127,3 +127,44 @@ test("without a local file the list offers to add one", () => {
   fireEvent.click(screen.getByRole("button", { name: "Ajouter un modèle local" }));
   expect(screen.getByText("Aucun fichier choisi")).toBeTruthy();
 });
+
+test("a model served on this computer gets its own limits", () => {
+  const ds4 = {
+    ...deepseek,
+    id: "ds4",
+    name: "ds4",
+    base_url: "http://127.0.0.1:8000/v1",
+    model: "mistral-5-nano",
+    context_window: 65_536,
+    keep_reasoning: false,
+    max_steps: 0,
+    max_tokens: 0,
+  };
+  const local = {
+    ...draft,
+    model: { provider: "api", profiles: [ds4], active_profile: "ds4" },
+  } as unknown as Config;
+  const update = vi.fn();
+  render(
+    <ModelsTab
+      draft={local}
+      update={update}
+      expert={false}
+      models={[]}
+      onRefreshModels={async () => {}}
+      onOpenServer={() => {}}
+    />,
+  );
+  expect(screen.getByRole("group", { name: "Limites du modèle local" })).toBeTruthy();
+  // 0 shows what the backend uses: LOCAL_STEPS and a quarter of the context.
+  expect((screen.getByLabelText(/Étapes par message/) as HTMLInputElement).value).toBe("100");
+  expect(screen.getByText(/16384 tokens/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText(/Étapes par message/), { target: { value: "250" } });
+  const change = update.mock.calls.at(-1)![0] as (config: Config) => Config;
+  expect(change(local).model.profiles[0].max_steps).toBe(250);
+});
+
+test("a remote service has no local limits", () => {
+  show(false);
+  expect(screen.queryByRole("group", { name: "Limites du modèle local" })).toBeNull();
+});

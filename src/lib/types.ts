@@ -274,6 +274,10 @@ export interface ApiProfile {
   context_window: number;
   keep_reasoning: boolean;
   vision: boolean;
+  /** Steps per message for this profile; 0 follows the Agent tab. */
+  max_steps: number;
+  /** Answer length for this profile; 0 follows the Agent tab. */
+  max_tokens: number;
 }
 
 interface ModelConfig {
