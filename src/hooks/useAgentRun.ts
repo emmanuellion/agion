@@ -146,6 +146,9 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
           buffers.current[id][event.kind] += event.text;
           if (shown && !frame.current) frame.current = requestAnimationFrame(flush);
           break;
+        case "restarted":
+          clearLive(id);
+          break;
         case "message":
           if (event.message.role === "assistant") clearLive(id);
           // A user message during a run is one that waited: the run took it.

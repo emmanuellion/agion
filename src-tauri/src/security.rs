@@ -118,7 +118,7 @@ impl PathGuard {
         let outside = !is_within(&self.workspace, &resolved) && !in_extra;
         if outside && !self.allow_outside {
             return Err(format!(
-                "accès refusé : {} est hors de l'espace de travail ({}). Demande à l'utilisateur de changer l'espace de travail dans Réglages → Agent & sécurité → Espace de travail, ou d'activer l'accès hors workspace.",
+                "accès refusé : {} est hors de l'espace de travail ({}). Indique à l'utilisateur le réglage : Réglages, Autorisations, dans les réglages avancés (dossiers accessibles, ou accès hors de l'espace de travail). L'espace de travail se change dans Réglages, Général.",
                 resolved.display(),
                 self.workspace.display()
             ));

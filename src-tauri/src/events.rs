@@ -80,6 +80,10 @@ pub enum AgentEvent {
         session_id: String,
         dropped: usize,
     },
+    /// The answer being written broke off and starts again: forget what was shown.
+    Restarted {
+        session_id: String,
+    },
     /// One-line progress note shown while the run is busy.
     Activity {
         session_id: String,
@@ -94,6 +98,8 @@ pub enum AgentEvent {
         tokens_per_second: Option<f64>,
         /// Prompt tokens read per second, cache excluded.
         prefill_tokens_per_second: Option<f64>,
+        /// Why the run ended: answer | length | step_limit | loop | text_call.
+        stop: &'static str,
         /// The prefill rate was measured from the first token's wait, network
         /// included, because the service sends no timings.
         prefill_estimated: bool,

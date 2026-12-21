@@ -8,6 +8,10 @@ use std::time::Duration;
 use crate::sessions::{ToolCall, Usage};
 
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// A server on this computer may stay silent while it works: some send a tool
+/// call only once it is complete, and a whole file takes minutes to write. If it
+/// dies the connection closes, so nothing is lost by waiting.
+const LOCAL_IDLE_TIMEOUT: Duration = Duration::from_secs(1800);
 /// Durée maximale d'une réponse en flux. Le délai de 900 s du client partagé
 /// couperait une longue génération locale ; STREAM_IDLE_TIMEOUT attrape un flux bloqué.
 const STREAM_MAX_DURATION: Duration = Duration::from_secs(86_400);
@@ -27,20 +31,70 @@ pub enum LlmError {
     #[error("modèle injoignable : {0}")]
     Http(String),
     #[error("le serveur a répondu {status} : {body}")]
-    Api { status: u16, body: String },
+    Api {
+        status: u16,
+        body: String,
+        /// Seconds the server asked to wait (`Retry-After`).
+        retry_after: Option<u64>,
+    },
     #[error("réponse du serveur invalide : {0}")]
     Parse(String),
     #[error("flux interrompu : {0}")]
     Stream(String),
+    #[error("flux interrompu : délai dépassé sans nouveau token")]
+    Idle,
 }
 
+/// What servers say when the prompt is longer than their window.
+const OVERFLOW: [&str; 8] = [
+    "context_length_exceeded",
+    "exceed_context",
+    "context length",
+    "context size",
+    "context window",
+    "maximum context",
+    "prompt is too long",
+    "too many tokens",
+];
+
 impl LlmError {
-    /// Worth retrying as is: network failure, rate limit or overloaded server.
-    pub fn is_transient(&self) -> bool {
+    /// How many times the same request is worth sending again: after a network
+    /// failure, a rate limit, an overloaded server or a broken stream.
+    pub fn retries(&self) -> u32 {
         match self {
-            LlmError::Http(_) => true,
-            LlmError::Api { status, .. } => matches!(status, 408 | 429 | 500 | 502 | 503 | 529),
-            _ => false,
+            _ if self.is_overflow() => 0,
+            LlmError::Http(_) => 5,
+            LlmError::Api { status: 429, body, .. }
+                if body.contains("insufficient_quota") || body.contains("billing") => 0,
+            LlmError::Api { status: 408 | 429 | 500 | 502 | 503 | 529, .. } => 5,
+            // Each try may write for minutes before it breaks again.
+            LlmError::Stream(_) => 2,
+            // Already five minutes of silence.
+            LlmError::Idle => 1,
+            _ => 0,
+        }
+    }
+
+    pub fn is_transient(&self) -> bool {
+        self.retries() > 0
+    }
+
+    /// The prompt is longer than the server's window: it must be shortened.
+    pub fn is_overflow(&self) -> bool {
+        let text = match self {
+            LlmError::Api { body, .. } => body,
+            LlmError::Stream(message) => message,
+            _ => return false,
+        };
+        let text = text.to_lowercase();
+        OVERFLOW.iter().any(|sign| text.contains(sign))
+    }
+
+    /// Seconds the server asked to wait before the next try.
+    pub fn retry_after(&self) -> Option<u64> {
+        match self {
+            LlmError::Api { retry_after, .. } => *retry_after,
+            _ => None,
         }
     }
 }
@@ -190,6 +244,14 @@ impl ChatClient {
         self.local
     }
 
+    fn idle_timeout(&self) -> Duration {
+        if crate::config::is_loopback(&self.base_url) {
+            LOCAL_IDLE_TIMEOUT
+        } else {
+            STREAM_IDLE_TIMEOUT
+        }
+    }
+
     fn auth(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         match &self.api_key {
             Some(key) if !key.is_empty() => request.bearer_auth(key),
@@ -231,6 +293,7 @@ impl ChatClient {
             return Err(LlmError::Api {
                 status: resp.status().as_u16(),
                 body: String::new(),
+                retry_after: None,
             });
         }
         let value: Value = resp
@@ -243,36 +306,21 @@ impl ChatClient {
             .ok_or_else(|| LlmError::Parse("réponse /tokenize sans tokens".into()))
     }
 
-    /// Non-streaming completion used for context compaction and summaries.
+    /// Whole answer at once, for the summaries. Same body as `stream_chat`: a
+    /// request that continues a conversation must look like it, down to the
+    /// reasoning effort, for the server to find it in its prompt cache.
+    /// Gives the text, and whether the token limit cut it.
     pub async fn complete(
         &self,
-        system: &str,
-        user: &str,
-        max_tokens: u32,
-    ) -> Result<String, LlmError> {
+        messages: &[Value],
+        tools: &[Value],
+        params: &ChatParams,
+    ) -> Result<(String, bool), LlmError> {
         let resp = loop {
-            let mut body = json!({
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user}
-                ],
-                "stream": false
-            });
-            {
-                // Same refusals as stream_chat: reasoning models take neither.
-                let rejected = self.rejected.lock().unwrap_or_else(|e| e.into_inner());
-                if !rejected.contains("temperature") {
-                    body["temperature"] = json!(0.2);
-                }
-                let limit = if rejected.contains("max_tokens") {
-                    "max_completion_tokens"
-                } else {
-                    "max_tokens"
-                };
-                body[limit] = json!(max_tokens);
-            }
-            if let Some(model) = &self.model {
-                body["model"] = Value::String(model.clone());
+            let mut body = self.chat_body(messages, tools, params);
+            body["stream"] = json!(false);
+            if let Some(fields) = body.as_object_mut() {
+                fields.remove("stream_options");
             }
             let resp = self
                 .auth(self.http.post(&self.chat_url).json(&body))
@@ -288,17 +336,19 @@ impl ChatClient {
                 continue;
             }
             let (body, _) = crate::tools::truncate_chars(body.trim(), 1200);
-            return Err(LlmError::Api { status, body });
+            return Err(LlmError::Api { status, body, retry_after: None });
         };
         let value: Value = resp
             .json()
             .await
             .map_err(|e| LlmError::Parse(e.to_string()))?;
         self.count(parse_usage(&value["usage"]));
-        value["choices"][0]["message"]["content"]
+        let choice = &value["choices"][0];
+        choice["message"]["content"]
             .as_str()
             .map(|content| content.trim().to_string())
             .filter(|content| !content.is_empty())
+            .map(|content| (content, choice["finish_reason"] == "length"))
             .ok_or_else(|| LlmError::Parse("réponse de résumé vide".into()))
     }
 
@@ -372,12 +422,16 @@ impl ChatClient {
                 return Err(LlmError::Cancelled);
             }
             let next = tokio::select! {
-                next = tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.next()) => next,
+                next = tokio::time::timeout(self.idle_timeout(), stream.next()) => next,
                 _ = cancelled(cancel) => return Err(LlmError::Cancelled),
             };
             match next {
-                Err(_) => return Err(LlmError::Stream("délai dépassé sans nouveau token".into())),
-                Ok(None) => break,
+                Err(_) => return Err(LlmError::Idle),
+                Ok(None) => {
+                    // The last line may come without its newline.
+                    parser.push_bytes(b"\n", on_delta)?;
+                    break;
+                }
                 Ok(Some(Err(e))) => return Err(LlmError::Stream(e.to_string())),
                 Ok(Some(Ok(chunk))) => {
                     if parser.push_bytes(&chunk, on_delta)? {
@@ -387,6 +441,10 @@ impl ChatClient {
             }
         }
 
+        // A server that dies closes the connection like one that has finished.
+        if !parser.ended {
+            return Err(LlmError::Stream("connexion fermée avant la fin de la réponse".into()));
+        }
         // An answer cut short carries no count: only finished calls are metered.
         let turn = parser.finish()?;
         self.count(turn.usage);
@@ -422,6 +480,10 @@ impl ChatClient {
             if resp.status().is_success() {
                 return Ok(resp);
             }
+            let retry_after = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|value| value.to_str().ok()?.trim().parse().ok());
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
             if self.drop_rejected(status, &body) {
@@ -433,7 +495,7 @@ impl ChatClient {
                     "\nCe modèle veut relire sa réflexion : active « Renvoyer la réflexion au modèle » dans le profil API.",
                 );
             }
-            return Err(LlmError::Api { status, body });
+            return Err(LlmError::Api { status, body, retry_after });
         }
     }
 }
@@ -447,6 +509,8 @@ struct PartialCall {
 
 #[derive(Default)]
 struct SseParser {
+    /// The server said it was done: a finish reason or `[DONE]`.
+    ended: bool,
     /// Bytes received after the last complete line.
     buffer: Vec<u8>,
     content: String,
@@ -491,6 +555,7 @@ impl SseParser {
             return Ok(false);
         };
         if data == "[DONE]" {
+            self.ended = true;
             return Ok(true);
         }
         let value: Value =
@@ -518,6 +583,7 @@ impl SseParser {
     ) {
         if let Some(reason) = choice["finish_reason"].as_str() {
             self.finish_reason = Some(reason.to_string());
+            self.ended = true;
         }
         let Some(delta) = choice.get("delta") else {
             return;
@@ -798,7 +864,15 @@ mod tests {
                 profile: "p1".into(),
                 session: None,
             });
-        assert_eq!(client.complete("s", "u", 50).await.unwrap(), "résumé");
+        let messages = [json!({"role": "user", "content": "u"})];
+        let params = ChatParams {
+            temperature: 0.2,
+            top_p: 1.0,
+            max_tokens: 50,
+            reasoning_effort: "low".into(),
+            grammar: None,
+        };
+        assert_eq!(client.complete(&messages, &[], &params).await.unwrap(), ("résumé".to_string(), false));
         // Refused requests cost nothing: only the answered one is counted.
         let counted = crate::usage::summary(dir.path(), "p1");
         assert_eq!(
@@ -857,6 +931,7 @@ mod tests {
         let http = reqwest::Client::new();
         let api = ChatClient::from_url("https://api.deepseek.com/".into(), http.clone());
         assert_eq!(api.chat_url, "https://api.deepseek.com/chat/completions");
+        assert_eq!(api.idle_timeout(), STREAM_IDLE_TIMEOUT);
         let openai = ChatClient::from_url("https://api.openai.com/v1".into(), http.clone());
         assert_eq!(
             openai.chat_url,
@@ -864,6 +939,9 @@ mod tests {
         );
         let local = ChatClient::new(18080, http);
         assert_eq!(local.chat_url, "http://127.0.0.1:18080/v1/chat/completions");
+        assert_eq!(local.idle_timeout(), LOCAL_IDLE_TIMEOUT);
+        let served = ChatClient::from_url("http://localhost:8000/v1".into(), reqwest::Client::new());
+        assert_eq!(served.idle_timeout(), LOCAL_IDLE_TIMEOUT);
     }
 
     #[test]

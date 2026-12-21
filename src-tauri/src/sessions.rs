@@ -145,6 +145,25 @@ impl Message {
             .unwrap_or_default()
     }
 
+    /// What changes between messages (date, folder, memory), as it was when this
+    /// one was sent. Kept out of the system prompt, so the server's cache holds.
+    pub fn context(&self) -> Option<&str> {
+        self.meta.as_ref()?.get("context")?.as_str()
+    }
+
+    pub fn set_context(&mut self, context: Option<&str>) {
+        let meta = self.meta.get_or_insert_with(|| json!({}));
+        if let Some(fields) = meta.as_object_mut() {
+            match context {
+                Some(text) => fields.insert("context".into(), json!(text)),
+                None => fields.remove("context"),
+            };
+            if fields.is_empty() {
+                self.meta = None;
+            }
+        }
+    }
+
     /// Converts to the OpenAI-compatible wire format used by llama-server.
     pub fn to_api(&self, preserve_reasoning: bool) -> Value {
         let mut content = self.content.clone().unwrap_or_default();
@@ -152,6 +171,9 @@ impl Message {
         let attachments = self.attachments();
         if !attachments.is_empty() {
             content.push_str(&crate::attachments::prompt_lines(&attachments));
+        }
+        if let Some(context) = self.context() {
+            content = format!("{context}\n\n# Message de l'utilisateur\n{content}");
         }
         let mut value = json!({
             "role": self.role,
@@ -200,6 +222,13 @@ pub struct Session {
     /// Number of messages represented by `compacted_summary`.
     #[serde(default)]
     pub summary_through: usize,
+    /// Real prompt tokens for one estimated, learned from the last answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_ratio: Option<f64>,
+    /// Answer being written, saved now and then. Left over only when the app
+    /// closed before the end: it becomes a message at the next start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
     /// Folder the agent works in for this conversation. None uses the
     /// workspace of the settings.
     #[serde(default)]
@@ -238,6 +267,8 @@ impl Session {
             usage: Usage::default(),
             compacted_summary: None,
             summary_through: 0,
+            token_ratio: None,
+            draft: None,
             workspace: None,
             collection: None,
             pinned: false,
@@ -408,8 +439,46 @@ pub fn build_structured_messages(
 }
 
 /// Tokens a message costs once sent, estimated on its wire form.
-fn message_tokens(message: &Message, preserve_reasoning: bool) -> usize {
+pub fn message_tokens(message: &Message, preserve_reasoning: bool) -> usize {
     crate::context::estimate_text_tokens(&message.to_api(preserve_reasoning).to_string())
+}
+
+/// The call with the long texts of its arguments cut. None when nothing is long.
+fn short_call(call: &ToolCall) -> Option<ToolCall> {
+    let mut args: Value = serde_json::from_str(&call.function.arguments).ok()?;
+    let mut cut = false;
+    for value in args.as_object_mut()?.values_mut() {
+        let Some(text) = value.as_str() else { continue };
+        let length = text.chars().count();
+        if length > KEEP_ARGUMENT_CHARS {
+            let start: String = text.chars().take(KEEP_ARGUMENT_CHARS).collect();
+            *value = json!(format!("{start}… [{length} caractères en tout, la suite est retirée du contexte]"));
+            cut = true;
+        }
+    }
+    cut.then(|| ToolCall::new(call.id.clone(), call.function.name.clone(), args.to_string()))
+}
+
+/// Cuts the long arguments of a message. True when something was cut.
+fn shorten_calls(message: &mut Message) -> bool {
+    let mut cut = false;
+    for call in message.tool_calls.iter_mut().flatten() {
+        if let Some(short) = short_call(call) {
+            *call = short;
+            cut = true;
+        }
+    }
+    cut
+}
+
+/// The partial answer a closed app left behind, as a message.
+pub const INTERRUPTED: &str = "[Réponse interrompue ici.]";
+
+fn restore_draft(session: &mut Session) {
+    if let Some(text) = session.draft.take().filter(|text| !text.trim().is_empty()) {
+        let text = format!("{text}\n\n{INTERRUPTED}");
+        session.messages.push(Message::assistant(Some(text), None, Vec::new()));
+    }
 }
 
 fn total_tokens(history: &[Message], preserve_reasoning: bool) -> usize {
@@ -421,6 +490,8 @@ fn total_tokens(history: &[Message], preserve_reasoning: bool) -> usize {
 
 /// Tool results always kept whole in the turn being worked on.
 const KEEP_RECENT_RESULTS: usize = 2;
+/// Longer texts are cut in the arguments of old calls (written files).
+const KEEP_ARGUMENT_CHARS: usize = 300;
 
 pub struct Trimmed {
     pub messages: Vec<Message>,
@@ -430,7 +501,11 @@ pub struct Trimmed {
 
 /// Fits the history in `budget` tokens for one request. The oldest complete
 /// turns go first. If the turn in progress is still too big, its older tool
-/// results are replaced by a short note, the latest ones are kept.
+/// results are replaced by a short note and its long arguments are cut; the
+/// latest results are kept.
+///
+/// What is freed is rounded up to a quarter of the budget: the cut then stays
+/// in place for several steps, and the server's prompt cache with it.
 pub fn trim_history(history: &[Message], budget: usize, preserve_reasoning: bool) -> Trimmed {
     let turns = history
         .iter()
@@ -452,17 +527,24 @@ pub fn trim_history(history: &[Message], budget: usize, preserve_reasoning: bool
     let results: Vec<usize> = (0..messages.len())
         .filter(|&index| messages[index].role == "tool")
         .collect();
-    let removable = results.len().saturating_sub(KEEP_RECENT_RESULTS);
-    for &index in &results[..removable] {
-        if tokens <= budget {
+    let step = (budget / 4).max(1);
+    let goal = tokens.saturating_sub(tokens.saturating_sub(budget).div_ceil(step) * step);
+    let recent = results.len().checked_sub(KEEP_RECENT_RESULTS).map_or(0, |first| results[first]);
+    // Old messages first, then the arguments of the recent calls.
+    for index in (0..recent).chain(recent..messages.len()) {
+        if tokens <= goal || (index >= recent && tokens <= budget) {
             break;
         }
         let before = message_tokens(&messages[index], preserve_reasoning);
-        messages[index].content = Some(
-            r#"{"ok":true,"note":"Résultat retiré pour libérer le contexte. Relance l'outil si tu en as encore besoin."}"#
-                .to_string(),
-        );
-        tokens = tokens + message_tokens(&messages[index], preserve_reasoning) - before;
+        if index < recent && messages[index].role == "tool" {
+            messages[index].content = Some(
+                r#"{"ok":true,"note":"Résultat retiré pour libérer le contexte. Relance l'outil si tu en as encore besoin."}"#
+                    .to_string(),
+            );
+        } else if !shorten_calls(&mut messages[index]) {
+            continue;
+        }
+        tokens = (tokens + message_tokens(&messages[index], preserve_reasoning)).saturating_sub(before);
         dropped += 1;
     }
 
@@ -504,7 +586,8 @@ pub fn load_all_sync(dir: &Path) -> Vec<Session> {
             continue;
         }
         if let Ok(data) = std::fs::read(&path) {
-            if let Ok(session) = serde_json::from_slice::<Session>(&data) {
+            if let Ok(mut session) = serde_json::from_slice::<Session>(&data) {
+                restore_draft(&mut session);
                 sessions.push(session);
             }
         }

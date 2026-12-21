@@ -1,11 +1,19 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Check, ChevronRight, Plus, Trash2 } from "lucide-react";
-import type { ApiProbe, ApiProfile, ModelCandidate, ServerConfig } from "../../lib/types";
+import type { ApiProbe, ApiProfile, Config, ModelCandidate, ServerConfig } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
 import { cn, formatBytes, modelDisplayName } from "../../lib/format";
-import { Field, LinesField, NumberField, Section, Segmented, Toggle, type TabProps } from "./fields";
+import {
+  Field,
+  LinesField,
+  NumberField,
+  Section,
+  Segmented,
+  Toggle,
+  type TabProps,
+} from "./fields";
 import { UsageSection } from "./UsageSection";
 
 /** Known services. Picking one fills the technical fields of a profile. */
@@ -270,6 +278,7 @@ export function ModelsTab({ draft, update, expert, models, onRefreshModels, onOp
           <ApiProfileForm
             key={current.id}
             profile={current}
+            agent={draft.agent}
             expert={expert}
             // From the latest config: a connection test ends after edits made meanwhile.
             onChange={(patch) =>
@@ -302,10 +311,12 @@ export function ModelsTab({ draft, update, expert, models, onRefreshModels, onOp
 
 function ApiProfileForm({
   profile,
+  agent,
   expert,
   onChange,
 }: {
   profile: ApiProfile;
+  agent: Config["agent"];
   expert: boolean;
   onChange: (patch: Partial<ApiProfile>) => void;
 }) {
@@ -491,43 +502,135 @@ function ApiProfileForm({
         label="Le modèle lit les images"
         description="L'agent peut regarder ses captures et ses aperçus. À n'activer que si le modèle accepte les images, sinon le service refusera la requête."
       />
-      {local && (
+      {local ? (
         <LocalLimits
           profile={profile}
           onChange={onChange}
           onReadServer={() => void test()}
           reading={probing}
         />
+      ) : (
+        <RemoteLimits profile={profile} agent={agent} expert={expert} onChange={onChange} />
       )}
     </Section>
   );
 }
 
-/** Limits of a model served on this computer: they replace the Agent tab's for it. */
-function LocalLimits({
+/** Answer length the backend picks for an API model left on automatic (output_limit). */
+function remoteAutoTokens(window: number): number {
+  return Math.max(
+    256,
+    Math.min(Math.max(Math.floor((window * 128) / 1000), 4096), Math.floor(window / 4)),
+  );
+}
+
+/** Limits of an API model. Left empty, they follow the Agent tab. */
+function RemoteLimits({
   profile,
+  agent,
+  expert,
   onChange,
-  onReadServer,
-  reading,
 }: {
   profile: ApiProfile;
+  agent: Config["agent"];
+  expert: boolean;
   onChange: (patch: Partial<ApiProfile>) => void;
-  onReadServer: () => void;
-  reading: boolean;
 }) {
-  const auto = profile.max_tokens === 0;
+  const ownSteps = profile.max_steps > 0;
+  const ownTokens = profile.max_tokens > 0;
+  const followed =
+    agent.max_tokens > 0
+      ? `${agent.max_tokens} tokens`
+      : `automatique, ${remoteAutoTokens(profile.context_window)} tokens`;
+  return (
+    <div className="field field--wide" role="group" aria-label="Limites de ce modèle">
+      <span className="field__label">Limites de ce modèle</span>
+      <span className="hint">Tant que tu ne les changes pas, elles suivent l'onglet Agent.</span>
+      <div className="grid">
+        <div className="field">
+          <NumberField
+            label="Étapes par message"
+            hint={
+              ownSteps
+                ? `Propre à ce modèle. Onglet Agent : ${agent.max_steps}.`
+                : "Allers-retours entre le modèle et ses outils. Un site ou une refonte en demande des dizaines."
+            }
+            value={profile.max_steps || agent.max_steps}
+            min={1}
+            max={500}
+            onChange={(max_steps) => onChange({ max_steps })}
+          />
+          {ownSteps && (
+            <button type="button" className="link" onClick={() => onChange({ max_steps: 0 })}>
+              Suivre l'onglet Agent
+            </button>
+          )}
+        </div>
+        {(expert || ownTokens) && (
+          <div className="field">
+            <span className="field__label">Longueur d'une réponse</span>
+            <Segmented
+              label="Longueur d'une réponse de ce modèle"
+              value={ownTokens ? "fixed" : "agent"}
+              options={[
+                { id: "agent", label: "Onglet Agent" },
+                { id: "fixed", label: "Fixe" },
+              ]}
+              onChange={(mode) => {
+                if (mode === "agent") onChange({ max_tokens: 0 });
+                else if (!ownTokens)
+                  onChange({ max_tokens: remoteAutoTokens(profile.context_window) });
+              }}
+            />
+            {ownTokens ? (
+              <input
+                type="number"
+                aria-label="Longueur d'une réponse de ce modèle en tokens"
+                value={profile.max_tokens}
+                min={64}
+                max={128_000}
+                step={256}
+                onChange={(event) => onChange({ max_tokens: Number(event.target.value) })}
+              />
+            ) : (
+              <span className="hint">Comme l'onglet Agent : {followed}, réflexion comprise.</span>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+type Limits = { max_steps: number; context: number; max_tokens: number };
+
+/** Limits of a model on this computer: they replace the Agent tab's for it. */
+function LimitsFields({
+  value,
+  onChange,
+  contextHint,
+  contextAction,
+  children,
+}: {
+  value: Limits;
+  onChange: (patch: Partial<Limits>) => void;
+  contextHint: string;
+  contextAction?: ReactNode;
+  children?: ReactNode;
+}) {
+  const auto = value.max_tokens === 0;
   return (
     <div className="field field--wide" role="group" aria-label="Limites du modèle local">
       <span className="field__label">Limites du modèle local</span>
       <span className="hint">
-        Ce modèle tourne sur cet ordinateur. Ces réglages remplacent ceux de l'onglet Agent
-        pour lui seul.
+        Ce modèle tourne sur cet ordinateur. Ces réglages remplacent ceux de l'onglet Agent pour lui
+        seul.
       </span>
       <div className="grid">
         <NumberField
           label="Étapes par message"
           hint="Allers-retours entre le modèle et ses outils. Un site ou une refonte en demande des dizaines : un fichier par étape."
-          value={profile.max_steps || LOCAL_STEPS}
+          value={value.max_steps || LOCAL_STEPS}
           min={1}
           max={500}
           onChange={(max_steps) => onChange({ max_steps })}
@@ -535,16 +638,14 @@ function LocalLimits({
         <div className="field">
           <NumberField
             label="Taille du contexte"
-            hint="En tokens, celle du serveur (--ctx). Si elle est plus grande, Agion la ramène à celle du serveur à chaque message."
-            value={profile.context_window}
+            hint={contextHint}
+            value={value.context}
             min={2048}
             max={2_000_000}
             step={1024}
-            onChange={(context_window) => onChange({ context_window })}
+            onChange={(context) => onChange({ context })}
           />
-          <button type="button" className="link" onClick={onReadServer} disabled={reading}>
-            {reading ? "Lecture du serveur" : "Lire la taille sur le serveur"}
-          </button>
+          {contextAction}
         </div>
         <div className="field">
           <span className="field__label">Longueur d'une réponse</span>
@@ -557,34 +658,63 @@ function LocalLimits({
             ]}
             onChange={(mode) => {
               if (mode === "auto") onChange({ max_tokens: 0 });
-              else if (auto) onChange({ max_tokens: Math.min(32_768, profile.context_window / 4) });
+              else if (auto) onChange({ max_tokens: Math.min(32_768, value.context / 4) });
             }}
           />
           {auto ? (
             <span className="hint">
-              Un quart du contexte ({Math.floor(profile.context_window / 4)} tokens), réflexion
-              comprise.
+              Un quart du contexte ({Math.floor(value.context / 4)} tokens), réflexion comprise.
             </span>
           ) : (
             <input
               type="number"
               aria-label="Longueur d'une réponse du modèle local en tokens"
-              value={profile.max_tokens}
+              value={value.max_tokens}
               min={64}
-              max={Math.floor(profile.context_window / 4)}
+              max={Math.floor(value.context / 4)}
               step={256}
               onChange={(event) => onChange({ max_tokens: Number(event.target.value) })}
             />
           )}
         </div>
       </div>
+      {children}
+    </div>
+  );
+}
+
+/** Limits of a local server reached as an API (ds4, LM Studio, Ollama…). */
+function LocalLimits({
+  profile,
+  onChange,
+  onReadServer,
+  reading,
+}: {
+  profile: ApiProfile;
+  onChange: (patch: Partial<ApiProfile>) => void;
+  onReadServer: () => void;
+  reading: boolean;
+}) {
+  return (
+    <LimitsFields
+      value={{ ...profile, context: profile.context_window }}
+      onChange={({ context, ...patch }) =>
+        onChange(context === undefined ? patch : { ...patch, context_window: context })
+      }
+      contextHint="En tokens, celle du serveur (--ctx). Si elle est plus grande, Agion la ramène à celle du serveur à chaque message."
+      contextAction={
+        <button type="button" className="link" onClick={onReadServer} disabled={reading}>
+          {reading ? "Lecture du serveur" : "Lire la taille sur le serveur"}
+        </button>
+      }
+    >
       <Toggle
         checked={profile.keep_reasoning}
         onChange={(keep_reasoning) => onChange({ keep_reasoning })}
         label="Renvoyer la réflexion au modèle"
         description="Déconseillé en local : une vieille réflexion peut citer une consigne qui ne vaut plus (mode plan), et elle empêche le serveur de réutiliser son cache."
       />
-    </div>
+    </LimitsFields>
   );
 }
 
@@ -661,6 +791,7 @@ function LocalModel({ draft, update, expert, models, onRefreshModels, onOpenServ
         </div>
         <p className="hint">
           {models.length === 0 &&
+            !draft.model_path &&
             "Aucun .gguf trouvé dans Téléchargements, Bureau, Documents ou le dossier de modèles d'Agion. "}
           <button
             type="button"
@@ -739,22 +870,22 @@ function LocalModel({ draft, update, expert, models, onRefreshModels, onOpenServ
         <button type="button" className="link" onClick={onOpenServer}>
           Voir l'état et le journal du serveur
         </button>
+        {draft.model_path && (
+          <LimitsFields
+            value={{ ...server, context: server.ctx }}
+            onChange={({ context, ...patch }) =>
+              setServer(context === undefined ? patch : { ...patch, ctx: context })
+            }
+            contextHint="En tokens. Plus grand : conversations plus longues, plus de mémoire utilisée. Le serveur redémarre à l'enregistrement."
+          />
+        )}
 
         {expert && (
           <>
             <div className="grid">
               <NumberField
-                label="Contexte"
-                hint="En tokens. Plus grand : conversations plus longues, plus de mémoire utilisée."
-                value={server.ctx}
-                min={512}
-                max={262_144}
-                step={1024}
-                onChange={(ctx) => setServer({ ctx })}
-              />
-              <NumberField
                 label="Couches sur le GPU"
-                hint="99 sur Apple Silicon, 0 pour tout calculer sur le processeur."
+                hint="Réglé à l'import selon le fichier. 0 calcule tout sur le processeur, 99 tout sur le GPU. Certains modèles quantifiés ne démarrent pas sur le GPU : reviens à 0 si le serveur ne répond plus."
                 value={server.gpu_layers}
                 min={-1}
                 max={999}

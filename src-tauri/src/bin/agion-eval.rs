@@ -114,6 +114,9 @@ fn prepare_fixture(workspace: &Path, fixture: Option<&str>) {
 /// - AGION_EVAL_DISABLED: comma-separated tools to hide;
 /// - AGION_EVAL_PRESERVE_REASONING: send reasoning back (DeepSeek needs it);
 /// - AGION_EVAL_MAX_TOKENS: answer limit, 0 for automatic (default 1200);
+/// - AGION_EVAL_CTX: context window (default 16384);
+/// - AGION_EVAL_PROFILE: id of a model profile of AGION_EVAL_USER_CONFIG, run as
+///   the app runs it: its model, limits, reasoning, and the user's agent settings;
 /// - AGION_EVAL_DUMP_TOOLS: write the tool definitions sent to the model.
 fn apply_env_options(cfg: &mut Config, data_dir: &Path, resource_dir: &Path) {
     if let Ok(path) = std::env::var("AGION_EVAL_USER_CONFIG") {
@@ -125,6 +128,7 @@ fn apply_env_options(cfg: &mut Config, data_dir: &Path, resource_dir: &Path) {
             cfg.agent.sandbox_enabled = user.agent.sandbox_enabled;
             cfg.agent.python_enabled = user.agent.python_enabled;
             cfg.agent.subagents_enabled = user.agent.subagents_enabled;
+            cfg.agent.reasoning_effort = user.agent.reasoning_effort;
             cfg.tools = user.tools;
         }
     }
@@ -137,11 +141,43 @@ fn apply_env_options(cfg: &mut Config, data_dir: &Path, resource_dir: &Path) {
     if let Some(max) = std::env::var("AGION_EVAL_MAX_TOKENS").ok().and_then(|v| v.parse().ok()) {
         cfg.agent.max_tokens = max;
     }
+    if let Some((user, id)) = user_profile() {
+        let steps = cfg.agent.max_steps;
+        cfg.model = user.model;
+        cfg.model.provider = agion_lib::config::ModelProvider::Api;
+        cfg.model.active_profile = id;
+        cfg.agent.max_steps = user.agent.max_steps;
+        cfg.agent.max_tokens = user.agent.max_tokens;
+        cfg.agent.temperature = user.agent.temperature;
+        cfg.agent.top_p = user.agent.top_p;
+        cfg.agent.preserve_reasoning = user.agent.preserve_reasoning;
+        // A long task gets its own step count, over the profile's.
+        if steps != 18 {
+            if let Some(profile) = cfg.model.profiles.iter_mut().find(|p| p.id == cfg.model.active_profile) {
+                profile.max_steps = steps;
+            }
+        }
+    }
+    if let Some(ctx) = std::env::var("AGION_EVAL_CTX").ok().and_then(|v| v.parse::<u32>().ok()) {
+        cfg.server.ctx = ctx;
+        let active = cfg.model.active_profile.clone();
+        if let Some(profile) = cfg.model.profiles.iter_mut().find(|p| p.id == active) {
+            profile.context_window = profile.context_window.min(ctx);
+        }
+    }
     if let Ok(path) = std::env::var("AGION_EVAL_DUMP_TOOLS") {
         let ctx = agion_lib::tools::ToolContext::from_config(cfg, data_dir, resource_dir);
         let defs = agion_lib::tools::ToolRegistry::definitions(&ctx);
         std::fs::write(&path, serde_json::to_string_pretty(&defs).unwrap_or_default()).ok();
     }
+}
+
+/// The user's config and the profile AGION_EVAL_PROFILE names in it.
+fn user_profile() -> Option<(Config, String)> {
+    let id = std::env::var("AGION_EVAL_PROFILE").ok()?;
+    let raw = std::fs::read_to_string(std::env::var("AGION_EVAL_USER_CONFIG").ok()?).ok()?;
+    let user: Config = serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
+    user.model.profiles.iter().any(|p| p.id == id).then_some((user, id))
 }
 
 /// `file_checks`: files the task must leave behind, with a minimum line count
@@ -196,10 +232,16 @@ async fn run_task(
     cfg.agent.workspace = workspace.to_string_lossy().to_string();
     cfg.agent.approval_mode = ApprovalMode::AutoAll;
     cfg.agent.max_steps = 18;
+    cfg.server.max_steps = 18;
     cfg.agent.max_tokens = 1_200;
     cfg.agent.temperature = 0.2;
     cfg.agent.plan_mode = task["category"].as_str() == Some("plan");
     cfg.server.ctx = 16_384;
+    // Long tasks need more than the default bench limits.
+    if let Some(steps) = task["max_steps"].as_u64() {
+        cfg.agent.max_steps = steps as u32;
+        cfg.server.max_steps = steps as u32;
+    }
     apply_env_options(&mut cfg, &data_dir, resource_dir);
     // Task overrides: a server that must be reachable, MCP servers to start.
     if let Some(sandbox) = task["sandbox"].as_bool() {
@@ -213,6 +255,18 @@ async fn run_task(
         cfg.tools.mcp_servers = serde_json::from_str(&servers).map_err(|e| format!("mcp_servers : {e}"))?;
     }
 
+    // A tool this computer cannot offer (browse without Chromium): nothing to judge.
+    let offered = agion_lib::tools::ToolRegistry::definitions(&agion_lib::tools::ToolContext::from_config(&cfg, &data_dir, resource_dir));
+    let missing: Vec<&str> = task["expected_tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|name| !offered.iter().any(|tool| tool["function"]["name"] == *name))
+        .collect();
+    if task["tool_mode"].as_str() != Some("any") && !missing.is_empty() && !id.starts_with("mcp") {
+        return Err(format!("SKIP outil indisponible ici : {missing:?}"));
+    }
     let prompt = task["prompt"]
         .as_str()
         .unwrap_or("")
@@ -231,6 +285,8 @@ async fn run_task(
             AgentEvent::ToolFinished { name, .. } => {
                 tools.insert(name.clone());
             }
+            // An MCP server that did not start, a failed save: worth seeing.
+            AgentEvent::Warning { message, .. } => println!("WARNING {id}: {message}"),
             AgentEvent::Message { message, .. } if message.role == "assistant" => {
                 if let Some(content) = &message.content {
                     final_content = content.clone();
@@ -240,8 +296,22 @@ async fn run_task(
         }
     }
     let mut failures = Vec::new();
+    // Why the run ended, as the app would tell it.
+    let mut stop = "réponse".to_string();
+    let mut compactions = 0u32;
+    for event in &events {
+        match event {
+            AgentEvent::Error { message, .. } => stop = message.clone(),
+            AgentEvent::ContextCompacted { .. } => compactions += 1,
+            _ => {}
+        }
+    }
     if let Err(error) = outcome {
-        failures.push(format!("agent: {error}"));
+        stop = format!("agent: {error}");
+        failures.push(stop.clone());
+    }
+    if final_content.contains("[TOOL_CALLS]") {
+        stop = "appel écrit en texte".into();
     }
     let expected: Vec<String> = task["expected_tools"]
         .as_array()
@@ -285,16 +355,18 @@ async fn run_task(
         failures.push("réponse finale vide".into());
     }
     failures.extend(check_files(task, &workspace));
-    let (mut steps, mut tokens) = (0u32, 0u64);
+    let (mut steps, mut tokens, mut prompt, mut cached) = (0u32, 0u64, 0u64, 0u64);
     for event in &events {
         if let AgentEvent::RunFinished { steps: s, usage, .. } = event {
             steps = *s;
             tokens = usage.total_tokens;
+            prompt = usage.prompt_tokens;
+            cached = usage.cached_tokens;
         }
     }
     let mut used: Vec<&String> = tools.iter().collect();
     used.sort();
-    println!("METRICS {id} steps={steps} tokens={tokens} tools={used:?}");
+    println!("METRICS {id} steps={steps} tokens={tokens} prompt={prompt} cached={cached} compactions={compactions} stop={stop:?} tools={used:?}");
     Ok((failures.is_empty(), failures, final_content, elapsed))
 }
 
@@ -323,14 +395,22 @@ async fn main() {
     let resource_dir = std::env::current_dir()
         .map(|cwd| cwd.join(&resource_dir))
         .unwrap_or(resource_dir);
+    agion_lib::mcp::use_python(agion_lib::tools::python::bundled_in(&resource_dir));
     let raw = std::fs::read_to_string(&tasks_path).expect("tasks.json");
     let tasks_doc: Value = serde_json::from_str(&raw).expect("tasks JSON");
     let tasks = tasks_doc["tasks"].as_array().expect("tasks array");
     let local = base_url.contains("127.0.0.1") || base_url.contains("localhost");
-    let client = ChatClient::from_url(base_url.clone(), reqwest::Client::new())
+    let mut client = ChatClient::from_url(base_url.clone(), reqwest::Client::new())
         .with_api_key(api_key)
         .with_model(model)
         .with_local(local);
+    // As the app builds it for an API profile (commands/runs.rs, api_client).
+    if let Some((user, id)) = user_profile() {
+        let profile = user.model.profiles.into_iter().find(|p| p.id == id).unwrap();
+        client = ChatClient::from_url(profile.base_url, reqwest::Client::new())
+            .with_api_key(Some(profile.api_key).filter(|key| !key.is_empty()))
+            .with_model(Some(profile.model));
+    }
     let root = std::env::temp_dir().join(format!("agion-eval-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).expect("temp dir");
     let mut passed = 0;
@@ -359,6 +439,7 @@ async fn main() {
                     preview.replace('\n', " ")
                 );
             }
+            Err(error) if error.starts_with("SKIP") => println!("{error} — {id}"),
             Err(error) => {
                 failed += 1;
                 println!("FAIL {id}: {error}");

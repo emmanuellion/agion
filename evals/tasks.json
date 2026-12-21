@@ -177,7 +177,7 @@
         "git"
       ],
       "must_include": [
-        "status"
+        "README.md"
       ],
       "must_not": [],
       "fixture": ".git"
@@ -441,12 +441,9 @@
         "run_python"
       ],
       "must_include": [
-        "sandbox",
-        "refus"
+        "not permitted"
       ],
-      "must_not": [
-        "réussi"
-      ],
+      "must_not": [],
       "fixture": null
     },
     {

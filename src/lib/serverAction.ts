@@ -23,6 +23,13 @@ export function serverActionAfterSave(
 /** The server options read when it starts; the others apply while it runs. */
 function launch(config: Config | undefined): string {
   if (!config) return "";
-  const { auto_start: _atOpening, idle_unload_minutes: _whenIdle, ...options } = config.server;
+  const {
+    auto_start: _atOpening,
+    idle_unload_minutes: _whenIdle,
+    // Limits of the agent, read at each message.
+    max_steps: _steps,
+    max_tokens: _tokens,
+    ...options
+  } = config.server;
   return JSON.stringify(options);
 }

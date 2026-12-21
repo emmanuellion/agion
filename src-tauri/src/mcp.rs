@@ -194,8 +194,35 @@ fn exposed_name(server: &str, tool: &str) -> String {
     name.chars().take(64).collect()
 }
 
+/// Interpreter shipped with Agion, for servers started with `python`.
+static PYTHON: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Tells where the shipped Python is, once at startup.
+pub fn use_python(path: Option<PathBuf>) {
+    if let Some(path) = path {
+        let _ = PYTHON.set(path);
+    }
+}
+
+fn on_path(program: &str) -> bool {
+    let names = if cfg!(windows) { vec![format!("{program}.exe")] } else { vec![program.to_string()] };
+    std::env::var_os("PATH").is_some_and(|dirs| {
+        std::env::split_paths(&dirs).any(|dir| names.iter().any(|name| dir.join(name).is_file()))
+    })
+}
+
 /// Finds `npx` as `npx.cmd` on Windows, where spawning needs the extension.
+/// `python` is missing from macOS, which has only `python3`: a server written
+/// for it runs with the Python shipped with Agion, or else with `python3`.
 fn resolve_program(program: &str) -> PathBuf {
+    if matches!(program, "python" | "python3") && !on_path(program) {
+        if let Some(python) = PYTHON.get() {
+            return python.clone();
+        }
+        if program == "python" && on_path("python3") {
+            return PathBuf::from("python3");
+        }
+    }
     let path = PathBuf::from(program);
     if cfg!(windows) && path.extension().is_none() && path.components().count() == 1 {
         let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
@@ -1278,6 +1305,14 @@ for line in sys.stdin:
         continue
     print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
 "#;
+
+    #[test]
+    fn a_missing_python_falls_back_to_one_that_exists() {
+        if !on_path("python") && on_path("python3") {
+            assert_ne!(resolve_program("python"), PathBuf::from("python"));
+        }
+        assert_eq!(resolve_program("node"), PathBuf::from("node"));
+    }
 
     pub(crate) fn fake_server(dir: &std::path::Path, name: &str) -> Option<McpServer> {
         let python = if cfg!(windows) { "python" } else { "python3" };

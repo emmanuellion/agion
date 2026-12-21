@@ -22,6 +22,8 @@ export const testConfig: Config = {
     mmproj: "",
     startup_timeout_secs: 120,
     idle_unload_minutes: 0,
+    max_steps: 0,
+    max_tokens: 0,
   },
   agent: {
     workspace: "/ws",

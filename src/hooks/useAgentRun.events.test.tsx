@@ -86,6 +86,20 @@ test("the context gauge follows the run, and its warnings reach the user", async
   expect(toast).toHaveBeenCalledWith("error", "outil lent");
 });
 
+test("an answer that starts again forgets what was shown", async () => {
+  const { result } = await shown();
+  const frame = () => act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+  act(() => emit(event({ type: "delta", kind: "content", text: "Je comm" })));
+  await frame();
+  expect(result.current.live?.content).toBe("Je comm");
+
+  act(() => emit(event({ type: "restarted" })));
+  expect(result.current.live).toBeNull();
+  act(() => emit(event({ type: "delta", kind: "content", text: "Je commence" })));
+  await frame();
+  expect(result.current.live?.content).toBe("Je commence");
+});
+
 test("the end of a run clears its progress, keeps its speeds and reloads the conversation", async () => {
   const { result } = await shown();
   const stored = { id: "a", messages: [message("m1", "user"), message("m2", "assistant", "Fait")] };

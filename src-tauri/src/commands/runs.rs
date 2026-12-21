@@ -33,6 +33,13 @@ impl TauriHost {
         Self { app, state, cancel, session_id }
     }
 
+    /// Keeps in the log why a run ended: without it, a stop cannot be explained later.
+    fn log_end(&self, stop: &str, steps: Option<u32>, usage: Option<sessions::Usage>, error: Option<&str>) {
+        let entry = run_entry(&self.session_id, stop, steps, usage, error);
+        let path = self.state.paths.audit_log.clone();
+        tauri::async_runtime::spawn(async move { audit::append(&path, entry).await });
+    }
+
     /// Waits for the dialog's answer: the value of the choice picked (empty
     /// for a plain approval), None for a refusal, a cancel or a timeout.
     async fn wait(&self, request: ApprovalRequest) -> Option<String> {
@@ -58,6 +65,27 @@ impl TauriHost {
         self.state.approvals.lock().await.remove(&request.call_id);
         answer
     }
+}
+
+/// Line of the audit log for the end of a run.
+fn run_entry(
+    session_id: &str,
+    stop: &str,
+    steps: Option<u32>,
+    usage: Option<sessions::Usage>,
+    error: Option<&str>,
+) -> serde_json::Value {
+    json!({
+        "ts": sessions::now_ms(),
+        "kind": "run",
+        "session_id": session_id,
+        "stop": stop,
+        "steps": steps,
+        "prompt_tokens": usage.map(|usage| usage.prompt_tokens),
+        "cached_tokens": usage.map(|usage| usage.cached_tokens),
+        "completion_tokens": usage.map(|usage| usage.completion_tokens),
+        "error": error.map(|error| crate::redact::excerpt(error, 300)),
+    })
 }
 
 #[async_trait]
@@ -102,6 +130,9 @@ impl AgentHost for TauriHost {
             });
             let path = self.state.paths.audit_log.clone();
             tauri::async_runtime::spawn(async move { audit::append(&path, entry).await });
+        }
+        if let AgentEvent::RunFinished { stop, steps, usage, .. } = &event {
+            self.log_end(stop, Some(*steps), Some(*usage), None);
         }
         let _ = self.app.emit("agion://agent", &event);
     }
@@ -597,6 +628,8 @@ async fn spawn_run(
                 AgentError::Cancelled => "Génération annulée.".to_string(),
                 AgentError::Llm(e) => format!("{e}"),
             };
+            let stop = if matches!(error, AgentError::Cancelled) { "cancelled" } else { "error" };
+            host.log_end(stop, None, None, Some(&message));
             let _ = app_clone.emit(
                 "agion://agent",
                 AgentEvent::Error {
@@ -711,6 +744,15 @@ mod tests {
         .unwrap();
         save_run_copy(&state, &copy).await.unwrap();
         assert!(!state.sessions.read().await[&session.id].pinned);
+    }
+
+    #[test]
+    fn the_log_says_why_a_run_ended() {
+        let usage = sessions::Usage { prompt_tokens: 10, cached_tokens: 8, ..Default::default() };
+        let entry = run_entry("s", "step_limit", Some(10), Some(usage), None);
+        assert_eq!((entry["kind"].as_str(), entry["stop"].as_str()), (Some("run"), Some("step_limit")));
+        assert_eq!((entry["steps"].as_u64(), entry["cached_tokens"].as_u64()), (Some(10), Some(8)));
+        assert_eq!(run_entry("s", "error", None, None, Some("panne"))["error"], "panne");
     }
 
     #[test]

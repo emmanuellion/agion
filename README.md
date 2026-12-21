@@ -199,7 +199,8 @@ demande une validation, sauf en mode **Tout autoriser**.
   l'accès hors workspace est désactivé par défaut.
 - **Approbations** : lectures automatiques en mode sûr, écritures et suppressions
   demandées, shell toujours demandé sauf en mode tout autoriser.
-- **Audit local** : les appels d'outils sont journalisés dans `audit.jsonl`.
+- **Audit local** : les appels d'outils et la cause de fin de chaque réponse sont
+  journalisés dans `audit.jsonl`.
 - **Web non fiable** : les instructions trouvées dans les pages sont ignorées.
 - **Sandbox OS** : sur macOS (Seatbelt), Python et shell écrivent uniquement
   dans l'espace de travail, les données de l'app et les dossiers temporaires ;

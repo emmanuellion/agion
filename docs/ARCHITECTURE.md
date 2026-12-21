@@ -127,7 +127,7 @@ Les arguments Rust `snake_case` sont exposés en `camelCase` côté JavaScript p
 
 `AgentEvent` est une union étiquetée `type` :
 
-`run_started`, `step`, `delta`, `message`, `activity`, `tool_started`, `approval_request`, `approval_resolved`, `tool_finished`, `context`, `context_compacted`, `context_trimmed`, `run_finished`, `error`.
+`run_started`, `step`, `delta`, `restarted`, `message`, `activity`, `tool_started`, `approval_request`, `approval_resolved`, `tool_finished`, `context`, `context_compacted`, `context_trimmed`, `run_finished`, `error`.
 
 `ServerStatus` : `stopped | starting | running | error`, port, modèle, PID, contexte, binaire, journal.
 
@@ -143,11 +143,14 @@ Garde-fous :
 
 1. **Cache des lectures** : un appel en lecture identique à un précédent reçoit le même résultat, avec une note. Toute écriture vide ce cache, pour qu'une relecture après modification voie le nouveau contenu.
 2. **Écritures répétées** : un appel modifiant identique est refusé à la troisième fois.
-3. **Deux répétitions** : les outils sont retirés et le modèle doit répondre.
+3. **Fin des outils** : après deux répétitions, quatre étapes finies sur la même erreur ou quatre fois la même modification de fichier, le modèle doit répondre. Les outils restent dans la requête et une consigne est ajoutée à la fin : les retirer ferait relire tout le prompt au serveur, et certains modèles écrivent alors leur appel en texte. Un appel fait quand même est refusé.
 4. **Réponse répétée** : un contenu identique au précédent est traité comme final.
-5. **Dernière étape** : elle se fait sans outils, avec la consigne de conclure.
+5. **Dernière étape** : même consigne, pour conclure.
 6. **Historique cohérent** : un appel ignoré n'est jamais stocké sans son résultat.
-7. **Réponse coupée** : si la limite de tokens tronque les arguments d'un appel, le modèle est invité à écrire en plusieurs fois.
+7. **Réponse coupée** : si la limite de tokens tronque les arguments d'un appel, le modèle est invité à écrire en plusieurs fois. Même message quand les arguments arrivent vides.
+8. **Appel écrit en texte** : il n'est pas exécuté, une note le remplace dans l'historique, et le modèle est relancé une fois.
+9. **Panne du modèle** : un flux cassé, ou fermé sans marque de fin, est relancé (`restarted`). Les surcharges sont réessayées cinq fois, en respectant `Retry-After` jusqu'à deux minutes. Si le run s'arrête, le texte déjà écrit reste dans la conversation.
+10. **Cause de fin** : `run_finished` la donne (`answer`, `length`, `step_limit`, `loop`, `text_call`) et `audit.jsonl` la garde, erreurs et annulations comprises.
 
 ## Contexte
 
@@ -155,15 +158,27 @@ La fenêtre vient du serveur local (`server.ctx`) ou du profil API actif
 (`context_window`). Le budget du prompt vaut `fenêtre - réponse - 512`, où la
 réponse réservée est plafonnée au quart de la fenêtre. Avant chaque requête :
 
-- au-delà de 72 % du budget, les anciens tours sont résumés et le résumé est
-  stocké dans la session (`context_compacted`) ;
+- quand les messages occupent 85 % de la place laissée par le système et les
+  outils, les plus anciens sont résumés, même au milieu d'un long tour. Les 30 %
+  les plus récents restent tels quels. Le résumé est stocké dans la session
+  (`context_compacted`) et voyage dans un message, avec les demandes de
+  l'utilisateur mot pour mot. Il est demandé à la suite de la conversation, que
+  le serveur a déjà en cache, ou à part si elle ne tient plus. La liste des
+  appels déjà faits complète un résumé coupé et remplace un résumé raté ;
 - si cela ne suffit pas, les tours complets les plus anciens ne sont pas
-  envoyés pour cette requête (`context_trimmed`). L'historique stocké et
-  affiché reste entier ;
+  envoyés, puis les vieux résultats et les longs arguments sont raccourcis
+  (`context_trimmed`). L'historique stocké et affiché reste entier ;
+- si le serveur refuse un prompt trop long, le budget est réduit, la
+  conversation résumée et la requête renvoyée ;
 - un résultat d'outil est plafonné à environ un tiers du budget.
 
 Le comptage utilise `/tokenize` de llama.cpp, et une estimation prudente
-(`caractères / 3 + 8`) pour les API.
+(`caractères / 3 + 8`) pour les API. Le compte rendu par le serveur après chaque
+réponse corrige cette estimation (`token_ratio` de la session).
+
+Le message système ne change pas pendant une conversation : la date, l'espace de
+travail et la mémoire sont joints au message de l'utilisateur, seulement quand
+ils ont changé. Le cache de prompt du serveur reste ainsi valable.
 
 ## Outils
 

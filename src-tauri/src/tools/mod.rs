@@ -75,6 +75,8 @@ pub enum Requires {
     Subagents,
     /// A model that reads images.
     Vision,
+    /// Chrome, Edge or Chromium on this computer.
+    Browser,
 }
 
 type BlockingFn = fn(&ToolContext, &Value) -> Result<Value, String>;
@@ -170,6 +172,7 @@ impl ToolContext {
             Requires::Shell => self.shell_enabled,
             Requires::Subagents => self.subagents,
             Requires::Vision => self.vision,
+            Requires::Browser => browser::available(),
         }
     }
 

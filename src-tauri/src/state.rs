@@ -38,6 +38,7 @@ impl AppPaths {
             .path()
             .resource_dir()
             .unwrap_or_else(|_| paths.data_dir.clone());
+        crate::mcp::use_python(crate::tools::python::bundled_in(&paths.resource_dir));
         paths
     }
 

@@ -71,6 +71,14 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ### Modifié
 
+- Réglages, Modèles : le modèle embarqué a ses propres limites (étapes par
+  message, taille du contexte, longueur des réponses), visibles sans les
+  réglages avancés. Il n'hérite plus des étapes de l'onglet Agent : 100 par
+  défaut, comme un modèle local servi par ds4 ou LM Studio.
+- Réglages, Modèles : un modèle API peut avoir ses propres étapes et sa propre
+  longueur de réponse ; tant qu'on n'y touche pas, elles suivent l'onglet Agent.
+- Réglages, Agent : « Étapes par message » est visible sans les réglages
+  avancés.
 - Réglages réorganisés : onglets avec icônes, en trois groupes (Général,
   Modèles ; Agent, Compétences, Mémoire ; Outils, Web, Autorisations). Le
   nouvel onglet Autorisations réunit la validation des actions, le bac à
@@ -87,6 +95,27 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ### Corrigé
 
+- Un serveur MCP lancé avec `python` démarre aussi sur macOS, qui n'a que
+  `python3` : Agion utilise son propre Python.
+- L'agent indique le bon réglage quand un dossier est hors de l'espace de
+  travail, et ce que le bac à sable laisse vraiment écrire.
+- Un serveur local qui écrit un long fichier sans rien envoyer n'est plus pris
+  pour un serveur bloqué au bout de 5 minutes.
+- L'agent ne s'arrête plus sans rien dire à sa dernière étape : un appel
+  d'outil écrit en texte n'est plus pris pour une réponse, et les outils ne sont
+  plus retirés de la requête, ce qui faisait relire tout le prompt au modèle.
+- Une coupure du modèle ne perd plus la réponse : elle est relancée. Une
+  réponse tronquée par un serveur qui s'arrête n'est plus prise pour finale. Le
+  texte déjà écrit reste après une erreur, un arrêt ou la fermeture d'Agion.
+- Un long travail est résumé en cours de route, avec tes demandes mot pour mot.
+  Avant, la première demande finissait par disparaître.
+- Un prompt trop long pour le modèle est résumé puis renvoyé.
+- La même erreur ou le même aller-retour sur un fichier n'occupe plus toutes les
+  étapes. Un appel coupé par la limite de tokens dit pourquoi il a échoué.
+- Le changement de jour ou un fait mémorisé ne fait plus relire toute la
+  conversation au modèle.
+- `browse` n'est plus proposé quand aucun navigateur Chromium n'est installé.
+- Le journal d'audit garde la cause de fin de chaque réponse.
 - Un modèle local retiré n'est plus réimporté au démarrage quand une API
   répond.
 - Le message de refus d'un domaine et celui d'un dossier hors de l'espace de

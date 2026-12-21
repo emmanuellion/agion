@@ -20,7 +20,13 @@ test("a running server restarts when its model or its options changed", () => {
   // Read while it runs, not when it starts: no restart for these two.
   const live = {
     ...before,
-    server: { ...before.server, auto_start: false, idle_unload_minutes: 15 },
+    server: {
+      ...before.server,
+      auto_start: false,
+      idle_unload_minutes: 15,
+      max_steps: 30,
+      max_tokens: 2048,
+    },
   } as unknown as Config;
   expect(serverActionAfterSave(before, live, "running")).toBe("none");
   // Still loading: the change is picked up by a later start, not by a restart now.

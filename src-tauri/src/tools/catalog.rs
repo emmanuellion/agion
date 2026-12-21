@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use super::Group::{Agent, Code, Documents, Files, Memory, Search, Web};
 use super::Handler::{Async, Blocking};
-use super::Requires::{Nothing, Python, Shell, Subagents, Vision, WebFetch, WebSearch};
+use super::Requires::{Browser, Nothing, Python, Shell, Subagents, Vision, WebFetch, WebSearch};
 use super::Risk::{Destructive, Network, Read, Write};
 use super::{
     artifact, browser, diagnostics, document, files, git, image, office, outline, patch, project, python, shell,
@@ -393,7 +393,7 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         group: Web,
         // Chrome follows redirects and iframes to any address unchecked: ask first.
         risk: Write,
-        requires: Nothing,
+        requires: Browser,
         title: "Ouvrir dans le navigateur",
         subject: Some("url"),
         also: None,

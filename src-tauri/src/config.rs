@@ -121,22 +121,26 @@ pub struct ApiProfile {
     pub max_tokens: u32,
 }
 
+/// Whether a URL points at this computer.
+pub fn is_loopback(url: &str) -> bool {
+    let rest = url
+        .split_once("://")
+        .map_or(url, |(_, rest)| rest);
+    let host = rest.split('/').next().unwrap_or("");
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host.split(':').next().unwrap_or(""),
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 impl ApiProfile {
     /// The server runs on this computer (ds4, llama.cpp, LM Studio, Ollama…).
     pub fn is_local(&self) -> bool {
-        let rest = self
-            .base_url
-            .split_once("://")
-            .map_or(self.base_url.as_str(), |(_, rest)| rest);
-        let host = rest.split('/').next().unwrap_or("");
-        let host = match host.strip_prefix('[') {
-            Some(v6) => v6.split(']').next().unwrap_or(""),
-            None => host.split(':').next().unwrap_or(""),
-        };
-        host.eq_ignore_ascii_case("localhost")
-            || host
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
+        is_loopback(&self.base_url)
     }
 }
 
@@ -215,6 +219,10 @@ pub struct ServerConfig {
     pub startup_timeout_secs: u64,
     /// Minutes without use after which the model is unloaded; 0 keeps it loaded.
     pub idle_unload_minutes: u32,
+    /// Steps per message for this model; 0 = LOCAL_STEPS, as a local profile.
+    pub max_steps: u32,
+    /// Answer length for this model; 0 = automatic, a quarter of `ctx`.
+    pub max_tokens: u32,
 }
 
 impl Default for ServerConfig {
@@ -235,6 +243,8 @@ impl Default for ServerConfig {
             mmproj: String::new(),
             startup_timeout_secs: 300,
             idle_unload_minutes: 0,
+            max_steps: 0,
+            max_tokens: 0,
         }
     }
 }
@@ -513,9 +523,12 @@ impl Config {
         }
     }
 
-    /// Steps per message. A local profile has its own (0 = LOCAL_STEPS);
+    /// Steps per message. A local model has its own (0 = LOCAL_STEPS);
     /// a remote one may override the agent setting.
     pub fn max_steps(&self) -> u32 {
+        if self.model.provider == ModelProvider::Local {
+            return if self.server.max_steps == 0 { LOCAL_STEPS } else { self.server.max_steps };
+        }
         match self.active_api_profile() {
             Some(profile) if profile.is_local() && profile.max_steps == 0 => LOCAL_STEPS,
             Some(profile) if profile.max_steps > 0 => profile.max_steps,
@@ -527,6 +540,9 @@ impl Config {
     /// Answer length setting, 0 = automatic. A local profile has its own
     /// (0 stays automatic); a remote one may override the agent setting.
     pub fn max_tokens(&self) -> u32 {
+        if self.model.provider == ModelProvider::Local {
+            return self.server.max_tokens;
+        }
         match self.active_api_profile() {
             Some(profile) if profile.is_local() || profile.max_tokens > 0 => profile.max_tokens,
             _ => self.agent.max_tokens,
@@ -633,6 +649,10 @@ impl Config {
         server.gpu_layers = server.gpu_layers.clamp(-1, 999);
         server.startup_timeout_secs = server.startup_timeout_secs.clamp(10, 3600);
         server.idle_unload_minutes = server.idle_unload_minutes.min(24 * 60);
+        server.max_steps = server.max_steps.min(MAX_STEPS_LIMIT);
+        if server.max_tokens != 0 {
+            server.max_tokens = server.max_tokens.clamp(64, server.ctx / 4);
+        }
         if !matches!(server.kv_cache_type.as_str(), "f16" | "q8_0" | "q4_0") {
             server.kv_cache_type = "f16".to_string();
         }
@@ -1484,6 +1504,13 @@ mod tests {
         assert_eq!(cfg.max_tokens(), 2048);
         assert!(cfg.preserve_reasoning());
         assert!(!cfg.local_model());
+
+        // The bundled model has its limits too, whatever the Agent tab says.
+        cfg.model.provider = ModelProvider::Local;
+        assert_eq!((cfg.max_steps(), cfg.max_tokens()), (LOCAL_STEPS, 0));
+        cfg.server.max_steps = 30;
+        cfg.server.max_tokens = 2048;
+        assert_eq!((cfg.max_steps(), cfg.max_tokens()), (30, 2048));
     }
 
 }

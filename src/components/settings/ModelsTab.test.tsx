@@ -38,6 +38,7 @@ const draft = {
     extra_args: [],
   },
   ui: { theme: "system", expert_mode: false, chat_width: "medium", starters: [] },
+  agent: { max_steps: 40, max_tokens: 0 },
 } as unknown as Config;
 
 const show = (expert: boolean) =>
@@ -164,7 +165,25 @@ test("a model served on this computer gets its own limits", () => {
   expect(change(local).model.profiles[0].max_steps).toBe(250);
 });
 
-test("a remote service has no local limits", () => {
-  show(false);
+test("a remote service has its own limits, following the Agent tab until changed", () => {
+  const update = vi.fn();
+  const config = { ...draft, agent: { ...draft.agent, max_steps: 10 } } as unknown as Config;
+  render(
+    <ModelsTab
+      draft={config}
+      update={update}
+      expert={false}
+      models={[]}
+      onRefreshModels={async () => {}}
+      onOpenServer={() => {}}
+    />,
+  );
   expect(screen.queryByRole("group", { name: "Limites du modèle local" })).toBeNull();
+  expect(screen.getByRole("group", { name: "Limites de ce modèle" })).toBeTruthy();
+  const steps = screen.getByLabelText(/Étapes par message/) as HTMLInputElement;
+  expect(steps.value).toBe("10");
+  expect(screen.queryByRole("button", { name: "Suivre l'onglet Agent" })).toBeNull();
+  fireEvent.change(steps, { target: { value: "120" } });
+  const change = update.mock.calls.at(-1)![0] as (config: Config) => Config;
+  expect(change(config).model.profiles[0].max_steps).toBe(120);
 });

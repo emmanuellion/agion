@@ -329,13 +329,13 @@ function modelMenu(config: Config, apiModels: Record<string, ApiProbe>) {
   return { choices, models, selection };
 }
 
-/** How full the model's context is; past 72 % the oldest exchanges get summarised. */
+/** How full the model's context is; past 85 % the oldest exchanges get summarised. */
 export function ContextRing({ context }: { context: { tokens: number; budget: number } }) {
   const used = Math.min(1, context.tokens / context.budget);
-  const label = `Contexte : ${formatNumber(context.tokens)} tokens sur ${formatNumber(context.budget)}. Au-delà de 72 %, les anciens échanges sont résumés.`;
+  const label = `Contexte : ${formatNumber(context.tokens)} tokens sur ${formatNumber(context.budget)}. À partir de 85 % environ, les anciens échanges sont résumés.`;
   return (
     <span
-      className={cn("ring", used > 0.72 && "is-high")}
+      className={cn("ring", used > 0.85 && "is-high")}
       title={label}
       aria-label={label}
       role="img"

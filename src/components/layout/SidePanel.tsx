@@ -411,7 +411,8 @@ function Figures({ stats, cost }: { stats: ConversationStats; cost: SessionCost 
     figures.push({
       term: "Contexte",
       value: `${formatNumber(context.tokens)} sur ${formatNumber(context.budget)}`,
-      title: "Taille du dernier prompt. Au-delà de 72 %, les anciens échanges sont résumés.",
+      title:
+        "Taille du dernier prompt. À partir de 85 % environ, les anciens échanges sont résumés.",
     });
   }
   return (

@@ -46,17 +46,17 @@ export function AgentTab({ draft, update, expert }: TabProps) {
         />
       </Section>
 
-      {expert && (
-        <Section title="Limites" description="Ce qui borne le travail de l'agent sur un message.">
-          <div className="grid">
-            <NumberField
-              label="Étapes par message"
-              hint="Nombre maximum d'allers-retours entre le modèle et ses outils."
-              value={agent.max_steps}
-              min={1}
-              max={500}
-              onChange={(max_steps) => set({ max_steps })}
-            />
+      <Section title="Limites" description="Ce qui borne le travail de l'agent sur un message.">
+        <div className="grid">
+          <NumberField
+            label="Étapes par message"
+            hint="Allers-retours entre le modèle et ses outils. Un site ou une refonte en demande des dizaines. Un modèle peut avoir les siennes, dans l'onglet Modèles."
+            value={agent.max_steps}
+            min={1}
+            max={500}
+            onChange={(max_steps) => set({ max_steps })}
+          />
+          {expert && (
             <div className="field">
               <span className="field__label">Longueur d'une réponse</span>
               <Segmented
@@ -74,7 +74,7 @@ export function AgentTab({ draft, update, expert }: TabProps) {
               {agent.max_tokens === 0 ? (
                 <span className="hint">
                   Modèle local : un quart du contexte, pour écrire des fichiers entiers. API : 12,8
-                  % du contexte, comme Claude, et au moins 4096.
+                  % du contexte, au moins 4 096 tokens. Réflexion comprise.
                 </span>
               ) : (
                 <input
@@ -88,6 +88,8 @@ export function AgentTab({ draft, update, expert }: TabProps) {
                 />
               )}
             </div>
+          )}
+          {expert && (
             <NumberField
               label="Taille d'un résultat d'outil"
               hint="En caractères. Au-delà, le résultat est raccourci avant d'être rendu au modèle."
@@ -97,9 +99,9 @@ export function AgentTab({ draft, update, expert }: TabProps) {
               step={1000}
               onChange={(max_tool_output_chars) => set({ max_tool_output_chars })}
             />
-          </div>
-        </Section>
-      )}
+          )}
+        </div>
+      </Section>
 
       {expert && (
         <Section

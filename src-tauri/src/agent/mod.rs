@@ -5,9 +5,10 @@ use async_trait::async_trait;
 use futures_util::future::BoxFuture;
 use futures_util::FutureExt;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::config::{ApprovalMode, Config};
@@ -22,12 +23,40 @@ mod prompt;
 pub use prompt::Mode;
 
 const TOOL_TIMEOUT: Duration = Duration::from_secs(310);
-const LLM_RETRIES: u32 = 2;
+/// Retries of the very first request when the server cannot be reached: it is
+/// more likely off than busy, and the user is waiting.
+const FIRST_RETRIES: u32 = 2;
+/// Longest wait a server may ask for before the run gives up.
+const MAX_WAIT: Duration = Duration::from_secs(120);
+/// How often the answer being written is saved.
+const DRAFT_EVERY: Duration = Duration::from_secs(3);
+/// Times a request is shortened and sent again after a window overflow.
+const MAX_SHORTENED: u32 = 2;
 const SUBAGENT_STEPS: u32 = 12;
 /// Below this window a second context costs more than it saves.
 const SUBAGENT_MIN_WINDOW: usize = 32_000;
 /// Identical calls tolerated before the model is made to answer.
 const MAX_REPEATS: u32 = 2;
+/// Steps that may end on the same error, whatever the arguments.
+const MAX_SAME_ERRORS: u32 = 4;
+/// Times the same change to a file may succeed in a run: past that, the model
+/// goes back and forth. Commands are left out: tests run again and again.
+const MAX_SAME_WRITES: u32 = 4;
+const FILE_WRITES: [&str; 4] = ["edit_file", "write_file", "apply_patch", "move_path"];
+/// Sent with the request once the tools are over. They stay in the request:
+/// taking them out makes the server read the whole prompt again, and some
+/// models then write their call as text.
+const ANSWER_NOW: &str = "(Agion) Dernière étape : n'appelle plus d'outil, aucun appel ne sera exécuté. \
+     Réponds maintenant en texte avec ce que tu as déjà obtenu. Dis ce qui reste à faire, \
+     et ne présente pas comme fait ce qui n'a pas été exécuté.";
+/// Kept in the history in place of a call written as text: left as is, the
+/// model would later take it for work done.
+const CALL_NOT_RUN: &str = "(Appel d'outil écrit en texte : il n'a pas été exécuté.)";
+const CUT_ARGUMENTS: &str = "ta réponse a sans doute été coupée par la limite de tokens. \
+     Refais l'appel avec un contenu plus court : pour un long fichier, écris le début avec \
+     write_file puis ajoute la suite par morceaux avec append.";
+/// How models announce a call when they write it as text.
+const CALL_MARKS: [&str; 4] = ["[TOOL_CALLS]", "<tool_call>", "<|tool_call", "<function="];
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
@@ -121,7 +150,15 @@ struct Run<'a> {
     /// How many times each mutating call ran.
     mutations: HashMap<String, u32>,
     repeats: u32,
+    /// Steps that ended on each error since the last change on disk.
+    errors: HashMap<String, u32>,
+    /// Times each change to a file succeeded.
+    writes: HashMap<String, u32>,
     answer_only: bool,
+    /// A call was already refused since the tools are over.
+    warned: bool,
+    /// Text of the answer being written, for a run that breaks off.
+    partial: Mutex<String>,
     /// Sent once after the last message, never stored: keeps the history and
     /// the server's prompt cache as they are.
     nudge: Option<String>,
@@ -169,7 +206,11 @@ impl<'a> Run<'a> {
             seen: HashMap::new(),
             mutations: HashMap::new(),
             repeats: 0,
+            errors: HashMap::new(),
+            writes: HashMap::new(),
             answer_only: false,
+            warned: false,
+            partial: Mutex::default(),
             nudge: None,
             usage: Usage::default(),
             decode: (0, Duration::ZERO),
@@ -195,13 +236,15 @@ impl<'a> Run<'a> {
         let mut last_answer: Option<String> = None;
         let mut steps = 0;
         let mut relaunched = false;
+        let mut stop = "answer";
+        self.attach_context(session);
 
         for step in 1..=max_steps {
             self.check_cancelled()?;
             steps = step;
             if self.take_user_messages(session).await {
                 // A new request: the model may use its tools again.
-                self.answer_only = false;
+                self.allow_tools();
                 last_answer = None;
                 relaunched = false;
             }
@@ -216,15 +259,27 @@ impl<'a> Run<'a> {
             });
 
             let nudge = self.nudge.take();
-            let (turn, waiting, writing) = self.ask_model(session, step, nudge).await?;
+            let (turn, waiting, writing) = match self.ask_model(session, step, nudge).await {
+                Ok(answered) => answered,
+                Err(error) => {
+                    self.keep_partial(session).await;
+                    return Err(error);
+                }
+            };
             self.record_turn(session, &turn, waiting, writing);
             let truncated = turn.finish_reason.as_deref() == Some("length");
             let AssistantTurn {
-                content,
+                mut content,
                 reasoning,
                 mut tool_calls,
+                finish_reason,
                 ..
             } = turn;
+            let text_call = tool_calls.is_empty()
+                && is_text_call(content.as_deref(), finish_reason.as_deref(), &self.definitions);
+            if text_call {
+                content = None;
+            }
 
             // Local models reuse ids like call_0 on every turn.
             for (index, call) in tool_calls.iter_mut().enumerate() {
@@ -242,8 +297,22 @@ impl<'a> Run<'a> {
             // Calls made while tools are off are dropped, not stored: a call
             // without its result would corrupt the history.
             let ignored_calls = self.answer_only && !tool_calls.is_empty();
+            if ignored_calls && !has_answer && !self.warned && step < max_steps {
+                // Refused in so many words, once: the model can still answer.
+                self.warned = true;
+                self.store_turn(session, content, reasoning, tool_calls.clone()).await;
+                for call in tool_calls {
+                    let args = parse_tool_args(&call.function.arguments).unwrap_or_default();
+                    let done = Done::rejected(&call, args, "Appel refusé", "les outils sont terminés pour ce message : réponds en texte".into());
+                    self.finish(session, done).await;
+                }
+                continue;
+            }
             if ignored_calls {
                 tool_calls.clear();
+            }
+            if text_call {
+                content = Some(CALL_NOT_RUN.into());
             }
             self.store_turn(session, content, reasoning, tool_calls.clone())
                 .await;
@@ -251,8 +320,13 @@ impl<'a> Run<'a> {
             if tool_calls.is_empty() {
                 // Written while the answer was coming: answered in the same run.
                 if step < max_steps && self.take_user_messages(session).await {
-                    self.answer_only = false;
+                    self.allow_tools();
                     last_answer = None;
+                    continue;
+                }
+                if text_call && !relaunched && step < max_steps {
+                    relaunched = true;
+                    self.nudge = Some(if self.answer_only { ANSWER_NOW.into() } else { text_call_nudge() });
                     continue;
                 }
                 // Cut while thinking: a long plan in the reasoning ate the answer.
@@ -262,7 +336,15 @@ impl<'a> Run<'a> {
                     self.nudge = Some(cut_in_reasoning_nudge(self.max_tokens));
                     continue;
                 }
-                self.report_silent_end(session, truncated, has_answer, ignored_calls, (step == max_steps).then_some(max_steps));
+                let no_answer = !has_answer && (ignored_calls || text_call);
+                stop = match () {
+                    _ if truncated => "length",
+                    _ if step == max_steps => "step_limit",
+                    _ if text_call => "text_call",
+                    _ if self.answer_only => "loop",
+                    _ => "answer",
+                };
+                self.report_silent_end(session, stop, has_answer, no_answer, max_steps);
                 break;
             }
             self.run_calls(session, tool_calls, truncated).await?;
@@ -277,8 +359,43 @@ impl<'a> Run<'a> {
             tokens_per_second: tokens_per_second(self.decode.0, self.decode.1),
             prefill_tokens_per_second: tokens_per_second(self.prefill.0, self.prefill.1),
             prefill_estimated: self.prefill_estimated,
+            stop,
         });
         Ok(self.usage)
+    }
+
+    /// Ties the date, the folder and the memory to the message they were true
+    /// for. Only when they changed: the conversation already holds the rest.
+    fn attach_context(&self, session: &mut Session) {
+        let Some(last) = session.messages.iter().rposition(|message| message.role == "user") else {
+            return;
+        };
+        let now = prompt::run_context(self.cfg, &self.definitions, self.data_dir);
+        let known = session.messages[..last].iter().rev().find_map(Message::context);
+        let changed = known != Some(now.as_str());
+        session.messages[last].set_context(changed.then_some(now.as_str()));
+    }
+
+    /// The user wrote again: the tools are back, and the counts start over.
+    fn allow_tools(&mut self) {
+        self.answer_only = false;
+        self.warned = false;
+        self.errors.clear();
+        self.writes.clear();
+    }
+
+    /// The run breaks off: what was already written stays in the conversation.
+    async fn keep_partial(&self, session: &mut Session) {
+        let text = std::mem::take(&mut *self.partial.lock().unwrap_or_else(|e| e.into_inner()));
+        if text.trim().is_empty() {
+            return;
+        }
+        if is_text_call(Some(&text), None, &self.definitions) {
+            // Drops the saved draft.
+            return self.host.persist(session).await;
+        }
+        let text = format!("{text}\n\n{}", crate::sessions::INTERRUPTED);
+        self.store_turn(session, Some(text), None, Vec::new()).await;
     }
 
     /// What the user wrote while the run was going joins the conversation
@@ -360,10 +477,10 @@ impl<'a> Run<'a> {
     fn report_silent_end(
         &self,
         session: &Session,
-        truncated: bool,
+        stop: &str,
         has_answer: bool,
-        ignored_calls: bool,
-        step_limit: Option<u32>,
+        no_answer: bool,
+        max_steps: u32,
     ) {
         // A local profile carries its own limits, in its own settings.
         let settings = if self.cfg.local_model() {
@@ -373,17 +490,19 @@ impl<'a> Run<'a> {
         };
         // Cut at the token limit with nothing to run: the run would
         // end in silence, mid-sentence or mid-thought.
-        let message = if truncated {
+        let message = if stop == "length" {
             let place = if has_answer { "" } else { " pendant la réflexion, même après une relance" };
             format!(
                 "La réponse a été coupée à la limite de {} tokens{place}. Augmente « Longueur d'une réponse » {settings}, ou baisse l'effort de réflexion, puis envoie « continue ».",
                 self.max_tokens
             )
-        } else if ignored_calls && !has_answer {
-            if let Some(max_steps) = step_limit {
+        } else if no_answer {
+            if stop == "step_limit" {
                 format!(
                     "Limite de {max_steps} étapes atteinte. Le travail fait est conservé : envoie « continue » pour reprendre, ou augmente « Étapes par message » {settings}."
                 )
+            } else if stop == "text_call" {
+                "Le modèle a écrit un appel d'outil en texte : il n'a pas été exécuté. Envoie « continue » pour reprendre.".into()
             } else {
                 "Le modèle s'est arrêté sans réponse finale (appels répétés). Envoie un message pour continuer.".into()
             }
@@ -406,6 +525,7 @@ impl<'a> Run<'a> {
         truncated: bool,
     ) -> Result<(), AgentError> {
         let mut repeated = false;
+        let first = session.messages.len();
         let mut pending = tool_calls.into_iter();
         while let Some(call) = pending.next() {
             let outcome = match self.check_cancelled() {
@@ -424,7 +544,34 @@ impl<'a> Run<'a> {
         if !repeated {
             self.repeats = 0;
         }
+        self.count_errors(&session.messages[first..]);
         Ok(())
+    }
+
+    /// The same error step after step, refused arguments included: the model is
+    /// made to answer, even when it changes its arguments each time.
+    fn count_errors(&mut self, results: &[Message]) {
+        let failed = |message: &Message| message.meta.as_ref().is_some_and(|meta| meta["is_error"] == true);
+        let changed = results.iter().any(|message| {
+            !failed(message)
+                && message.name.as_deref().is_some_and(|name| ToolRegistry::mutates(&self.tools, name))
+        });
+        if changed {
+            self.errors.clear();
+        }
+        // Once a step: five parallel calls refused together are one failure.
+        let seen: HashSet<String> = results
+            .iter()
+            .filter(|message| failed(message))
+            .map(|message| {
+                format!("{}|{}", message.name.as_deref().unwrap_or(""), message.content.as_deref().unwrap_or(""))
+            })
+            .collect();
+        for error in seen {
+            let count = self.errors.entry(error).or_default();
+            *count += 1;
+            self.answer_only |= *count >= MAX_SAME_ERRORS;
+        }
     }
 
     /// Every call needs its result, or the API rejects all later requests
@@ -448,60 +595,64 @@ impl<'a> Run<'a> {
 
     /// One model request, with context preparation and retries.
     async fn ask_model(
-        &self,
+        &mut self,
         session: &mut Session,
         step: u32,
         nudge: Option<String>,
     ) -> Result<(AssistantTurn, Duration, Duration), AgentError> {
-        let definitions: &[Value] = if self.answer_only {
-            &[]
-        } else {
-            &self.definitions
-        };
-        let structured =
-            self.cfg.agent.structured_tools && self.client.is_local() && !self.answer_only;
-        let system = self.request_system(definitions, structured);
-
-        let prepared = crate::context::prepare(
-            self.client,
-            self.cfg,
-            session,
-            &system,
-            definitions,
-            self.budget,
-            structured,
-            self.tools.vision.then_some(self.data_dir),
-            self.host.cancel_token(),
-        )
-        .await;
-        self.report_context(session, &prepared).await;
-
-        let params = self.chat_params(definitions, structured);
-        // With the envelope protocol the tools live in the prompt.
-        let wire_tools: &[Value] = if structured { &[] } else { definitions };
-        let mut messages = prepared.messages;
-        if let Some(nudge) = nudge {
-            messages.push(json!({"role": "user", "content": nudge}));
+        let structured = self.cfg.agent.structured_tools && self.client.is_local();
+        let mut system = self.system.clone();
+        if structured {
+            system.push_str(&prompt::structured_protocol(&self.definitions));
         }
-        let (mut turn, waiting, writing) = self
-            .stream_with_retries(&session.id, &messages, wire_tools, &params)
-            .await?;
+        let note = match (self.answer_only, nudge) {
+            (true, _) => Some(ANSWER_NOW.to_string()),
+            (false, nudge) => nudge,
+        };
+        // With the envelope protocol the tools live in the prompt.
+        let wire_tools = if structured { Vec::new() } else { self.definitions.clone() };
+        let params = self.chat_params(structured);
+
+        let mut shortened = 0;
+        let (mut turn, waiting, writing) = loop {
+            let prepared = crate::context::prepare(
+                self.client,
+                self.cfg,
+                session,
+                &system,
+                &self.definitions,
+                self.budget,
+                structured,
+                self.tools.vision.then_some(self.data_dir),
+                self.host.cancel_token(),
+            )
+            .await;
+            self.report_context(session, &prepared).await;
+            let mut messages = prepared.messages;
+            if let Some(note) = &note {
+                crate::context::add_note(&mut messages, note);
+            }
+            match self.stream_with_retries(session, step, &messages, &wire_tools, &params).await {
+                Ok(answered) => {
+                    learn_ratio(session, prepared.estimate, answered.0.usage.prompt_tokens);
+                    break answered;
+                }
+                // The window is smaller than believed: remember it and compact.
+                Err(AgentError::Llm(error)) if error.is_overflow() && shortened < MAX_SHORTENED => {
+                    shortened += 1;
+                    self.budget = (self.budget.min(prepared.tokens) * 6 / 10).max(1024);
+                    self.host.emit(AgentEvent::Activity {
+                        session_id: session.id.clone(),
+                        text: "Conversation trop longue pour le modèle, je la résume".into(),
+                    });
+                }
+                Err(error) => return Err(error),
+            }
+        };
         if structured && turn.tool_calls.is_empty() {
             apply_envelope(&mut turn, step)?;
         }
         Ok((turn, waiting, writing))
-    }
-
-    fn request_system(&self, definitions: &[Value], structured: bool) -> String {
-        let mut system = if self.answer_only {
-            prompt::system_prompt(self.cfg, &[], self.data_dir, Mode::AnswerOnly)
-        } else {
-            self.system.clone()
-        };
-        if structured {
-            system.push_str(&prompt::structured_protocol(definitions));
-        }
-        system
     }
 
     /// Tells the host how full the context is, and saves a fresh summary.
@@ -529,15 +680,17 @@ impl<'a> Run<'a> {
         });
     }
 
-    fn chat_params(&self, definitions: &[Value], structured: bool) -> ChatParams {
+    fn chat_params(&self, structured: bool) -> ChatParams {
         ChatParams {
             temperature: self.cfg.agent.temperature,
             top_p: self.cfg.agent.top_p,
             max_tokens: self.max_tokens,
             reasoning_effort: self.cfg.agent.reasoning_effort.clone(),
             grammar: structured.then(|| {
-                let names: Vec<String> = definitions
+                let names: Vec<String> = self
+                    .definitions
                     .iter()
+                    .filter(|_| !self.answer_only)
                     .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_string))
                     .collect();
                 crate::grammar::tool_envelope(&names)
@@ -545,63 +698,92 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Streams the answer, asking again on a transient error as long as
-    /// nothing was shown. Returns the turn, the wait for the first token and
-    /// the time spent writing.
+    /// Streams the answer, asking again when it fails for a passing reason.
+    /// Returns the turn, the wait for the first token and the time spent writing.
     async fn stream_with_retries(
         &self,
-        session_id: &str,
+        session: &Session,
+        step: u32,
         messages: &[Value],
         wire_tools: &[Value],
         params: &ChatParams,
     ) -> Result<(AssistantTurn, Duration, Duration), AgentError> {
+        let session_id = session.id.as_str();
         let mut attempt = 0;
-        let mut first_token = None;
-        let mut sent;
-        let turn = loop {
-            let mut streamed = false;
-            sent = Instant::now();
+        loop {
+            self.partial.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            let mut first_token = None;
+            let sent = Instant::now();
             let outcome = {
                 let mut on_delta = |kind: DeltaKind, text: &str| {
-                    streamed = true;
                     first_token.get_or_insert_with(Instant::now);
+                    if matches!(kind, DeltaKind::Content) {
+                        self.partial.lock().unwrap_or_else(|e| e.into_inner()).push_str(text);
+                    }
                     self.host.emit(AgentEvent::Delta {
                         session_id: session_id.to_string(),
                         kind: delta_kind(kind).into(),
                         text: text.to_string(),
                     });
                 };
-                self.client
-                    .stream_chat(
-                        messages,
-                        wire_tools,
-                        params,
-                        self.host.cancel_token(),
-                        &mut on_delta,
-                    )
-                    .await
-            };
-            match outcome {
-                Ok(turn) => break turn,
-                Err(LlmError::Cancelled) => return Err(AgentError::Cancelled),
-                // Nothing was shown yet, so asking again is invisible.
-                Err(error) if error.is_transient() && !streamed && attempt < LLM_RETRIES => {
-                    attempt += 1;
-                    self.host.emit(AgentEvent::Activity {
-                        session_id: session_id.to_string(),
-                        text: format!(
-                            "Le modèle ne répond pas, nouvel essai ({attempt}/{LLM_RETRIES})"
-                        ),
-                    });
-                    tokio::time::sleep(Duration::from_millis(1500 * u64::from(attempt))).await;
-                    self.check_cancelled()?;
+                let stream = self.client.stream_chat(
+                    messages,
+                    wire_tools,
+                    params,
+                    self.host.cancel_token(),
+                    &mut on_delta,
+                );
+                tokio::pin!(stream);
+                let mut saved = 0;
+                loop {
+                    tokio::select! {
+                        outcome = &mut stream => break outcome,
+                        _ = tokio::time::sleep(DRAFT_EVERY) => {
+                            let text = self.partial.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                            if text.len() > saved {
+                                saved = text.len();
+                                let mut copy = session.clone();
+                                copy.draft = Some(text);
+                                self.host.persist(&copy).await;
+                            }
+                        }
+                    }
                 }
-                Err(error) => return Err(error.into()),
+            };
+            let error = match outcome {
+                Ok(turn) => {
+                    self.partial.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                    let waiting = first_token.map(|first| first - sent).unwrap_or_default();
+                    let writing = first_token.map(|start| start.elapsed()).unwrap_or_default();
+                    return Ok((turn, waiting, writing));
+                }
+                Err(LlmError::Cancelled) => return Err(AgentError::Cancelled),
+                Err(error) => error,
+            };
+            let retries = match &error {
+                LlmError::Http(_) if step == 1 => FIRST_RETRIES,
+                error => error.retries(),
+            };
+            let wait = match error.retry_after() {
+                Some(seconds) => Duration::from_secs(seconds),
+                None => Duration::from_millis(1500 << attempt),
+            };
+            if attempt >= retries || wait > MAX_WAIT {
+                return Err(error.into());
             }
-        };
-        let waiting = first_token.map(|first| first - sent).unwrap_or_default();
-        let writing = first_token.map(|start| start.elapsed()).unwrap_or_default();
-        Ok((turn, waiting, writing))
+            attempt += 1;
+            if first_token.is_some() {
+                self.host.emit(AgentEvent::Restarted { session_id: session_id.to_string() });
+            }
+            self.host.emit(AgentEvent::Activity {
+                session_id: session_id.to_string(),
+                text: format!("Le modèle ne répond pas, nouvel essai ({attempt}/{retries})"),
+            });
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = crate::llm::cancelled(self.host.cancel_token()) => return Err(AgentError::Cancelled),
+            }
+        }
     }
 
     /// Runs one tool call and stores its result. Returns true when the call
@@ -629,7 +811,11 @@ impl<'a> Run<'a> {
         let signature = format!("{name}|{args}");
         // Polling a command must see fresh output each time.
         let cacheable = name != "command_status";
-        match repeat_policy(&self.seen, &self.mutations, &signature, cacheable, mutates) {
+        let policy = match self.writes.get(&signature) {
+            Some(&runs) if runs >= MAX_SAME_WRITES => Repeat::Refused(runs),
+            _ => repeat_policy(&self.seen, &self.mutations, &signature, cacheable, mutates),
+        };
+        match policy {
             Repeat::Cached(cached) => {
                 self.repeats += 1;
                 self.answer_only |= self.repeats >= MAX_REPEATS;
@@ -686,6 +872,9 @@ impl<'a> Run<'a> {
             _ = crate::llm::cancelled(host.cancel_token()) => return Err(AgentError::Cancelled),
         };
         if !denied && assessment.invalid.is_none() {
+            if !result.is_error && FILE_WRITES.contains(&name.as_str()) {
+                *self.writes.entry(signature.clone()).or_default() += 1;
+            }
             self.remember(signature, mutates, cacheable, &result);
         }
 
@@ -716,12 +905,18 @@ impl<'a> Run<'a> {
                 match crate::tools::schema::validate_tool_arguments(&self.definitions, name, &args)
                 {
                     Ok(()) => return Some(args),
+                    // Some servers send `{}` in place of arguments they could
+                    // not read, most often because the answer was cut.
+                    Err(error) if args.as_object().is_some_and(|args| args.is_empty()) => {
+                        let error = format!("{error}. Les arguments sont arrivés vides : {CUT_ARGUMENTS}");
+                        Done::rejected(call, args, "Arguments invalides", error)
+                    }
                     Err(error) => Done::rejected(call, args, "Arguments invalides", error),
                 }
             }
             Err(error) => {
                 let error = if truncated {
-                    "ta réponse a été coupée par la limite de tokens, les arguments sont incomplets. Refais l'appel avec un contenu plus court : pour un long fichier, écris le début avec write_file puis ajoute la suite par morceaux avec append.".to_string()
+                    format!("les arguments sont incomplets : {CUT_ARGUMENTS}")
                 } else {
                     error
                 };
@@ -898,6 +1093,8 @@ impl<'a> Run<'a> {
             let task = crate::tools::str_arg(args, "task")?;
             let mut cfg = self.cfg.clone();
             cfg.agent.max_steps = SUBAGENT_STEPS.min(cfg.max_steps());
+            // The local model's own count would win over the sub-agent cap too.
+            cfg.server.max_steps = cfg.agent.max_steps;
             // The profile's own count would win over the sub-agent cap.
             for profile in &mut cfg.model.profiles {
                 profile.max_steps = 0;
@@ -1031,6 +1228,38 @@ impl AgentHost for SubHost<'_> {
     }
 
     async fn persist(&self, _session: &Session) {}
+}
+
+/// A call the model wrote in its answer instead of making it. A mark alone is
+/// not enough, since an answer may talk about these formats: a known tool must
+/// follow it.
+fn is_text_call(content: Option<&str>, finish_reason: Option<&str>, definitions: &[Value]) -> bool {
+    let content = content.unwrap_or("").trim();
+    if content.is_empty() {
+        return finish_reason == Some("tool_calls");
+    }
+    CALL_MARKS.iter().any(|mark| {
+        content.match_indices(mark).any(|(start, _)| {
+            let after: String = content[start + mark.len()..].chars().take(80).collect();
+            definitions
+                .iter()
+                .filter_map(|tool| tool["function"]["name"].as_str())
+                .any(|name| after.contains(name))
+        })
+    })
+}
+
+fn text_call_nudge() -> String {
+    "(Agion) Ton dernier appel d'outil était écrit dans ta réponse : il n'a pas été exécuté. \
+     Refais-le maintenant avec le vrai mécanisme d'appel d'outil."
+        .into()
+}
+
+/// Learns how far our token estimate is from the server's count.
+fn learn_ratio(session: &mut Session, estimate: Option<usize>, counted: u64) {
+    if let Some(estimate) = estimate.filter(|&estimate| estimate > 0 && counted > 0) {
+        session.token_ratio = Some((counted as f64 / estimate as f64).clamp(0.5, 1.5));
+    }
 }
 
 /// Tokens one answer may write. 0 means automatic: a quarter of the window
@@ -1864,6 +2093,28 @@ mod tests {
         assert_eq!(session.messages.len(), 4);
     }
 
+    /// With the bundled model, whose own count is 100, a sub-agent still
+    /// stops after SUBAGENT_STEPS.
+    #[tokio::test]
+    async fn a_sub_agent_keeps_its_step_cap_with_the_bundled_model() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "x\n").unwrap();
+        let mut bodies = vec![tool_call("delegate", json!({"task": "Lis a.txt"}))];
+        bodies.extend((0..SUBAGENT_STEPS).map(|i| tool_call("read_file", json!({"path": "a.txt", "limit": i + 1}))));
+        bodies.push(answer("Le sous-agent a lu."));
+        let (client, server, requests) = recording_model(bodies).await;
+        let cfg = config(dir.path());
+        assert_eq!(cfg.max_steps(), crate::config::LOCAL_STEPS);
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Délègue"));
+        run_agent(&TestHost::new(true), &client, &cfg, &mut session, dir.path(), dir.path())
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(requests.lock().unwrap().len(), SUBAGENT_STEPS as usize + 2);
+        assert_eq!(session.messages.last().unwrap().content.as_deref(), Some("Le sous-agent a lu."));
+    }
+
     /// Streams some text and one tool call in the same turn.
     fn say_and_call(text: &str, name: &str, args: Value) -> String {
         let say = json!({"choices": [{"delta": {"content": text}}]});
@@ -1886,6 +2137,11 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn told_to_answer(request: &Value) -> bool {
+        let last = request["messages"].as_array().unwrap().last().unwrap();
+        last["content"].as_str().unwrap().contains(ANSWER_NOW)
     }
 
     fn offers_tools(request: &Value) -> bool {
@@ -2025,6 +2281,7 @@ mod tests {
             recording_model(vec![tool_call("read_file", json!({"path": "a.txt"}))]).await;
         let mut cfg = config(dir.path());
         cfg.agent.max_steps = 1;
+        cfg.server.max_steps = 1;
         let mut session = Session::new(None);
         session.messages.push(Message::user("Lis"));
         let host = TestHost::new(true);
@@ -2033,7 +2290,8 @@ mod tests {
             .unwrap();
         server.await.unwrap();
         assert!(tool_outputs(&session).is_empty());
-        assert!(!offers_tools(&requests.lock().unwrap()[0]));
+        let request = requests.lock().unwrap()[0].clone();
+        assert!(offers_tools(&request) && told_to_answer(&request));
         let errors = errors(&host);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0].contains("Limite de 1 étapes atteinte"), "{}", errors[0]);
@@ -2064,8 +2322,8 @@ mod tests {
             assert!(output.contains("contenu"), "{output}");
         }
         let requests = requests.lock().unwrap();
-        assert!(offers_tools(&requests[2]));
-        assert!(!offers_tools(&requests[3]));
+        assert!(!told_to_answer(&requests[2]));
+        assert!(offers_tools(&requests[3]) && told_to_answer(&requests[3]));
         assert_eq!(session.messages.last().unwrap().content.as_deref(), Some("fini"));
     }
 
@@ -2112,6 +2370,7 @@ mod tests {
         cfg.agent.workspace = dir.to_string_lossy().to_string();
         cfg.agent.approval_mode = ApprovalMode::AutoAll;
         cfg.agent.max_steps = 4;
+        cfg.server.max_steps = 4;
         cfg.agent.max_tokens = 512;
         cfg.agent.temperature = 0.0;
         cfg.agent.reasoning_effort = "none".into();

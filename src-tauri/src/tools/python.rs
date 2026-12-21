@@ -33,7 +33,12 @@ fn venv_override(ctx: &ToolContext) -> PathBuf {
 
 /// Python runtime shipped inside the application bundle.
 pub(crate) fn bundled_python(ctx: &ToolContext) -> Option<PathBuf> {
-    let root = ctx.resource_dir.join("python");
+    bundled_in(&ctx.resource_dir)
+}
+
+/// The shipped interpreter under a resource folder, once it is ready.
+pub fn bundled_in(resource_dir: &std::path::Path) -> Option<PathBuf> {
+    let root = resource_dir.join("python");
     if !root.join("AGION_PYTHON_READY").exists() {
         return None;
     }

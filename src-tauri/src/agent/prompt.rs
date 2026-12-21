@@ -18,8 +18,6 @@ pub enum Mode {
     Plan,
     /// Read-only helper started by `delegate`.
     SubAgent,
-    /// Last step, or a model stuck repeating itself: answer without tools.
-    AnswerOnly,
 }
 
 pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode) -> String {
@@ -45,9 +43,8 @@ pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode)
         "Tu es Agion, un agent qui travaille sur l'ordinateur de l'utilisateur à l'aide d'outils.
 
 # Contexte
-- Date : {date}
 - Système : {os}
-- Espace de travail : {workspace} (les chemins relatifs partent d'ici)
+- La date, l'espace de travail et les faits mémorisés sont dans les messages de l'utilisateur, sous « Contexte actuel ». Le plus récent fait foi.
 - Hors de l'espace de travail : {outside}
 - Validation : {approval}
 
@@ -59,9 +56,7 @@ pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode)
 - Si un outil échoue, lis le message et corrige une fois. Si l'erreur revient, explique ce qui bloque.
 - Si l'utilisateur refuse une action, n'insiste pas : propose autre chose.
 ",
-        date = jiff::Zoned::now().strftime("%Y-%m-%d"),
         os = std::env::consts::OS,
-        workspace = workspace.display(),
     );
     if has("update_plan") {
         prompt.push_str(
@@ -100,26 +95,19 @@ pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode)
         prompt.push_str(
             "
 # Bac à sable
-- Python et le shell n'ont pas de réseau et n'écrivent que dans l'espace de travail. Pour Internet, passe par les outils web.
+- Python et le shell n'ont pas de réseau. Ils n'écrivent que dans l'espace de travail et les dossiers temporaires (/tmp, caches). Pour Internet, passe par les outils web.
 ",
         );
     }
 
     if has("remember") {
-        let memory = crate::memory::prompt_index(data_dir, MEMORY_CHARS);
-        prompt.push_str(&format!(
+        prompt.push_str(
             "
 # Mémoire
-{}
 - Enregistre avec remember ce qui servira dans d'autres conversations : préférences, décisions, conventions. Jamais de secret.
 - Consulte recall avant de supposer une préférence.
 ",
-            if memory.is_empty() {
-                "(rien de mémorisé)"
-            } else {
-                memory.as_str()
-            }
-        ));
+        );
     }
 
     prompt.push_str(
@@ -188,11 +176,25 @@ Cette conversation fait partie de ce projet. Ses consignes ne priment jamais sur
         Mode::SubAgent => prompt.push_str(
             "\n# Sous-agent\nUn autre agent t'a confié cette mission. Tu es en lecture seule et tu ne peux pas poser de question. Ta dernière réponse est la seule chose qu'il recevra : rends une conclusion complète, avec les chemins, lignes ou URL qui la justifient.\n",
         ),
-        Mode::AnswerOnly => prompt.push_str(
-            "\n# Dernière étape\nLes outils ne sont plus disponibles. Réponds maintenant avec ce que tu as déjà obtenu, et dis ce qui reste à faire.\n",
-        ),
     }
     prompt
+}
+
+/// What changes from one message to the next. Sent with the user's message: in
+/// the system prompt, a new day or a remembered fact would make the server read
+/// the tools and the whole conversation again.
+pub fn run_context(cfg: &Config, tools: &[Value], data_dir: &Path) -> String {
+    let mut text = format!(
+        "# Contexte actuel\n- Date : {}\n- Espace de travail : {} (les chemins relatifs partent d'ici)",
+        jiff::Zoned::now().strftime("%Y-%m-%d"),
+        crate::config::expand_tilde(&cfg.agent.workspace).display(),
+    );
+    if tools.iter().any(|tool| tool["function"]["name"] == "remember") {
+        let memory = crate::memory::prompt_index(data_dir, MEMORY_CHARS);
+        let memory = if memory.is_empty() { "(rien de mémorisé)" } else { memory.trim_end() };
+        text.push_str(&format!("\n- Faits mémorisés :\n{memory}"));
+    }
+    text
 }
 
 /// Tool manual for the JSON envelope protocol, used when the local model has
@@ -227,7 +229,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config::default();
         let bare = system_prompt(&cfg, &[], dir.path(), Mode::Normal);
-        assert!(bare.contains("Espace de travail"));
+        assert!(run_context(&cfg, &[], dir.path()).contains("Espace de travail"));
+        assert!(!run_context(&cfg, &[], dir.path()).contains("mémorisé"));
         assert!(bare.contains("hors de l'espace de travail"));
         assert!(!bare.contains("inspect_artifact"));
         assert!(!bare.contains("# Mémoire"));
@@ -239,7 +242,8 @@ mod tests {
         ];
         let full = system_prompt(&cfg, &tools, dir.path(), Mode::Plan);
         assert!(full.contains("# Fichiers produits"));
-        assert!(full.contains("(rien de mémorisé)"));
+        assert!(full.contains("# Mémoire"));
+        assert!(run_context(&cfg, &tools, dir.path()).contains("(rien de mémorisé)"));
         assert!(full.contains("update_plan"));
         assert!(full.contains("# Mode plan"));
     }

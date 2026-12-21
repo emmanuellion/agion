@@ -21,6 +21,10 @@ export interface ServerConfig {
   startup_timeout_secs: number;
   /** Minutes without use after which the model is unloaded; 0 keeps it loaded. */
   idle_unload_minutes: number;
+  /** Steps per message for the bundled model; 0 = 100, as any local model. */
+  max_steps: number;
+  /** Answer length for the bundled model; 0 = a quarter of the context. */
+  max_tokens: number;
 }
 
 interface AgentConfig {
@@ -483,6 +487,7 @@ type BaseEvent = { session_id: string };
 
 export type AgentEvent =
   | ({ type: "run_started"; messages: Message[] } & BaseEvent)
+  | ({ type: "restarted" } & BaseEvent)
   | ({ type: "activity"; text: string } & BaseEvent)
   | ({ type: "step"; step: number; max_steps: number } & BaseEvent)
   | ({ type: "context"; tokens: number; budget: number } & BaseEvent)
@@ -526,6 +531,7 @@ export type AgentEvent =
       tokens_per_second: number | null;
       prefill_tokens_per_second: number | null;
       prefill_estimated: boolean;
+      stop: "answer" | "length" | "step_limit" | "loop" | "text_call";
     } & BaseEvent)
   | ({ type: "error"; message: string; cancelled: boolean } & BaseEvent)
   | ({ type: "warning"; message: string } & BaseEvent);

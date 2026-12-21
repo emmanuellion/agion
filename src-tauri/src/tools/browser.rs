@@ -5,6 +5,11 @@ use std::time::Duration;
 
 use super::{str_arg, str_or, truncate_chars, u64_or, ToolContext};
 
+/// Whether browse can work here.
+pub fn available() -> bool {
+    find_chrome().is_some()
+}
+
 #[allow(unused_assignments)]
 fn find_chrome() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
