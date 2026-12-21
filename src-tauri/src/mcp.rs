@@ -1311,7 +1311,10 @@ for line in sys.stdin:
         if !on_path("python") && on_path("python3") {
             assert_ne!(resolve_program("python"), PathBuf::from("python"));
         }
-        assert_eq!(resolve_program("node"), PathBuf::from("node"));
+        // Windows adds the extension and the folder of any other program.
+        if !cfg!(windows) {
+            assert_eq!(resolve_program("node"), PathBuf::from("node"));
+        }
     }
 
     pub(crate) fn fake_server(dir: &std::path::Path, name: &str) -> Option<McpServer> {
