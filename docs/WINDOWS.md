@@ -3,7 +3,7 @@
 ## Build natif (Windows 10/11 x64)
 
 Prérequis : Visual Studio 2022 ou Build Tools (C++ Desktop), CMake 3.20+
-(`pip install cmake` suffit), Rust stable ≥ 1.92, Node.js 20+.
+(`pip install cmake` suffit), Rust stable ≥ 1.92, Node.js 22.22.2+ ou 24.15+.
 
 ```powershell
 npm ci
@@ -31,9 +31,7 @@ npm run test:rust   # inclut tests/windows_sandbox.rs (AppContainer réel)
 `tests/windows_sandbox.rs` exécute les vrais outils `shell` et `run_python`
 dans l'AppContainer : sortie, guillemets, dossier courant avec espace et
 accent, code de sortie, écriture refusée hors workspace et dans `config.json`,
-Python embarqué avec python-docx, réseau bloqué. Il utilise `harness = false`
-parce que le probe de `sandboxrs-windows` relance l'exécutable courant avec
-`SANDBOXRS_PROBE_SELF` (géré aussi en tête de `src/main.rs`).
+Python embarqué avec python-docx, réseau bloqué, autre espace de travail fermé.
 
 ## Cross-build depuis macOS
 
@@ -97,16 +95,19 @@ npm run app:build
   python-pptx, Pillow, PyMuPDF et mammoth. Aucune installation Python séparée
   n'est nécessaire. Le runtime est copié dans `$INSTDIR\python` et correspond
   au `resource_dir()` de Tauri sous Windows.
-- Le sandbox Python/shell utilise **AppContainer** via `sandboxrs-windows`
-  (l'API Windows Sandbox n'est pas disponible sur Windows Famille). Validé sur
-  Windows 11 Famille par `tests/windows_sandbox.rs`. Il reste désactivé par
-  défaut. Accès accordés : workspace et dossier courant (lecture/écriture),
-  `<données>\python-runs` (scripts et `TEMP` du sandbox), dossier du
-  programme et son parent (lecture). Le reste des données de l'app
-  (`config.json`, sessions, sauvegardes) n'est pas accessible.
-- Le crate pose les droits par ACE récursives sur chaque fichier et ne les
-  retire pas : un très gros workspace ralentit chaque appel sandboxé.
-- Shell sandboxé : la commande s'exécute depuis un fichier batch (le crate
+- Le sandbox Python/shell utilise **AppContainer**, lancé par
+  `src-tauri/src/appcontainer.rs` (l'API Windows Sandbox n'est pas disponible sur
+  Windows Famille). Validé sur Windows 11 Famille par `tests/windows_sandbox.rs`.
+  Il reste désactivé par défaut. Accès accordés : workspace et dossier courant
+  (lecture/écriture), `<données>\python-runs` (scripts et `TEMP` du sandbox),
+  dossier du programme, et pour un environnement Python le Python d'origine
+  (lecture). Le reste des données de l'app (`config.json`, sessions,
+  sauvegardes) n'est pas accessible.
+- Ces accès sont des permissions Windows posées **une fois** par dossier et
+  gardées ensuite : une capacité par espace de travail, une pour les dossiers
+  d'Agion. Jusqu'à la 0.2, chaque lancement en ajoutait une sur chaque fichier ;
+  elles sont retirées au premier lancement dans le sandbox.
+- Shell sandboxé : la commande s'exécute depuis un fichier batch (Windows
   entoure chaque argument de guillemets, ce que `cmd /C` interprète mal).
   Conséquences : syntaxe batch (`for %%i`), et `dir` / `cd` échouent
   (« Accès refusé ») car cmd interroge les dossiers parents. Utiliser

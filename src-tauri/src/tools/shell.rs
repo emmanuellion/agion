@@ -2,26 +2,75 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
 use super::{str_arg, str_or, u64_or, ToolContext};
+use crate::context::cut_middle;
+
+/// A batch reads `%` its own way: `git log --format="%H %s"` would lose its
+/// format. Doubles every `%`, but for the variables that exist and what is
+/// already written for a batch.
+#[cfg(windows)]
+fn batch_percents(command: &str) -> String {
+    let lower = command.to_lowercase();
+    let known = |name: &str| {
+        let name = name.split(':').next().unwrap_or_default();
+        !name.is_empty()
+            && (std::env::var_os(name).is_some()
+                || ["cd", "date", "time", "random", "errorlevel", "agion_workspace"].contains(&name.to_lowercase().as_str())
+                || lower.contains("set ") && lower.contains(&format!("{}=", name.to_lowercase())))
+    };
+    let mut out = String::with_capacity(command.len() + 8);
+    let mut rest = command;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start + 1..];
+        if let Some(after) = rest.strip_prefix('%') {
+            out.push_str("%%");
+            rest = after;
+        } else if let Some((name, after)) = rest.split_once('%').filter(|(name, _)| known(name)) {
+            out.push_str(&format!("%{name}%"));
+            rest = after;
+        } else {
+            out.push_str("%%");
+        }
+    }
+    out + rest
+}
+
+type Envs = Vec<(String, String)>;
+
+/// What every command gets. Agion's Python comes last in PATH, so `python` works
+/// on a computer without one, and Python writes accents the way we read them.
+fn environment(ctx: &ToolContext, first: Option<std::path::PathBuf>) -> Result<Envs, String> {
+    let python = ctx.python_enabled.then(|| super::python::own_folder(ctx)).flatten();
+    #[cfg(windows)]
+    if let Some(python) = &python {
+        crate::sandbox::let_read(vec![python.clone()]);
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(first.into_iter().chain(std::env::split_paths(&path)).chain(python))
+        .map_err(|e| format!("PATH invalide : {e}"))?;
+    Ok(vec![
+        ("AGION_WORKSPACE".to_string(), ctx.workspace.to_string_lossy().to_string()),
+        ("PATH".to_string(), path.to_string_lossy().to_string()),
+        ("PYTHONIOENCODING".to_string(), "utf-8".to_string()),
+        ("PYTHONDONTWRITEBYTECODE".to_string(), "1".to_string()),
+    ])
+}
 
 /// The command goes in a batch found through PATH; see the comment in `run_sandboxed`.
 #[cfg(windows)]
 fn sandbox_batch(
     ctx: &ToolContext,
     command: &str,
-) -> Result<(String, std::path::PathBuf, std::ffi::OsString), String> {
+) -> Result<(String, std::path::PathBuf, Envs), String> {
     let scratch = crate::sandbox::scratch_dir(&ctx.data_dir);
     std::fs::create_dir_all(&scratch)
         .map_err(|e| format!("création du dossier de scripts impossible : {e}"))?;
     let name = format!("agion-shell-{}.cmd", uuid::Uuid::new_v4());
     let batch = scratch.join(&name);
-    std::fs::write(&batch, format!("@echo off\r\nchcp 65001 >nul\r\n{command}\r\n"))
+    std::fs::write(&batch, format!("@echo off\r\nchcp 65001 >nul\r\n{}\r\n", batch_percents(command)))
         .map_err(|e| format!("écriture du script impossible : {e}"))?;
-    let path = std::env::join_paths(
-        std::iter::once(scratch.clone())
-            .chain(std::env::var_os("PATH").iter().flat_map(std::env::split_paths)),
-    )
-    .map_err(|e| format!("PATH invalide : {e}"))?;
-    Ok((name, batch, path))
+    let envs = environment(ctx, Some(scratch))?;
+    Ok((name, batch, envs))
 }
 
 pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
@@ -63,55 +112,52 @@ async fn run_sandboxed(ctx: &ToolContext, command: &str, cwd: &std::path::Path, 
     let workspace = ctx.workspace.clone();
     let data_dir = ctx.data_dir.clone();
     let pretty_cwd = ctx.guard.pretty(cwd);
-    // sandboxrs quotes every argument (`"/C" "<command>"`), which cmd.exe
-    // misparses; a batch launched directly, `cd` and `dir` are denied in an
-    // AppContainer (cmd probes parent folders). So the command goes in a
-    // batch found through PATH (no quoting, spaces in the profile are fine)
-    // and `call`ed from the real cwd; cmd ignores the crate's trailing quote
-    // and keeps the exit code. Batch syntax applies: `for` needs %%i. chcp 65001
+    // A batch launched directly, `cd` and `dir` are denied in an AppContainer
+    // (cmd probes parent folders). So the command goes in a batch found through
+    // PATH (no quoting, spaces in the profile are fine) and `call`ed from the
+    // real cwd. Batch syntax applies: `for` needs %%i. chcp 65001
     // first, so the UTF-8 file and cmd's own output decode right.
-    let (name, batch, path) = sandbox_batch(ctx, command)?;
+    let (name, batch, envs) = sandbox_batch(ctx, command)?;
+    let started = Instant::now();
     let output = tokio::task::spawn_blocking(move || {
         crate::sandbox::run_windows(
             std::path::Path::new("cmd.exe"),
-            &[format!("/D /C call {name}")],
+            &["/D", "/C", "call", &name].map(String::from),
             &cwd_path,
             &workspace,
             &data_dir,
-            timeout_secs,
-            &[
-                (
-                    "AGION_WORKSPACE".to_string(),
-                    workspace.to_string_lossy().to_string(),
-                ),
-                ("PATH".to_string(), path.to_string_lossy().to_string()),
-            ],
+            Duration::from_secs(timeout_secs),
+            &envs,
         )
     })
     .await;
     let _ = std::fs::remove_file(&batch);
     let output = output.map_err(|error| format!("tâche sandbox interrompue : {error}"))??;
+    let Some(status) = output.status else {
+        return Err(timed_out("commande interrompue", timeout_secs, &output.stdout, &output.stderr));
+    };
     let (stdout, stderr, truncated) = decoded(&output.stdout, &output.stderr);
     Ok(json!({
         "command": command,
         "cwd": pretty_cwd,
-        "exit_code": output.status.code(),
-        "success": output.status.success(),
+        "exit_code": status.code(),
+        "success": status.success(),
         "stdout": stdout,
         "stderr": stderr,
         "truncated": truncated,
-        "duration_ms": output.duration_ms,
-        "sandbox": output.backend
+        "duration_ms": started.elapsed().as_millis() as u64,
+        "sandbox": "AppContainer"
     }))
 }
 
 /// `run` through `sandbox::shell_command`, within the timeout.
 async fn run_plain(ctx: &ToolContext, command: &str, cwd: &std::path::Path, timeout_secs: u64) -> Result<Value, String> {
-    let mut cmd =
-        crate::sandbox::shell_command(command, cwd, &ctx.data_dir, ctx.sandbox_enabled);
+    let writable = crate::sandbox::writable(cwd, &ctx.guard.workspace);
+    let mut cmd = crate::sandbox::shell_command(command, writable, &ctx.data_dir, ctx.sandbox_enabled);
 
     cmd.current_dir(cwd)
-        .env("AGION_WORKSPACE", &ctx.workspace);
+        .env_remove("AGION_API_KEY")
+        .envs(environment(ctx, None)?);
 
     #[cfg(windows)]
     {
@@ -123,15 +169,17 @@ async fn run_plain(ctx: &ToolContext, command: &str, cwd: &std::path::Path, time
     let duration_ms = started.elapsed().as_millis() as u64;
 
     match output {
-        Ok(None) => Err(format!("commande interrompue après {timeout_secs}s")),
         Err(e) => Err(format!("impossible de lancer la commande : {e}")),
-        Ok(Some(out)) => {
+        Ok(out) => {
+            let Some(status) = out.status else {
+                return Err(timed_out("commande interrompue", timeout_secs, &out.stdout, &out.stderr));
+            };
             let (stdout, stderr, truncated) = decoded(&out.stdout, &out.stderr);
             Ok(json!({
                 "command": command,
                 "cwd": ctx.guard.pretty(cwd),
-                "exit_code": out.status.code(),
-                "success": out.status.success(),
+                "exit_code": status.code(),
+                "success": status.success(),
                 "stdout": stdout,
                 "stderr": stderr,
                 "truncated": truncated,
@@ -142,11 +190,24 @@ async fn run_plain(ctx: &ToolContext, command: &str, cwd: &std::path::Path, time
 }
 
 /// stdout and stderr decoded and cut to 20 000 characters each, and whether
-/// either was cut.
-fn decoded(stdout: &[u8], stderr: &[u8]) -> (String, String, bool) {
-    let (stdout, cut_out) = super::truncate_chars(&crate::sandbox::decode_output(stdout), 20_000);
-    let (stderr, cut_err) = super::truncate_chars(&crate::sandbox::decode_output(stderr), 20_000);
-    (stdout, stderr, cut_out || cut_err)
+/// either was cut. The middle goes: failures and totals come last.
+pub(super) fn decoded(stdout: &[u8], stderr: &[u8]) -> (String, String, bool) {
+    const MAX: usize = 20_000;
+    let stdout = crate::sandbox::decode_output(stdout);
+    let stderr = crate::sandbox::decode_output(stderr);
+    let cut = stdout.chars().count() > MAX || stderr.chars().count() > MAX;
+    (cut_middle(&stdout, MAX), cut_middle(&stderr, MAX), cut)
+}
+
+/// Error of a command killed at its timeout, with what it had written: often
+/// the only clue about what it was waiting for.
+pub(super) fn timed_out(what: &str, secs: u64, stdout: &[u8], stderr: &[u8]) -> String {
+    let (stdout, stderr, _) = decoded(stdout, stderr);
+    let written = format!("{}\n{}", stdout.trim(), stderr.trim());
+    match written.trim() {
+        "" => format!("{what} après {secs}s, sans avoir rien écrit"),
+        written => format!("{what} après {secs}s. Sortie jusque-là :\n{}", cut_middle(written, 4_000)),
+    }
 }
 
 /// `command_status`: reads or stops a command started with background: true.
@@ -182,15 +243,8 @@ pub mod jobs {
     enum Handle {
         Plain(std::process::Child),
         #[cfg(windows)]
-        Sandboxed(SandboxedChild),
+        Sandboxed(crate::appcontainer::Child),
     }
-
-    #[cfg(windows)]
-    struct SandboxedChild(sandboxrs_windows::SandboxChild);
-    // SAFETY: the child holds process and thread handles, which are valid from
-    // any thread; every access goes through the JOBS mutex.
-    #[cfg(windows)]
-    unsafe impl Send for SandboxedChild {}
 
     struct Job {
         command: String,
@@ -280,7 +334,7 @@ pub mod jobs {
         let status = match &mut job.handle {
             Handle::Plain(child) => child.try_wait().ok().flatten(),
             #[cfg(windows)]
-            Handle::Sandboxed(child) => child.0.try_wait().ok().flatten(),
+            Handle::Sandboxed(child) => child.wait(Duration::ZERO).ok().flatten(),
         };
         match status {
             Some(status) => {
@@ -371,17 +425,14 @@ pub mod jobs {
     ) -> Result<(Handle, Option<std::path::PathBuf>), String> {
         #[cfg(windows)]
         if ctx.sandbox_enabled && crate::sandbox::available() {
-            let (name, batch, path) = super::sandbox_batch(ctx, command)?;
+            let (name, batch, envs) = super::sandbox_batch(ctx, command)?;
             let mut child = crate::sandbox::spawn_windows(
                 std::path::Path::new("cmd.exe"),
-                &[format!("/D /C call {name}")],
+                &["/D", "/C", "call", &name].map(String::from),
                 cwd,
                 &ctx.workspace,
                 &ctx.data_dir,
-                &[
-                    ("AGION_WORKSPACE".to_string(), ctx.workspace.to_string_lossy().to_string()),
-                    ("PATH".to_string(), path.to_string_lossy().to_string()),
-                ],
+                &envs,
             )
             .inspect_err(|_| {
                 let _ = std::fs::remove_file(&batch);
@@ -392,13 +443,15 @@ pub mod jobs {
             if let Some(err) = child.stderr.take() {
                 pump(err, output.clone(), ports.clone());
             }
-            return Ok((Handle::Sandboxed(SandboxedChild(child)), Some(batch)));
+            return Ok((Handle::Sandboxed(child), Some(batch)));
         }
-        let mut cmd = crate::sandbox::shell_command(command, cwd, &ctx.data_dir, ctx.sandbox_enabled);
+        let writable = crate::sandbox::writable(cwd, &ctx.guard.workspace);
+        let mut cmd = crate::sandbox::shell_command(command, writable, &ctx.data_dir, ctx.sandbox_enabled);
         let std_cmd = cmd.as_std_mut();
         std_cmd
             .current_dir(cwd)
-            .env("AGION_WORKSPACE", &ctx.workspace)
+            .env_remove("AGION_API_KEY")
+            .envs(super::environment(ctx, None)?)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -440,9 +493,7 @@ pub mod jobs {
                 let _ = child.wait();
             }
             #[cfg(windows)]
-            Handle::Sandboxed(child) => {
-                let _ = child.0.kill();
-            }
+            Handle::Sandboxed(child) => child.kill(),
         }
         if let Some(script) = job.script.take() {
             let _ = std::fs::remove_file(script);
@@ -552,6 +603,21 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let c = ToolContext { shell_enabled: true, ..crate::tools::test_context(&dir) };
         (dir, c)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_batch_keeps_the_percents_of_a_command_line() {
+        let path = std::env::var_os("PATH").map(|_| "%PATH% %path:~0,3%").unwrap();
+        for (written, expected) in [
+            ("git log --format=\"%H %s\"", "git log --format=\"%%H %%s\""),
+            (path, path),
+            ("for %i in (*) do echo %i", "for %%i in (*) do echo %%i"),
+            ("for %%i in (*) do echo %%i", "for %%i in (*) do echo %%i"),
+            ("set NOM=a\necho %NOM% 100%", "set NOM=a\necho %NOM% 100%%"),
+        ] {
+            assert_eq!(batch_percents(written), expected);
+        }
     }
 
     #[tokio::test]
@@ -693,6 +759,27 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(5)).await;
         assert!(!dir.join("marker").exists(), "un processus a survécu au délai");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_timeout_keeps_what_the_command_wrote() {
+        let (dir, c) = ctx();
+        let command = if cfg!(windows) {
+            r"echo avance& %SystemRoot%\System32\PING.EXE -n 6 127.0.0.1 >NUL"
+        } else {
+            "echo avance; sleep 5"
+        };
+        let error = run(&c, &json!({"command": command, "timeout_secs": 1})).await.unwrap_err();
+        assert!(error.contains("interrompue après 1s") && error.contains("avance"), "{error}");
+        assert!(timed_out("commande interrompue", 1, b"", b"\n").contains("sans avoir rien écrit"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_long_output_keeps_its_last_lines() {
+        let long = format!("{}ERREUR FINALE", "ligne\n".repeat(10_000));
+        let (stdout, _, cut) = decoded(long.as_bytes(), b"");
+        assert!(cut && stdout.starts_with("ligne") && stdout.ends_with("ERREUR FINALE"));
     }
 
     #[tokio::test]

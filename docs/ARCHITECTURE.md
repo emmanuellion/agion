@@ -13,7 +13,8 @@ Le backend expose des commandes `invoke` et pousse des événements (`agion://ag
 Deux boucles de fond tournent tant que l'application est ouverte :
 `server::idle_watch` décharge le modèle local resté sans message, et
 `schedule::watch` lance les tâches planifiées arrivées à échéance (toutes les
-30 secondes ; leur dernier lancement est noté dans `schedule.json`).
+30 secondes ; leur dernier lancement et la façon dont il s'est
+terminé sont notés dans `schedule.json`).
 
 ## Cycle de vie
 
@@ -66,12 +67,14 @@ Run::drive
     ├─ context::prepare : compte, résume ou écarte les anciens tours
     ├─ ChatClient::stream_chat (jusqu'à 2 nouveaux essais sur erreur transitoire)
     ├─ émet les deltas (contenu, raisonnement, nom de l'outil en préparation)
+    ├─ les lectures qui se suivent, sans approbation, s'exécutent ensemble
     └─ pour chaque appel d'outil :
          ├─ validation JSON Schema des arguments
          ├─ ToolRegistry::assess : chemins résolus, risque, résumé
-         ├─ refus si lecture seule (mode plan, sous-agent)
+         ├─ refus si lecture seule (mode plan, sous-agent sans `write`)
          ├─ approbation éventuelle
-         ├─ exécution (ou sous-agent pour `delegate`)
+         ├─ exécution (ou sous-agent pour `delegate`, question pour `ask_user`)
+         ├─ après une modification, erreurs du fichier jointes au résultat
          └─ message `tool` persisté, événement tool_finished
 ```
 
@@ -88,10 +91,14 @@ Run::drive
 | `config.rs` | schéma des préférences, normalisation, découverte GGUF |
 | `commands.rs`, `commands/` | commandes IPC, un module par domaine : `runs` (exécutions, `TauriHost`, tâches planifiées), `sessions`, `models`, `mcp`, `files`, `settings` |
 | `agent/mod.rs` | boucle agent, garde-fous, sous-agents, hôte abstrait |
+| `agent/models.rs` | modèles proposés aux sous-agents : ceux de chaque connexion (`/models`, 30 au plus par service) et le modèle local |
+| `agent/on_demand.rs` | outils courants envoyés en entier, les autres en une ligne avec `use_tool` ; la liste ne change pas pendant une exécution, pour garder le cache du modèle |
+| `plugins.rs` | plugins : lecture des formats, installation, ajout de leurs compétences et serveurs MCP à la configuration d'une exécution |
 | `agent/prompt.rs` | prompt système, assemblé selon les outils offerts |
 | `context.rs` | comptage de tokens, compaction, écartement des vieux tours |
 | `llm.rs` | client HTTP SSE, repli sur les paramètres refusés par une API |
 | `sessions.rs` | messages, budget de contexte, persistance atomique |
+| `tools/lean.rs` | ce que le modèle lit d'un résultat d'outil ; la conversation garde le JSON complet pour l'interface |
 | `tools/mod.rs` | types `ToolSpec`, `ToolRegistry`, plafonnement des sorties |
 | `tools/catalog.rs` | la table des outils : une entrée par outil |
 | `tools/*.rs` | implémentations |
@@ -99,6 +106,7 @@ Run::drive
 | `server.rs` | `ServerManager`, arguments, health-check, logs |
 | `events.rs` | types d'événements et statut serveur |
 | `audit.rs` | écriture JSONL |
+| `update.rs` | recherche, téléchargement et installation d'une nouvelle version |
 | `main.rs` | point d'entrée |
 
 ## Contrat IPC
@@ -185,11 +193,18 @@ ils ont changé. Le cache de prompt du serveur reste ainsi valable.
 Un outil est une entrée `ToolSpec` dans `tools/catalog.rs` :
 
 - son nom, sa description et son schéma JSON, tels que le modèle les voit ;
-- son risque (`Read`, `Network`, `Write`, `Destructive`, `Shell`) ;
-- la capacité dont il dépend (`Requires` : Python, shell, web, sous-agents) ;
+- son risque le plus élevé (`Read`, `Network`, `Write`, `Destructive`, `Shell`) ;
+  `call_risk` dans `tools/mod.rs` le baisse pour les actions qui font moins (`git diff`) ;
+- la capacité dont il dépend (`Requires` : Python, shell, web, sous-agents, navigateur…) ;
 - le titre et les arguments qui forment le résumé affiché (« Lire « notes.md » ») ;
 - les arguments qui sont des chemins, résolus par `PathGuard` avant toute approbation ;
-- son exécuteur (`Blocking`, `Async`, ou `Agent` pour `delegate`).
+- son exécuteur (`Blocking`, `Async`, ou `Agent` pour `delegate` et `ask_user`).
+
+Deux outils gardent un processus entre les appels, arrêté après un temps sans
+usage et à la fermeture : les serveurs de langage (`lsp.rs`) et le navigateur
+(`tools/browser_session.rs`, piloté par le protocole DevTools). Chaque adresse
+que le navigateur ouvre, redirections et cadres compris, passe par la même règle
+que `fetch_url`. Les ressources d'une page (images, scripts) ne sont pas filtrées.
 
 `ToolRegistry` en dérive les définitions envoyées au modèle, l'évaluation
 avant approbation, l'exécution et la liste affichée dans les réglages.
@@ -224,6 +239,15 @@ Chaque lancement écrit `server.json` (PID, port, jeton, modèle) et passe un al
 - `scripts/build-llama.sh` / `.ps1` compilent `BUILD_SHARED_LIBS=OFF`, `LLAMA_CURL=OFF`, `LLAMA_OPENSSL=OFF`, Metal activé sur macOS, et copient le binaire au bon nom.
 - Un contournement crée des assets d'UI factices : le fork valide une UI même avec `LLAMA_BUILD_UI=OFF`. Agion fournit sa propre interface.
 - La CI construit les deux plateformes et publie les artefacts.
+
+### Publier une version
+
+1. Changer la version dans `package.json`, `src-tauri/Cargo.toml` et `src-tauri/tauri.conf.json`.
+2. Pousser le tag `v<version>`. Le tag et `tauri.conf.json` doivent dire la même chose, sinon `latest.json` n'est pas publié.
+
+Les mises à jour automatiques demandent le secret GitHub `TAURI_SIGNING_PRIVATE_KEY` : le contenu de la clé créée avec `npx tauri signer generate -w ~/.tauri/agion.key`. `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` ne sert que si la clé a un mot de passe. Sans ce secret, la version sort avec ses installateurs, mais les Agion installés ne la voient pas. **Garde une copie de la clé** : perdue, plus aucune version installée ne pourra se mettre à jour.
+
+`scripts/app-build.mjs` ne crée les fichiers signés que si la clé est là. Sur macOS, `finalize-macos.sh` refait l'archive après la signature de l'app. Le travail `update` de `build.yml` réunit ensuite les signatures dans `latest.json` (`scripts/latest-json.mjs`).
 
 ## Cross-build Windows
 

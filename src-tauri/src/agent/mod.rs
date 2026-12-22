@@ -3,7 +3,7 @@
 
 use async_trait::async_trait;
 use futures_util::future::BoxFuture;
-use futures_util::FutureExt;
+use futures_util::{FutureExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -11,28 +11,37 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::config::{ApprovalMode, Config};
+use crate::config::{AllowRule, ApprovalMode, Config, ModelProvider};
 use crate::events::AgentEvent;
 use crate::llm::{AssistantTurn, ChatClient, ChatParams, DeltaKind, LlmError};
 use crate::mcp::Choice;
 use crate::sessions::{Message, Session, ToolCall, Usage};
 use crate::tools::{ApprovalRequest, Handler, Risk, ToolContext, ToolRegistry, ToolResult};
 
+mod models;
+mod on_demand;
 mod prompt;
 
 pub use prompt::Mode;
 
+/// The tool that asks the user something.
+pub(crate) const ASK_USER: &str = "ask_user";
 const TOOL_TIMEOUT: Duration = Duration::from_secs(310);
 /// Retries of the very first request when the server cannot be reached: it is
 /// more likely off than busy, and the user is waiting.
 const FIRST_RETRIES: u32 = 2;
+/// A run nobody watches waits for the network instead, about fifteen minutes:
+/// a computer that wakes up is offline for a while. Counted in tries, since the
+/// clock goes on while the computer sleeps.
+const OFFLINE_RETRIES: u32 = 34;
+const OFFLINE_WAIT: Duration = Duration::from_secs(30);
 /// Longest wait a server may ask for before the run gives up.
 const MAX_WAIT: Duration = Duration::from_secs(120);
 /// How often the answer being written is saved.
 const DRAFT_EVERY: Duration = Duration::from_secs(3);
 /// Times a request is shortened and sent again after a window overflow.
 const MAX_SHORTENED: u32 = 2;
-const SUBAGENT_STEPS: u32 = 12;
+const SUBAGENT_STEPS: u32 = 30;
 /// Below this window a second context costs more than it saves.
 const SUBAGENT_MIN_WINDOW: usize = 32_000;
 /// Identical calls tolerated before the model is made to answer.
@@ -42,6 +51,10 @@ const MAX_SAME_ERRORS: u32 = 4;
 /// Times the same change to a file may succeed in a run: past that, the model
 /// goes back and forth. Commands are left out: tests run again and again.
 const MAX_SAME_WRITES: u32 = 4;
+/// Tools whose answer changes on its own: never served from the cache.
+const LIVE: [&str; 6] = ["command_status", "browser_session", "http_request", "screenshot", "clipboard", "ask_user"];
+/// Read-only calls of one answer run at the same time, at most.
+const PARALLEL: usize = 6;
 const FILE_WRITES: [&str; 4] = ["edit_file", "write_file", "apply_patch", "move_path"];
 /// Sent with the request once the tools are over. They stay in the request:
 /// taking them out makes the server read the whole prompt again, and some
@@ -62,6 +75,10 @@ const CALL_MARKS: [&str; 4] = ["[TOOL_CALLS]", "<tool_call>", "<|tool_call", "<f
 pub enum AgentError {
     #[error("génération annulée")]
     Cancelled,
+    /// Nobody answered a request for approval: the run stops there, to go on
+    /// once the user is back.
+    #[error("personne n'a répondu à la demande d'accord : {0}")]
+    Unanswered(String),
     #[error("{0}")]
     Llm(#[from] LlmError),
 }
@@ -82,6 +99,15 @@ pub trait AgentHost: Send + Sync {
             None
         }
     }
+    /// Whether the user answered « Toujours autoriser » to such a call. Asked at
+    /// each call: a rule given or taken back during the run counts at once.
+    async fn always_allowed(&self, _rule: &AllowRule) -> bool {
+        false
+    }
+    /// Client of the local model, for a sub-agent sent to it.
+    async fn local_client(&self) -> Result<ChatClient, String> {
+        Err("le modèle local n'est pas disponible ici".into())
+    }
     fn is_cancelled(&self) -> bool;
     fn cancel_token(&self) -> &AtomicBool;
     async fn persist(&self, session: &Session);
@@ -89,6 +115,15 @@ pub trait AgentHost: Send + Sync {
     /// They are handed over once: a host that has none answers nothing.
     fn take_messages(&self) -> Vec<Message> {
         Vec::new()
+    }
+    /// Whether the last request for approval was left without an answer, which
+    /// is not a refusal.
+    fn unanswered(&self) -> bool {
+        false
+    }
+    /// Whether the run was started by a scheduled task: nobody waits for it.
+    fn unattended(&self) -> bool {
+        false
     }
 }
 
@@ -105,11 +140,17 @@ pub async fn run_agent(
     } else {
         Mode::Normal
     };
-    // MCP servers start on the first run, then stay up.
-    let discover = crate::mcp::discover(&cfg.tools.mcp_servers);
+    // MCP servers start on the first run, then stay up. The services tell
+    // their models once.
+    let discover = async {
+        tokio::join!(
+            crate::mcp::discover(&cfg.tools.mcp_servers),
+            models::choices(cfg, client.http(), data_dir)
+        )
+    };
     tokio::pin!(discover);
     let mut tick = tokio::time::interval(Duration::from_millis(200));
-    let (mcp, errors) = loop {
+    let ((mcp, errors), models) = loop {
         tokio::select! {
             found = &mut discover => break found,
             _ = tick.tick() => {
@@ -125,8 +166,13 @@ pub async fn run_agent(
             message: error,
         });
     }
-    Run::new(host, client, cfg, data_dir, resource_dir, mode, mcp)
-        .drive(session)
+    let mut run = Run::new(host, client, cfg, data_dir, resource_dir, mode, mcp);
+    let current = cfg.model.active().filter(|_| cfg.model.provider == ModelProvider::Api);
+    // In what is checked, then in what is sent.
+    models::describe(&mut run.definitions, &models, current.map_or("le modèle local", |profile| &profile.model));
+    run.sent = on_demand::sent(&run.definitions);
+    run.models = models;
+    run.drive(session)
         .await
         .map(|_| ())
 }
@@ -139,14 +185,21 @@ struct Run<'a> {
     resource_dir: &'a Path,
     mode: Mode,
     tools: ToolContext,
+    /// Every tool the model may use.
     definitions: Vec<Value>,
+    /// What each request carries: the rare ones are a line in `use_tool`.
+    sent: Vec<Value>,
+    /// Models a sub-agent may run on; empty when there is no choice.
+    models: Vec<models::Choice>,
     system: String,
     /// Tokens available for the prompt once the answer is reserved.
     budget: usize,
     max_tokens: u32,
-    output_cap: usize,
-    /// Results of read-only calls since the last change on disk.
+    /// Results of read-only calls since the last change on disk, as long as
+    /// the model still has them in its context.
     seen: HashMap<String, ToolResult>,
+    /// Messages left out of the last request.
+    dropped: usize,
     /// How many times each mutating call ran.
     mutations: HashMap<String, u32>,
     repeats: u32,
@@ -186,8 +239,12 @@ impl<'a> Run<'a> {
         let budget = window.saturating_sub(max_tokens as usize + 512).max(1024);
         let mut tools = ToolContext::from_config(cfg, data_dir, resource_dir);
         tools.subagents &= mode == Mode::Normal && window >= SUBAGENT_MIN_WINDOW;
+        tools.user = matches!(mode, Mode::Normal | Mode::Plan);
         tools.mcp = mcp;
+        // One result may not eat more than about a third of the prompt.
+        tools.output_cap = cfg.agent.max_tool_output_chars.min(budget).max(2_000);
         let definitions = ToolRegistry::definitions(&tools);
+        let sent = on_demand::sent(&definitions);
         let system = prompt::system_prompt(cfg, &definitions, data_dir, mode);
         Self {
             host,
@@ -198,12 +255,13 @@ impl<'a> Run<'a> {
             mode,
             tools,
             definitions,
+            sent,
+            models: Vec::new(),
             system,
             budget,
             max_tokens,
-            // One result may not eat more than about a third of the prompt.
-            output_cap: cfg.agent.max_tool_output_chars.min(budget).max(2_000),
             seen: HashMap::new(),
+            dropped: 0,
             mutations: HashMap::new(),
             repeats: 0,
             errors: HashMap::new(),
@@ -526,10 +584,21 @@ impl<'a> Run<'a> {
     ) -> Result<(), AgentError> {
         let mut repeated = false;
         let first = session.messages.len();
+        let mut ready = HashMap::new();
+        // From here on, a call made through use_tool is the call of that tool.
+        let tool_calls: Vec<ToolCall> = tool_calls.into_iter().map(|call| self.unwrapped(call)).collect();
         let mut pending = tool_calls.into_iter();
         while let Some(call) = pending.next() {
-            let outcome = match self.check_cancelled() {
-                Ok(()) => self.call_tool(session, call.clone(), truncated).await,
+            let mut outcome = self.check_cancelled();
+            if outcome.is_ok() && !ready.contains_key(&call.id) {
+                let next: Vec<&ToolCall> = std::iter::once(&call).chain(pending.as_slice()).collect();
+                outcome = self.run_together(&session.id, &next, &mut ready).await;
+            }
+            let outcome = match outcome {
+                Ok(()) => {
+                    let ready = ready.remove(&call.id);
+                    self.call_tool(session, call.clone(), truncated, ready).await
+                }
                 Err(error) => Err(error),
             };
             match outcome {
@@ -548,13 +617,124 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
+    /// The tool behind a call to `use_tool`; the call itself when it only asks
+    /// for a manual, or makes no sense: `call_tool` answers it.
+    fn unwrapped(&self, call: ToolCall) -> ToolCall {
+        if call.function.name != on_demand::USE_TOOL {
+            return call;
+        }
+        match parse_tool_args(&call.function.arguments).and_then(|args| on_demand::read(&call, &args)) {
+            Ok(on_demand::Asked::Run(run)) => run,
+            _ => call,
+        }
+    }
+
+    /// Answers a call to `use_tool` that runs nothing.
+    fn manual(&self, call: &ToolCall) -> Done {
+        let args = parse_tool_args(&call.function.arguments).unwrap_or_default();
+        let asked = on_demand::read(call, &args);
+        let result = match &asked {
+            Ok(on_demand::Asked::Manual(name)) => on_demand::manual(&self.definitions, name)
+                .ok_or_else(|| format!("« {name} » n'est pas dans la liste de {}", on_demand::USE_TOOL)),
+            Ok(on_demand::Asked::Run(_)) => Err("appel illisible".into()),
+            Err(error) => Err(error.clone()),
+        };
+        let summary = match asked {
+            Ok(on_demand::Asked::Manual(name)) => format!("Mode d'emploi : {name}"),
+            _ => "Arguments invalides".into(),
+        };
+        let mut done = Done::rejected(call, args, &summary, String::new());
+        done.result = ToolRegistry::wrap(result, self.tools.output_cap);
+        done
+    }
+
+    /// Runs the calls at the head of `calls` at the same time, as long as they
+    /// only read and need nobody's approval, and puts their results in `ready`.
+    /// A call that writes stops the list: what follows may depend on it.
+    async fn run_together(
+        &self,
+        session_id: &str,
+        calls: &[&ToolCall],
+        ready: &mut HashMap<String, (ToolResult, u64)>,
+    ) -> Result<(), AgentError> {
+        let mut batch: Vec<(&ToolCall, Value, crate::tools::Assessment)> = Vec::new();
+        for call in calls {
+            let name = call.function.name.as_str();
+            let Some(args) = parse_tool_args(&call.function.arguments).ok().filter(|args| {
+                crate::tools::schema::validate_tool_arguments(&self.definitions, name, args).is_ok()
+            }) else {
+                break;
+            };
+            // An MCP server may ask a question, and an agent tool needs the loop.
+            let plain = matches!(
+                ToolRegistry::find(name).map(|spec| &spec.handler),
+                Some(Handler::Blocking(_) | Handler::Async(_))
+            );
+            let assessment = ToolRegistry::assess(&self.tools, name, &args);
+            let alone = !plain
+                || LIVE.contains(&name)
+                || assessment.invalid.is_some()
+                || ToolRegistry::mutates(&self.tools, name, &args)
+                || should_ask(self.cfg.agent.approval_mode, assessment.risk, assessment.outside)
+                || self.seen.contains_key(&format!("{name}|{args}"))
+                // The second of two identical calls is answered by the first.
+                || batch.iter().any(|(other, known, _)| other.id == call.id || (other.function.name == name && *known == args));
+            if alone {
+                break;
+            }
+            batch.push((call, args, assessment));
+        }
+        if batch.len() < 2 {
+            return Ok(());
+        }
+        for (call, args, assessment) in &batch {
+            self.host.emit(AgentEvent::ToolStarted {
+                session_id: session_id.to_string(),
+                call_id: call.id.clone(),
+                name: call.function.name.clone(),
+                args: args.clone(),
+                risk: assessment.risk,
+                summary: assessment.summary.clone(),
+                needs_approval: false,
+            });
+        }
+        let runs: Vec<_> = batch
+            .iter()
+            .map(|(call, args, _)| {
+                async move {
+                    let started = Instant::now();
+                    let result = self.execute(&call.function.name, args).await;
+                    (call.id.clone(), (result, started.elapsed().as_millis() as u64))
+                }
+                .boxed()
+            })
+            .collect();
+        let all = futures_util::stream::iter(runs).buffer_unordered(PARALLEL).collect::<Vec<_>>();
+        tokio::select! {
+            done = all => ready.extend(done),
+            _ = crate::llm::cancelled(self.host.cancel_token()) => return Err(AgentError::Cancelled),
+        }
+        Ok(())
+    }
+
+    async fn execute(&self, name: &str, args: &Value) -> ToolResult {
+        let run = ToolRegistry::execute(&self.tools, name, args, self.tools.output_cap);
+        match tokio::time::timeout(TOOL_TIMEOUT, run).await {
+            Ok(result) => result,
+            Err(_) => ToolResult::error("outil interrompu : délai dépassé"),
+        }
+    }
+
     /// The same error step after step, refused arguments included: the model is
     /// made to answer, even when it changes its arguments each time.
     fn count_errors(&mut self, results: &[Message]) {
         let failed = |message: &Message| message.meta.as_ref().is_some_and(|meta| meta["is_error"] == true);
         let changed = results.iter().any(|message| {
             !failed(message)
-                && message.name.as_deref().is_some_and(|name| ToolRegistry::mutates(&self.tools, name))
+                && message.name.as_deref().is_some_and(|name| {
+                    let args = message.meta.as_ref().map(|meta| &meta["args"]).unwrap_or(&Value::Null);
+                    ToolRegistry::mutates(&self.tools, name, args)
+                })
         });
         if changed {
             self.errors.clear();
@@ -584,6 +764,7 @@ impl<'a> Run<'a> {
     ) {
         let reason = match error {
             AgentError::Cancelled => "appel annulé par l'utilisateur",
+            AgentError::Unanswered(_) => "personne n'a répondu à la demande d'accord : l'appel n'a pas abouti. Vérifie ce qui est déjà fait, puis refais-le s'il est toujours utile.",
             _ => "appel interrompu",
         };
         for call in calls {
@@ -603,14 +784,14 @@ impl<'a> Run<'a> {
         let structured = self.cfg.agent.structured_tools && self.client.is_local();
         let mut system = self.system.clone();
         if structured {
-            system.push_str(&prompt::structured_protocol(&self.definitions));
+            system.push_str(&prompt::structured_protocol(&self.sent));
         }
         let note = match (self.answer_only, nudge) {
             (true, _) => Some(ANSWER_NOW.to_string()),
             (false, nudge) => nudge,
         };
         // With the envelope protocol the tools live in the prompt.
-        let wire_tools = if structured { Vec::new() } else { self.definitions.clone() };
+        let wire_tools = if structured { Vec::new() } else { self.sent.clone() };
         let params = self.chat_params(structured);
 
         let mut shortened = 0;
@@ -620,7 +801,7 @@ impl<'a> Run<'a> {
                 self.cfg,
                 session,
                 &system,
-                &self.definitions,
+                &self.sent,
                 self.budget,
                 structured,
                 self.tools.vision.then_some(self.data_dir),
@@ -628,6 +809,12 @@ impl<'a> Run<'a> {
             )
             .await;
             self.report_context(session, &prepared).await;
+            // Results left the context: reading them again is not a loop.
+            if prepared.summarized_messages > 0 || prepared.dropped > self.dropped {
+                self.seen.clear();
+                self.repeats = 0;
+            }
+            self.dropped = prepared.dropped;
             let mut messages = prepared.messages;
             if let Some(note) = &note {
                 crate::context::add_note(&mut messages, note);
@@ -688,7 +875,7 @@ impl<'a> Run<'a> {
             reasoning_effort: self.cfg.agent.reasoning_effort.clone(),
             grammar: structured.then(|| {
                 let names: Vec<String> = self
-                    .definitions
+                    .sent
                     .iter()
                     .filter(|_| !self.answer_only)
                     .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_string))
@@ -760,12 +947,15 @@ impl<'a> Run<'a> {
                 Err(LlmError::Cancelled) => return Err(AgentError::Cancelled),
                 Err(error) => error,
             };
+            let offline = self.host.unattended() && matches!(error, LlmError::Http(_));
             let retries = match &error {
+                _ if offline => OFFLINE_RETRIES,
                 LlmError::Http(_) if step == 1 => FIRST_RETRIES,
                 error => error.retries(),
             };
             let wait = match error.retry_after() {
                 Some(seconds) => Duration::from_secs(seconds),
+                None if offline => Duration::from_millis(1500 << attempt).min(OFFLINE_WAIT),
                 None => Duration::from_millis(1500 << attempt),
             };
             if attempt >= retries || wait > MAX_WAIT {
@@ -786,21 +976,34 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Runs one tool call and stores its result. Returns true when the call
-    /// repeated an earlier one.
+    /// Runs one tool call and stores its result, already known when the call
+    /// ran with others. Returns true when the call repeated an earlier one.
     async fn call_tool(
         &mut self,
         session: &mut Session,
         call: ToolCall,
         truncated: bool,
+        ready: Option<(ToolResult, u64)>,
     ) -> Result<bool, AgentError> {
         let name = call.function.name.clone();
+        if name == on_demand::USE_TOOL {
+            let done = self.manual(&call);
+            // A manual asked for again is a loop like any other.
+            let signature = format!("{name}|{}", call.function.arguments);
+            let again = !done.result.is_error && self.seen.insert(signature, done.result.clone()).is_some();
+            if again {
+                self.repeats += 1;
+                self.answer_only |= self.repeats >= MAX_REPEATS;
+            }
+            self.finish(session, done).await;
+            return Ok(again);
+        }
         let Some(args) = self.checked_args(session, &call, truncated).await else {
             return Ok(false);
         };
 
         let assessment = ToolRegistry::assess(&self.tools, &name, &args);
-        let mutates = ToolRegistry::mutates(&self.tools, &name);
+        let mutates = ToolRegistry::mutates(&self.tools, &name, &args);
         if self.read_only() && mutates {
             let reason = self.read_only_refusal().to_string();
             let done = Done::rejected(&call, args, &assessment.summary, reason);
@@ -809,8 +1012,7 @@ impl<'a> Run<'a> {
         }
 
         let signature = format!("{name}|{args}");
-        // Polling a command must see fresh output each time.
-        let cacheable = name != "command_status";
+        let cacheable = !LIVE.contains(&name.as_str());
         let policy = match self.writes.get(&signature) {
             Some(&runs) if runs >= MAX_SAME_WRITES => Repeat::Refused(runs),
             _ => repeat_policy(&self.seen, &self.mutations, &signature, cacheable, mutates),
@@ -841,12 +1043,30 @@ impl<'a> Run<'a> {
             Repeat::Fresh => {}
         }
 
-        let needs_approval = assessment.invalid.is_none()
+        if let Some((result, duration_ms)) = ready {
+            self.remember(signature, mutates, cacheable, &result);
+            let (risk, summary) = (assessment.risk, assessment.summary);
+            self.finish(session, Done { call_id: call.id, name, args, result, risk, summary, duration_ms }).await;
+            return Ok(false);
+        }
+
+        // ask_user is itself the question.
+        let mut needs_approval = assessment.invalid.is_none()
+            && name != "ask_user"
             && should_ask(
                 self.cfg.agent.approval_mode,
                 assessment.risk,
                 assessment.outside,
             );
+        // « Tout valider » keeps its word: the rules only lighten auto_safe.
+        let rule = if needs_approval && self.cfg.agent.approval_mode == ApprovalMode::AutoSafe {
+            ToolRegistry::allow_rule(&self.tools, &name, &args, &assessment)
+        } else {
+            None
+        };
+        if let Some(rule) = &rule {
+            needs_approval = !self.host.always_allowed(rule).await;
+        }
         self.host.emit(AgentEvent::ToolStarted {
             session_id: session.id.clone(),
             call_id: call.id.clone(),
@@ -858,7 +1078,7 @@ impl<'a> Run<'a> {
         });
 
         let denied = if needs_approval {
-            self.deny(session, &call, &args, &assessment).await?
+            self.deny(session, &call, &args, &assessment, rule).await?
         } else {
             false
         };
@@ -868,9 +1088,17 @@ impl<'a> Run<'a> {
         // run_calls lui donne le résultat « appel annulé ».
         let host = self.host;
         let result = tokio::select! {
-            result = self.run_tool(session, &name, &args, &assessment, denied) => result,
+            result = async {
+                let result = self.run_tool(session, &name, &args, &assessment, denied).await;
+                self.check_edit(&name, &args, result).await
+            } => result,
             _ = crate::llm::cancelled(host.cancel_token()) => return Err(AgentError::Cancelled),
         };
+        // Asked by this call, or by the sub-agent it started. run_calls gives
+        // the call its result.
+        if host.unanswered() {
+            return Err(AgentError::Unanswered(assessment.summary));
+        }
         if !denied && assessment.invalid.is_none() {
             if !result.is_error && FILE_WRITES.contains(&name.as_str()) {
                 *self.writes.entry(signature.clone()).or_default() += 1;
@@ -889,6 +1117,28 @@ impl<'a> Run<'a> {
         };
         self.finish(session, done).await;
         Ok(false)
+    }
+
+    /// Adds to the result of a change the errors it leaves in the file, so that
+    /// the model corrects them at once.
+    async fn check_edit(&self, name: &str, args: &Value, result: ToolResult) -> ToolResult {
+        if result.is_error || !(FILE_WRITES.contains(&name) || name == "code_navigation" && args["action"] == "rename") {
+            return result;
+        }
+        let Ok(mut value) = serde_json::from_str::<Value>(&result.content) else {
+            return result;
+        };
+        // Starting a language server runs code of the project: only where the
+        // user lets commands run without asking.
+        let start = self.cfg.agent.shell_enabled && self.cfg.agent.approval_mode == ApprovalMode::AutoAll;
+        let problems = crate::tools::navigation::after_edit(&self.tools, name, args, &value["result"], start).await;
+        if problems.is_empty() || !value["result"].is_object() {
+            return result;
+        }
+        value["result"]["problems"] = json!(problems);
+        value["result"]["problems_note"] =
+            json!("Le fichier est enregistré, mais il contient ces erreurs. Corrige celles que tu viens de créer ; si le fichier n'est pas fini, continue.");
+        ToolResult { content: value.to_string(), is_error: false }
     }
 
     /// Parses and checks the call's arguments. A bad call gets its error as
@@ -911,7 +1161,12 @@ impl<'a> Run<'a> {
                         let error = format!("{error}. Les arguments sont arrivés vides : {CUT_ARGUMENTS}");
                         Done::rejected(call, args, "Arguments invalides", error)
                     }
-                    Err(error) => Done::rejected(call, args, "Arguments invalides", error),
+                    Err(error) => {
+                        // Called without its manual: here it is.
+                        let manual = on_demand::manual(&self.definitions, name).filter(|_| on_demand::active(&self.sent));
+                        let error = manual.map_or(error.clone(), |manual| format!("{error}. Mode d'emploi : {manual}"));
+                        Done::rejected(call, args, "Arguments invalides", error)
+                    }
                 }
             }
             Err(error) => {
@@ -942,10 +1197,11 @@ impl<'a> Run<'a> {
         call: &ToolCall,
         args: &Value,
         assessment: &crate::tools::Assessment,
+        always: Option<AllowRule>,
     ) -> Result<bool, AgentError> {
         // A sub-agent has nobody to ask.
         let denied =
-            self.mode == Mode::SubAgent || !self.ask_user(session, call, args, assessment).await;
+            self.mode == Mode::SubAgent || !self.ask_user(session, call, args, assessment, always).await;
         self.check_cancelled()?;
         Ok(denied)
     }
@@ -968,21 +1224,58 @@ impl<'a> Run<'a> {
             ToolRegistry::find(name).map(|spec| &spec.handler),
             Some(Handler::Agent)
         ) {
-            let outcome = self.delegate(session, args).await;
-            ToolRegistry::wrap(outcome, self.output_cap)
+            let outcome = match name {
+                "ask_user" => self.question(&session.id, args).await,
+                _ => self.delegate(session, args).await,
+            };
+            ToolRegistry::wrap(outcome, self.tools.output_cap)
         } else if let Some(tool) = self.tools.mcp_tool(name) {
             // No TOOL_TIMEOUT here: the user may take a while to answer the server.
             let session_id = session.id.as_str();
             let ask = |question, choices| self.ask_mcp(session_id, name, assessment, question, choices).boxed();
             let outcome = crate::mcp::call_asking(&self.tools.tools.mcp_servers, tool, args, &ask).await;
-            ToolRegistry::wrap(outcome, self.output_cap)
+            ToolRegistry::wrap(outcome, self.tools.output_cap)
         } else {
-            let run = ToolRegistry::execute(&self.tools, name, args, self.output_cap);
-            match tokio::time::timeout(TOOL_TIMEOUT, run).await {
-                Ok(result) => result,
-                Err(_) => ToolResult::error("outil interrompu : délai dépassé"),
-            }
+            self.execute(name, args).await
         }
+    }
+
+    /// `ask_user`: shows a question with its answers to click, or a free one.
+    async fn question(&self, session_id: &str, args: &Value) -> Result<Value, String> {
+        let question = crate::tools::str_arg(args, "question")?;
+        let choices: Vec<Choice> = args["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|option| option.as_str().map(str::trim).filter(|option| !option.is_empty()))
+            .map(|option| Choice { value: option.to_string(), label: option.to_string() })
+            .collect();
+        if question.trim().is_empty() || !(2..=6).contains(&choices.len()) {
+            return Err("ask_user demande une question et 2 à 6 options".into());
+        }
+        let answer = self
+            .ask(
+                ApprovalRequest {
+                    session_id: session_id.to_string(),
+                    call_id: uuid::Uuid::new_v4().to_string(),
+                    name: ASK_USER.to_string(),
+                    args: json!({"content": question}),
+                    risk: Risk::Read,
+                    summary: "Question d'Agion".to_string(),
+                    reason: "Agion a besoin de ta réponse pour continuer.".to_string(),
+                    always: None,
+                },
+                choices,
+            )
+            .await
+            .filter(|answer| !answer.trim().is_empty());
+        Ok(match answer {
+            Some(answer) => json!({"answer": answer}),
+            None => json!({
+                "answer": null,
+                "note": "L'utilisateur n'a pas répondu. Ne repose pas la question : fais le travail avec l'option la plus prudente et dis laquelle. Si toutes sont irréversibles, arrête-toi là."
+            }),
+        })
     }
 
     /// Bookkeeping after a call that ran: a read is kept for identical
@@ -994,7 +1287,8 @@ impl<'a> Run<'a> {
             // Only back-to-back repeats count: edit, check, edit, check is work.
             self.mutations.retain(|key, _| *key == signature);
             *self.mutations.entry(signature).or_default() += 1;
-        } else if cacheable {
+        } else if cacheable && !result.is_error {
+            // An error may pass: a page that timed out, a file not written yet.
             self.seen.insert(signature, result.clone());
         }
     }
@@ -1005,6 +1299,7 @@ impl<'a> Run<'a> {
         call: &ToolCall,
         args: &Value,
         assessment: &crate::tools::Assessment,
+        always: Option<AllowRule>,
     ) -> bool {
         self.ask(ApprovalRequest {
             session_id: session.id.clone(),
@@ -1019,6 +1314,7 @@ impl<'a> Run<'a> {
                 call.function.name,
                 assessment.risk.label()
             ),
+            always,
         }, Vec::new())
         .await
         .is_some()
@@ -1046,6 +1342,7 @@ impl<'a> Run<'a> {
             risk: assessment.risk,
             summary: assessment.summary.clone(),
             reason: format!("Le serveur de l'outil {name} demande ton accord."),
+            always: None,
         }, choices)
         .await
     }
@@ -1062,8 +1359,11 @@ impl<'a> Run<'a> {
             summary: request.summary.clone(),
             reason: request.reason.clone(),
             choices: choices.clone(),
+            always: request.always.clone(),
         });
         let (session_id, call_id) = (request.session_id.clone(), request.call_id.clone());
+        // Only here may the user write an answer of their own.
+        let free = request.name == ASK_USER;
         let answer = if choices.is_empty() {
             self.host.approve(request).await.then(String::new)
         } else {
@@ -1071,7 +1371,7 @@ impl<'a> Run<'a> {
             self.host
                 .choose(request, &choices)
                 .await
-                .filter(|value| choices.iter().any(|choice| choice.value == *value))
+                .filter(|value| free || choices.iter().any(|choice| choice.value == *value))
         };
         self.host.emit(AgentEvent::ApprovalResolved {
             session_id,
@@ -1082,7 +1382,8 @@ impl<'a> Run<'a> {
         answer
     }
 
-    /// Runs a read-only agent on its own conversation and returns its answer.
+    /// Runs an agent on its own conversation and returns its answer. It only
+    /// reads, unless `write` is set: the user then approves its actions as usual.
     /// Returns a boxed future because the loop reaches itself through here.
     fn delegate<'s>(
         &'s mut self,
@@ -1091,28 +1392,44 @@ impl<'a> Run<'a> {
     ) -> BoxFuture<'s, Result<Value, String>> {
         Box::pin(async move {
             let task = crate::tools::str_arg(args, "task")?;
+            let mode = if crate::tools::bool_or(args, "write", false) { Mode::Worker } else { Mode::SubAgent };
             let mut cfg = self.cfg.clone();
+            if let Some(effort) = crate::tools::opt_str(args, "effort") {
+                cfg.agent.reasoning_effort = effort;
+            }
+            let mut client = self.client.clone();
+            if let Some(key) = crate::tools::opt_str(args, "model") {
+                let choice = self.models.iter().find(|choice| choice.key == key);
+                choice.ok_or_else(|| format!("modèle inconnu : {key}"))?.apply(&mut cfg);
+                client = match cfg.model.active().filter(|_| cfg.model.provider == ModelProvider::Api) {
+                    Some(profile) => {
+                        ChatClient::for_profile(profile, client.http().clone(), self.data_dir, &session.id)?
+                    }
+                    None => self.host.local_client().await?,
+                };
+            }
             cfg.agent.max_steps = SUBAGENT_STEPS.min(cfg.max_steps());
             // The local model's own count would win over the sub-agent cap too.
             cfg.server.max_steps = cfg.agent.max_steps;
             // The profile's own count would win over the sub-agent cap.
             for profile in &mut cfg.model.profiles {
-                profile.max_steps = 0;
+                profile.max_steps = cfg.agent.max_steps;
             }
             let host = SubHost {
                 parent: self.host,
                 session_id: session.id.clone(),
+                asks: mode == Mode::Worker,
             };
             let mut sub_session = Session::new(None);
             sub_session.messages.push(Message::user(task));
             let usage = Run::new(
                 &host,
-                self.client,
+                &client,
                 &cfg,
                 self.data_dir,
                 self.resource_dir,
-                Mode::SubAgent,
-                Default::default(),
+                mode,
+                self.tools.mcp.clone(),
             )
             .drive(&mut sub_session)
             .await
@@ -1133,7 +1450,19 @@ impl<'a> Run<'a> {
                 .iter()
                 .filter(|message| message.role == "tool")
                 .count();
-            Ok(json!({"answer": answer, "tool_calls": tool_calls}))
+            let mut files: Vec<&str> = sub_session
+                .messages
+                .iter()
+                .filter_map(|message| message.meta.as_ref())
+                .filter(|meta| meta["is_error"] == false && FILE_WRITES.contains(&meta["tool"].as_str().unwrap_or_default()))
+                .filter_map(|meta| meta["summary"].as_str())
+                .collect();
+            files.dedup();
+            let mut value = json!({"answer": answer, "tool_calls": tool_calls});
+            if !files.is_empty() {
+                value["changes"] = json!(files);
+            }
+            Ok(value)
         })
     }
 
@@ -1198,25 +1527,67 @@ impl Done {
 }
 
 /// Host of a sub-agent: shares cancellation with its parent, shows its tool
-/// calls as progress notes, stores nothing and approves nothing.
+/// calls as progress notes and stores nothing. One that may write has its
+/// questions shown in the parent's conversation; the other approves nothing.
 struct SubHost<'a> {
     parent: &'a dyn AgentHost,
     session_id: String,
+    asks: bool,
+}
+
+impl SubHost<'_> {
+    fn for_parent(&self, mut request: ApprovalRequest) -> ApprovalRequest {
+        request.session_id = self.session_id.clone();
+        request
+    }
 }
 
 #[async_trait]
 impl AgentHost for SubHost<'_> {
     fn emit(&self, event: AgentEvent) {
-        if let AgentEvent::ToolStarted { summary, .. } = event {
-            self.parent.emit(AgentEvent::Activity {
+        match event {
+            AgentEvent::ToolStarted { summary, .. } => self.parent.emit(AgentEvent::Activity {
                 session_id: self.session_id.clone(),
                 text: format!("Sous-agent : {summary}"),
-            });
+            }),
+            AgentEvent::ApprovalRequest { call_id, name, args, risk, summary, reason, choices, always, .. } => {
+                self.parent.emit(AgentEvent::ApprovalRequest {
+                    session_id: self.session_id.clone(),
+                    call_id,
+                    name,
+                    args,
+                    risk,
+                    summary: format!("Sous-agent : {summary}"),
+                    reason,
+                    choices,
+                    always,
+                })
+            }
+            AgentEvent::ApprovalResolved { call_id, allowed, choice, .. } => {
+                self.parent.emit(AgentEvent::ApprovalResolved {
+                    session_id: self.session_id.clone(),
+                    call_id,
+                    allowed,
+                    choice,
+                })
+            }
+            _ => {}
         }
     }
 
-    async fn approve(&self, _request: ApprovalRequest) -> bool {
-        false
+    async fn approve(&self, request: ApprovalRequest) -> bool {
+        self.asks && self.parent.approve(self.for_parent(request)).await
+    }
+
+    async fn choose(&self, request: ApprovalRequest, choices: &[Choice]) -> Option<String> {
+        if !self.asks {
+            return None;
+        }
+        self.parent.choose(self.for_parent(request), choices).await
+    }
+
+    async fn always_allowed(&self, rule: &AllowRule) -> bool {
+        self.parent.always_allowed(rule).await
     }
 
     fn is_cancelled(&self) -> bool {
@@ -1228,6 +1599,14 @@ impl AgentHost for SubHost<'_> {
     }
 
     async fn persist(&self, _session: &Session) {}
+
+    fn unanswered(&self) -> bool {
+        self.parent.unanswered()
+    }
+
+    fn unattended(&self) -> bool {
+        self.parent.unattended()
+    }
 }
 
 /// A call the model wrote in its answer instead of making it. A mark alone is
@@ -1425,6 +1804,8 @@ mod tests {
         cancel_on_ask: bool,
         /// Valeur choisie parmi celles d'un serveur, proposée ou non.
         pick: Option<&'static str>,
+        /// What was answered « Toujours autoriser ».
+        rules: Vec<AllowRule>,
         /// What the user writes during the run: one batch per call of take_messages.
         inbox: Mutex<std::collections::VecDeque<Vec<Message>>>,
     }
@@ -1437,6 +1818,7 @@ mod tests {
                 cancel: AtomicBool::new(false),
                 cancel_on_ask: false,
                 pick: None,
+                rules: Vec::new(),
                 inbox: Mutex::new(Default::default()),
             }
         }
@@ -1461,6 +1843,10 @@ mod tests {
                 None if self.approve(request).await => crate::mcp::allow_once(choices),
                 None => None,
             }
+        }
+
+        async fn always_allowed(&self, rule: &AllowRule) -> bool {
+            self.rules.iter().any(|known| known.covers(rule))
         }
 
         fn is_cancelled(&self) -> bool {
@@ -1709,6 +2095,7 @@ mod tests {
                 risk: Risk::Write,
                 summary: "Envoyer".into(),
                 reason: "Le serveur demande ton accord.".into(),
+                always: None,
             };
             let answer = run.ask(request, choices.clone()).await;
             assert_eq!(answer.as_deref(), expected);
@@ -1791,6 +2178,43 @@ mod tests {
         server
     }
 
+    /// Installed, enabled, then used by the loop: its skill and its server.
+    #[tokio::test]
+    async fn a_plugin_serves_its_skill_and_its_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(mcp) = mcp_server(dir.path(), "calc") else {
+            return;
+        };
+        let source = dir.path().join("source");
+        std::fs::create_dir_all(source.join("skills/somme")).unwrap();
+        std::fs::write(source.join("skills/somme/SKILL.md"), "---\nname: somme\ndescription: Additionner\n---\nUtilise add.").unwrap();
+        let servers = json!({"mcpServers": {"calc": {"command": mcp.command, "args": mcp.args, "env": mcp.env}}});
+        std::fs::write(source.join(".mcp.json"), servers.to_string()).unwrap();
+        std::fs::create_dir(source.join(".claude-plugin")).unwrap();
+        std::fs::write(source.join(".claude-plugin/plugin.json"), r#"{"name": "maths"}"#).unwrap();
+        crate::plugins::install(dir.path(), &source.display().to_string()).await.unwrap();
+
+        let (client, server, requests) = recording_model(vec![
+            tool_call("load_skill", json!({"name": "maths:somme"})),
+            tool_call("mcp__maths-calc__add", json!({"a": 2, "b": 3})),
+            answer("fini"),
+        ])
+        .await;
+        let mut cfg = config(dir.path());
+        cfg.plugins = vec![crate::plugins::PluginSettings { name: "maths".into(), enabled: true, ..Default::default() }];
+        assert!(crate::plugins::apply(&mut cfg, dir.path()).is_empty());
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Additionne"));
+        run_agent(&TestHost::new(true), &client, &cfg, &mut session, dir.path(), dir.path()).await.unwrap();
+        server.await.unwrap();
+        crate::mcp::stop("maths-calc");
+
+        let outputs = tool_outputs(&session);
+        assert!(outputs[0].contains("Utilise add."), "{}", outputs[0]);
+        assert!(outputs[1].contains('5'), "{}", outputs[1]);
+        assert!(requests.lock().unwrap()[0]["messages"][0].to_string().contains("maths:somme : Additionner"));
+    }
+
     /// outline, edit_file with edits and an MCP tool, driven by the loop as a
     /// model would call them.
     #[tokio::test]
@@ -1831,14 +2255,9 @@ mod tests {
         assert!(outputs[2].contains("\"content\":\"5\""), "{}", outputs[2]);
 
         let requests = requests.lock().unwrap();
-        let offered: Vec<&str> = requests[0]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|tool| tool["function"]["name"].as_str())
-            .collect();
+        let offered = requests[0]["tools"].to_string();
         for name in ["outline", "mcp__calc-agent__add", "mcp__calc-agent__fail"] {
-            assert!(offered.contains(&name), "{name} absent de {offered:?}");
+            assert!(offered.contains(name), "{name} absent de {offered}");
         }
     }
 
@@ -1931,6 +2350,55 @@ mod tests {
             session.messages.last().unwrap().content.as_deref(),
             Some("Le contenu est bon.")
         );
+    }
+
+    #[tokio::test]
+    async fn a_rare_tool_gives_its_manual_then_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = TestHost::new(true);
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Crée deux dossiers"));
+        let use_tool = |args: Value| tool_call("use_tool", args);
+        let (client, server, requests) = recording_model(vec![
+            use_tool(json!({"name": "make_dir"})),
+            use_tool(json!({"name": "make_dir", "arguments": {"path": "a"}})),
+            // Straight to the tool: accepted, and a mistake brings the manual.
+            tool_call("make_dir", json!({"path": "b"})),
+            use_tool(json!({"name": "make_dir", "arguments": {"chemin": "c"}})),
+            use_tool(json!({"name": "inconnu"})),
+            answer("Fait."),
+        ])
+        .await;
+        run_agent(&host, &client, &config(dir.path()), &mut session, dir.path(), dir.path()).await.unwrap();
+        server.await.unwrap();
+
+        let outputs = tool_outputs(&session);
+        assert!(outputs[0].contains("\"arguments\"") && outputs[0].contains("path"), "{}", outputs[0]);
+        assert!(dir.path().join("a").is_dir() && dir.path().join("b").is_dir());
+        assert!(outputs[3].contains("Mode d'emploi"), "{}", outputs[3]);
+        assert!(outputs[4].contains("n'est pas dans la liste"), "{}", outputs[4]);
+        // The user sees, and approves, the real tool.
+        let tools: Vec<Value> = session.messages.iter().filter(|m| m.role == "tool").filter_map(|m| m.meta.as_ref()).map(|meta| meta["tool"].clone()).collect();
+        assert_eq!(tools[1], "make_dir");
+        // The list never changes, and each result carries the name its call had.
+        let requests = requests.lock().unwrap();
+        assert!(requests.iter().all(|request| request["tools"] == requests[0]["tools"]));
+        assert!(!requests[0]["tools"].to_string().contains("\"name\":\"make_dir\""));
+        let results: Vec<&Value> = requests[5]["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "tool").map(|m| &m["name"]).collect();
+        assert_eq!(results, ["use_tool", "use_tool", "make_dir", "use_tool", "use_tool"]);
+    }
+
+    #[tokio::test]
+    async fn a_manual_asked_for_again_and_again_ends_the_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Annule"));
+        let ask = || tool_call("use_tool", json!({"name": "undo_last"}));
+        let (client, server, requests) = recording_model(vec![ask(), ask(), ask(), answer("Rien à annuler.")]).await;
+        run_agent(&TestHost::new(true), &client, &config(dir.path()), &mut session, dir.path(), dir.path()).await.unwrap();
+        server.await.unwrap();
+        let requests = requests.lock().unwrap();
+        assert!(!told_to_answer(&requests[2]) && told_to_answer(&requests[3]));
     }
 
     #[tokio::test]
@@ -2091,6 +2559,246 @@ mod tests {
         assert!(tool_outputs(&session)[0].contains("Il y a 42 fichiers."));
         // The sub-agent conversation stays out of the parent session.
         assert_eq!(session.messages.len(), 4);
+    }
+
+    /// Reads asked together start together, and their results keep the order
+    /// of the calls; the write in the middle runs alone, at its place.
+    #[tokio::test]
+    async fn independent_reads_run_at_the_same_time() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(dir.path().join(name), format!("texte de {name}")).unwrap();
+        }
+        let (client, server) = mock_model(vec![
+            tool_calls(&[
+                ("read_file", json!({"path": "a.txt"})),
+                ("read_file", json!({"path": "b.txt"})),
+                ("read_file", json!({"path": "a.txt"})),
+                ("write_file", json!({"path": "a.txt", "content": "nouveau"})),
+                ("read_file", json!({"path": "a.txt"})),
+                ("read_file", json!({"path": "absent.txt"})),
+            ]),
+            answer("fini"),
+        ])
+        .await;
+        let cfg = config(dir.path());
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Lis"));
+        let host = TestHost::new(true);
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path()).await.unwrap();
+        server.await.unwrap();
+        let outputs = tool_outputs(&session);
+        for (output, expected) in outputs.iter().zip(["texte de a", "texte de b", "texte de a", "a.txt", "nouveau", "error"]) {
+            assert!(output.contains(expected), "{expected} : {output}");
+        }
+        assert_eq!(outputs.len(), 6);
+        let events = host.events.lock().unwrap();
+        let order: String = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ToolStarted { .. } => Some('('),
+                AgentEvent::ToolFinished { .. } => Some(')'),
+                _ => None,
+            })
+            .collect();
+        // The third read is answered by the first, without starting.
+        assert_eq!(order, "(()))()(())");
+    }
+
+    /// Here a sub-agent writes, so that the rules are seen to reach it too.
+    #[tokio::test]
+    async fn an_always_allowed_tool_no_longer_asks() {
+        for (mode, asked) in [(ApprovalMode::AutoSafe, 0), (ApprovalMode::AlwaysAsk, 2)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (client, server) = mock_model(vec![
+                tool_call("delegate", json!({"task": "Écris a.txt", "write": true})),
+                tool_call("write_file", json!({"path": "a.txt", "content": "x"})),
+                answer("Écrit."),
+                answer("fini"),
+            ])
+            .await;
+            let mut cfg = config(dir.path());
+            cfg.agent.approval_mode = mode;
+            let mut session = Session::new(None);
+            session.messages.push(Message::user("Délègue"));
+            let mut host = TestHost::new(true);
+            host.rules = vec![AllowRule { tool: "write_file".into(), ..Default::default() }];
+            run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path()).await.unwrap();
+            server.await.unwrap();
+            assert!(dir.path().join("a.txt").exists());
+            let events = host.events.lock().unwrap();
+            let offers: Vec<bool> = events
+                .iter()
+                .filter_map(|event| match event {
+                    AgentEvent::ApprovalRequest { always, .. } => Some(always.is_some()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(offers, vec![false; asked]);
+        }
+    }
+
+    async fn ask_user_answers(host: TestHost) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let (client, server) = mock_model(vec![
+            tool_call("ask_user", json!({"question": "Quel format ?", "options": ["Word", "PDF"]})),
+            tool_call("ask_user", json!({"question": "Seul ?", "options": ["Oui"]})),
+            answer("fini"),
+        ])
+        .await;
+        let mut cfg = config(dir.path());
+        // The question is not itself submitted for approval.
+        cfg.agent.approval_mode = ApprovalMode::AlwaysAsk;
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Exporte"));
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path()).await.unwrap();
+        server.await.unwrap();
+        let asked = host.events.lock().unwrap().iter().filter(|event| matches!(event, AgentEvent::ApprovalRequest { .. })).count();
+        assert_eq!(asked, 1);
+        tool_outputs(&session)
+    }
+
+    #[tokio::test]
+    async fn a_question_gets_the_answer_clicked_or_written() {
+        for pick in ["PDF", "Plutôt du Markdown"] {
+            let outputs = ask_user_answers(TestHost { pick: Some(pick), ..TestHost::new(true) }).await;
+            assert!(outputs[0].contains(&format!("\"answer\":\"{pick}\"")), "{}", outputs[0]);
+            assert!(outputs[1].contains("options"), "{}", outputs[1]);
+        }
+        let outputs = ask_user_answers(TestHost::new(false)).await;
+        assert!(outputs[0].contains("n'a pas répondu"), "{}", outputs[0]);
+    }
+
+    /// A sub-agent allowed to write shows its approvals in the conversation
+    /// of its parent, and the parent sees the files it changed.
+    #[tokio::test]
+    async fn a_sub_agent_writes_with_the_approval_of_the_user() {
+        for (allow, write) in [(true, true), (false, true), (true, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("a.txt"), "avant").unwrap();
+            let (client, server) = mock_model(vec![
+                tool_call("read_file", json!({"path": "a.txt"})),
+                tool_call("delegate", json!({"task": "Écris a.txt", "write": write})),
+                tool_call("write_file", json!({"path": "a.txt", "content": "après"})),
+                answer("Mission finie."),
+                tool_call("read_file", json!({"path": "a.txt"})),
+                answer("fini"),
+            ])
+            .await;
+            let mut cfg = config(dir.path());
+            cfg.agent.approval_mode = ApprovalMode::AutoSafe;
+            let mut session = Session::new(None);
+            session.messages.push(Message::user("Délègue"));
+            let host = TestHost::new(allow);
+            run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path()).await.unwrap();
+            server.await.unwrap();
+            let written = allow && write;
+            let outputs = tool_outputs(&session);
+            assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap() == "après", written);
+            assert_eq!(outputs[1].contains("\"changes\""), written, "{}", outputs[1]);
+            // Read again after the change, not served from before it.
+            assert!(outputs[2].contains(if written { "après" } else { "avant" }), "{}", outputs[2]);
+            let asked: Vec<String> = host.events.lock().unwrap().iter().filter_map(|event| match event {
+                AgentEvent::ApprovalRequest { session_id, .. } => Some(session_id.clone()),
+                _ => None,
+            }).collect();
+            assert_eq!(asked, if write { vec![session.id.clone()] } else { vec![] });
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sub_agent_may_use_the_mcp_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(mcp) = mcp_server(dir.path(), "calc-sub") else {
+            return;
+        };
+        let (client, server, requests) = recording_model(vec![
+            tool_call("delegate", json!({"task": "Additionne"})),
+            tool_call("mcp__calc-sub__add", json!({"a": 20, "b": 22})),
+            answer("Cela fait 42."),
+            answer("fini"),
+        ])
+        .await;
+        let mut cfg = config(dir.path());
+        cfg.tools.mcp_servers = vec![mcp];
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Délègue"));
+        run_agent(&TestHost::new(true), &client, &cfg, &mut session, dir.path(), dir.path()).await.unwrap();
+        server.await.unwrap();
+        crate::mcp::stop("calc-sub");
+        let requests = requests.lock().unwrap();
+        assert!(requests[2]["messages"].to_string().contains("42"), "{}", requests[2]["messages"]);
+        // It has nobody to question, and no sub-agent of its own.
+        let offered = requests[1]["tools"].to_string();
+        assert!(offered.contains("calc-sub") && !offered.contains("\"ask_user\"") && !offered.contains("\"delegate\""));
+    }
+
+    /// The model learns at once that its change broke the file.
+    #[tokio::test]
+    async fn a_change_that_breaks_a_file_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.json"), "{\"a\": 1}").unwrap();
+        let (client, server) = mock_model(vec![
+            tool_call("edit_file", json!({"path": "a.json", "old_string": "1}", "new_string": "1,}"})),
+            tool_call("edit_file", json!({"path": "a.json", "old_string": "1,}", "new_string": "2}"})),
+            answer("fini"),
+        ])
+        .await;
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Modifie"));
+        run_agent(&TestHost::new(true), &client, &config(dir.path()), &mut session, dir.path(), dir.path()).await.unwrap();
+        server.await.unwrap();
+        let outputs = tool_outputs(&session);
+        assert!(outputs[0].contains("JSON invalide") && outputs[0].contains("\"ok\":true"), "{}", outputs[0]);
+        assert!(!outputs[1].contains("problems"), "{}", outputs[1]);
+    }
+
+    #[tokio::test]
+    async fn the_model_chooses_the_model_and_the_effort_of_its_sub_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalogue = json!({"data": [{"id": "petit", "context_length": 64_000}, {"id": "grand"}]});
+        let (other, other_server, other_requests) =
+            recording_model(vec![catalogue.to_string(), answer("Trouvé.")]).await;
+        let mission = |model: &str| tool_call("delegate", json!({"task": "Cherche", "model": model, "effort": "low"}));
+        let (client, server, requests) =
+            recording_model(vec![mission("inconnu"), mission("petit"), answer("fini")]).await;
+
+        let mut cfg = config(dir.path());
+        let profile = |id: &str, url: &str, model: &str| crate::config::ApiProfile {
+            id: id.into(),
+            name: id.to_uppercase(),
+            base_url: url.into(),
+            model: model.into(),
+            context_window: 100_000,
+            ..Default::default()
+        };
+        cfg.model.provider = ModelProvider::Api;
+        cfg.model.active_profile = "a".into();
+        cfg.model.profiles = vec![profile("a", "", "actuel"), profile("b", &other.base_url, "grand")];
+        cfg.agent.reasoning_effort = "high".into();
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Délègue"));
+        run_agent(&TestHost::new(true), &client, &cfg, &mut session, dir.path(), dir.path()).await.unwrap();
+        server.await.unwrap();
+        other_server.await.unwrap();
+
+        let requests = requests.lock().unwrap();
+        let tools = requests[0]["tools"].as_array().unwrap();
+        let delegate = tools.iter().find(|tool| tool["function"]["name"] == "delegate").unwrap();
+        let offered = &delegate["function"]["parameters"]["properties"]["model"];
+        assert_eq!(offered["enum"], json!(["petit", "grand"]));
+        assert!(offered["description"].as_str().unwrap().contains("Sans model : actuel"), "{offered}");
+        assert_eq!(requests[0]["reasoning_effort"], "high");
+
+        let sent = &other_requests.lock().unwrap()[1];
+        assert_eq!((&sent["model"], &sent["reasoning_effort"]), (&json!("petit"), &json!("low")));
+        let outputs = tool_outputs(&session);
+        assert!(outputs[0].contains("petit"), "the refusal lists the models: {}", outputs[0]);
+        assert!(outputs[1].contains("Trouvé."), "{}", outputs[1]);
+        // Counted on the connection it went through, for this conversation.
+        let counted = std::fs::read_to_string(dir.path().join("usage.json")).unwrap();
+        let counted: Value = serde_json::from_str(&counted).unwrap();
+        assert_eq!(counted["sessions"][&session.id]["b"]["petit"]["requests"], 1, "{counted}");
     }
 
     /// With the bundled model, whose own count is 100, a sub-agent still

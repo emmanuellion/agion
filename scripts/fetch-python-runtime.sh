@@ -1,6 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Télécharge les runtimes Python autonomes et installe les bibliothèques Office.
-# Usage : ./scripts/fetch-python-runtime.sh [macos|windows]
+# Usage : ./scripts/fetch-python-runtime.sh [macos]   (macos : sans celui de Windows)
 set -eu
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,7 +29,7 @@ fetch_windows() {
 }
 
 fetch_mac
-fetch_windows
+[ "${1:-}" = macos ] || fetch_windows
 
 MAC_PY="$ROOT/vendor/python/macos/python/bin/python3"
 WIN_SITE="$ROOT/vendor/python/windows/python/Lib/site-packages"
@@ -39,6 +39,8 @@ if ! "$MAC_PY" -c "import docx, openpyxl, pptx, PIL, fitz, mammoth" >/dev/null 2
   "$MAC_PY" -m pip install --no-cache-dir \
     python-docx openpyxl python-pptx Pillow 'PyMuPDF==1.24.14' mammoth
 fi
+touch "$ROOT/vendor/python/macos/python/AGION_PYTHON_READY"
+[ "${1:-}" != macos ] || exit 0
 
 if [ ! -d "$WIN_SITE/docx" ] || [ ! -d "$WIN_SITE/fitz" ]; then
   echo "==> Bibliothèques Windows (wheels win_amd64)"
@@ -47,6 +49,5 @@ if [ ! -d "$WIN_SITE/docx" ] || [ ! -d "$WIN_SITE/fitz" ]; then
     python-docx openpyxl python-pptx Pillow 'PyMuPDF==1.24.14' mammoth
 fi
 
-touch "$ROOT/vendor/python/macos/python/AGION_PYTHON_READY"
 touch "$ROOT/vendor/python/windows/python/AGION_PYTHON_READY"
 echo "==> Runtimes Python prêts"

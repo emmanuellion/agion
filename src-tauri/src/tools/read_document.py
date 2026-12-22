@@ -90,7 +90,7 @@ READERS = {"pdf": read_pdf, "docx": read_docx, "xlsx": read_xlsx, "xlsm": read_x
 
 
 def main():
-    request = json.loads(sys.argv[1])
+    request = json.loads(sys.stdin.read())
     path = request["path"]
     extension = path.rsplit(".", 1)[-1].lower()
     reader = READERS.get(extension)

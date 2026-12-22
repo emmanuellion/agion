@@ -10,7 +10,9 @@ export function useApiModels(profiles: ApiProfile[]): Record<string, ApiProbe> {
   const [catalogs, setCatalogs] = useState<Record<string, ApiProbe>>({});
   // Only the connection matters: renaming a profile must not query again.
   const signature = profiles
-    .map((profile) => `${profile.id}|${profile.base_url}|${profile.api_key}`)
+    .map((profile) =>
+      JSON.stringify([profile.id, profile.base_url, profile.api_key, profile.headers]),
+    )
     .join("\n");
 
   useEffect(() => {
@@ -20,7 +22,7 @@ export function useApiModels(profiles: ApiProfile[]): Record<string, ApiProbe> {
     for (const profile of profiles) {
       if (!profile.base_url) continue;
       api
-        .testApiConnection(profile.base_url, profile.api_key)
+        .testApiConnection(profile)
         .then((probe) => {
           if (!cancelled) setCatalogs((previous) => ({ ...previous, [profile.id]: probe }));
         })

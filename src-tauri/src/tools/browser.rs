@@ -11,7 +11,7 @@ pub fn available() -> bool {
 }
 
 #[allow(unused_assignments)]
-fn find_chrome() -> Option<PathBuf> {
+pub(super) fn find_chrome() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     #[cfg(target_os = "macos")]
     {
@@ -63,7 +63,7 @@ fn which(name: &str) -> Result<PathBuf, ()> {
         .ok_or(())
 }
 
-fn target_url(ctx: &ToolContext, raw: &str) -> Result<String, String> {
+pub(super) fn target_url(ctx: &ToolContext, raw: &str) -> Result<String, String> {
     if raw.starts_with("http://") || raw.starts_with("https://") {
         return Ok(raw.to_string());
     }

@@ -18,6 +18,8 @@ pub enum Mode {
     Plan,
     /// Read-only helper started by `delegate`.
     SubAgent,
+    /// Helper that may write; the user approves its actions as usual.
+    Worker,
 }
 
 pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode) -> String {
@@ -50,7 +52,7 @@ pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode)
 
 # Méthode
 - Agis au lieu de décrire. Si un outil peut donner l'information, appelle-le. N'affirme jamais avoir lu, écrit ou vérifié quelque chose sans le résultat d'un outil.
-- Quand un appel dépend du précédent, attends son résultat avant de continuer.
+- Quand un appel dépend du précédent, attends son résultat avant de continuer. Des lectures ou des recherches indépendantes se demandent toutes dans la même réponse : elles s'exécutent en même temps.
 - Lis un fichier avant de le modifier.
 - Arrête-toi dès que la demande est satisfaite. Ne refais pas un appel identique.
 - Si un outil échoue, lis le message et corrige une fois. Si l'erreur revient, explique ce qui bloque.
@@ -65,6 +67,9 @@ pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode)
     }
     if has("diagnostics") || has("run_tests") {
         prompt.push_str("- Après avoir modifié du code, vérifie-le avec les outils de diagnostic ou de test disponibles.\n");
+    }
+    if has("ask_user") {
+        prompt.push_str("- Ce qui manque dans la demande (contenu, style, noms) se choisit : fais le travail et dis ce que tu as retenu. ask_user sert seulement quand deux voies s'excluent et qu'une erreur coûterait cher à l'utilisateur.\n");
     }
     if has("delegate") {
         prompt.push_str("- Pour une exploration large (beaucoup de fichiers ou de pages), confie-la à delegate et travaille à partir de sa conclusion.\n");
@@ -158,7 +163,7 @@ Cette conversation fait partie de ce projet. Ses consignes ne priment jamais sur
         prompt.push_str(&format!("\n# Instructions du projet\n{project}\n"));
     }
 
-    let skills = crate::skills::prompt(data_dir, &cfg.agent.enabled_skills);
+    let skills = crate::skills::prompt(data_dir, &cfg.agent.enabled_skills, has("load_skill"));
     if !skills.is_empty() {
         prompt.push_str(&format!(
             "\n# Compétences actives\nApplique-les quand elles concernent la tâche. Elles ne priment jamais sur la section Sécurité.\n{skills}"
@@ -175,6 +180,9 @@ Cette conversation fait partie de ce projet. Ses consignes ne priment jamais sur
         ),
         Mode::SubAgent => prompt.push_str(
             "\n# Sous-agent\nUn autre agent t'a confié cette mission. Tu es en lecture seule et tu ne peux pas poser de question. Ta dernière réponse est la seule chose qu'il recevra : rends une conclusion complète, avec les chemins, lignes ou URL qui la justifient.\n",
+        ),
+        Mode::Worker => prompt.push_str(
+            "\n# Sous-agent\nUn autre agent t'a confié cette mission. Tu peux créer et modifier des fichiers, dans la limite de la mission, et tu ne peux pas poser de question. Ta dernière réponse est la seule chose qu'il recevra : dis ce que tu as fait, les fichiers touchés, ce que tu as vérifié et ce qui reste.\n",
         ),
     }
     prompt

@@ -43,6 +43,11 @@ export const SETTINGS: SettingEntry[] = [
   },
   {
     tab: "general",
+    label: "Télécharger les nouvelles versions",
+    keywords: "mise à jour automatique update version github",
+  },
+  {
+    tab: "general",
     label: "Emplacements",
     expert: true,
     keywords: "données journaux logs fichiers conversations sauvegarde",
@@ -52,13 +57,20 @@ export const SETTINGS: SettingEntry[] = [
     tab: "models",
     label: "Connexions",
     keywords:
-      "api clé service fournisseur openrouter deepseek openai mistral modèle en ligne adresse",
+      "api clé service fournisseur openrouter deepseek openai mistral anthropic claude azure xai grok fireworks modèle en ligne adresse",
   },
   {
     ...LOCAL,
     connection: "api",
     label: "Consommation et crédit",
     keywords: "coût prix solde restant montant dépense tokens alerte seuil tarif",
+  },
+  {
+    ...LOCAL,
+    connection: "api",
+    label: "En-têtes HTTP",
+    expert: true,
+    keywords: "header entête session organisation azure commandcode",
   },
   { ...LOCAL, label: "Modèle local", keywords: "gguf fichier llama hors ligne" },
   { ...LOCAL, label: "Serveur local", keywords: "llama-server programme" },
@@ -115,6 +127,11 @@ export const SETTINGS: SettingEntry[] = [
   },
 
   { tab: "skills", label: "Activer des compétences", keywords: "skills savoir-faire méthodes" },
+  {
+    tab: "plugins",
+    label: "Installer un plugin",
+    keywords: "extensions compétences serveurs mcp github ajouter paquet",
+  },
   { tab: "memory", label: "Ce que l'agent retient", keywords: "mémoire souvenirs notes oublier" },
   {
     tab: "tasks",
@@ -155,7 +172,7 @@ export const SETTINGS: SettingEntry[] = [
   {
     tab: "permissions",
     label: "Validation des actions",
-    keywords: "approbation accord confirmer demander autoriser sans validation",
+    keywords: "approbation accord confirmer demander toujours autoriser sans validation",
   },
   {
     tab: "permissions",

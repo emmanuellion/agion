@@ -26,3 +26,18 @@ ln -s /Applications "$TMP/Agion/Applications"
 rm -f "$DMG"
 hdiutil create -quiet -volname "Agion" -srcfolder "$TMP/Agion" -ov -format UDZO "$DMG"
 echo "==> DMG signé : $DMG"
+
+# The archive Tauri made for the automatic update holds the app as it was
+# before the signature above: made again, then signed with the key.
+if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+  MACOS="$(dirname "$APP")"
+  ARCHIVE="$MACOS/Agion_${VERSION}_${ARCH}.app.tar.gz"
+  rm -f "$MACOS"/*.app.tar.gz "$MACOS"/*.app.tar.gz.sig
+  COPYFILE_DISABLE=1 tar -czf "$ARCHIVE" -C "$MACOS" Agion.app
+  mkdir "$TMP/check"
+  tar -xzf "$ARCHIVE" -C "$TMP/check"
+  codesign --verify --deep --strict "$TMP/check/Agion.app"
+  node "$ROOT/node_modules/@tauri-apps/cli/tauri.js" signer sign --app-version "$VERSION" \
+    --password "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" "$ARCHIVE"
+  echo "==> Mise à jour signée : $ARCHIVE"
+fi

@@ -47,6 +47,9 @@ pub enum AgentEvent {
         /// Answers an MCP server offers, shown as buttons; empty: allow or refuse.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         choices: Vec<crate::mcp::Choice>,
+        /// What « Toujours autoriser » would cover; None when it is not offered.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        always: Option<crate::config::AllowRule>,
     },
     ApprovalResolved {
         session_id: String,

@@ -21,6 +21,7 @@ function profile(base_url: string): ApiProfile {
     vision: false,
     max_steps: 0,
     max_tokens: 0,
+    headers: {},
   };
 }
 

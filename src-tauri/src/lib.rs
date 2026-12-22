@@ -1,4 +1,6 @@
 pub mod agent;
+#[cfg(windows)]
+pub mod appcontainer;
 pub mod attachments;
 pub mod audit;
 pub mod backup;
@@ -13,6 +15,7 @@ pub mod lsp;
 pub mod mcp;
 pub mod mcp_oauth;
 pub mod memory;
+pub mod plugins;
 pub mod redact;
 pub mod sandbox;
 pub mod schedule;
@@ -22,6 +25,7 @@ pub mod sessions;
 pub mod skills;
 pub mod state;
 pub mod tools;
+pub mod update;
 pub mod usage;
 
 use tauri::menu::{Menu, MenuItem};
@@ -110,12 +114,42 @@ fn stays_alive(state: &AppState) -> bool {
     tauri::async_runtime::block_on(async { schedule::stays_alive(&*state.config.read().await) })
 }
 
+/// Ends every program Agion started.
+pub(crate) async fn stop_processes(state: &AppState) {
+    crate::tools::shell::jobs::stop_all();
+    crate::mcp::stop_all();
+    crate::lsp::stop_all();
+    crate::tools::browser_session::stop();
+    state.shutdown().await;
+}
+
+/// Opened from the Finder, an app gets the PATH of the system alone, without
+/// Homebrew: node, uvx, cargo and the language servers would not be found.
+// shortcut: the usual folders only; ask the user's shell for its PATH if nvm or another manager is missed.
+#[cfg(target_os = "macos")]
+fn complete_path() {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let known: Vec<_> = std::env::split_paths(&path).collect();
+    let mut folders = vec![std::path::PathBuf::from("/opt/homebrew/bin"), "/usr/local/bin".into()];
+    if let Some(home) = dirs::home_dir() {
+        folders.extend([home.join(".cargo/bin"), home.join(".local/bin")]);
+    }
+    folders.retain(|folder| !known.contains(folder));
+    if let Ok(path) = std::env::join_paths(folders.into_iter().chain(known)) {
+        std::env::set_var("PATH", path);
+    }
+}
+
 pub fn run() {
+    // First: nothing else runs yet that could read the environment.
+    #[cfg(target_os = "macos")]
+    complete_path();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| come_back(app)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::Builder::new().arg(BACKGROUND_ARG).build())
         .setup(|app| {
             let handle = app.handle().clone();
@@ -125,6 +159,7 @@ pub fn run() {
                 go_to_background(&handle);
             }
             app.manage(state);
+            app.manage(update::Ready::default());
 
             // Graceful shutdown for SIGTERM / Ctrl+C (force-quit is handled by
             // the stale-server cleanup on the next launch).
@@ -178,6 +213,12 @@ pub fn run() {
                 let state = tasks_handle.state::<AppState>().inner().clone();
                 schedule::watch(tasks_handle, state).await;
             });
+
+            let update_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = update_handle.state::<AppState>().inner().clone();
+                update::watch(update_handle, state).await;
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -197,6 +238,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             show_window,
+            update::update_ready,
+            update::install_update,
             commands::get_config,
             commands::save_config,
             commands::get_app_info,
@@ -243,6 +286,9 @@ pub fn run() {
             commands::list_skills,
             commands::save_skill,
             commands::delete_skill,
+            commands::list_plugins,
+            commands::install_plugin,
+            commands::delete_plugin,
             commands::search_sessions,
             commands::get_api_usage,
             commands::set_credit_reference,
@@ -263,12 +309,8 @@ pub fn run() {
         .expect("erreur au démarrage d'Agion")
         .run(|app, event| match event {
             tauri::RunEvent::Exit => {
-                crate::tools::shell::jobs::stop_all();
-                crate::mcp::stop_all();
                 let state = app.state::<AppState>().inner().clone();
-                tauri::async_runtime::block_on(async move {
-                    state.shutdown().await;
-                });
+                tauri::async_runtime::block_on(stop_processes(&state));
             }
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => come_back(app),
@@ -283,7 +325,7 @@ mod eval_tasks {
         let raw = include_str!("../../evals/tasks.json");
         let value: serde_json::Value = serde_json::from_str(raw).unwrap();
         let tasks = value["tasks"].as_array().unwrap();
-        assert_eq!(tasks.len(), 37);
+        assert_eq!(tasks.len(), 43);
         let mut ids = std::collections::HashSet::new();
         for task in tasks {
             let id = task["id"].as_str().unwrap();

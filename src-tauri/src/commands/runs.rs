@@ -9,11 +9,12 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::oneshot;
 
-use crate::agent::{run_agent, AgentError, AgentHost};
+use crate::agent::{run_agent, AgentError, AgentHost, ASK_USER};
 use crate::audit;
 use crate::config::{self, Config, ModelProvider};
 use crate::events::{AgentEvent, ServerStatus};
 use crate::llm::ChatClient;
+use crate::schedule::{self, LastRun, RunState};
 use crate::sessions::{self, Message, Session};
 use crate::state::AppState;
 use crate::tools::ApprovalRequest;
@@ -26,11 +27,26 @@ struct TauriHost {
     cancel: Arc<AtomicBool>,
     /// Conversation of the run, to hand it what the user writes meanwhile.
     session_id: String,
+    /// Started by a scheduled task.
+    unattended: bool,
+    /// The last request for approval got no answer.
+    unanswered: AtomicBool,
+    /// Why the run ended without a real answer, when it did.
+    failure: std::sync::Mutex<Option<String>>,
 }
 
 impl TauriHost {
-    fn new(app: AppHandle, state: AppState, cancel: Arc<AtomicBool>, session_id: String) -> Self {
-        Self { app, state, cancel, session_id }
+    fn new(app: AppHandle, state: AppState, cancel: Arc<AtomicBool>, session_id: String, unattended: bool) -> Self {
+        Self { app, state, cancel, session_id, unattended, unanswered: AtomicBool::new(false), failure: Default::default() }
+    }
+
+    /// Files how the run ended, if a scheduled task started it.
+    fn file_end(&self, outcome: &Result<(), AgentError>) {
+        let failure = self.failure.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let (state, error) = run_end(outcome, failure);
+        if let Err(error) = schedule::finish(&self.state.paths.data_dir, &self.session_id, state, error) {
+            eprintln!("agion: {error}");
+        }
     }
 
     /// Keeps in the log why a run ended: without it, a stop cannot be explained later.
@@ -55,6 +71,8 @@ impl TauriHost {
                 break None;
             }
             if started.elapsed() > Duration::from_secs(300) {
+                // A question has its own way on without an answer.
+                self.unanswered.store(request.name != ASK_USER, Ordering::Relaxed);
                 break None;
             }
             tokio::select! {
@@ -64,6 +82,17 @@ impl TauriHost {
         };
         self.state.approvals.lock().await.remove(&request.call_id);
         answer
+    }
+}
+
+/// Where a run leaves its task, and why. `failure` is what the agent said of a
+/// run that ended without a real answer.
+fn run_end(outcome: &Result<(), AgentError>, failure: Option<String>) -> (RunState, Option<String>) {
+    match outcome {
+        Ok(()) if failure.is_none() => (RunState::Done, None),
+        Ok(()) => (RunState::Failed, failure),
+        Err(AgentError::Unanswered(summary)) => (RunState::Blocked, Some(summary.clone())),
+        Err(error) => (RunState::Failed, Some(error.to_string())),
     }
 }
 
@@ -134,6 +163,9 @@ impl AgentHost for TauriHost {
         if let AgentEvent::RunFinished { stop, steps, usage, .. } = &event {
             self.log_end(stop, Some(*steps), Some(*usage), None);
         }
+        if let AgentEvent::Error { message, .. } = &event {
+            *self.failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(message.clone());
+        }
         let _ = self.app.emit("agion://agent", &event);
     }
 
@@ -143,6 +175,14 @@ impl AgentHost for TauriHost {
 
     async fn choose(&self, request: ApprovalRequest, _choices: &[crate::mcp::Choice]) -> Option<String> {
         self.wait(request).await
+    }
+
+    async fn always_allowed(&self, rule: &config::AllowRule) -> bool {
+        self.state.config.read().await.agent.always_allow.iter().any(|known| known.covers(rule))
+    }
+
+    async fn local_client(&self) -> Result<ChatClient, String> {
+        local_client(&self.app, &self.state, &self.session_id).await
     }
 
     fn is_cancelled(&self) -> bool {
@@ -160,6 +200,14 @@ impl AgentHost for TauriHost {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.session_id)
             .unwrap_or_default()
+    }
+
+    fn unanswered(&self) -> bool {
+        self.unanswered.load(Ordering::Relaxed)
+    }
+
+    fn unattended(&self) -> bool {
+        self.unattended
     }
 
     async fn persist(&self, session: &Session) {
@@ -227,7 +275,12 @@ pub(crate) async fn run_task(
 ) -> Result<String, String> {
     let id = task_session(state, task).await?.id;
     let prompt = Some(task.prompt.trim().to_string());
-    let started = start_run(app, state, id.clone(), prompt, Vec::new(), task.approval).await;
+    // Filed before it starts: a run may be over before this function is.
+    let run = LastRun::new(sessions::now_ms(), &Ok(id.clone()));
+    if let Err(error) = schedule::record(&state.paths.data_dir, &task.id, run, None) {
+        eprintln!("agion: {error}");
+    }
+    let started = start_run(app, state, id.clone(), prompt, Vec::new(), Some(task)).await;
     if let Err(error) = started {
         // Nothing was said in it: an empty conversation would only puzzle.
         let _ = remove_session(state, &id).await;
@@ -238,8 +291,20 @@ pub(crate) async fn run_task(
 
 /// Last start of each scheduled task, by task id.
 #[tauri::command]
-pub async fn get_task_runs(state: State<'_, AppState>) -> Result<crate::schedule::Runs, String> {
-    Ok(crate::schedule::load(&state.paths.data_dir))
+pub async fn get_task_runs(state: State<'_, AppState>) -> Result<schedule::Runs, String> {
+    let running = state.running.lock().await;
+    Ok(interrupted(schedule::load(&state.paths.data_dir), &running))
+}
+
+/// Agion was closed or killed during a run: nothing is left to file its end.
+fn interrupted(mut runs: schedule::Runs, running: &std::collections::HashSet<String>) -> schedule::Runs {
+    for run in runs.values_mut().filter(|run| run.state == RunState::Running) {
+        if !run.session_id.as_ref().is_some_and(|id| running.contains(id)) {
+            run.state = RunState::Failed;
+            run.error = Some("Agion s'est arrêté avant la fin.".into());
+        }
+    }
+    runs
 }
 
 /// Starts a scheduled task now, as the settings form has it, saved or not.
@@ -253,8 +318,8 @@ pub async fn run_task_now(
         return Err("Écris d'abord la demande de la tâche.".into());
     }
     let outcome = run_task(&app, state.inner(), &task).await;
-    let run = crate::schedule::LastRun::new(sessions::now_ms(), &outcome);
-    if let Err(error) = crate::schedule::record(&state.paths.data_dir, &task.id, run, None) {
+    let run = LastRun::new(sessions::now_ms(), &outcome);
+    if let Err(error) = schedule::record(&state.paths.data_dir, &task.id, run, None) {
         eprintln!("agion: {error}");
     }
     outcome
@@ -301,26 +366,33 @@ pub async fn send_message(
         .map(|()| false)
 }
 
-/// Drops everything after the last user message and answers it again.
+/// Answers the last user message again, or goes on with a run that broke off.
+/// A task's own run keeps the approval mode of its task.
 #[tauri::command]
 pub async fn regenerate(
     app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<(), String> {
-    start_run(&app, state.inner(), session_id, None, Vec::new(), None).await
+    let runs = schedule::load(&state.paths.data_dir);
+    let tasks = state.config.read().await.scheduled_tasks.clone();
+    let task = tasks.iter().find(|task| {
+        runs.get(&task.id)
+            .is_some_and(|run| run.state != RunState::Done && run.session_id.as_deref() == Some(&session_id))
+    });
+    start_run(&app, state.inner(), session_id, None, Vec::new(), task).await
 }
 
 /// Starts a run on a session. With `content` it appends a user message,
-/// without it the last user message is answered again. `approval` is the
-/// mode a scheduled task asks for its own run; None follows the settings.
+/// without it the last user message is answered again. `task` is the scheduled
+/// task it runs for, whose approval mode it takes.
 async fn start_run(
     app: &AppHandle,
     state: &AppState,
     session_id: String,
     content: Option<String>,
     attachments: Vec<crate::attachments::Attachment>,
-    approval: Option<config::ApprovalMode>,
+    task: Option<&config::ScheduledTask>,
 ) -> Result<(), String> {
     {
         let limit = run_limit(&*state.config.read().await);
@@ -328,7 +400,7 @@ async fn start_run(
         reserve_run(&mut running, &session_id, limit)?;
     }
     let result =
-        prepare_and_spawn(app, state, session_id.clone(), content, attachments, approval).await;
+        prepare_and_spawn(app, state, session_id.clone(), content, attachments, task).await;
     if result.is_err() {
         state.running.lock().await.remove(&session_id);
     }
@@ -398,7 +470,7 @@ async fn prepare_and_spawn(
     session_id: String,
     content: Option<String>,
     attachments: Vec<crate::attachments::Attachment>,
-    approval: Option<config::ApprovalMode>,
+    task: Option<&config::ScheduledTask>,
 ) -> Result<(), String> {
     let mut session = {
         let sessions = state.sessions.read().await;
@@ -407,12 +479,16 @@ async fn prepare_and_spawn(
             .cloned()
             .ok_or_else(|| "session introuvable".to_string())?
     };
-    let mut cfg = run_config(&*state.config.read().await, &session, approval);
+    let mut cfg = run_config(&*state.config.read().await, &session, task.and_then(|task| task.approval));
     // Joined files live outside the workspace: the agent may read them anyway.
     let attachments_dir = crate::attachments::dir(&state.paths.data_dir, &session_id)?;
     cfg.agent
         .extra_allowed_paths
         .push(attachments_dir.to_string_lossy().to_string());
+
+    for message in crate::plugins::apply(&mut cfg, &state.paths.data_dir) {
+        let _ = app.emit("agion://agent", AgentEvent::Warning { session_id: session_id.clone(), message });
+    }
 
     fit_local_context(&mut cfg, &state.http).await;
     let client = chat_client(app, state, &cfg, &session_id).await?;
@@ -442,7 +518,7 @@ async fn prepare_and_spawn(
         },
     );
 
-    spawn_run(app, state, cfg, client, session).await;
+    spawn_run(app, state, cfg, client, session, task.is_some()).await;
     Ok(())
 }
 
@@ -481,7 +557,8 @@ async fn chat_client(
     match cfg.model.provider {
         ModelProvider::Local => local_client(app, state, session_id).await,
         ModelProvider::Api => {
-            api_client(cfg, state.http.clone(), &state.paths.data_dir, session_id)
+            let profile = cfg.model.active().ok_or("Aucun profil API n'est choisi dans les réglages.")?;
+            ChatClient::for_profile(profile, state.http.clone(), &state.paths.data_dir, session_id)
         }
     }
 }
@@ -547,34 +624,9 @@ fn check_server_ready(status: &ServerStatus) -> Result<(), String> {
     }
 }
 
-fn api_client(
-    cfg: &Config,
-    http: reqwest::Client,
-    data_dir: &std::path::Path,
-    session_id: &str,
-) -> Result<ChatClient, String> {
-    let profile = cfg
-        .model
-        .active()
-        .filter(|profile| !profile.base_url.is_empty() && !profile.model.is_empty())
-        .ok_or("Le profil API est incomplet : renseigne l'URL et le modèle dans les réglages.")?;
-    let api_key = if profile.api_key.is_empty() {
-        std::env::var("AGION_API_KEY").ok()
-    } else {
-        Some(profile.api_key.clone())
-    };
-    Ok(ChatClient::from_url(profile.base_url.clone(), http)
-        .with_api_key(api_key)
-        .with_model(Some(profile.model.clone()))
-        .with_meter(crate::llm::Meter {
-            data_dir: data_dir.to_path_buf(),
-            profile: profile.id.clone(),
-            session: Some(session_id.to_string()),
-        }))
-}
-
-/// Appends the user message, or with None drops everything after the last
-/// user message so it is answered again.
+/// Appends the user message, or with None drops the answer to the last one so
+/// it is written again. The steps before that answer stay: a mail sent or a
+/// command run must not be done twice.
 fn record_message(session: &mut Session, content: Option<String>) -> Result<(), String> {
     match content {
         Some(content) => {
@@ -587,7 +639,11 @@ fn record_message(session: &mut Session, content: Option<String>) -> Result<(), 
                 .iter()
                 .rposition(|message| message.role == "user")
                 .ok_or("aucun message à relancer")?;
-            session.messages.truncate(last_user + 1);
+            let steps = session.messages[last_user..]
+                .iter()
+                .rposition(|message| message.role != "assistant" || message.tool_calls.iter().flatten().next().is_some())
+                .unwrap_or(0);
+            session.messages.truncate(last_user + steps + 1);
         }
     }
     session.touch();
@@ -600,6 +656,7 @@ async fn spawn_run(
     cfg: Config,
     client: ChatClient,
     mut session: Session,
+    unattended: bool,
 ) {
     let session_id = session.id.clone();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -608,7 +665,7 @@ async fn spawn_run(
         .lock()
         .await
         .insert(session_id.clone(), cancel.clone());
-    let host = TauriHost::new(app.clone(), state.clone(), cancel, session_id.clone());
+    let host = TauriHost::new(app.clone(), state.clone(), cancel, session_id.clone(), unattended);
 
     let app_clone = app.clone();
     let state_clone = state.clone();
@@ -623,12 +680,20 @@ async fn spawn_run(
             &state_clone.paths.resource_dir,
         )
         .await;
+        host.file_end(&outcome);
         if let Err(error) = &outcome {
             let message = match error {
                 AgentError::Cancelled => "Génération annulée.".to_string(),
+                AgentError::Unanswered(summary) => format!(
+                    "Sans réponse de ta part en cinq minutes, le travail s'est arrêté à cette étape : {summary}. Relance pour la reprendre."
+                ),
                 AgentError::Llm(e) => format!("{e}"),
             };
-            let stop = if matches!(error, AgentError::Cancelled) { "cancelled" } else { "error" };
+            let stop = match error {
+                AgentError::Cancelled => "cancelled",
+                AgentError::Unanswered(_) => "unanswered",
+                AgentError::Llm(_) => "error",
+            };
             host.log_end(stop, None, None, Some(&message));
             let _ = app_clone.emit(
                 "agion://agent",
@@ -860,6 +925,43 @@ mod tests {
             record_message(&mut empty, None).unwrap_err(),
             "aucun message à relancer"
         );
+    }
+
+    /// "Relancer" after a run that broke off once its mail was sent.
+    #[test]
+    fn relaunching_keeps_the_steps_already_done() {
+        let call = |id: &str| -> crate::sessions::ToolCall {
+            serde_json::from_value(json!({"id": id, "type": "function", "function": {"name": "run_command", "arguments": "{}"}})).unwrap()
+        };
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Envoie le rapport"));
+        session.messages.push(Message::assistant(None, None, vec![call("c1")]));
+        session.messages.push(Message::tool("c1".into(), "run_command".into(), "envoyé".into()));
+        session.messages.push(Message::assistant(Some("Le rapport est".into()), None, Vec::new()));
+        record_message(&mut session, None).unwrap();
+        let roles: Vec<&str> = session.messages.iter().map(|message| message.role.as_str()).collect();
+        assert_eq!(roles, ["user", "assistant", "tool"], "only the answer goes");
+
+        // Killed during a call: the call stays, for the model to check its effect.
+        session.messages.push(Message::assistant(None, None, vec![call("c2")]));
+        record_message(&mut session, None).unwrap();
+        assert_eq!(session.messages.len(), 4);
+    }
+
+    #[test]
+    fn a_task_is_told_how_its_run_ended() {
+        assert_eq!(run_end(&Ok(()), None), (RunState::Done, None));
+        assert_eq!(run_end(&Ok(()), Some("limite atteinte".into())), (RunState::Failed, Some("limite atteinte".into())));
+        let blocked = Err(AgentError::Unanswered("Écrire a.txt".into()));
+        assert_eq!(run_end(&blocked, None), (RunState::Blocked, Some("Écrire a.txt".into())));
+        assert_eq!(run_end(&Err(AgentError::Cancelled), None).0, RunState::Failed);
+
+        // Still filed as running, but nothing runs: Agion was killed meanwhile.
+        let run = |id: &str| LastRun::new(1, &Ok(id.to_string()));
+        let runs = schedule::Runs::from([("a".into(), run("vivante")), ("b".into(), run("tuée"))]);
+        let shown = interrupted(runs, &std::collections::HashSet::from(["vivante".to_string()]));
+        assert_eq!((shown["a"].state, shown["b"].state), (RunState::Running, RunState::Failed));
+        assert!(shown["b"].error.is_some());
     }
 
     #[test]

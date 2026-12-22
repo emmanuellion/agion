@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useState } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Config, ScheduledTask } from "../../lib/types";
 import { api } from "../../lib/api";
@@ -113,17 +113,25 @@ test("a task can repeat by the hour, be switched off and be removed", () => {
   expect(tasks.map((task) => task.id)).toEqual(["autre"]);
 });
 
-test("each task shows how its last start went", async () => {
+test("each task shows where its last start stands, up to its end", async () => {
   const at = new Date(2026, 11, 7, 9, 0).getTime();
   vi.mocked(api.getTaskRuns).mockResolvedValue({
-    veille: { at, session_id: "s1", error: null },
-    panne: { at, session_id: null, error: "Le serveur local est arrêté." },
+    veille: { at, session_id: "s1", state: "running", error: null },
+    panne: { at, session_id: null, state: "failed", error: "Le serveur local est arrêté." },
   });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   render(<Harness initial={[VEILLE, { ...VEILLE, id: "panne" }, { ...VEILLE, id: "neuve" }]} />);
-  await waitFor(() => expect(screen.getByText("Dernier lancement le 7 déc., 09:00")).toBeTruthy());
-  const failed = screen.getByText("Échec le 7 déc., 09:00 : Le serveur local est arrêté.");
+  await screen.findByText(/^En cours depuis le 7 déc., 09:00/);
+  const failed = screen.getByText("Échec, lancée le 7 déc., 09:00 : Le serveur local est arrêté.");
   expect(failed.className).toContain("is-failed");
   expect(screen.getByText("Jamais lancée")).toBeTruthy();
+
+  vi.mocked(api.getTaskRuns).mockResolvedValue({
+    veille: { at, session_id: "s1", state: "done", error: null },
+  });
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  expect(screen.getByText("Terminée, lancée le 7 déc., 09:00")).toBeTruthy();
+  vi.useRealTimers();
 });
 
 test("a task is started now as the form has it, and a refusal is shown", async () => {
@@ -138,13 +146,11 @@ test("a task is started now as the form has it, and a refusal is shown", async (
   });
   fireEvent.click(first);
 
-  await waitFor(() =>
-    expect(screen.getByText("Lancée : sa conversation est dans la liste.")).toBeTruthy(),
-  );
+  // Its last start is read again, and shown in place of the launch.
+  await waitFor(() => expect(api.getTaskRuns).toHaveBeenCalledTimes(2));
+  expect(screen.queryByText("Lancement")).toBeNull();
   // The request just typed, not the one saved.
   expect(api.runTaskNow).toHaveBeenCalledWith(expect.objectContaining({ prompt: "Résume tout." }));
-  // Its last start is read again.
-  expect(api.getTaskRuns).toHaveBeenCalledTimes(2);
 
   fireEvent.click(first);
   const refusal = await screen.findByText("Crédit épuisé");

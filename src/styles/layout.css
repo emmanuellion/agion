@@ -345,6 +345,10 @@
   padding: var(--s2) var(--s3) var(--s3) var(--s2);
 }
 
+.sidebar__update {
+  margin: var(--s2) var(--s3) 0;
+}
+
 .sidebar__status {
   display: flex;
   flex: 1;

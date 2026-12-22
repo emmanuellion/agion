@@ -373,6 +373,20 @@ pub fn clear_reference(data_dir: &Path, profile: &str) -> Result<Summary, String
     })
 }
 
+/// Prices the user gave for the models of a connection, in words.
+pub fn prices(data_dir: &Path, profile: &str) -> BTreeMap<String, String> {
+    let mut ledger = {
+        let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        load(data_dir)
+    };
+    let Some(entry) = ledger.profiles.remove(profile) else { return BTreeMap::new() };
+    let currency = entry.currency.unwrap_or_default();
+    let words = |price: Price| {
+        format!("{} en entrée et {} en sortie par million de tokens {currency}", price.input, price.output)
+    };
+    entry.prices.into_iter().map(|(model, price)| (model, words(price).trim_end().to_string())).collect()
+}
+
 /// Sets the price of a model, or forgets it with None. `currency` is the one
 /// the prices are in, when the caller knows it.
 pub fn set_price(

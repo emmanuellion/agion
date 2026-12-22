@@ -102,6 +102,21 @@
   margin-top: var(--s4);
 }
 
+.question__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin: var(--s3) 0;
+}
+
+/* A long answer wraps instead of widening the card. */
+.question__choices .button {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  text-align: left;
+}
+
 .approval__hint {
   margin-right: auto;
   color: var(--text-2);

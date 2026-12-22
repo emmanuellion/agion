@@ -1,6 +1,37 @@
 # Évaluation de l'agent
 
-`tasks.json` contient 30 tâches de non-régression couvrant chemins, fichiers,
+Deux jeux : `tasks.json` vérifie que chaque outil d'Agion marche encore, et
+`compare/` compare Agion à d'autres agents.
+
+## Comparer des agents
+
+Python 3.10 ou plus. Sur Mac, celui d'Agion convient (après `npm run prepare:python`) :
+remplacer `python` par `vendor/python/macos/python/bin/python3`.
+
+```bash
+python -X utf8 evals/compare/compare.py --self-test          # les tâches elles-mêmes, sans modèle
+cargo build --manifest-path src-tauri/Cargo.toml --release --bin agion-eval
+npm install --prefix DOSSIER @earendil-works/pi-coding-agent  # facultatif, pour Pi
+python -X utf8 evals/compare/compare.py --agents agion pi --pi-dir DOSSIER --runs 3 --out evals/results/NOM
+```
+
+Les 20 tâches de `compare/tasks.py` et les 10 de `compare/hard.py` jugent le résultat, pas la méthode : code à
+corriger ou à écrire avec des tests cachés, Git, données sales, consignes cachées
+dans un fichier, question sans réponse. Le modèle est celui de la connexion active
+d'Agion, le même pour tous. Un autre agent s'ajoute par sa ligne de commande :
+`--agents "autre=agent --cwd {workspace} --file {prompt_file}"`.
+
+`--hard` ne lance que les 10 difficiles, et `--filter cron,http` que les tâches dont
+le nom contient un de ces textes. Quand le service refuse les demandes (clé ou
+solde), la comparaison s'arrête et ces passages ne sont pas comptés.
+
+`--out` écrit `tableau.md`, `resultats.jsonl` et `traces/`, la conversation de
+chaque passage. C'est là qu'on voit pourquoi un agent est lent. Ne publie pas les
+traces sans les relire : elles contiennent des chemins de l'ordinateur.
+
+## Vérifier les outils d'Agion
+
+`tasks.json` contient 43 tâches de non-régression couvrant chemins, fichiers,
 recherche, RAG, Git, patchs, tests, LSP, navigateur, injection de prompt,
 Office, mémoire, mode plan, validation d'outils, sandbox et vérification finale.
 

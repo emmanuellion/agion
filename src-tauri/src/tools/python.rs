@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use super::shell::{decoded, timed_out};
 use super::{str_arg, str_or, truncate_chars, u64_or, ToolContext};
+use crate::sandbox::Captured;
 
 const OFFICE_PACKAGES: &[&str] = &[
     "python-docx",
@@ -50,6 +52,13 @@ pub fn bundled_in(resource_dir: &std::path::Path) -> Option<PathBuf> {
     python.exists().then_some(python)
 }
 
+/// Folder of the Python that Agion brings, if any.
+pub(crate) fn own_folder(ctx: &ToolContext) -> Option<PathBuf> {
+    let venv = venv_python(ctx);
+    let python = if venv_override(ctx).exists() && venv.exists() { venv } else { bundled_python(ctx)? };
+    python.parent().map(Path::to_path_buf)
+}
+
 /// Interpreter used by run_python / inspect_artifact: bundled runtime first,
 /// then a venv created from it (if the bundled packages are incomplete), then
 /// the system Python as a development fallback.
@@ -68,6 +77,54 @@ pub(crate) async fn interpreter(
     }
     let (program, prefix) = base_python().await?;
     Ok((PathBuf::from(program), prefix, "system".to_string()))
+}
+
+/// Runs one of Agion's own scripts: the request goes in on stdin, the last
+/// line of stdout comes back as JSON. Outside the sandbox, since the code is
+/// ours and the paths went through the guard.
+pub(super) async fn own_script(
+    ctx: &ToolContext,
+    script: &str,
+    request: &Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    use tokio::io::AsyncWriteExt;
+    let (python, prefix, _) = interpreter(ctx).await?;
+    let mut command = tokio::process::Command::new(&python);
+    command
+        .args(&prefix)
+        .arg("-c")
+        .arg(script)
+        // Avec -c, Python importe d'abord depuis son dossier courant : pas celui de l'app.
+        .current_dir(&ctx.data_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1");
+    no_window(&mut command);
+    let mut child = command.spawn().map_err(|e| format!("impossible de lancer Python : {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("entrée de Python indisponible")?;
+    let input = request.to_string();
+    let output = tokio::time::timeout(timeout, async move {
+        // Written before reading: the scripts read all of it first.
+        let _ = stdin.write_all(input.as_bytes()).await;
+        drop(stdin);
+        child.wait_with_output().await
+    })
+    .await
+    .map_err(|_| format!("délai de {} s dépassé", timeout.as_secs()))?
+    .map_err(|e| format!("impossible de lancer Python : {e}"))?;
+    let parsed: Value = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .last()
+        .and_then(|line| serde_json::from_str(line).ok())
+        .ok_or_else(|| truncate_chars(String::from_utf8_lossy(&output.stderr).trim(), 600).0)?;
+    match parsed["error"].as_str() {
+        Some(error) => Err(error.to_string()),
+        None => Ok(parsed),
+    }
 }
 
 #[cfg(windows)]
@@ -107,9 +164,13 @@ async fn capture(
     no_window(&mut command);
     let started = Instant::now();
     match crate::sandbox::output_within(command, Duration::from_secs(timeout_secs)).await {
-        Ok(None) => Err(format!("processus interrompu après {timeout_secs}s")),
         Err(error) => Err(format!("impossible de lancer le processus : {error}")),
-        Ok(Some(output)) => Ok((output, started.elapsed().as_millis() as u64)),
+        Ok(Captured { status: None, stdout, stderr }) => {
+            Err(timed_out("processus interrompu", timeout_secs, &stdout, &stderr))
+        }
+        Ok(Captured { status: Some(status), stdout, stderr }) => {
+            Ok((std::process::Output { status, stdout, stderr }, started.elapsed().as_millis() as u64))
+        }
     }
 }
 
@@ -293,6 +354,11 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let runs_dir = crate::sandbox::scratch_dir(&ctx.data_dir);
     std::fs::create_dir_all(&runs_dir)
         .map_err(|e| format!("création du dossier de scripts impossible : {e}"))?;
+    // The script is not in the folder it runs in: Python would not find the
+    // modules of the project.
+    let inherited = std::env::var_os("PYTHONPATH").unwrap_or_default();
+    let modules = std::env::join_paths(std::iter::once(cwd.path.clone()).chain(std::env::split_paths(&inherited)))
+        .map_err(|e| format!("dossier refusé par Python : {e}"))?;
     let script = runs_dir.join(format!("run-{}.py", uuid::Uuid::new_v4()));
     std::fs::write(&script, code.as_bytes())
         .map_err(|e| format!("écriture du script impossible : {e}"))?;
@@ -316,7 +382,11 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
             ("PYTHONIOENCODING".to_string(), "utf-8".to_string()),
             ("PYTHONUTF8".to_string(), "1".to_string()),
             ("MPLBACKEND".to_string(), "Agg".to_string()),
+            ("PYTHONPATH".to_string(), modules.to_string_lossy().to_string()),
+            // No __pycache__ left in the user's folder.
+            ("PYTHONDONTWRITEBYTECODE".to_string(), "1".to_string()),
         ];
+        let started = Instant::now();
         let result = tokio::task::spawn_blocking(move || {
             crate::sandbox::run_windows(
                 &program_for_sandbox,
@@ -324,7 +394,7 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
                 &cwd_path,
                 &workspace,
                 &data_dir,
-                timeout_secs,
+                Duration::from_secs(timeout_secs),
                 &envs,
             )
         })
@@ -332,27 +402,29 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         .map_err(|error| format!("tâche sandbox interrompue : {error}"))?;
         let _ = std::fs::remove_file(&script);
         let output = result?;
-        let (stdout, cut_out) = truncate_chars(&String::from_utf8_lossy(&output.stdout), 20_000);
-        let (stderr, cut_err) = truncate_chars(&String::from_utf8_lossy(&output.stderr), 20_000);
+        let Some(status) = output.status else {
+            return Err(timed_out("processus interrompu", timeout_secs, &output.stdout, &output.stderr));
+        };
+        let (stdout, stderr, truncated) = decoded(&output.stdout, &output.stderr);
         return Ok(json!({
             "purpose": purpose,
             "cwd": pretty_cwd,
             "environment": environment,
             "python": program.to_string_lossy(),
-            "exit_code": output.status.code(),
-            "success": output.status.success(),
+            "exit_code": status.code(),
+            "success": status.success(),
             "stdout": stdout,
             "stderr": stderr,
-            "truncated": cut_out || cut_err,
-            "duration_ms": output.duration_ms,
-            "sandbox": output.backend
+            "truncated": truncated,
+            "duration_ms": started.elapsed().as_millis() as u64,
+            "sandbox": "AppContainer"
         }));
     }
 
     let mut command = crate::sandbox::python_command(
         &program,
         &prefix,
-        &cwd.path,
+        crate::sandbox::writable(&cwd.path, &ctx.guard.workspace),
         &ctx.data_dir,
         ctx.sandbox_enabled,
     );
@@ -360,18 +432,19 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         .arg("-u")
         .arg(&script)
         .current_dir(&cwd.path)
+        .env_remove("AGION_API_KEY")
         .env("AGION_WORKSPACE", &ctx.workspace)
         .env("PYTHONUNBUFFERED", "1")
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUTF8", "1")
-        .env("MPLBACKEND", "Agg");
+        .env("MPLBACKEND", "Agg")
+        .env("PYTHONPATH", modules)
+        .env("PYTHONDONTWRITEBYTECODE", "1");
 
     let result = capture(command, timeout_secs).await;
     let _ = std::fs::remove_file(&script);
     let (output, duration_ms) = result?;
-
-    let (stdout, cut_out) = truncate_chars(&String::from_utf8_lossy(&output.stdout), 20_000);
-    let (stderr, cut_err) = truncate_chars(&String::from_utf8_lossy(&output.stderr), 20_000);
+    let (stdout, stderr, truncated) = decoded(&output.stdout, &output.stderr);
 
     Ok(json!({
         "purpose": purpose,
@@ -382,7 +455,7 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         "success": output.status.success(),
         "stdout": stdout,
         "stderr": stderr,
-        "truncated": cut_out || cut_err,
+        "truncated": truncated,
         "duration_ms": duration_ms,
     }))
 }

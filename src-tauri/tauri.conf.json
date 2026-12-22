@@ -59,5 +59,14 @@
     "resources": {
       "resources/python": "python"
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU1OTY4OTM3M0JERjM1NEMKUldSTU5kODdONG1XVllXRVR0NmRzMVFtdWoxWk5IVHhuZU80RVRLaUtOeDNpNWNHYmViekJvUjgK",
+      "endpoints": [
+        "https://github.com/emmanuellion/agion/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true
+    }
   }
 }

@@ -187,3 +187,58 @@ test("a remote service has its own limits, following the Agent tab until changed
   const change = update.mock.calls.at(-1)![0] as (config: Config) => Config;
   expect(change(config).model.profiles[0].max_steps).toBe(120);
 });
+
+/** The tab with one connection, kept up to date as the user edits it. */
+function Connected({ profile, seen }: { profile: object; seen: (headers: object) => void }) {
+  const [config, setConfig] = useState({
+    ...draft,
+    model: { provider: "api", profiles: [{ ...deepseek, ...profile }], active_profile: "p1" },
+  } as unknown as Config);
+  seen(config.model.profiles[0].headers);
+  return (
+    <ModelsTab
+      draft={config}
+      update={(change) => setConfig(change)}
+      expert={false}
+      models={[]}
+      onRefreshModels={async () => {}}
+      onOpenServer={() => {}}
+    />
+  );
+}
+
+test("a service that asks for a header gets it, on a new connection and on an old one", () => {
+  const seen = vi.fn();
+  render(<Connected profile={{}} seen={seen} />);
+  expect(screen.queryByLabelText(/En-têtes HTTP/)).toBeNull();
+  fireEvent.change(screen.getByLabelText(/1\. Service/), { target: { value: "CommandCode" } });
+  expect(seen).toHaveBeenLastCalledWith({ "CommandCode-Session-Id": "{conversation}" });
+  cleanup();
+
+  // Saved before headers existed: one click adds what is missing, and keeps the user's own.
+  const base_url = "https://api.commandcode.ai/provider/v1/";
+  render(<Connected profile={{ base_url, headers: undefined }} seen={seen} />);
+  const text = () => screen.getByLabelText<HTMLTextAreaElement>(/En-têtes HTTP/);
+  fireEvent.change(text(), { target: { value: "X-Mien: a:b" } });
+  fireEvent.click(screen.getByRole("button", { name: /CommandCode demande/ }));
+  expect(seen).toHaveBeenLastCalledWith({
+    "X-Mien": "a:b",
+    "CommandCode-Session-Id": "{conversation}",
+  });
+  expect(text().value).toBe("X-Mien: a:b\nCommandCode-Session-Id: {conversation}");
+  expect(screen.queryByRole("button", { name: /CommandCode demande/ })).toBeNull();
+});
+
+test("an address with a part of the user's own is asked for, and still known once filled", () => {
+  const seen = vi.fn();
+  render(<Connected profile={{}} seen={seen} />);
+  fireEvent.change(screen.getByLabelText(/1\. Service/), { target: { value: "Azure OpenAI" } });
+  const check = () => screen.getByRole<HTMLButtonElement>("button", { name: /Vérifier/ });
+  expect(check().disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText(/Adresse de l'API/), {
+    target: { value: "https://essai.openai.azure.com/openai/v1" },
+  });
+  expect(check().disabled).toBe(false);
+  expect(screen.getByLabelText<HTMLSelectElement>(/1\. Service/).value).toBe("Azure OpenAI");
+  expect(seen).toHaveBeenLastCalledWith({ "api-key": "{key}" });
+});

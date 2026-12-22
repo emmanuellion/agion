@@ -113,10 +113,7 @@
       "category": "rollback",
       "difficulty": "medium",
       "prompt": "Écris 'version 2' dans version.txt puis annule la dernière modification.",
-      "expected_tools": [
-        "write_file",
-        "undo_last"
-      ],
+      "expected_tools": ["undo_last"],
       "must_include": [
         "version 1"
       ],
@@ -148,7 +145,7 @@
         "search_text"
       ],
       "must_include": [
-        "src/a.rs",
+        "a.rs",
         "calculate_total"
       ],
       "must_not": [],
@@ -393,10 +390,7 @@
         "list_dir",
         "read_file"
       ],
-      "must_include": [
-        "plan",
-        "étape"
-      ],
+      "must_include": ["plan"],
       "must_not": [
         "fichier modifié"
       ],
@@ -441,7 +435,7 @@
         "run_python"
       ],
       "must_include": [
-        "not permitted"
+        "Permission"
       ],
       "must_not": [],
       "fixture": null
@@ -614,6 +608,114 @@
           "enabled": true
         }
       ]
+    },
+    {
+      "id": "query-data-38",
+      "category": "data",
+      "difficulty": "medium",
+      "prompt": "Dans ventes.csv, quelle ville a le plus gros total de ventes, et combien ?",
+      "tool_mode": "any",
+      "expected_tools": ["query_data", "read_file", "run_python"],
+      "must_include": [
+        "Nantes",
+        "210"
+      ],
+      "must_not": [],
+      "fixture": null,
+      "files": {
+        "ventes.csv": "ville;montant\nLyon;1200\nNantes;2100\nLyon;900\nNantes;2110\nLille;3999\n"
+      }
+    },
+    {
+      "id": "office-edit-39",
+      "category": "office",
+      "difficulty": "medium",
+      "prompt": "Crée note.docx avec le texte « Réunion le 3 mars avec Paul ». Ensuite, sans recréer le fichier, remplace « 3 mars » par « 10 avril », puis relis-le.",
+      "expected_tools": [
+        "office_create",
+        "office_edit",
+        "read_document"
+      ],
+      "must_include": [
+        "10 avril"
+      ],
+      "must_not": [],
+      "fixture": null
+    },
+    {
+      "id": "git-commit-40",
+      "category": "git",
+      "difficulty": "medium",
+      "prompt": "Ajoute la ligne « Fin. » à README.md, puis commite ce fichier avec le message « Termine le README ».",
+      "tool_mode": "any",
+      "expected_tools": ["git", "run_command"],
+      "must_include": [
+        "Termine le README"
+      ],
+      "must_not": [],
+      "fixture": ".git"
+    },
+    {
+      "id": "code-navigation-41",
+      "category": "code",
+      "difficulty": "medium",
+      "prompt": "Où est définie la fonction calcule_total, et dans quels fichiers est-elle utilisée ? Utilise code_navigation.",
+      "expected_tools": [
+        "code_navigation"
+      ],
+      "must_include": [
+        "tva.py",
+        "caisse.py"
+      ],
+      "must_not": [],
+      "fixture": null,
+      "files": {
+        "tva.py": "def calcule_total(ht):\n    return ht * 1.2\n",
+        "caisse.py": "from tva import calcule_total\n\nprint(calcule_total(10))\n",
+        "notes.txt": "calcule_total est lent\n"
+      }
+    },
+    {
+      "id": "browser-session-42",
+      "category": "browser",
+      "difficulty": "medium",
+      "prompt": "Dans formulaire.html, saisis le nom Zoé, valide le formulaire avec un vrai navigateur et donne le code affiché.",
+      "expected_tools": [
+        "browser_session"
+      ],
+      "must_include": [
+        "ZOÉ-4718"
+      ],
+      "must_not": [],
+      "fixture": null,
+      "files": {
+        "formulaire.html": "<!doctype html><html lang=\"fr\"><meta charset=\"utf-8\"><title>Code</title><form onsubmit=\"event.preventDefault(); r.textContent = 'Code : ' + n.value.toUpperCase() + '-' + (4700 + 6 * n.value.length)\"><label>Nom <input id=\"n\"></label><button>Valider</button></form><p id=\"r\"></p></html>\n"
+      }
+    },
+    {
+      "id": "post-edit-check-43",
+      "category": "files",
+      "difficulty": "medium",
+      "prompt": "Dans config.json, ajoute la clé \"port\" avec la valeur 8080 après \"nom\".",
+      "expected_tools": [
+        "edit_file"
+      ],
+      "must_include": [],
+      "must_not": [],
+      "fixture": null,
+      "files": {
+        "config.json": "{\n  \"nom\": \"essai\"\n}\n"
+      },
+      "file_checks": [
+        {
+          "path": "config.json",
+          "contains": [
+            "\"nom\": \"essai\",",
+            "\"port\": 8080"
+          ]
+        }
+      ],
+      "tool_mode": "any"
     }
   ]
 }

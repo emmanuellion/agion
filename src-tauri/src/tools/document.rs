@@ -1,5 +1,4 @@
 use serde_json::{json, Value};
-use std::process::Stdio;
 use std::time::Duration;
 
 use super::{opt_str, str_arg, u64_or, ToolContext};
@@ -19,41 +18,9 @@ pub async fn read(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         "max_chars": u64_or(args, "max_chars", 12_000).clamp(500, 50_000),
     });
 
-    let (python, prefix, _) = super::python::interpreter(ctx).await?;
-    let mut command = tokio::process::Command::new(&python);
-    command
-        .args(&prefix)
-        .arg("-c")
-        .arg(include_str!("read_document.py"))
-        .arg(request.to_string())
-        // Avec -c, Python importe d'abord depuis son dossier courant : pas celui de l'app.
-        .current_dir(&ctx.data_dir)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .env("PYTHONIOENCODING", "utf-8")
-        .env("PYTHONUTF8", "1");
-    #[cfg(windows)]
-    command.creation_flags(crate::server::CREATE_NO_WINDOW);
-
-    let output = tokio::time::timeout(TIMEOUT, command.output())
+    let mut parsed = super::python::own_script(ctx, include_str!("read_document.py"), &request, TIMEOUT)
         .await
-        .map_err(|_| "lecture du document interrompue après 60 s".to_string())?
-        .map_err(|e| format!("impossible de lancer Python : {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut parsed: Value = stdout
-        .lines()
-        .last()
-        .and_then(|line| serde_json::from_str(line).ok())
-        .ok_or_else(|| {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            format!(
-                "lecture du document impossible : {}",
-                super::truncate_chars(stderr.trim(), 600).0
-            )
-        })?;
-    if let Some(error) = parsed["error"].as_str() {
-        return Err(format!("lecture de « {shown} » impossible : {error}"));
-    }
+        .map_err(|error| format!("lecture de « {shown} » impossible : {error}"))?;
     parsed["path"] = json!(shown);
     Ok(parsed)
 }

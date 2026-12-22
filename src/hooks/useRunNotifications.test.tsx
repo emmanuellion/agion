@@ -22,6 +22,10 @@ vi.mock("@tauri-apps/plugin-notification", () => ({
     return { unregister: async () => {} };
   },
 }));
+let visible = true;
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({ isVisible: async () => visible }),
+}));
 const showWindow = vi.fn(async () => {});
 vi.mock("../lib/api", () => ({ api: { showWindow: () => showWindow() } }));
 
@@ -34,6 +38,7 @@ const approval = { session_id: "b", call_id: "c1", summary: "Envoyer le mail" } 
 let focused = false;
 beforeEach(() => {
   focused = false;
+  visible = true;
   plugin.granted = true;
   plugin.answer = "granted";
   vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
@@ -92,6 +97,16 @@ test("nothing is sent while the window has the focus, and permission waits for a
   await act(async () => {});
   expect(requestPermission).toHaveBeenCalledTimes(1);
   expect(sendNotification).not.toHaveBeenCalled();
+});
+
+test("a hidden window that says it has the focus still notifies", async () => {
+  const { rerender } = setup();
+  focused = true;
+  visible = false;
+  rerender({ runs: { b: { state: "running" } }, failed: false });
+  rerender({ runs: { b: { state: "done" } }, failed: false });
+  await act(async () => {});
+  expect(sendNotification).toHaveBeenCalledTimes(1);
 });
 
 test("a click on a notification opens its conversation and brings the window back", async () => {

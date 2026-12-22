@@ -3,22 +3,28 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
+use crate::config::AllowRule;
 use crate::security::PathGuard;
 
 pub mod artifact;
 pub mod browser;
+pub mod browser_session;
 mod catalog;
+pub mod data;
 pub mod diagnostics;
 pub mod document;
 pub mod files;
 pub mod git;
 pub mod image;
+pub mod lean;
+pub mod navigation;
 pub mod office;
 pub mod outline;
 pub mod patch;
 pub mod project;
 pub mod python;
 pub mod schema;
+pub mod screen;
 pub mod shell;
 pub mod test_runner;
 pub mod web;
@@ -77,6 +83,10 @@ pub enum Requires {
     Vision,
     /// Chrome, Edge or Chromium on this computer.
     Browser,
+    /// An enabled skill too long to be in the prompt.
+    Skills,
+    /// Someone to answer: not in a sub-agent.
+    User,
 }
 
 type BlockingFn = fn(&ToolContext, &Value) -> Result<Value, String>;
@@ -123,6 +133,12 @@ pub struct ToolContext {
     pub subagents: bool,
     /// The model reads images (view_image).
     pub vision: bool,
+    /// Longest result the model gets, in characters: read_file stops there.
+    pub output_cap: usize,
+    /// Enabled skills, by id (load_skill).
+    pub skills: Vec<String>,
+    /// Someone can answer a question (ask_user).
+    pub user: bool,
     /// Tools of the MCP servers, discovered at the start of a run.
     pub mcp: crate::mcp::Tools,
 }
@@ -151,6 +167,9 @@ impl ToolContext {
             sandbox_enabled: cfg.agent.sandbox_enabled,
             subagents: cfg.agent.subagents_enabled,
             vision: cfg.vision(),
+            output_cap: cfg.agent.max_tool_output_chars,
+            skills: cfg.agent.enabled_skills.clone(),
+            user: true,
             mcp: Default::default(),
         }
     }
@@ -173,6 +192,8 @@ impl ToolContext {
             Requires::Subagents => self.subagents,
             Requires::Vision => self.vision,
             Requires::Browser => browser::available(),
+            Requires::Skills => crate::skills::has_long(&self.data_dir, &self.skills),
+            Requires::User => self.user,
         }
     }
 
@@ -225,6 +246,8 @@ pub struct ApprovalRequest {
     pub risk: Risk,
     pub summary: String,
     pub reason: String,
+    /// What « Toujours autoriser » would cover; None when it is not offered.
+    pub always: Option<AllowRule>,
 }
 
 /// Row of the tool list shown in the settings.
@@ -271,13 +294,21 @@ impl ToolRegistry {
         builtin.chain(mcp).collect()
     }
 
-    /// Changes something: refused in plan mode and by sub-agents.
-    pub fn mutates(ctx: &ToolContext, name: &str) -> bool {
-        match ctx.mcp_tool(name) {
-            Some(tool) => !tool.read_only,
-            // browse asks first (Write risk) but changes nothing: plan mode may use it.
-            None if name == "browse" => false,
-            None => Self::find(name).is_some_and(|spec| spec.risk.mutates()),
+    /// Changes something: refused in plan mode and by sub-agents that only read.
+    pub fn mutates(ctx: &ToolContext, name: &str, args: &Value) -> bool {
+        if let Some(tool) = ctx.mcp_tool(name) {
+            return !tool.read_only;
+        }
+        let action = args["action"].as_str().unwrap_or_default();
+        match name {
+            // These ask first (Write risk) but change nothing: plan mode may use them.
+            "browse" | "screenshot" => false,
+            "clipboard" => action == "write",
+            "browser_session" => browser_session::acts(action),
+            "code_navigation" => action == "rename",
+            // Its own writes ask one by one; here, it tells that files may change.
+            "delegate" => bool_or(args, "write", false),
+            _ => Self::find(name).is_some_and(|spec| call_risk(ctx, spec, args).mutates()),
         }
     }
 
@@ -310,11 +341,65 @@ impl ToolRegistry {
         };
         let paths = resolve_paths(ctx, spec, args);
         Assessment {
-            risk: html_page(spec, args, &paths, escalate(spec.risk, &paths)),
+            risk: html_page(spec, args, &paths, escalate(call_risk(ctx, spec, args), &paths)),
             summary: summarize(spec, args, &paths),
             outside: paths.outside,
             invalid: paths.invalid,
         }
+    }
+
+    /// What « Toujours autoriser » would cover for this call: the command, the
+    /// site, or the tool. None for what is asked each time: a deletion, an
+    /// access outside the workspace, a command that holds a key.
+    pub fn allow_rule(ctx: &ToolContext, name: &str, args: &Value, assessment: &Assessment) -> Option<AllowRule> {
+        if assessment.outside || assessment.invalid.is_some() || assessment.risk == Risk::Destructive {
+            return None;
+        }
+        let tool = name.to_string();
+        if ctx.mcp_tool(name).is_some() {
+            return Some(AllowRule { tool, label: assessment.summary.clone(), ..Default::default() });
+        }
+        let spec = Self::find(name)?;
+        let action = args["action"].as_str().unwrap_or_default();
+        let site = |url: &str| match url::Url::parse(url) {
+            Ok(url) if matches!(url.scheme(), "http" | "https") => url.origin().ascii_serialization(),
+            _ => "les fichiers locaux".to_string(),
+        };
+        let mut folder = String::new();
+        if assessment.risk == Risk::Shell || name == "git" {
+            let cwd = ctx.guard.resolve(&str_or(args, "cwd", ".")).ok()?;
+            folder = cwd.path.to_string_lossy().to_string();
+        }
+        let (target, label) = match name {
+            "run_command" => {
+                // The whole command, never its beginning: « git push » must not
+                // open the way to « git push --force », nor to « && … ».
+                let command = args["command"].as_str()?.trim();
+                if command.is_empty() || crate::redact::secrets(command) != command {
+                    return None;
+                }
+                (command.to_string(), format!("la commande « {} »", truncate_chars(command, 80).0))
+            }
+            "http_request" => {
+                let target = format!("{} {}", str_or(args, "method", "GET").to_uppercase(), site(args["url"].as_str()?));
+                (target.clone(), format!("les requêtes {target}"))
+            }
+            "browse" | "download_file" => {
+                let target = site(args["url"].as_str()?);
+                (target.clone(), format!("« {} » sur {target}", spec.title))
+            }
+            "browser_session" if action == "open" => {
+                let target = site(args["url"].as_str()?);
+                (format!("open {target}"), format!("ouvrir {target} dans le navigateur"))
+            }
+            "browser_session" => {
+                let target = site(&browser_session::current_url()?);
+                (target.clone(), format!("cliquer et écrire sur {target}"))
+            }
+            _ if !action.is_empty() => (action.to_string(), format!("« {} : {action} »", spec.title)),
+            _ => (String::new(), format!("l'outil « {} » ({name})", spec.title)),
+        };
+        Some(AllowRule { tool, target, folder, label })
     }
 
     pub async fn execute(
@@ -349,6 +434,31 @@ impl ToolRegistry {
             is_error,
         }
     }
+}
+
+/// Risk of one call. The catalog gives the highest a tool can reach; the
+/// actions known to do less are named here.
+fn call_risk(ctx: &ToolContext, spec: &ToolSpec, args: &Value) -> Risk {
+    let action = args["action"].as_str().unwrap_or_default();
+    match spec.name {
+        "git" if git::reads(action) => Risk::Read,
+        // Throws changes away.
+        "git" if action == "restore" => Risk::Destructive,
+        "http_request" if matches!(str_or(args, "method", "GET").to_uppercase().as_str(), "GET" | "HEAD") => Risk::Network,
+        "browser_session" if browser_session::looks(action) => Risk::Read,
+        "code_navigation" if action == "rename" => Risk::Write,
+        // Starting a language server runs code of the project (build.rs,
+        // proc-macros), as diagnostics does. Once it runs, looking is free.
+        "code_navigation" => match opt_str(args, "path").and_then(|path| ctx.guard.resolve(&path).ok()) {
+            Some(file) if lsp_to_start(ctx, &file.path) => Risk::Shell,
+            _ => Risk::Read,
+        },
+        _ => spec.risk,
+    }
+}
+
+fn lsp_to_start(ctx: &ToolContext, path: &std::path::Path) -> bool {
+    crate::lsp::is_installed(path) && !crate::lsp::is_running(ctx, path)
 }
 
 /// Configured by the user, but its effects are unknown: anything not
@@ -402,9 +512,9 @@ fn resolve_paths(ctx: &ToolContext, spec: &ToolSpec, args: &Value) -> ResolvedPa
     paths
 }
 
-/// File name of a capture view_image may read outside the workspace.
+/// File name of a capture the image tools may read outside the workspace.
 fn preview_name(ctx: &ToolContext, name: &str, raw: &str) -> Option<String> {
-    if name != "view_image" {
+    if !matches!(name, "view_image" | "read_image_text") {
         return None;
     }
     let path = image::preview_path(ctx, raw)?;
@@ -435,6 +545,11 @@ fn html_page(spec: &ToolSpec, args: &Value, paths: &ResolvedPaths, risk: Risk) -
 }
 
 fn summarize(spec: &ToolSpec, args: &Value, paths: &ResolvedPaths) -> String {
+    if spec.name == "browser_session" {
+        if let Some(summary) = browser_session::describe(args) {
+            return summary;
+        }
+    }
     let quoted = |field: &str| quoted_arg(args, &paths.pretty, field);
     let mut summary = spec.title.to_string();
     if let Some(value) = spec.subject.and_then(quoted) {
@@ -508,21 +623,11 @@ fn cap_json(content: String, max_chars: usize) -> String {
     // An error stays an error once cut; content that is not JSON reads as a success.
     let parsed = serde_json::from_str::<Value>(&content).ok();
     let ok = parsed.as_ref().and_then(|value| value.get("ok")).cloned().unwrap_or(Value::Bool(true));
-    // Keep the shape of the result (path, counts, errors...) and shrink the
-    // largest fields instead of replacing everything with an opaque preview.
-    if let Some(mut value) = parsed {
-        if let Some(result) = value.get_mut("result") {
-            *result = shrink_value(result.clone(), max_chars.saturating_sub(300));
-            let shaped = json!({
-                "ok": ok,
-                "result": result,
-                "truncated": true,
-                "note": "Sortie trop volumineuse : champs volumineux tronqués. Utilise offset/limit, max_results ou un chemin plus précis."
-            })
-            .to_string();
-            if shaped.chars().count() <= max_chars {
-                return shaped;
-            }
+    // Keep the shape of the result (path, counts, errors...) and shorten what
+    // is long, instead of replacing everything with an opaque preview.
+    if let Some(result) = parsed.as_ref().and_then(|value| value.get("result")) {
+        if let Some(shaped) = shrink(result, &ok, max_chars) {
+            return shaped;
         }
     }
 
@@ -547,43 +652,81 @@ fn cap_json(content: String, max_chars: usize) -> String {
     .to_string()
 }
 
-fn shrink_value(value: Value, max_chars: usize) -> Value {
+/// Texts up to this length are never cut: past it, list items go instead.
+const MIN_TEXT: usize = 400;
+
+/// The result envelope brought under `max` characters, using most of them:
+/// long texts lose their middle, then lists lose their last items. None when
+/// that is not enough.
+fn shrink(result: &Value, ok: &Value, max: usize) -> Option<String> {
+    let envelope = |result: &Value| {
+        json!({
+            "ok": ok,
+            "result": result,
+            "truncated": true,
+            "note": "Sortie trop volumineuse : textes longs coupés en leur milieu, fins de listes retirées. Utilise offset/limit, max_results ou un chemin plus précis."
+        })
+        .to_string()
+    };
+    let mut lengths = Vec::new();
+    measure(result, &mut lengths);
+    // Escapes make the JSON longer than its texts: corrected at each pass.
+    let mut room = max;
+    loop {
+        let share = crate::context::fair_share(&lengths, room);
+        if share < MIN_TEXT {
+            break;
+        }
+        let shaped = envelope(&cut(result, share, usize::MAX));
+        let length = shaped.chars().count();
+        if length <= max {
+            return Some(shaped);
+        }
+        room = room * max / length * 98 / 100;
+    }
+    let mut items = longest_list(result);
+    while items > 0 {
+        let shaped = envelope(&cut(result, MIN_TEXT, items));
+        let length = shaped.chars().count();
+        if length <= max {
+            return Some(shaped);
+        }
+        items = (items * max / length).min(items - 1);
+    }
+    None
+}
+
+/// Length of every text of a value.
+fn measure(value: &Value, lengths: &mut Vec<usize>) {
     match value {
-        Value::String(text) => {
-            let limit = (max_chars / 3).clamp(200, 3000);
-            if text.chars().count() > limit {
-                let head_len = limit * 2 / 3;
-                let tail_len = limit / 3;
-                let head: String = text.chars().take(head_len).collect();
-                let tail: String = text
-                    .chars()
-                    .skip(text.chars().count().saturating_sub(tail_len))
-                    .collect();
-                Value::String(format!("{head}\n… [tronqué] …\n{tail}"))
-            } else {
-                Value::String(text)
+        Value::String(text) => lengths.push(text.chars().count()),
+        Value::Array(items) => items.iter().for_each(|item| measure(item, lengths)),
+        Value::Object(map) => map.values().for_each(|item| measure(item, lengths)),
+        _ => {}
+    }
+}
+
+fn longest_list(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => items.iter().map(longest_list).max().unwrap_or(0).max(items.len()),
+        Value::Object(map) => map.values().map(longest_list).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// A copy with texts of `chars` characters and lists of `items` items at most.
+fn cut(value: &Value, chars: usize, items: usize) -> Value {
+    match value {
+        Value::String(text) => json!(crate::context::cut_middle(text, chars)),
+        Value::Array(list) => {
+            let mut kept: Vec<Value> = list.iter().take(items).map(|item| cut(item, chars, items)).collect();
+            if list.len() > items {
+                kept.push(json!({"_omitted": list.len() - items}));
             }
+            Value::Array(kept)
         }
-        Value::Array(items) => {
-            let mut result: Vec<Value> = items
-                .iter()
-                .take(20)
-                .cloned()
-                .map(|item| shrink_value(item, max_chars / 2))
-                .collect();
-            if items.len() > 20 {
-                result.push(json!({"_omitted": items.len() - 20}));
-            }
-            Value::Array(result)
-        }
-        Value::Object(map) => {
-            let mut result = serde_json::Map::new();
-            for (key, item) in map {
-                result.insert(key, shrink_value(item, max_chars / 2));
-            }
-            Value::Object(result)
-        }
-        other => other,
+        Value::Object(map) => map.iter().map(|(key, item)| (key.clone(), cut(item, chars, items))).collect(),
+        other => other.clone(),
     }
 }
 
@@ -600,6 +743,9 @@ pub(crate) fn test_context(dir: &std::path::Path) -> ToolContext {
         sandbox_enabled: false,
         subagents: false,
         vision: false,
+        output_cap: 16_000,
+        skills: Vec::new(),
+        user: true,
         mcp: Default::default(),
     }
 }
@@ -607,6 +753,82 @@ pub(crate) fn test_context(dir: &std::path::Path) -> ToolContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn always_allowing_covers_what_was_shown_and_nothing_more() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("web")).unwrap();
+        let ctx = test_context(tmp.path());
+        let rule = |name: &str, args: Value| {
+            let assessment = ToolRegistry::assess(&ctx, name, &args);
+            ToolRegistry::allow_rule(&ctx, name, &args, &assessment)
+        };
+        let command = |command: &str| rule("run_command", json!({"command": command})).unwrap();
+        let test = command("npm test");
+        assert!(test.covers(&command(" npm test ")));
+        assert!(test.covers(&rule("run_command", json!({"command": "npm test", "cwd": "."})).unwrap()));
+        for other in ["npm test && del a", "npm test\ndel a", "npm test -- x", "npm"] {
+            assert!(!test.covers(&command(other)), "{other}");
+        }
+        // The same words in another folder run another project.
+        assert!(!test.covers(&rule("run_command", json!({"command": "npm test", "cwd": "web"})).unwrap()));
+
+        let post = |url: &str, method: &str| rule("http_request", json!({"url": url, "method": method})).unwrap();
+        let api = post("https://api.test/a?x=1", "post");
+        assert!(api.covers(&post("https://api.test/b", "POST")));
+        assert!(!api.covers(&post("https://api.test/a", "DELETE")));
+        assert!(!api.covers(&post("https://api.test.evil.com/a", "POST")));
+        assert!(!api.covers(&post("http://api.test/a", "POST")));
+
+        let write = rule("write_file", json!({"path": "a.txt", "content": "x"})).unwrap();
+        assert!(write.covers(&rule("write_file", json!({"path": "b.txt", "content": "y"})).unwrap()));
+        let commit = rule("git", json!({"action": "commit", "message": "a"})).unwrap();
+        assert!(!commit.covers(&rule("git", json!({"action": "revert", "commit": "abc"})).unwrap()));
+
+        // Asked each time: what deletes, what leaves the workspace, what holds a key.
+        for (name, args) in [
+            ("delete_path", json!({"path": "a.txt"})),
+            ("git", json!({"action": "restore", "paths": ["a.txt"]})),
+            ("write_file", json!({"path": "../a.txt", "content": "x"})),
+            ("run_command", json!({"command": "curl -H 'Authorization: Bearer sk-abcdefghijklmnopqrstuvwxyz123456' x"})),
+        ] {
+            assert!(rule(name, args).is_none(), "{name}");
+        }
+    }
+
+    /// What each action may do decides who is asked, and what plan mode allows.
+    #[test]
+    fn the_risk_follows_the_action() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.kt"), "x").unwrap();
+        let ctx = test_context(tmp.path());
+        for (name, args, risk, mutates) in [
+            ("git", json!({"action": "diff"}), Risk::Read, false),
+            ("git", json!({"action": "commit"}), Risk::Write, true),
+            ("git", json!({"action": "restore"}), Risk::Destructive, true),
+            ("git", json!({"action": "inconnue"}), Risk::Write, true),
+            ("http_request", json!({"url": "https://a.fr"}), Risk::Network, false),
+            ("http_request", json!({"url": "https://a.fr", "method": "delete"}), Risk::Write, true),
+            ("browser_session", json!({"action": "open"}), Risk::Write, false),
+            ("browser_session", json!({"action": "read"}), Risk::Read, false),
+            ("browser_session", json!({"action": "click"}), Risk::Write, true),
+            ("browser_session", json!({"action": "fill"}), Risk::Write, true),
+            ("clipboard", json!({"action": "read"}), Risk::Write, false),
+            ("clipboard", json!({"action": "write"}), Risk::Write, true),
+            ("screenshot", json!({}), Risk::Write, false),
+            // No server for this language: nothing to start.
+            ("code_navigation", json!({"action": "references", "path": "a.kt"}), Risk::Read, false),
+            ("code_navigation", json!({"action": "rename", "path": "a.kt"}), Risk::Write, true),
+            ("query_data", json!({"path": "a.csv"}), Risk::Read, false),
+            ("office_edit", json!({"path": "a.docx"}), Risk::Write, true),
+            ("delegate", json!({"task": "x"}), Risk::Read, false),
+            ("delegate", json!({"task": "x", "write": true}), Risk::Read, true),
+        ] {
+            let found = ToolRegistry::assess(&ctx, name, &args).risk;
+            assert_eq!(found, risk, "{name} {args}");
+            assert_eq!(ToolRegistry::mutates(&ctx, name, &args), mutates, "{name} {args}");
+        }
+    }
 
     fn names(ctx: &ToolContext) -> Vec<String> {
         ToolRegistry::definitions(ctx)
@@ -629,6 +851,31 @@ mod tests {
         assert_eq!(parsed["truncated"], true);
     }
 
+    /// Just over the cap, a result used to fall to a sixth of it.
+    #[test]
+    fn a_capped_result_uses_the_room_it_has() {
+        let received = |result: Value| {
+            let capped = ToolRegistry::wrap(Ok(result), 16_000).content;
+            assert!(capped.chars().count() <= 16_000);
+            serde_json::from_str::<Value>(&capped).unwrap()["result"].clone()
+        };
+        for size in [2_800, 20_000, 400_000] {
+            let log = format!("{}ECHEC", "ligne \"x\"\n".repeat(size));
+            let nested = received(json!({"result": {"stdout": log, "stderr": "", "exit_code": 101}}));
+            let stdout = nested["result"]["stdout"].as_str().unwrap();
+            assert!(stdout.chars().count() > 10_000, "{size} : {}", stdout.chars().count());
+            assert!(stdout.starts_with("ligne") && stdout.ends_with("ECHEC"));
+            assert_eq!(nested["result"]["exit_code"], 101);
+        }
+        // Many short items: whole ones are kept, and the rest is counted.
+        let matches: Vec<Value> = (0..200).map(|line| json!({"line": line, "text": "y".repeat(300)})).collect();
+        let found = received(json!({"matches": matches, "count": 200}));
+        let kept = found["matches"].as_array().unwrap();
+        assert!(kept.len() > 35, "{}", kept.len());
+        assert_eq!(kept[0]["text"].as_str().unwrap().len(), 300);
+        assert_eq!(kept.last().unwrap()["_omitted"], 200 - (kept.len() - 1));
+    }
+
     #[test]
     fn a_long_error_stays_an_error_once_capped() {
         let wrapped = ToolRegistry::wrap(Err("e".repeat(10_000)), 2_000);
@@ -649,7 +896,7 @@ mod tests {
         assert_eq!(page.risk, Risk::Write);
         let doc = ToolRegistry::assess(&ctx, "inspect_artifact", &json!({"path": "rapport.docx"}));
         assert_eq!(doc.risk, Risk::Read);
-        assert!(!ToolRegistry::mutates(&ctx, "inspect_artifact"));
+        assert!(!ToolRegistry::mutates(&ctx, "inspect_artifact", &json!({})));
     }
 
     /// Windows ouvre « page.html. » comme « page.html » : le chemin résolu décide.
@@ -681,7 +928,7 @@ mod tests {
         // The language server runs build scripts and proc-macros: code execution.
         let file = ToolRegistry::assess(&ctx, "diagnostics", &serde_json::json!({"path": "src/main.rs"}));
         assert_eq!(file.risk, Risk::Shell);
-        assert!(ToolRegistry::mutates(&ctx, "diagnostics"));
+        assert!(ToolRegistry::mutates(&ctx, "diagnostics", &json!({})));
         let project = ToolRegistry::assess(&ctx, "diagnostics", &serde_json::json!({}));
         assert_eq!(project.risk, Risk::Shell);
     }
@@ -692,7 +939,7 @@ mod tests {
         let ctx = test_context(tmp.path());
         let call = ToolRegistry::assess(&ctx, "browse", &serde_json::json!({"url": "https://example.com"}));
         assert_eq!(call.risk, Risk::Write);
-        assert!(!ToolRegistry::mutates(&ctx, "browse"));
+        assert!(!ToolRegistry::mutates(&ctx, "browse", &json!({})));
     }
 
     #[tokio::test]

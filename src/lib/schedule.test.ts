@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { ScheduledTask } from "./types";
+import type { ScheduledTask, TaskRun } from "./types";
 import { describeRun, describeSchedule, newTask } from "./schedule";
 
 const task = (patch: Partial<ScheduledTask>): ScheduledTask => ({ ...newTask(), ...patch });
@@ -25,15 +25,20 @@ test("a new task has its own id and runs every day", () => {
   expect(first).toMatchObject({ enabled: true, repeat: "days", days: [1, 2, 3, 4, 5, 6, 7] });
 });
 
-test("the last start says when, and why when it failed", () => {
+test("the last start says when, and where it stands", () => {
   const at = new Date(2026, 11, 7, 9, 5).getTime();
   expect(describeRun(undefined)).toEqual({ text: "Jamais lancée", failed: false });
-  expect(describeRun({ at, session_id: "s", error: null })).toEqual({
-    text: "Dernier lancement le 7 déc., 09:05",
-    failed: false,
+  const run = (state: TaskRun["state"], error: string | null = null) =>
+    describeRun({ at, session_id: "s", state, error });
+  expect(run("unknown")).toEqual({ text: "Dernier lancement le 7 déc., 09:05", failed: false });
+  expect(run("running").text).toBe("En cours depuis le 7 déc., 09:05 : voir sa conversation");
+  expect(run("done")).toEqual({ text: "Terminée, lancée le 7 déc., 09:05", failed: false });
+  expect(run("failed", "pas de clé")).toEqual({
+    text: "Échec, lancée le 7 déc., 09:05 : pas de clé",
+    failed: true,
   });
-  expect(describeRun({ at, session_id: null, error: "pas de clé" })).toEqual({
-    text: "Échec le 7 déc., 09:05 : pas de clé",
+  expect(run("blocked", "Écrire a.md")).toEqual({
+    text: "En attente de ton accord, lancée le 7 déc., 09:05 : Écrire a.md. Ouvre sa conversation et relance.",
     failed: true,
   });
 });

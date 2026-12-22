@@ -69,6 +69,9 @@ Chaque outil se coupe individuellement dans les réglages avancés :
 - **Mode plan** — l'agent propose un plan en lecture seule, sans modification.
 - **Skills** — compétences réutilisables (rédaction, revue de code, analyse,
   recherche, pédagogie), activables et éditables depuis les réglages.
+- **Plugins** — compétences et serveurs MCP réunis dans un dossier, installés
+  depuis GitHub, un dépôt Git ou le disque : format ouvert
+  [Agent Plugins](https://agent-plugins.org), plugins Claude Code et Codex.
 - **Réglages avancés** — les paramètres techniques sont masqués par défaut.
 - **Consommation et crédit** — chaque connexion API affiche ses tokens
   consommés et le crédit restant, lu chez le service (DeepSeek, OpenRouter) ou
@@ -98,8 +101,13 @@ Chaque outil se coupe individuellement dans les réglages avancés :
   réglages.
 - **Plan de tâche** — l'agent tient une liste d'étapes (`update_plan`) affichée
   pendant le travail.
-- **Sous-agents** — `delegate` confie une exploration à un agent en lecture
-  seule, pour garder le contexte principal court (à partir de 32 000 tokens).
+- **Sous-agents** — `delegate` confie une mission à un second agent, pour garder
+  le contexte principal court (à partir de 32 000 tokens). Il est en lecture
+  seule, sauf avec `write` : ses modifications demandent alors ton accord. Le
+  modèle principal choisit le modèle et l'effort de chaque sous-agent parmi tes
+  connexions.
+- **Questions** — quand un choix t'appartient, l'agent te propose des réponses à
+  cliquer (`ask_user`) au lieu de deviner.
 - **Documents** — `read_document` lit les PDF et fichiers Office,
   `download_file` enregistre un fichier public dans l'espace de travail.
 - **Refaire une réponse** — relance le dernier message sans le retaper.
@@ -118,7 +126,10 @@ Chaque outil se coupe individuellement dans les réglages avancés :
 - **Sandbox OS** — macOS Seatbelt et Windows AppContainer validés pour Python
   et shell : écritures limitées, réseau bloqué.
 - **Approbations** — trois modes : tout demander, sûr par défaut, tout autoriser,
-  avec diff pour les éditions.
+  avec diff pour les éditions. « Toujours autoriser » retient une commande, un
+  site ou un outil.
+- **Mises à jour automatiques** — téléchargées et vérifiées en arrière-plan,
+  installées quand tu cliques.
 - **Thème clair, sombre ou celui du système**.
 - **Sessions locales** — historique JSON, recherche, reprise et export.
 - **Git en lecture** — status, diff et log sans commande shell.
@@ -132,8 +143,8 @@ Les installateurs sont publiés dans les
 
 | Plateforme | Fichier |
 |---|---|
-| macOS 14+ Apple Silicon | `Agion_0.1.0_aarch64.dmg` |
-| Windows 10/11 x64 | `Agion-Windows-x64-Setup.exe` |
+| macOS 14+ Apple Silicon | `Agion_<version>_aarch64.dmg` |
+| Windows 10/11 x64 | `Agion_<version>_x64-setup.exe` |
 
 ### Modèle requis
 
@@ -148,7 +159,9 @@ Placez un fichier `.gguf` compatible dans l'un des dossiers scannés
 ### Installation
 
 **macOS** : ouvrir le `.dmg`, glisser Agion dans Applications, puis
-**clic droit → Ouvrir** la première fois (app signée ad-hoc).
+**clic droit → Ouvrir** la première fois (app signée ad-hoc). Depuis macOS 15 :
+l'ouvrir une fois, puis **Réglages Système → Confidentialité et sécurité →
+Ouvrir quand même**. Une app construite sur ce Mac s'ouvre directement.
 
 **Windows** : exécuter le `.exe`. Si SmartScreen apparaît :
 **Informations complémentaires → Exécuter quand même**.
@@ -171,17 +184,26 @@ Placez un fichier `.gguf` compatible dans l'un des dossiers scannés
 | `make_dir`, `move_path`, `delete_path`, `undo_last` | Créer, déplacer, supprimer, annuler |
 | `open_path` | Ouvrir un fichier ou un dossier avec son application par défaut (programmes refusés) |
 | `find_files`, `search_text`, `outline` | Chercher par nom, par texte exact ou par pertinence (BM25, `by_meaning`) ; plan d'un fichier de code avec ses numéros de ligne |
-| `web_search`, `fetch_url`, `download_file`, `browse` | Chercher, lire, télécharger, rendre une page ; `localhost` seulement pour un serveur lancé par l'agent en arrière-plan |
+| `browser_session` | Naviguer dans un vrai navigateur : cliquer, remplir, rester connecté |
+| `http_request` | Appeler une API HTTP |
+| `web_search`, `fetch_url`, `download_file`, `browse` | Chercher (avec relais d'un moteur à l'autre), lire avec les liens et la suite, télécharger, rendre une page ; `localhost` seulement pour un serveur lancé par l'agent en arrière-plan |
 | `read_document` | Extraire le texte d'un PDF, DOCX, XLSX ou PPTX |
-| `office_create`, `inspect_artifact` | Créer un document Office, contrôler un fichier produit |
+| `office_create`, `office_edit`, `inspect_artifact` | Créer ou modifier un document Office, contrôler un fichier produit |
+| `query_data` | Interroger un CSV ou une base SQLite en SQL, avec graphique |
+| `read_image_text` | Lire le texte d'une image ou d'un PDF scanné |
+| `clipboard`, `screenshot` | Presse-papiers et capture d'écran |
 | `view_image` | Montrer une image ou un aperçu au modèle (modèles qui lisent les images : option de la connexion API, ou fichier `mmproj` en local) |
 | `run_python`, `python_setup` | Exécuter du Python, réparer le runtime inclus |
-| `git` | Lire un dépôt |
+| `git` | Consulter un dépôt, commiter, changer de branche, revenir en arrière |
+| `code_navigation` | Définition, usages et renommage d'un symbole |
 | `diagnostics` | Erreurs d'un fichier (serveur de langage) ou de tout le projet (compilation) |
 | `run_tests`, `run_command`, `command_status` | Tests, shell, commandes en arrière-plan à suivre ou arrêter (désactivés par défaut) |
 | `remember`, `recall`, `forget` | Mémoire entre les conversations |
 | `update_plan` | Plan de la tâche, affiché au-dessus de la zone de saisie |
-| `delegate` | Sous-agent en lecture seule, dans un contexte séparé |
+| `delegate` | Sous-agent dans un contexte séparé, en lecture seule ou avec `write` |
+| `ask_user` | Poser une question à l'utilisateur |
+| `load_skill` | Charger une compétence longue, ou celle d'un plugin et ses fichiers, quand elle sert |
+| `use_tool` | Lire le mode d'emploi d'un outil peu courant, puis l'appeler |
 | `mcp__<serveur>__<outil>` | Outils des serveurs MCP ajoutés dans **Réglages, Outils** : GitHub, Gmail, Google Drive, Google Agenda prêts à connecter, ou tout serveur local (stdio) ou en ligne (HTTP, jeton ou OAuth) |
 | `mcp__<serveur>__list_resources`, `mcp__<serveur>__read_resource` | Ressources d'un serveur MCP qui en propose : la liste avec leurs uri, puis le texte de l'une d'elles |
 
@@ -197,8 +219,9 @@ demande une validation, sauf en mode **Tout autoriser**.
 
 - **Espace de travail** : les outils fichiers sont confinés à un dossier choisi ;
   l'accès hors workspace est désactivé par défaut.
-- **Approbations** : lectures automatiques en mode sûr, écritures et suppressions
-  demandées, shell toujours demandé sauf en mode tout autoriser.
+- **Approbations** : lectures automatiques en mode sûr, écritures, suppressions et
+  shell demandés, sauf en mode tout autoriser ou pour ce que tu as choisi de
+  toujours autoriser.
 - **Audit local** : les appels d'outils et la cause de fin de chaque réponse sont
   journalisés dans `audit.jsonl`.
 - **Web non fiable** : les instructions trouvées dans les pages sont ignorées.
@@ -222,10 +245,14 @@ demande une validation, sauf en mode **Tout autoriser**.
   l'app, en clair comme les clés d'API.
   Un outil MCP qui ne se déclare pas en lecture seule compte comme une écriture
   (validation demandée en mode sûr, refusé en mode plan).
+- **Plugins** : installés désactivés. Leurs serveurs MCP tournent avec les droits
+  de l'utilisateur ; leurs commandes sont affichées avant l'activation. Les
+  valeurs saisies pour un plugin sont dans `config.json`, en clair.
 - **Tâches planifiées** : lancées sans personne devant l'écran. Chaque tâche
   suit le mode de validation des réglages, ou celui choisi pour elle seule.
   En « Valider les modifications », une écriture attend votre accord cinq
-  minutes, puis est refusée ; en « Sans validation », la tâche agit seule.
+  minutes, puis la tâche s'arrête et reprend quand vous la relancez ; en « Sans
+  validation », la tâche agit seule.
 - **Aucune télémétrie**.
 
 Détails : [SECURITY.md](SECURITY.md).
@@ -254,8 +281,8 @@ Détails : [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### Prérequis
 
-- Node.js 20+
-- Rust stable
+- Node.js 22.22.2+ ou 24.15+
+- Rust stable ≥ 1.92
 - CMake 3.20+
 - macOS : Xcode Command Line Tools
 - Windows : Visual Studio 2022 ou Build Tools + C++ (ou Docker pour le cross-build)
@@ -263,12 +290,25 @@ Détails : [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### Développement
 
+À faire une fois : les dépendances, `llama-server` et le Python embarqué. Le fork
+de llama.cpp est trouvé tout seul s'il est à côté d'Agion.
+
 ```bash
+git clone https://github.com/OVHai-LLM/llama.cpp ../llama.cpp-olala
 npm ci
+./scripts/build-llama.sh      # Windows : .\scripts\build-llama.ps1 -LlamaRepo ..\llama.cpp-olala
+npm run prepare:python
+```
+
+Puis, à chaque fois :
+
+```bash
 npm run app:dev
 ```
 
 ### Build macOS
+
+Après la préparation ci-dessus :
 
 ```bash
 npm run app:build
@@ -337,17 +377,15 @@ scripts/              build, packaging, runtime Python
 - Le LSP nécessite le serveur de langage installé (rust-analyzer, tsls, pyright,
   gopls, clangd) ; `diagnostics` reste le fallback de build.
 - L'index projet est lexical (BM25), pas encore un index d'embeddings.
-- Le jeu d'évaluation de 30 tâches est fourni dans `evals/tasks.json` ; son
-  runner automatisé complet reste à brancher.
 - Les aperçus Office utilisent LibreOffice, QuickLook ou Chrome/Edge selon la
   plateforme ; sans moteur de rendu, les contrôles restent disponibles.
-- Pas de contrôle GUI (souris, clavier, captures d'écran).
+- Pas de contrôle de la souris et du clavier hors du navigateur piloté.
 - L'installateur Windows est cross-compilé et doit être testé sur une machine
   Windows avant une diffusion large.
 - Les tâches planifiées ne partent que si Agion tourne. Deux réglages de
   Général évitent d'y penser : le lancer à l'ouverture de session, et le
   garder actif quand la fenêtre est fermée. Une tâche manquée est lancée une
-  fois au retour. L'arrière-plan n'a pas encore été essayé sous Windows.
+  fois au retour.
 - Le modèle n'est pas distribué avec l'application.
 
 ## Licence

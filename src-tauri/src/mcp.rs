@@ -177,7 +177,7 @@ fn connections() -> &'static Connections {
 fn signature(server: &McpServer) -> String {
     let auth = &server.auth;
     json!([
-        server.transport, server.command.trim(), server.args, server.env, server.url.trim(),
+        server.transport, server.command.trim(), server.args, server.env, server.cwd, server.url.trim(),
         server.headers, auth.kind, auth.token, auth.client_id, auth.client_secret, auth.scopes, auth.issuer
     ])
     .to_string()
@@ -256,6 +256,9 @@ fn server_command(server: &McpServer) -> tokio::process::Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if !server.cwd.is_empty() {
+        cmd.current_dir(&server.cwd);
+    }
     #[cfg(windows)]
     cmd.creation_flags(crate::server::CREATE_NO_WINDOW);
     // Own process group, so kill_tree also ends what npx or uvx started.

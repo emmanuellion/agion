@@ -45,6 +45,13 @@ pub fn preview_path(ctx: &ToolContext, raw: &str) -> Option<PathBuf> {
     (path.starts_with(&root) && path.is_file()).then_some(path)
 }
 
+/// A new folder for one capture, where the interface and view_image may read.
+pub fn new_preview_dir(ctx: &ToolContext) -> Result<PathBuf, String> {
+    let dir = ctx.data_dir.join("previews").join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&dir).map_err(|e| format!("dossier aperçu impossible : {e}"))?;
+    Ok(dir)
+}
+
 pub fn view(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let raw = str_arg(args, "path")?;
     let path = match preview_path(ctx, &raw) {

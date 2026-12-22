@@ -174,23 +174,33 @@ pub fn recall(
 ) -> Result<Vec<serde_json::Value>, String> {
     let query = query.trim();
     let limit = limit.clamp(1, 10);
+    let needle = query.to_lowercase();
+    let found: Vec<(MemoryEntry, String)> = entries(data_dir)
+        .into_iter()
+        .filter_map(|entry| {
+            let path = directory(data_dir).join(format!("{}.md", entry.name));
+            Some((entry, std::fs::read_to_string(path).ok()?))
+        })
+        .collect();
+    let texts: Vec<String> = found.iter().map(|(entry, content)| format!("{}\n{content}", entry.name)).collect();
+    // The exact phrase first, then the memories that share words with it.
+    let exact = |index: &usize| texts[*index].to_lowercase().contains(&needle);
+    let mut order: Vec<usize> = (0..texts.len()).filter(exact).collect();
+    order.extend(crate::tools::project::rank(query, &texts).into_iter().filter(|index| !exact(index)));
+    order.truncate(limit);
+
     let mut results = Vec::new();
-    for entry in entries(data_dir) {
-        let path = directory(data_dir).join(format!("{}.md", entry.name));
-        let Ok(content) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let haystack = format!("{}\n{}", entry.name, content).to_lowercase();
-        let matches = query.is_empty() || haystack.contains(&query.to_lowercase());
-        if !matches {
-            continue;
-        }
+    for index in order {
+        let (entry, content) = &found[index];
         let snippet = if query.is_empty() {
             content.chars().take(700).collect::<String>()
         } else {
             let lower = content.to_lowercase();
-            let position = lower.find(&query.to_lowercase()).unwrap_or(0);
-            let start = char_index_of_lower(&content, position).saturating_sub(250);
+            let position = lower
+                .find(&needle)
+                .or_else(|| needle.split_whitespace().filter(|word| word.chars().count() > 3).find_map(|word| lower.find(word)))
+                .unwrap_or(0);
+            let start = char_index_of_lower(content, position).saturating_sub(250);
             content.chars().skip(start).take(900).collect::<String>()
         };
         results.push(serde_json::json!({
@@ -200,9 +210,6 @@ pub fn recall(
             "updated_at": entry.updated_at,
             "snippet": snippet,
         }));
-        if results.len() >= limit {
-            break;
-        }
     }
     Ok(results)
 }
@@ -251,6 +258,19 @@ mod tests {
         assert!(prompt_index(dir.path(), 200).contains("projet"));
         forget(dir.path(), "projet").unwrap();
         assert!(recall(dir.path(), "", 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn recall_finds_words_out_of_order() {
+        let dir = tempfile::tempdir().unwrap();
+        remember(dir.path(), "style-rapports", "Les rapports sont en français, format Word.").unwrap();
+        remember(dir.path(), "serveur", "Le serveur de test est sur le port 8080.").unwrap();
+        for query in ["langue des rapports", "rapports Word", "format rapport", "style-rapports"] {
+            let found = recall(dir.path(), query, 5).unwrap();
+            assert_eq!(found.iter().map(|m| &m["name"]).collect::<Vec<_>>(), ["style-rapports"], "{query}");
+        }
+        assert!(recall(dir.path(), "vacances de Noël", 5).unwrap().is_empty());
+        assert_eq!(recall(dir.path(), "", 5).unwrap().len(), 2);
     }
 
     #[test]

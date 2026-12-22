@@ -28,6 +28,7 @@ export const testConfig: Config = {
   agent: {
     workspace: "/ws",
     approval_mode: "auto_safe",
+    always_allow: [],
     max_steps: 40,
     temperature: 0.3,
     top_p: 0.95,
@@ -64,7 +65,9 @@ export const testConfig: Config = {
     chat_width: "medium",
     starters: [],
     keep_running: false,
+    auto_update: true,
   },
   projects: [],
   scheduled_tasks: [],
+  plugins: [],
 };

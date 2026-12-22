@@ -1,4 +1,5 @@
 use futures_util::StreamExt;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,6 +58,11 @@ const OVERFLOW: [&str; 8] = [
     "too many tokens",
 ];
 
+fn overflows(text: &str) -> bool {
+    let text = text.to_lowercase();
+    OVERFLOW.iter().any(|sign| text.contains(sign))
+}
+
 impl LlmError {
     /// How many times the same request is worth sending again: after a network
     /// failure, a rate limit, an overloaded server or a broken stream.
@@ -86,8 +92,7 @@ impl LlmError {
             LlmError::Stream(message) => message,
             _ => return false,
         };
-        let text = text.to_lowercase();
-        OVERFLOW.iter().any(|sign| text.contains(sign))
+        overflows(text)
     }
 
     /// Seconds the server asked to wait before the next try.
@@ -160,6 +165,8 @@ pub struct ChatClient {
     /// Full URL of the chat completions endpoint.
     chat_url: String,
     api_key: Option<String>,
+    /// Sent with every request, on top of the key.
+    headers: HeaderMap,
     model: Option<String>,
     local: bool,
     /// Parameters this endpoint rejected, left out of the following requests.
@@ -177,6 +184,36 @@ pub struct Meter {
     pub session: Option<String>,
 }
 
+/// The headers of an API connection: its own, and its key as a bearer token
+/// unless one of them carries it (Azure wants it in `api-key`).
+pub fn connection_headers(
+    own: &std::collections::BTreeMap<String, String>,
+    key: &str,
+    conversation: &str,
+) -> Result<HeaderMap, String> {
+    let mut headers = HeaderMap::new();
+    let mut add = |name: &str, value: String| {
+        let invalid = || format!("En-tête « {name} » invalide : vérifie son nom et sa valeur dans la connexion.");
+        let mut value = HeaderValue::from_str(&value).map_err(|_| invalid())?;
+        // Kept out of the debug output: any of them may be a secret.
+        value.set_sensitive(true);
+        headers.insert(HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid())?, value);
+        Ok::<_, String>(())
+    };
+    let mut own_key = false;
+    for (name, value) in own.iter().map(|(name, value)| (name.trim(), value.trim())) {
+        if name.is_empty() || value.is_empty() {
+            continue;
+        }
+        own_key |= value.contains("{key}") || name.eq_ignore_ascii_case("authorization");
+        add(name, value.replace("{key}", key).replace("{conversation}", conversation))?;
+    }
+    if !own_key && !key.is_empty() {
+        add("authorization", format!("Bearer {key}"))?;
+    }
+    Ok(headers)
+}
+
 impl ChatClient {
     pub fn new(port: u16, http: reqwest::Client) -> Self {
         Self {
@@ -184,6 +221,7 @@ impl ChatClient {
             base_url: format!("http://127.0.0.1:{port}"),
             chat_url: format!("http://127.0.0.1:{port}/v1/chat/completions"),
             api_key: None,
+            headers: HeaderMap::new(),
             model: None,
             local: true,
             rejected: Arc::default(),
@@ -199,6 +237,7 @@ impl ChatClient {
             chat_url: format!("{base_url}/chat/completions"),
             base_url,
             api_key: None,
+            headers: HeaderMap::new(),
             model: None,
             local: false,
             rejected: Arc::default(),
@@ -206,8 +245,43 @@ impl ChatClient {
         }
     }
 
+    /// Client of an API connection, whose tokens are counted on it and on the
+    /// conversation.
+    pub fn for_profile(
+        profile: &crate::config::ApiProfile,
+        http: reqwest::Client,
+        data_dir: &std::path::Path,
+        session: &str,
+    ) -> Result<Self, String> {
+        if profile.base_url.is_empty() || profile.model.is_empty() {
+            return Err("Le profil API est incomplet : renseigne l'URL et le modèle dans les réglages.".into());
+        }
+        let key = if profile.api_key.is_empty() {
+            std::env::var("AGION_API_KEY").unwrap_or_default()
+        } else {
+            profile.api_key.clone()
+        };
+        Ok(Self::from_url(profile.base_url.clone(), http)
+            .with_headers(connection_headers(&profile.headers, &key, session)?)
+            .with_model(Some(profile.model.clone()))
+            .with_meter(Meter {
+                data_dir: data_dir.to_path_buf(),
+                profile: profile.id.clone(),
+                session: Some(session.to_string()),
+            }))
+    }
+
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
     pub fn with_api_key(mut self, key: Option<String>) -> Self {
         self.api_key = key;
+        self
+    }
+
+    pub fn with_headers(mut self, headers: HeaderMap) -> Self {
+        self.headers = headers;
         self
     }
 
@@ -253,6 +327,7 @@ impl ChatClient {
     }
 
     fn auth(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        let request = request.headers(self.headers.clone());
         match &self.api_key {
             Some(key) if !key.is_empty() => request.bearer_auth(key),
             _ => request,
@@ -332,7 +407,7 @@ impl ChatClient {
             }
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            if self.drop_rejected(status, &body) {
+            if self.drop_rejected(status, &body, &params.reasoning_effort) {
                 continue;
             }
             let (body, _) = crate::tools::truncate_chars(body.trim(), 1200);
@@ -352,12 +427,17 @@ impl ChatClient {
             .ok_or_else(|| LlmError::Parse("réponse de résumé vide".into()))
     }
 
-    /// A 400 naming an optional parameter: drop it and ask again. True when
+    /// A refusal naming an optional parameter: drop it and ask again. True when
     /// the parameter was newly left out, so the request is worth sending again.
-    fn drop_rejected(&self, status: u16, body: &str) -> bool {
-        status == 400
+    fn drop_rejected(&self, status: u16, body: &str, effort: &str) -> bool {
+        // Services without a "none" level do not always name the field.
+        let unnamed = (effort == "none" && !overflows(body)).then_some("reasoning_effort");
+        matches!(status, 400 | 422)
             && !self.local
-            && rejected_param(body).is_some_and(|param| {
+            && rejected_param(body).or(unnamed).is_some_and(|param| {
+                // Only that level is refused: a sub-agent shares this list, and
+                // must not take the effort of the conversation away.
+                let param = if effort == "none" && param == "reasoning_effort" { "none" } else { param };
                 self.rejected
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -387,11 +467,11 @@ impl ChatClient {
         if let Some(model) = &self.model {
             body["model"] = json!(model);
         }
-        // llama.cpp reads every effort level, "none" included. Remote APIs
-        // only know low/medium/high, and only on reasoning models.
-        let effort = params.reasoning_effort.as_str();
-        if self.local || (effort != "none" && !rejected.contains("reasoning_effort")) {
-            body["reasoning_effort"] = json!(effort);
+        // "none" is sent too: left out, many services think by default.
+        let refused = rejected.contains("reasoning_effort")
+            || params.reasoning_effort == "none" && rejected.contains("none");
+        if self.local || !refused {
+            body["reasoning_effort"] = json!(params.reasoning_effort);
         }
         if self.local {
             if let Some(grammar) = &params.grammar {
@@ -486,7 +566,7 @@ impl ChatClient {
                 .and_then(|value| value.to_str().ok()?.trim().parse().ok());
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            if self.drop_rejected(status, &body) {
+            if self.drop_rejected(status, &body, &params.reasoning_effort) {
                 continue;
             }
             let (mut body, _) = crate::tools::truncate_chars(body.trim(), 1200);
@@ -589,12 +669,12 @@ impl SseParser {
             return;
         };
         push_text(&mut self.content, DeltaKind::Content, &delta["content"], on_delta);
-        push_text(
-            &mut self.reasoning,
-            DeltaKind::Reasoning,
-            &delta["reasoning_content"],
-            on_delta,
-        );
+        // Two names for the same field, depending on the service; one of them
+        // when both come.
+        let named = ["reasoning_content", "reasoning"].map(|name| &delta[name]);
+        if let Some(text) = named.into_iter().find(|text| text.as_str().is_some_and(|text| !text.is_empty())) {
+            push_text(&mut self.reasoning, DeltaKind::Reasoning, text, on_delta);
+        }
         if let Some(calls) = delta["tool_calls"].as_array() {
             for (position, call) in calls.iter().enumerate() {
                 self.push_tool_call(position, call, on_delta);
@@ -743,6 +823,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_connection_sends_its_own_headers() {
+        let sent = |own: &[(&str, &str)], key: &str| {
+            let profile = crate::config::ApiProfile {
+                base_url: "https://x.test/v1".into(),
+                model: "m".into(),
+                api_key: key.into(),
+                headers: own.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
+                ..Default::default()
+            };
+            let client = ChatClient::for_profile(&profile, reqwest::Client::new(), std::path::Path::new("."), "conv-1")?;
+            let request = client.auth(client.http.get(&client.chat_url)).build().unwrap();
+            let mut lines: Vec<String> =
+                request.headers().iter().map(|(name, value)| format!("{name}: {}", value.to_str().unwrap())).collect();
+            lines.sort();
+            Ok::<_, String>(lines)
+        };
+        assert_eq!(sent(&[], "k").unwrap(), ["authorization: Bearer k"]);
+        assert_eq!(
+            sent(&[("X-Session-Id", "{conversation}"), ("X-Org", " "), ("X-App", "agion")], "k").unwrap(),
+            ["authorization: Bearer k", "x-app: agion", "x-session-id: conv-1"]
+        );
+        // The key goes where the service wants it, and nowhere else.
+        assert_eq!(sent(&[("api-key", "{key}")], "k").unwrap(), ["api-key: k"]);
+        assert_eq!(sent(&[("Authorization", "Basic abc")], "k").unwrap(), ["authorization: Basic abc"]);
+        assert!(sent(&[("X Bad", "1")], "k").unwrap_err().contains("X Bad"));
+        assert!(sent(&[("X-Bad", "a\nb")], "k").is_err());
+    }
+
+    #[test]
     fn parses_streamed_tool_calls() {
         let lines = [
             r#"data: {"choices":[{"delta":{"role":"assistant","content":null}}]}"#,
@@ -783,6 +892,30 @@ mod tests {
         assert_eq!(turn.usage.cached_tokens, 4);
         assert_eq!(turn.finish_reason.as_deref(), Some("tool_calls"));
         assert_eq!(deltas, "list_dir");
+    }
+
+    #[test]
+    fn no_reasoning_is_asked_for_and_left_out_once_refused() {
+        let params = ChatParams {
+            temperature: 0.3,
+            top_p: 0.9,
+            max_tokens: 100,
+            reasoning_effort: "none".into(),
+            grammar: None,
+        };
+        let client = ChatClient::from_url("http://x".into(), reqwest::Client::new());
+        assert_eq!(client.chat_body(&[], &[], &params)["reasoning_effort"], "none");
+        // Too long is another matter, and so is a missing key.
+        assert!(!client.drop_rejected(400, "maximum context length is 8192 tokens", "none"));
+        assert!(!client.drop_rejected(401, "invalid key", "none"));
+        assert!(!client.drop_rejected(400, "invalid value", "low"));
+        assert!(client.drop_rejected(400, "Invalid value: 'none'", "none"));
+        assert!(client.chat_body(&[], &[], &params).get("reasoning_effort").is_none());
+        // Asked again once, not forever.
+        assert!(!client.drop_rejected(400, "Invalid value: 'none'", "none"));
+        // The other levels still go: the conversation may use one.
+        let high = ChatParams { reasoning_effort: "high".into(), ..params };
+        assert_eq!(client.chat_body(&[], &[], &high)["reasoning_effort"], "high");
     }
 
     #[test]
@@ -1164,8 +1297,9 @@ mod tests {
             r#"data: {"choices":[{"delta":{"content":"ponse","reasoning_content":"!"}}]}"#,
             // Only the first choice is read.
             r#"data: {"choices":[{"delta":{"content":"."}},{"delta":{"content":"ignoré"}}]}"#,
-            // `reasoning` (OpenRouter's name) is not read.
-            r#"data: {"choices":[{"delta":{"reasoning":"caché"}}]}"#,
+            // `reasoning`, OpenRouter's name, alone then next to the other one.
+            r#"data: {"choices":[{"delta":{"reasoning":" fin"}}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning_content":"e","reasoning":"e"}}]}"#,
             r#"data:{"choices":[{"delta":{"content":7}}]}"#,
         ]);
         assert_eq!(
@@ -1177,11 +1311,13 @@ mod tests {
                 (DeltaKind::Content, "ponse".to_string()),
                 (DeltaKind::Reasoning, "!".to_string()),
                 (DeltaKind::Content, ".".to_string()),
+                (DeltaKind::Reasoning, " fin".to_string()),
+                (DeltaKind::Reasoning, "e".to_string()),
             ]
         );
         let turn = parser.finish().unwrap();
         assert_eq!(turn.content.as_deref(), Some("Réponse."));
-        assert_eq!(turn.reasoning.as_deref(), Some("pensons!"));
+        assert_eq!(turn.reasoning.as_deref(), Some("pensons! fine"));
         assert!(turn.tool_calls.is_empty());
     }
 

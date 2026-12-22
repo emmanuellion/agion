@@ -111,6 +111,17 @@ export function GeneralTab({
         />
       </Section>
 
+      <Section title="Mises à jour">
+        <Toggle
+          checked={draft.ui.auto_update}
+          onChange={(auto_update) =>
+            update((config) => ({ ...config, ui: { ...config.ui, auto_update } }))
+          }
+          label="Télécharger les nouvelles versions"
+          description="Agion interroge la page de ses versions sur GitHub, au démarrage puis toutes les six heures. Rien ne s'installe sans ton clic."
+        />
+      </Section>
+
       {expert && (
         <Section
           title="Emplacements"

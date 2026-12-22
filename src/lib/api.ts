@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   ApiCredit,
   ApiProbe,
+  ApiProfile,
   AppInfo,
   Attachment,
   BackupInfo,
@@ -22,6 +23,8 @@ import type {
   Session,
   SessionCost,
   SessionSummary,
+  Plugin,
+  InstalledPlugin,
   Skill,
   TaskRun,
   ToolInfo,
@@ -33,6 +36,10 @@ export const api = {
   getConfig: () => invoke<Config>("get_config"),
   /** Brings the window back, minimised or put away while a scheduled task waits. */
   showWindow: () => invoke<void>("show_window"),
+  /** Version downloaded and waiting to be installed. */
+  updateReady: () => invoke<string | null>("update_ready"),
+  /** Closes Agion, installs that version and opens it again. */
+  installUpdate: () => invoke<void>("install_update"),
   saveConfig: (config: Config) => invoke<Config>("save_config", { config }),
   getAppInfo: () => invoke<AppInfo>("get_app_info"),
   listModels: () => invoke<ModelCandidate[]>("list_models"),
@@ -50,8 +57,12 @@ export const api = {
   runTaskNow: (task: ScheduledTask) => invoke<string>("run_task_now", { task }),
   workspaceTree: (sessionId: string | null, path?: string, depth = 2) =>
     invoke<WorkspaceTreeEntry[]>("workspace_tree", { path, depth, sessionId }),
-  testApiConnection: (baseUrl: string, apiKey: string) =>
-    invoke<ApiProbe>("test_api_connection", { baseUrl, apiKey }),
+  testApiConnection: ({ base_url, api_key, headers }: ApiProfile) =>
+    invoke<ApiProbe>("test_api_connection", {
+      baseUrl: base_url,
+      apiKey: api_key,
+      headers: headers ?? {},
+    }),
   listTools: () => invoke<ToolInfo[]>("list_tools"),
   mcpListTools: (server: McpServer) => invoke<McpTool[]>("mcp_list_tools", { server }),
   /** Starts the MCP servers not running yet. */
@@ -69,6 +80,9 @@ export const api = {
   listSkills: () => invoke<Skill[]>("list_skills"),
   saveSkill: (skill: Skill) => invoke<Skill>("save_skill", { skill }),
   deleteSkill: (id: string) => invoke<void>("delete_skill", { id }),
+  listPlugins: () => invoke<Plugin[]>("list_plugins"),
+  installPlugin: (source: string) => invoke<InstalledPlugin>("install_plugin", { source }),
+  deletePlugin: (name: string) => invoke<void>("delete_plugin", { name }),
   importModel: (path: string) => invoke<Config>("import_model", { path }),
 
   serverStatus: () => invoke<ServerStatus>("server_status"),

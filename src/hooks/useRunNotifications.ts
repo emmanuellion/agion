@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   isPermissionGranted,
   onAction,
@@ -11,7 +12,7 @@ import type { RunMark } from "./useAgentRun";
 
 /**
  * Sends a system notification when a run waits for a decision or ends while
- * the window is in the background: an unanswered approval is refused after
+ * the window is in the background: an unanswered approval stops its run after
  * 5 minutes. A click on it shows its conversation.
  * `shownFailed` tells how the run on screen ended, since its mark is dropped.
  */
@@ -29,7 +30,7 @@ export function useRunNotifications(
   useEffect(() => {
     const before = previous.current;
     previous.current = runs;
-    if (document.hasFocus()) return;
+    const focused = document.hasFocus();
 
     const ended = (failed: boolean) => (failed ? "Terminée sur une erreur." : "Réponse prête.");
     const notes: [string, string][] = [];
@@ -46,10 +47,14 @@ export function useRunNotifications(
     }
     if (notes.length === 0) return;
 
-    allowed.current ??= isPermissionGranted().then(
-      (granted) => granted || requestPermission().then((answer) => answer === "granted"),
-    );
-    void allowed.current
+    const ask = () =>
+      (allowed.current ??= isPermissionGranted().then(
+        (granted) => granted || requestPermission().then((answer) => answer === "granted"),
+      ));
+    // A window put away may still say it has the focus: only a visible one is looked at.
+    void Promise.resolve(focused)
+      .then((focus) => focus && getCurrentWindow().isVisible())
+      .then((seen) => !seen && ask())
       .then((ok) => {
         if (!ok) return;
         for (const [id, body] of notes) {

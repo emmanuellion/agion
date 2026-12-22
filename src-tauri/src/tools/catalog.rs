@@ -4,11 +4,11 @@ use serde_json::{json, Value};
 
 use super::Group::{Agent, Code, Documents, Files, Memory, Search, Web};
 use super::Handler::{Async, Blocking};
-use super::Requires::{Browser, Nothing, Python, Shell, Subagents, Vision, WebFetch, WebSearch};
+use super::Requires::{Browser, Nothing, Python, Shell, Skills, Subagents, User, Vision, WebFetch, WebSearch};
 use super::Risk::{Destructive, Network, Read, Write};
 use super::{
-    artifact, browser, diagnostics, document, files, git, image, office, outline, patch, project, python, shell,
-    str_arg, str_or, test_runner, u64_or, web, Handler, Risk, ToolContext, ToolSpec,
+    artifact, browser, browser_session, data, diagnostics, document, files, git, image, navigation, office, outline,
+    patch, project, python, screen, shell, str_arg, str_or, test_runner, u64_or, web, Handler, Risk, ToolContext, ToolSpec,
 };
 
 const CWD: Option<(&str, &str)> = Some(("cwd", "dans"));
@@ -234,6 +234,50 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         handler: Blocking(files::open_path),
     },
     ToolSpec {
+        name: "clipboard",
+        group: Files,
+        // Reading asks too: a password may have been copied.
+        risk: Write,
+        requires: Nothing,
+        title: "Presse-papiers",
+        subject: Some("action"),
+        also: None,
+        paths: &[],
+        description: "Lit le presse-papiers, si l'utilisateur parle de ce qu'il a copié, ou y copie un texte.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["read", "write"]},
+                    "text": {"type": "string", "description": "Pour write"}
+                },
+                "required": ["action"]
+            })
+        },
+        handler: Blocking(screen::clipboard),
+    },
+    ToolSpec {
+        name: "screenshot",
+        group: Files,
+        // Shows whatever is open: ask first.
+        risk: Write,
+        requires: Python,
+        title: "Capturer l'écran",
+        subject: None,
+        also: None,
+        paths: &[],
+        description: "Capture l'écran de l'utilisateur, quand il parle de ce qu'il a sous les yeux. Rend le chemin de l'image, à passer à view_image ou read_image_text.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "all_screens": {"type": "boolean", "description": "Tous les écrans au lieu du principal"}
+                }
+            })
+        },
+        handler: Async(|ctx, args| Box::pin(screen::screenshot(ctx, args))),
+    },
+    ToolSpec {
         name: "undo_last",
         group: Files,
         risk: Write,
@@ -358,12 +402,40 @@ pub(super) static TOOLS: &[ToolSpec] = &[
                 "type": "object",
                 "properties": {
                     "url": {"type": "string", "description": "URL http ou https"},
-                    "max_chars": {"type": "integer", "description": "Longueur maximale du texte, 12000 par défaut", "minimum": 500, "maximum": 50000}
+                    "max_chars": {"type": "integer", "description": "Longueur maximale du texte, 12000 par défaut", "minimum": 500, "maximum": 50000},
+                    "offset": {"type": "integer", "description": "Pour la suite d'une page longue : next_offset du résultat", "minimum": 0},
+                    "links": {"type": "boolean", "description": "Ajouter les liens de la page"}
                 },
                 "required": ["url"]
             })
         },
         handler: Async(|ctx, args| Box::pin(web::fetch(ctx, args))),
+    },
+    ToolSpec {
+        name: "http_request",
+        group: Web,
+        // GET and HEAD only read: see call_risk.
+        risk: Write,
+        requires: WebFetch,
+        title: "Appeler l'API",
+        subject: Some("url"),
+        also: None,
+        paths: &[],
+        description: "Envoie une requête HTTP à une API et renvoie le statut, les en-têtes et le corps. Pour lire une page web, utilise fetch_url. Les redirections sont rendues, pas suivies. Les adresses locales sont refusées, sauf un serveur que tu as lancé en arrière-plan. N'écris une clé dans headers que si l'utilisateur l'a donnée pour cette API.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "URL http ou https, paramètres compris"},
+                    "method": {"type": "string", "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], "description": "GET par défaut"},
+                    "headers": {"type": "object", "description": "En-têtes, par exemple {\"Authorization\": \"Bearer …\"}"},
+                    "json": {"description": "Corps à envoyer en JSON"},
+                    "body": {"type": "string", "description": "Corps en texte brut, à la place de json"}
+                },
+                "required": ["url"]
+            })
+        },
+        handler: Async(|ctx, args| Box::pin(web::request(ctx, args))),
     },
     ToolSpec {
         name: "download_file",
@@ -413,22 +485,69 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         },
         handler: Async(|ctx, args| Box::pin(browser::run(ctx, args))),
     },
+    ToolSpec {
+        name: "browser_session",
+        group: Web,
+        // Looking at the open page asks nothing: see call_risk.
+        risk: Write,
+        requires: Browser,
+        title: "Naviguer",
+        subject: Some("action"),
+        also: None,
+        paths: &[],
+        description: "Pilote un vrai navigateur qui reste ouvert : pour un site qui demande de cliquer, de remplir un formulaire ou d'être connecté. Pour seulement lire une page, préfère fetch_url. open ouvre url ; chaque action rend ensuite le texte de la page et ses éléments numérotés (ref), à utiliser avec click et fill. Les numéros changent à chaque lecture. fill remplit plusieurs champs en un appel. Pour une connexion ou un captcha, ouvre avec visible: true et laisse l'utilisateur le faire dans la fenêtre : ne demande jamais de mot de passe. Le site reste connecté ensuite. Avant de payer, publier ou envoyer, demande à l'utilisateur.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["open", "read", "click", "fill", "press", "back", "screenshot", "close"], "description": "Ce qu'il faut faire"},
+                    "url": {"type": "string", "description": "Pour open : URL http(s) ou fichier HTML de l'espace de travail"},
+                    "visible": {"type": "boolean", "description": "Pour open : montrer la fenêtre à l'utilisateur. Faux par défaut."},
+                    "ref": {"type": "integer", "description": "Pour click : numéro de l'élément", "minimum": 1},
+                    "fields": {
+                        "type": "array",
+                        "description": "Pour fill : champs à remplir. Case à cocher : true ou false. Liste : le texte du choix.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "ref": {"type": "integer", "minimum": 1},
+                                "value": {"type": "string"}
+                            },
+                            "required": ["ref", "value"]
+                        }
+                    },
+                    "submit": {"type": "boolean", "description": "Pour fill : valider avec Entrée après le dernier champ"},
+                    "key": {"type": "string", "enum": ["Enter", "Tab", "Escape", "Backspace", "Delete", "Space", "ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown", "PageUp", "PageDown", "Home", "End"], "description": "Pour press : la touche"},
+                    "find": {"type": "string", "description": "Ne lister que les éléments qui contiennent ce texte"},
+                    "offset": {"type": "integer", "description": "Suite du texte de la page : next_offset du résultat précédent", "minimum": 0}
+                },
+                "required": ["action"]
+            })
+        },
+        handler: Async(|ctx, args| Box::pin(browser_session::run(ctx, args))),
+    },
     // ----- Code
     ToolSpec {
         name: "git",
         group: Code,
-        risk: Read,
+        // status, diff, log and branches only read: see call_risk.
+        risk: Write,
         requires: Nothing,
         title: "Git",
         subject: Some("action"),
         also: CWD,
         paths: &["cwd"],
-        description: "Consulte un dépôt Git sans le modifier : status, diff (staged pour l'index) ou log.",
+        description: "Dépôt Git local. revert annule un commit par un nouveau commit, restore remet paths à leur dernier commit. Ne commite que si l'utilisateur le demande, après avoir regardé diff.",
         parameters: || {
             json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["status", "diff", "log"], "description": "Commande à lancer"},
+                    "action": {"type": "string", "enum": ["status", "diff", "log", "branches", "commit", "create_branch", "switch", "revert", "restore"], "description": "Commande à lancer"},
+                    "message": {"type": "string", "description": "Pour commit"},
+                    "paths": {"type": "array", "items": {"type": "string"}, "description": "Pour commit et restore : les fichiers, depuis cwd"},
+                    "all": {"type": "boolean", "description": "Pour commit : tout cwd au lieu de paths"},
+                    "branch": {"type": "string"},
+                    "commit": {"type": "string", "description": "Pour revert"},
                     "cwd": {"type": "string", "description": "Dossier du dépôt. Défaut : l'espace de travail."},
                     "staged": {"type": "boolean", "description": "Pour diff : montrer l'index au lieu du répertoire de travail"},
                     "limit": {"type": "integer", "description": "Pour log : nombre de commits, 20 par défaut", "minimum": 1, "maximum": 100}
@@ -486,6 +605,32 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         handler: Async(|ctx, args| Box::pin(diagnostics::run(ctx, args))),
     },
     ToolSpec {
+        name: "code_navigation",
+        group: Code,
+        // Starting a language server runs project code: see call_risk.
+        risk: Risk::Shell,
+        requires: Nothing,
+        title: "Naviguer dans le code",
+        subject: Some("symbol"),
+        also: None,
+        paths: &["path"],
+        description: "Suit un symbole du code : definition (où il est défini), references (tous ses usages) ou rename (le renomme dans tous les fichiers, sans toucher aux homonymes ni aux textes). Donne un fichier où il apparaît, et la ligne si le nom y est ambigu. S'appuie sur le serveur de langage installé ; sans lui, definition et references cherchent dans le texte et rename est refusé.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["definition", "references", "rename"], "description": "Ce qu'il faut faire"},
+                    "path": {"type": "string", "description": "Fichier où le symbole apparaît"},
+                    "symbol": {"type": "string", "description": "Nom exact du symbole"},
+                    "line": {"type": "integer", "description": "Ligne où il apparaît. Défaut : sa première apparition.", "minimum": 1},
+                    "new_name": {"type": "string", "description": "Pour rename : le nouveau nom"}
+                },
+                "required": ["action", "path", "symbol"]
+            })
+        },
+        handler: Async(|ctx, args| Box::pin(navigation::run(ctx, args))),
+    },
+    ToolSpec {
         name: "run_command",
         group: Code,
         risk: Risk::Shell,
@@ -499,7 +644,11 @@ pub(super) static TOOLS: &[ToolSpec] = &[
             json!({
                 "type": "object",
                 "properties": {
-                    "command": {"type": "string", "description": "Commande à exécuter"},
+                    "command": {"type": "string", "description": if cfg!(windows) {
+                        "Commande pour cmd.exe : enchaîne avec && et non ;. Ni grep, ni head, ni autre outil Unix."
+                    } else {
+                        "Commande à exécuter"
+                    }},
                     "cwd": {"type": "string", "description": "Dossier d'exécution. Défaut : l'espace de travail."},
                     "timeout_secs": {"type": "integer", "description": "Délai maximum, 60 par défaut", "minimum": 1, "maximum": 300},
                     "background": {"type": "boolean", "description": "Laisser tourner la commande et rendre la main ; renvoie un job_id"},
@@ -593,6 +742,62 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         handler: Async(|ctx, args| Box::pin(document::read(ctx, args))),
     },
     ToolSpec {
+        name: "query_data",
+        group: Documents,
+        risk: Read,
+        requires: Python,
+        title: "Interroger",
+        subject: Some("path"),
+        also: None,
+        paths: &["path"],
+        description: "Interroge un fichier CSV ou une base SQLite en SQL, sans le modifier. Sans sql, décrit les tables, leurs colonnes et leurs premières lignes : commence par là. Un CSV devient la table data. Calcule avec SQL au lieu de lire toutes les lignes. chart dessine le résultat et le montre à l'utilisateur : bar pour comparer des catégories, line pour une évolution.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Fichier .csv, .tsv ou base SQLite"},
+                    "sql": {"type": "string", "description": "Requête SELECT (syntaxe SQLite)"},
+                    "limit": {"type": "integer", "description": "Lignes renvoyées, 50 par défaut", "minimum": 1, "maximum": 500},
+                    "chart": {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string", "enum": ["bar", "line"]},
+                            "x": {"type": "string", "description": "Colonne du résultat pour les étiquettes"},
+                            "y": {"type": "array", "items": {"type": "string"}, "description": "1 à 4 colonnes de nombres de même unité"},
+                            "title": {"type": "string"}
+                        },
+                        "required": ["type", "x", "y"]
+                    }
+                },
+                "required": ["path"]
+            })
+        },
+        handler: Async(|ctx, args| Box::pin(data::query(ctx, args))),
+    },
+    ToolSpec {
+        name: "read_image_text",
+        group: Documents,
+        risk: Read,
+        requires: Nothing,
+        title: "Lire le texte de l'image",
+        subject: Some("path"),
+        also: None,
+        paths: &["path"],
+        description: "Reconnaît le texte d'une image ou d'un PDF scanné (sinon, read_document). Il peut contenir des erreurs : vérifie les chiffres importants.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Image ou PDF"},
+                    "page": {"type": "integer", "description": "PDF : première page, 1 par défaut", "minimum": 1},
+                    "pages": {"type": "integer", "description": "PDF : nombre de pages, 3 par défaut", "minimum": 1, "maximum": 10}
+                },
+                "required": ["path"]
+            })
+        },
+        handler: Async(|ctx, args| Box::pin(screen::read_text(ctx, args))),
+    },
+    ToolSpec {
         name: "office_create",
         group: Documents,
         risk: Write,
@@ -615,6 +820,51 @@ pub(super) static TOOLS: &[ToolSpec] = &[
             })
         },
         handler: Async(|ctx, args| Box::pin(office::create(ctx, args))),
+    },
+    ToolSpec {
+        name: "office_edit",
+        group: Documents,
+        risk: Write,
+        requires: Python,
+        title: "Modifier le document",
+        subject: Some("path"),
+        also: None,
+        paths: &["path"],
+        description: "Modifie un fichier Word, Excel ou PowerPoint existant sans le recréer : la mise en page, les styles et les formules restent. replacements remplace un texte partout où il apparaît, en gardant son format. cells écrit des cellules Excel. append ajoute à la fin : pour Word des blocs {heading, level} ou {text}, pour Excel [{sheet, rows}], pour PowerPoint [{title, bullets}]. Lis le document avant avec read_document. Rien n'est écrit si un texte est introuvable.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Fichier .docx, .xlsx, .xlsm ou .pptx"},
+                    "replacements": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old": {"type": "string", "description": "Texte exact, dans un même paragraphe ou une même cellule"},
+                                "new": {"type": "string"}
+                            },
+                            "required": ["old", "new"]
+                        }
+                    },
+                    "cells": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "sheet": {"type": "string", "description": "Défaut : la première feuille"},
+                                "cell": {"type": "string", "description": "Par exemple B4"},
+                                "value": {"description": "Nombre, texte, ou formule commençant par ="}
+                            },
+                            "required": ["cell", "value"]
+                        }
+                    },
+                    "append": {"type": "array", "items": {"type": "object"}, "description": "Contenu à ajouter à la fin"}
+                },
+                "required": ["path"]
+            })
+        },
+        handler: Async(|ctx, args| Box::pin(office::edit(ctx, args))),
     },
     ToolSpec {
         name: "inspect_artifact",
@@ -758,20 +1008,66 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         handler: Blocking(update_plan),
     },
     ToolSpec {
+        name: "ask_user",
+        group: Agent,
+        risk: Read,
+        requires: User,
+        title: "Demander",
+        subject: Some("question"),
+        also: None,
+        paths: &[],
+        description: "Pose une question à l'utilisateur et attend : il clique sur une option ou écrit sa réponse. Seulement pour un choix coûteux à défaire que rien ne tranche, jamais pour un détail ou un contenu à inventer. L'option conseillée en premier.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string", "description": "Compréhensible seule"},
+                    "options": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 6, "description": "Réponses courtes"}
+                },
+                "required": ["question", "options"]
+            })
+        },
+        handler: Handler::Agent,
+    },
+    ToolSpec {
+        name: "load_skill",
+        group: Agent,
+        risk: Read,
+        requires: Skills,
+        title: "Charger la compétence",
+        subject: Some("name"),
+        also: None,
+        paths: &[],
+        description: "Donne les instructions complètes d'une compétence annoncée dans tes consignes. À appeler avant de commencer une tâche qui la concerne.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Identifiant de la compétence"},
+                    "file": {"type": "string", "description": "Un des fichiers qu'elle annonce, à lire à la place de ses instructions"}
+                },
+                "required": ["name"]
+            })
+        },
+        handler: Blocking(crate::skills::load),
+    },
+    ToolSpec {
         name: "delegate",
         group: Agent,
         risk: Read,
         requires: Subagents,
         title: "Déléguer",
         subject: Some("task"),
-        also: None,
+        also: Some(("model", "à")),
         paths: &[],
-        description: "Confie une recherche à un sous-agent qui travaille en lecture seule dans un contexte séparé et ne renvoie que sa conclusion. Utile pour explorer beaucoup de fichiers ou de pages sans remplir ton contexte. Le sous-agent ne connaît pas la conversation : donne-lui la question complète, les chemins utiles et le format de réponse attendu.",
+        description: "Confie une mission à un sous-agent qui travaille dans un contexte séparé et ne renvoie que sa conclusion. Utile pour explorer beaucoup de fichiers ou de pages sans remplir ton contexte. Il est en lecture seule ; avec write: true il peut aussi modifier des fichiers et lancer des commandes, avec les mêmes validations que toi. Le sous-agent ne connaît pas la conversation : donne-lui la question complète, les chemins utiles et le format de réponse attendu.",
         parameters: || {
             json!({
                 "type": "object",
                 "properties": {
-                    "task": {"type": "string", "description": "La mission, complète et autonome"}
+                    "task": {"type": "string", "description": "La mission, complète et autonome"},
+                    "write": {"type": "boolean", "description": "Permettre au sous-agent de modifier. Faux par défaut."},
+                    "effort": {"type": "string", "enum": ["none", "low", "medium", "high"], "description": "Réflexion du sous-agent, à choisir selon la mission : none ou low pour chercher et lire, high pour un problème difficile. Défaut : la même que toi."}
                 },
                 "required": ["task"]
             })

@@ -246,3 +246,43 @@ test("a scheduled task that could not start is said in a toast", async () => {
     ),
   ).toBeTruthy();
 });
+
+test("a new version is installed only once confirmed", async () => {
+  backend.update_ready = () => null;
+  backend.install_update = () => {
+    throw "Une réponse est en cours.";
+  };
+  await opened();
+  expect(screen.queryByRole("button", { name: /Installer Agion/ })).toBeNull();
+  emit("agion://update", "0.3.0");
+  fireEvent.click(screen.getByRole("button", { name: "Installer Agion 0.3.0" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(called("install_update")).toHaveLength(0);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Installer et redémarrer" }));
+  expect(await screen.findByText("Une réponse est en cours.")).toBeTruthy();
+});
+
+test("Toujours autoriser saves the rule before it lets the call go", async () => {
+  backend.save_config = (args) => (args as { config: Config }).config;
+  backend.resolve_approval = () => null;
+  await opened();
+  const always = { tool: "write_file", target: "", folder: "", label: "l'outil « Écrire »" };
+  emit("agion://agent", {
+    type: "approval_request",
+    session_id: "a",
+    call_id: "c1",
+    name: "write_file",
+    args: { path: "a.txt", content: "x" },
+    risk: "write",
+    summary: "Écrire « a.txt »",
+    reason: "",
+    always,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Toujours autoriser" }));
+  await waitFor(() => expect(called("resolve_approval")).toHaveLength(1));
+  const order = calls.map(([name]) => name).filter((name) => /save_config|resolve/.test(name));
+  expect(order).toEqual(["save_config", "resolve_approval"]);
+  const saved = called("save_config")[0][1] as { config: Config };
+  expect(saved.config.agent.always_allow).toEqual([always]);
+  expect(called("resolve_approval")[0][1]).toMatchObject({ callId: "c1", allow: true });
+});

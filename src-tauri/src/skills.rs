@@ -131,21 +131,68 @@ pub fn delete(data_dir: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn prompt(data_dir: &Path, enabled: &[String]) -> String {
-    if enabled.is_empty() {
-        return String::new();
+/// Up to this length, instructions go in the prompt: fetching them would cost
+/// a whole request more than they weigh.
+const SHORT: usize = 600;
+
+fn enabled(data_dir: &Path, ids: &[String]) -> Vec<Skill> {
+    if ids.is_empty() {
+        return Vec::new();
     }
+    let mut found: Vec<Skill> = list(data_dir).into_iter().filter(|skill| ids.contains(&skill.id)).collect();
+    found.extend(crate::plugins::skills(data_dir, ids));
+    found
+}
+
+/// Announced only: too long, or one of a plugin, which may bring many.
+fn is_long(skill: &Skill) -> bool {
+    crate::plugins::is_plugin_skill(&skill.id) || skill.instructions.chars().count() > SHORT
+}
+
+/// Whether load_skill has something to load.
+pub fn has_long(data_dir: &Path, ids: &[String]) -> bool {
+    enabled(data_dir, ids).iter().any(is_long)
+}
+
+/// The enabled skills. With `on_demand`, a long one is only announced, and
+/// load_skill gives its text.
+pub fn prompt(data_dir: &Path, ids: &[String], on_demand: bool) -> String {
     let mut out = String::new();
-    for skill in list(data_dir) {
-        if enabled.iter().any(|id| id == &skill.id) {
+    let mut announced = String::new();
+    for skill in enabled(data_dir, ids) {
+        if on_demand && is_long(&skill) {
+            let description = crate::tools::truncate_chars(&skill.description, 500).0.replace('\n', " ");
+            announced.push_str(&format!("- {} : {description}\n", skill.id));
+        } else {
             out.push_str(&format!(
-                "\n## Skill : {}\n{}\n",
+                "\n## Compétence : {}\n{}\n",
                 skill.name,
                 skill.instructions.chars().take(6_000).collect::<String>()
             ));
         }
     }
+    if !announced.is_empty() {
+        out.push_str(&format!(
+            "\n## Compétences à charger\nQuand la tâche concerne l'une d'elles, appelle load_skill avec son identifiant avant de commencer.\n{announced}"
+        ));
+    }
     out
+}
+
+/// `load_skill`: the full instructions of an enabled skill.
+pub fn load(ctx: &crate::tools::ToolContext, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let wanted = crate::tools::str_arg(args, "name")?.trim().to_lowercase();
+    let skills = enabled(&ctx.data_dir, &ctx.skills);
+    match skills.iter().find(|skill| skill.id.to_lowercase() == wanted || skill.name.to_lowercase() == wanted) {
+        Some(skill) if crate::plugins::is_plugin_skill(&skill.id) => {
+            crate::plugins::load(&ctx.data_dir, &skill.id, crate::tools::opt_str(args, "file").as_deref())
+        }
+        Some(skill) => Ok(serde_json::json!({"name": skill.name, "instructions": skill.instructions})),
+        None => Err(format!(
+            "compétence « {wanted} » absente ou désactivée. Disponibles : {}",
+            skills.iter().map(|skill| skill.id.as_str()).collect::<Vec<_>>().join(", ")
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -168,8 +215,24 @@ mod tests {
         let skills = list(dir.path());
         assert!(skills.iter().any(|item| item.id == "redaction"));
         assert!(skills.iter().any(|item| item.id == "my-skill"));
-        let prompt = prompt(dir.path(), &["my-skill".to_string()]);
-        assert!(prompt.contains("Fais cela."));
+        let ids = ["my-skill".to_string()];
+        // Short: in the prompt, nothing to load.
+        assert!(prompt(dir.path(), &ids, true).contains("Fais cela."));
+        assert!(!has_long(dir.path(), &ids));
+        let mut long = list(dir.path()).into_iter().find(|item| item.id == "my-skill").unwrap();
+        long.instructions = format!("{} Fin du texte.", "Étape. ".repeat(1_200));
+        save(dir.path(), long).unwrap();
+        assert!(has_long(dir.path(), &ids));
+        let announced = prompt(dir.path(), &ids, true);
+        assert!(announced.contains("load_skill") && !announced.contains("Étape."), "{announced}");
+        // load_skill turned off in the settings: the text stays in the prompt.
+        assert!(prompt(dir.path(), &ids, false).contains("Étape."));
+        let mut ctx = crate::tools::test_context(dir.path());
+        ctx.skills = ids.to_vec();
+        let loaded = load(&ctx, &serde_json::json!({"name": "Mon skill"})).unwrap();
+        assert!(loaded["instructions"].as_str().unwrap().ends_with("Fin du texte."));
+        // A skill the user has not enabled is not handed over.
+        assert!(load(&ctx, &serde_json::json!({"name": "redaction"})).is_err());
         delete(dir.path(), "my-skill").unwrap();
         assert!(!list(dir.path()).iter().any(|item| item.id == "my-skill"));
     }

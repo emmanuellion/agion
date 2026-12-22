@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 
 use crate::config::ScheduledTask;
 
@@ -21,6 +22,20 @@ const FILE: &str = "schedule.json";
 /// One writer at a time: the watch and "Lancer maintenant" both file starts.
 static LOCK: Mutex<()> = Mutex::new(());
 
+/// Where the last start of a task stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    /// Filed by a version that did not follow the runs to their end.
+    #[default]
+    Unknown,
+    Running,
+    Done,
+    /// Stopped at a request for approval nobody answered.
+    Blocked,
+    Failed,
+}
+
 /// How the last start of a task went.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -28,7 +43,8 @@ pub struct LastRun {
     pub at: i64,
     /// Conversation it started.
     pub session_id: Option<String>,
-    /// Why it could not start.
+    pub state: RunState,
+    /// Why it could not start, or did not finish.
     pub error: Option<String>,
 }
 
@@ -37,6 +53,7 @@ impl LastRun {
         Self {
             at,
             session_id: outcome.as_ref().ok().cloned(),
+            state: if outcome.is_ok() { RunState::Running } else { RunState::Failed },
             error: outcome.as_ref().err().cloned(),
         }
     }
@@ -55,17 +72,37 @@ pub fn load(data_dir: &Path) -> Runs {
 }
 
 /// Files the last start of a task. With `known`, the tasks that no longer
-/// exist are forgotten.
+/// exist are forgotten. A run already filed is left as it is: it may be over.
 pub fn record(data_dir: &Path, id: &str, run: LastRun, known: Option<&[ScheduledTask]>) -> Result<(), String> {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut runs = load(data_dir);
-    runs.insert(id.to_string(), run);
+    let filed = runs.get(id).is_some_and(|filed| filed.session_id.is_some() && filed.session_id == run.session_id);
+    if !filed {
+        runs.insert(id.to_string(), run);
+    }
     if let Some(known) = known {
         runs.retain(|id, _| known.iter().any(|task| task.id == *id));
     }
+    save(data_dir, &runs)
+}
+
+/// Files how the run of a conversation ended, if a task started it. Once done,
+/// what the user goes on to ask there is no longer the task's.
+pub fn finish(data_dir: &Path, session_id: &str, state: RunState, error: Option<String>) -> Result<(), String> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut runs = load(data_dir);
+    let filed = runs.values_mut().find(|run| run.session_id.as_deref() == Some(session_id));
+    let Some(run) = filed.filter(|run| run.state != RunState::Done) else {
+        return Ok(());
+    };
+    (run.state, run.error) = (state, error);
+    save(data_dir, &runs)
+}
+
+fn save(data_dir: &Path, runs: &Runs) -> Result<(), String> {
     let path = data_dir.join(FILE);
     let tmp = data_dir.join(format!("{FILE}.tmp"));
-    serde_json::to_vec_pretty(&runs)
+    serde_json::to_vec_pretty(runs)
         .map_err(std::io::Error::other)
         .and_then(|bytes| std::fs::write(&tmp, bytes))
         .and_then(|()| std::fs::rename(&tmp, &path))
@@ -137,6 +174,8 @@ pub fn stays_alive(cfg: &crate::config::Config) -> bool {
 trait Launcher {
     /// Whether one more conversation can start generating right now.
     async fn can_start(&self) -> bool;
+    /// Whether this conversation is still generating.
+    async fn is_running(&self, session_id: &str) -> bool;
     /// Starts the task. Gives the id of its conversation.
     async fn start(&self, task: &ScheduledTask) -> Result<String, String>;
     /// A start that failed has no conversation to say it in.
@@ -154,12 +193,25 @@ impl Launcher for AppLauncher {
         crate::commands::can_start_run(&self.state).await
     }
 
+    async fn is_running(&self, session_id: &str) -> bool {
+        self.state.running.lock().await.contains(session_id)
+    }
+
     async fn start(&self, task: &ScheduledTask) -> Result<String, String> {
         crate::commands::run_task(&self.app, &self.state, task).await
     }
 
     fn failed(&self, task: &ScheduledTask, error: &str) {
         let _ = self.app.emit("agion://task", json!({"name": task.name, "error": error}));
+        // Nobody sees that message in a window put away.
+        let seen = self.app.get_webview_window("main").is_some_and(|window| {
+            window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false)
+        });
+        if !seen {
+            let title = if task.name.trim().is_empty() { "Tâche planifiée" } else { task.name.trim() };
+            let note = self.app.notification().builder().title(title).body(format!("N'a pas pu démarrer : {error}"));
+            let _ = note.show();
+        }
     }
 }
 
@@ -179,6 +231,12 @@ async fn check(
         let last = runs.get(&task.id).map(|run| run.at).max(started.get(&task.id).copied());
         if !is_due(task, last, now, zone) {
             continue;
+        }
+        // Still at the previous time: it starts again once that one is over.
+        if let Some(session) = runs.get(&task.id).and_then(|run| run.session_id.as_deref()) {
+            if launcher.is_running(session).await {
+                continue;
+            }
         }
         // Every place is taken, or the local model still loads: the task
         // stays owed and is tried again at the next check.
@@ -357,6 +415,20 @@ mod tests {
         let runs = load(dir.path());
         assert_eq!(runs.keys().collect::<Vec<_>>(), ["b"]);
         assert_eq!(runs["b"].at, 30);
+        // Filed again once over, as the watch does: the end stays.
+        finish(dir.path(), "s2", RunState::Failed, Some("crédit épuisé".into())).unwrap();
+        record(dir.path(), "b", LastRun::new(31, &Ok("s2".into())), None).unwrap();
+        let state = || load(dir.path())["b"].state;
+        assert_eq!((state(), load(dir.path())["b"].error.as_deref()), (RunState::Failed, Some("crédit épuisé")));
+        // Taken up again and finished; what is asked there next is not the task's.
+        finish(dir.path(), "autre", RunState::Done, None).unwrap();
+        assert_eq!(state(), RunState::Failed);
+        finish(dir.path(), "s2", RunState::Done, None).unwrap();
+        finish(dir.path(), "s2", RunState::Failed, Some("plus tard".into())).unwrap();
+        assert_eq!((state(), load(dir.path())["b"].error.as_deref()), (RunState::Done, None));
+        // A file of an earlier version says nothing of the end.
+        std::fs::write(dir.path().join(FILE), r#"{"b":{"at":1,"session_id":"s","error":null}}"#).unwrap();
+        assert_eq!(state(), RunState::Unknown);
         // A damaged file is no history, and the next start writes a sound one.
         std::fs::write(dir.path().join(FILE), "{").unwrap();
         assert!(load(dir.path()).is_empty());
@@ -384,6 +456,7 @@ mod tests {
     struct Fake {
         full: std::sync::atomic::AtomicBool,
         fails: bool,
+        running: std::sync::atomic::AtomicBool,
         started: Mutex<Vec<String>>,
         failures: Mutex<Vec<String>>,
     }
@@ -392,6 +465,10 @@ mod tests {
     impl Launcher for Fake {
         async fn can_start(&self) -> bool {
             !self.full.load(std::sync::atomic::Ordering::Relaxed)
+        }
+
+        async fn is_running(&self, _: &str) -> bool {
+            self.running.load(std::sync::atomic::Ordering::Relaxed)
         }
 
         async fn start(&self, task: &ScheduledTask) -> Result<String, String> {
@@ -405,6 +482,20 @@ mod tests {
         fn failed(&self, task: &ScheduledTask, error: &str) {
             self.failures.lock().unwrap().push(format!("{} : {error}", task.name));
         }
+    }
+
+    #[tokio::test]
+    async fn a_task_still_running_waits_for_its_own_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, utc, mut started) = (Fake::default(), TimeZone::UTC, BTreeMap::new());
+        let tasks = [morning("a")];
+        check(&app, dir.path(), &tasks, &mut started, at("2026-12-07T09:00", &utc), &utc).await;
+        app.running.store(true, std::sync::atomic::Ordering::Relaxed);
+        check(&app, dir.path(), &tasks, &mut started, at("2026-12-08T09:00", &utc), &utc).await;
+        assert_eq!(app.starts(), ["a"]);
+        app.running.store(false, std::sync::atomic::Ordering::Relaxed);
+        check(&app, dir.path(), &tasks, &mut started, at("2026-12-08T09:10", &utc), &utc).await;
+        assert_eq!(app.starts(), ["a", "a"]);
     }
 
     impl Fake {
@@ -433,7 +524,7 @@ mod tests {
         check(&app, dir.path(), &tasks, &mut started, nine, &utc).await;
         assert_eq!(app.starts(), ["a"]);
         let filed = load(dir.path());
-        assert_eq!(filed["a"], LastRun { at: nine, session_id: Some("conversation de a".into()), error: None });
+        assert_eq!(filed["a"], LastRun { at: nine, session_id: Some("conversation de a".into()), state: RunState::Running, error: None });
         assert!(!filed.contains_key("off"));
 
         // The next checks of the day find it paid; a new session too, from the file.

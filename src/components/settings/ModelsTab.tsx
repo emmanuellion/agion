@@ -14,11 +14,20 @@ import {
   Toggle,
   type TabProps,
 } from "./fields";
+import { pairsText, parsePairs } from "./McpServerForm";
 import { UsageSection } from "./UsageSection";
 
-/** Known services. Picking one fills the technical fields of a profile. */
-/** `keys` is the page where the user creates a key for that service. */
-const PRESETS: Array<Partial<ApiProfile> & { name: string; base_url: string; keys?: string }> = [
+/** A service: picking it fills the technical fields of a profile, its headers included. */
+interface Service extends Partial<ApiProfile> {
+  name: string;
+  base_url: string;
+  /** Page where the user creates a key. */
+  keys?: string;
+  /** Headers it accepts without asking for them; an empty value is for the user to fill. */
+  optional?: Record<string, string>;
+}
+
+const PRESETS: Service[] = [
   {
     name: "DeepSeek",
     base_url: "https://api.deepseek.com",
@@ -31,16 +40,60 @@ const PRESETS: Array<Partial<ApiProfile> & { name: string; base_url: string; key
     name: "OpenAI",
     base_url: "https://api.openai.com/v1",
     keys: "https://platform.openai.com/api-keys",
+    optional: { "OpenAI-Organization": "", "OpenAI-Project": "" },
+  },
+  {
+    name: "Anthropic",
+    base_url: "https://api.anthropic.com/v1",
+    keys: "https://platform.claude.com/settings/keys",
+    // Its list of models refuses the key as a bearer token.
+    headers: { "x-api-key": "{key}", "anthropic-version": "2023-06-01" },
   },
   {
     name: "OpenRouter",
     base_url: "https://openrouter.ai/api/v1",
     keys: "https://openrouter.ai/keys",
+    optional: { "HTTP-Referer": "", "X-OpenRouter-Title": "" },
   },
   {
     name: "Mistral",
     base_url: "https://api.mistral.ai/v1",
     keys: "https://console.mistral.ai/api-keys",
+  },
+  {
+    name: "CommandCode",
+    base_url: "https://api.commandcode.ai/provider/v1",
+    keys: "https://commandcode.ai/studio",
+    headers: { "CommandCode-Session-Id": "{conversation}" },
+  },
+  {
+    name: "xAI (Grok)",
+    base_url: "https://api.grok.com/v1",
+    keys: "https://console.x.ai",
+    // This one and the next: the same server for a whole conversation, whose cache is reused.
+    headers: { "x-grok-conv-id": "{conversation}" },
+  },
+  {
+    name: "Fireworks",
+    base_url: "https://api.fireworks.ai/inference/v1",
+    keys: "https://app.fireworks.ai/settings/users/api-keys",
+    headers: { "x-session-affinity": "{conversation}" },
+  },
+  {
+    name: "Hugging Face",
+    base_url: "https://router.huggingface.co/v1",
+    keys: "https://huggingface.co/settings/tokens",
+    optional: { "X-HF-Bill-To": "" },
+  },
+  {
+    name: "Azure OpenAI",
+    base_url: "https://RESSOURCE.openai.azure.com/openai/v1",
+    headers: { "api-key": "{key}" },
+  },
+  {
+    name: "Cloudflare Workers AI",
+    base_url: "https://api.cloudflare.com/client/v4/accounts/COMPTE/ai/v1",
+    headers: { "x-session-affinity": "{conversation}" },
   },
   {
     name: "Ollama",
@@ -75,7 +128,21 @@ const BLANK: ApiProfile = {
   vision: false,
   max_steps: 0,
   max_tokens: 0,
+  headers: {},
 };
+
+/** An address with a part only the user knows (RESSOURCE, COMPTE). */
+const incomplete = (url: string) => /\b(RESSOURCE|COMPTE)\b/.test(url);
+
+/** The service behind an address, also once its own part is filled in. */
+function serviceAt(url: string): Service | undefined {
+  return PRESETS.find((preset) => {
+    const pattern = preset.base_url
+      .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      .replace(/RESSOURCE|COMPTE/, "[^/.]+");
+    return new RegExp(`^${pattern}/*$`, "i").test(url.trim());
+  });
+}
 
 /** Id of the local llama.cpp entry in the list; API profiles use their own id. */
 const LOCAL = "local";
@@ -323,7 +390,7 @@ function ApiProfileForm({
   const [probe, setProbe] = useState<ApiProbe | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
-  const service = PRESETS.find((preset) => preset.base_url === profile.base_url);
+  const service = serviceAt(profile.base_url);
 
   const pickService = (name: string) => {
     const preset = PRESETS.find((item) => item.name === name);
@@ -336,6 +403,7 @@ function ApiProfileForm({
       name: renamed ? preset.name : profile.name,
       model: preset.model ?? "",
       keep_reasoning: preset.keep_reasoning ?? false,
+      headers: preset.headers ?? {},
     });
     setProbe(null);
     setProbeError(null);
@@ -346,7 +414,7 @@ function ApiProfileForm({
     setProbe(null);
     setProbeError(null);
     try {
-      const result = await api.testApiConnection(profile.base_url, profile.api_key);
+      const result = await api.testApiConnection(profile);
       setProbe(result);
       const model = profile.model || result.models[0];
       // The service knows its context window better than a default does.
@@ -405,10 +473,14 @@ function ApiProfileForm({
           </Field>
         )}
         {/* A known service fills its address; only another service or expert mode asks for it. */}
-        {(expert || !service) && (
+        {(expert || !service || incomplete(service.base_url)) && (
           <Field
             label="Adresse de l'API"
-            hint="L'adresse de base, souvent terminée par /v1, sans /chat/completions."
+            hint={
+              incomplete(profile.base_url)
+                ? "Remplace le mot en majuscules par le tien : il est propre à ton compte."
+                : "L'adresse de base, souvent terminée par /v1, sans /chat/completions."
+            }
             wide
           >
             <input
@@ -433,6 +505,13 @@ function ApiProfileForm({
             {expert && " Vide : la variable d'environnement AGION_API_KEY est utilisée."}
           </span>
         </label>
+        <HeadersField
+          key={service?.name ?? ""}
+          service={service}
+          headers={profile.headers ?? {}}
+          expert={expert}
+          onChange={(headers) => onChange({ headers })}
+        />
       </div>
 
       <div className="field">
@@ -442,7 +521,7 @@ function ApiProfileForm({
             type="button"
             className="button"
             onClick={() => void test()}
-            disabled={probing || !profile.base_url.trim()}
+            disabled={probing || !profile.base_url.trim() || incomplete(profile.base_url)}
           >
             {probing ? "Vérification" : "Vérifier la connexion"}
           </button>
@@ -513,6 +592,64 @@ function ApiProfileForm({
         <RemoteLimits profile={profile} agent={agent} expert={expert} onChange={onChange} />
       )}
     </Section>
+  );
+}
+
+/** Headers of a connection, with those its service asks for or accepts one click away. */
+function HeadersField({
+  service,
+  headers,
+  expert,
+  onChange,
+}: {
+  service: Service | undefined;
+  headers: Record<string, string>;
+  expert: boolean;
+  onChange: (headers: Record<string, string>) => void;
+}) {
+  // The text is the user's while they type: a click on the button redraws it.
+  const [added, setAdded] = useState(0);
+  const present = new Set(Object.keys(headers).map((name) => name.toLowerCase()));
+  const missing = Object.entries({ ...service?.headers, ...service?.optional }).filter(
+    ([name]) => !present.has(name.toLowerCase()),
+  );
+  const wanted = Object.keys(service?.headers ?? {}).some(
+    (name) => !present.has(name.toLowerCase()),
+  );
+  // A known service without anything to say about headers keeps the simple form.
+  if (!expert && service && !present.size && !wanted) return null;
+  return (
+    <div className="field field--wide">
+      <label className="field">
+        <span className="field__label">En-têtes HTTP</span>
+        <textarea
+          key={added}
+          rows={Math.max(2, present.size)}
+          defaultValue={pairsText(headers, ": ")}
+          placeholder="X-Session-Id: {conversation}"
+          spellCheck={false}
+          onChange={(event) => onChange(parsePairs(event.target.value, ":"))}
+        />
+        <span className="hint">
+          Seulement si le service en demande. Un par ligne : Nom: valeur. {"{conversation}"} devient
+          l'identifiant de la conversation, {"{key}"} ta clé d'API. Sans valeur, l'en-tête n'est pas
+          envoyé.
+        </span>
+      </label>
+      {service && missing.length > 0 && (
+        <button
+          type="button"
+          className="link"
+          onClick={() => {
+            onChange({ ...headers, ...Object.fromEntries(missing) });
+            setAdded(added + 1);
+          }}
+        >
+          Ajouter ce que {service.name} {wanted ? "demande" : "accepte"} :{" "}
+          {missing.map(([name]) => name).join(", ")}
+        </button>
+      )}
+    </div>
   );
 }
 

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Trash2 } from "lucide-react";
 import type { ApprovalMode } from "../../lib/types";
 import { api } from "../../lib/api";
 import { cn } from "../../lib/format";
@@ -64,6 +65,35 @@ export function PermissionsTab({ draft, update, expert }: TabProps) {
           ))}
         </div>
       </Section>
+
+      {agent.always_allow.length > 0 && (
+        <Section
+          title="Toujours autorisé"
+          description="Ce que tu as accepté une fois pour toutes. Ne sert qu'avec « Valider les modifications ». Une suppression ou un accès hors de l'espace de travail demande toujours ton accord."
+        >
+          <ul className="starter-list">
+            {agent.always_allow.map((rule, index) => (
+              <li key={index} className="allow-rule">
+                <span>
+                  {rule.label}
+                  {rule.folder && <span className="hint">Dans {rule.folder}</span>}
+                </span>
+                <button
+                  type="button"
+                  className="icon-button"
+                  title="Redemander à chaque fois"
+                  aria-label={`Ne plus toujours autoriser ${rule.label}`}
+                  onClick={() =>
+                    set({ always_allow: agent.always_allow.filter((_, at) => at !== index) })
+                  }
+                >
+                  <Trash2 size={15} aria-hidden />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
 
       <Section
         title="Isolation"

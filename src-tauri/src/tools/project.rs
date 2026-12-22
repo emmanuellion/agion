@@ -59,6 +59,24 @@ fn text_extension(path: &Path) -> bool {
             | "csv"
             | "xml"
             | "svg"
+            | "mjs"
+            | "cjs"
+            | "vue"
+            | "svelte"
+            | "go"
+            | "java"
+            | "kt"
+            | "cs"
+            | "swift"
+            | "php"
+            | "dart"
+            | "rb"
+            | "lua"
+            | "c"
+            | "h"
+            | "cpp"
+            | "cc"
+            | "hpp"
     )
 }
 
@@ -110,8 +128,9 @@ fn add_chunk(chunks: &mut Vec<Chunk>, path: &Path, start_line: usize, text: Stri
     });
 }
 
-fn build_index(root: &Path) -> Vec<Chunk> {
-    let mut chunks = Vec::new();
+/// Calls `visit` with each source or text file of `root`, dependencies and
+/// secrets left out, until it returns false.
+pub(super) fn each_source(root: &Path, mut visit: impl FnMut(&Path, &str) -> bool) {
     let mut files = 0usize;
     let mut total = 0u64;
     for entry in walkdir::WalkDir::new(root)
@@ -152,6 +171,15 @@ fn build_index(root: &Path) -> Vec<Chunk> {
         }
         files += 1;
         total += metadata.len();
+        if !visit(path, &content) {
+            break;
+        }
+    }
+}
+
+fn build_index(root: &Path) -> Vec<Chunk> {
+    let mut chunks = Vec::new();
+    each_source(root, |path, content| {
         let lines: Vec<&str> = content.lines().collect();
         let mut text = String::new();
         let mut start_line = 1usize;
@@ -175,7 +203,8 @@ fn build_index(root: &Path) -> Vec<Chunk> {
         if !text.trim().is_empty() {
             add_chunk(&mut chunks, path, start_line, text);
         }
-    }
+        true
+    });
     chunks
 }
 
@@ -211,6 +240,21 @@ fn score(query: &[String], chunks: &[Chunk]) -> Vec<(usize, f64)> {
     }
     results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     results
+}
+
+/// Indexes of the texts that share words with `query`, the closest first.
+pub(crate) fn rank(query: &str, texts: &[String]) -> Vec<usize> {
+    let mut terms = tokenize(query);
+    // "de", "la": in every text, unless there is nothing else to look for.
+    if terms.iter().any(|term| term.chars().count() > 3) {
+        terms.retain(|term| term.chars().count() > 3);
+    }
+    let mut chunks = Vec::new();
+    for (index, text) in texts.iter().enumerate() {
+        // start_line carries the index: a text without words gives no chunk.
+        add_chunk(&mut chunks, Path::new(""), index, text.clone());
+    }
+    score(&terms, &chunks).into_iter().map(|(chunk, _)| chunks[chunk].start_line).collect()
 }
 
 /// `search_text`: exact text or regex by default, ranking by meaning with

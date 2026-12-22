@@ -13,6 +13,13 @@ pub async fn mcp_list_tools(
     crate::mcp::list_tools(&server).await
 }
 
+/// The servers of the settings and those of the plugins.
+async fn all_servers(state: &AppState) -> Vec<crate::config::McpServer> {
+    let mut cfg = state.config.read().await.clone();
+    crate::plugins::apply(&mut cfg, &state.paths.data_dir);
+    cfg.tools.mcp_servers
+}
+
 /// What the prompt menu of the composer shows: the prompts found, and why a
 /// server gave none.
 #[derive(serde::Serialize)]
@@ -25,7 +32,7 @@ pub struct McpPrompts {
 /// running yet.
 #[tauri::command]
 pub async fn mcp_list_prompts(state: State<'_, AppState>) -> Result<McpPrompts, String> {
-    let servers = state.config.read().await.tools.mcp_servers.clone();
+    let servers = all_servers(&state).await;
     let (prompts, errors) = crate::mcp::list_prompts(&servers).await;
     Ok(McpPrompts { prompts, errors })
 }
@@ -41,7 +48,7 @@ pub struct McpResources {
 /// Resources the user can join to a message.
 #[tauri::command]
 pub async fn mcp_list_resources(state: State<'_, AppState>) -> Result<McpResources, String> {
-    let servers = state.config.read().await.tools.mcp_servers.clone();
+    let servers = all_servers(&state).await;
     let (resources, errors) = crate::mcp::list_user_resources(&servers).await;
     Ok(McpResources { resources, errors })
 }
@@ -61,7 +68,7 @@ pub async fn mcp_read_resource(
     uri: String,
     title: String,
 ) -> Result<ResourceFile, String> {
-    let servers = state.config.read().await.tools.mcp_servers.clone();
+    let servers = all_servers(&state).await;
     let (name, bytes) = crate::mcp::fetch_resource(&servers, &server, &uri, &title).await?;
     Ok(ResourceFile {
         name,
@@ -76,7 +83,7 @@ pub async fn mcp_get_prompt(
     name: String,
     arguments: std::collections::BTreeMap<String, String>,
 ) -> Result<String, String> {
-    let servers = state.config.read().await.tools.mcp_servers.clone();
+    let servers = all_servers(&state).await;
     crate::mcp::get_prompt(&servers, &server, &name, &arguments).await
 }
 

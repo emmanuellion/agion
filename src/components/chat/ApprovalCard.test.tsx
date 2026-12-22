@@ -20,7 +20,13 @@ function request(name: string, args: unknown): ApprovalRequest {
 
 test("an apply_patch patch shows its added and removed lines in colour", () => {
   const patch = "--- a/x.txt\n+++ b/x.txt\n@@ -1,2 +1,2 @@\n garde\n-avant\n+après";
-  render(<ApprovalCard request={request("apply_patch", { patch })} onDecision={() => {}} />);
+  render(
+    <ApprovalCard
+      request={request("apply_patch", { patch })}
+      onDecision={() => {}}
+      onAlways={() => {}}
+    />,
+  );
 
   const diff = screen.getByLabelText("Patch proposé");
   const added = [...diff.querySelectorAll(".diff__added")].map((line) => line.textContent);
@@ -32,11 +38,41 @@ test("an apply_patch patch shows its added and removed lines in colour", () => {
   expect(diff.textContent).toContain("garde");
 });
 
+test("a question is answered by a click, by a few words, or skipped", () => {
+  const onDecision = vi.fn();
+  const question = {
+    ...request("ask_user", { content: "Quel format ?" }),
+    choices: [
+      { value: "Word", label: "Word" },
+      { value: "PDF", label: "PDF" },
+    ],
+  };
+  render(<ApprovalCard request={question} onDecision={onDecision} onAlways={() => {}} />);
+  expect(screen.getByRole("heading", { name: "Quel format ?" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "PDF" }));
+  expect(onDecision).toHaveBeenLastCalledWith("PDF");
+
+  // What is being typed elsewhere must not become the answer.
+  expect(document.activeElement).toBe(screen.getByRole("dialog"));
+  const field = screen.getByLabelText("Ta réponse");
+  // Enter on an empty field answers nothing.
+  fireEvent.submit(field);
+  expect(onDecision).toHaveBeenCalledTimes(1);
+  fireEvent.change(field, { target: { value: "  Du Markdown " } });
+  fireEvent.submit(field);
+  expect(onDecision).toHaveBeenLastCalledWith("Du Markdown");
+
+  fireEvent.keyDown(field, { key: "Escape" });
+  expect(onDecision).toHaveBeenLastCalledWith(false);
+});
+
 test("write_file says it replaces an existing file", () => {
   render(
     <ApprovalCard
       request={request("write_file", { path: "a.txt", content: "x" })}
       onDecision={() => {}}
+      onAlways={() => {}}
     />,
   );
   expect(screen.getByText(/Remplace tout le contenu du fichier s'il existe déjà/)).toBeTruthy();
@@ -47,6 +83,7 @@ test("write_file in append mode or without overwrite says so", () => {
     <ApprovalCard
       request={request("write_file", { path: "a.txt", content: "x", append: true })}
       onDecision={() => {}}
+      onAlways={() => {}}
     />,
   );
   expect(screen.getByText(/Ajoute ce texte à la fin du fichier/)).toBeTruthy();
@@ -55,6 +92,7 @@ test("write_file in append mode or without overwrite says so", () => {
     <ApprovalCard
       request={request("write_file", { path: "a.txt", content: "x", overwrite: false })}
       onDecision={() => {}}
+      onAlways={() => {}}
     />,
   );
   expect(screen.getByText(/Crée un nouveau fichier/)).toBeTruthy();
@@ -66,10 +104,44 @@ test("the card takes the focus on Refuser, and Escape inside it refuses", () => 
     <ApprovalCard
       request={request("write_file", { path: "a.txt", content: "x" })}
       onDecision={onDecision}
+      onAlways={() => {}}
     />,
   );
   const refuse = screen.getByRole("button", { name: "Refuser" });
   expect(document.activeElement).toBe(refuse);
   fireEvent.keyDown(refuse, { key: "Escape" });
   expect(onDecision).toHaveBeenCalledWith(false);
+});
+
+test("Toujours autoriser says what it covers, and is absent when it is not offered", () => {
+  const onAlways = vi.fn();
+  const onDecision = vi.fn();
+  const always = {
+    tool: "run_command",
+    target: "npm test",
+    folder: "/ws",
+    label: "la commande « npm test »",
+  };
+  const { rerender } = render(
+    <ApprovalCard
+      request={{ ...request("run_command", { command: "npm test" }), risk: "shell", always }}
+      onDecision={onDecision}
+      onAlways={onAlways}
+    />,
+  );
+  expect(
+    screen.getByText(/ne demandera plus pour la commande « npm test », dans \/ws/),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Toujours autoriser" }));
+  expect(onAlways).toHaveBeenCalledWith(always);
+  expect(onDecision).not.toHaveBeenCalled();
+
+  rerender(
+    <ApprovalCard
+      request={request("delete_path", { path: "a" })}
+      onDecision={onDecision}
+      onAlways={onAlways}
+    />,
+  );
+  expect(screen.queryByRole("button", { name: "Toujours autoriser" })).toBeNull();
 });

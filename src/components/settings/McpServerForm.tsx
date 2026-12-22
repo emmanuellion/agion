@@ -16,13 +16,13 @@ export function joinCommand(server: McpServer): string {
 }
 
 /** "KEY=value" lines (environment) or "Name: value" lines (headers). */
-function pairsText(pairs: Record<string, string>, separator: string): string {
+export function pairsText(pairs: Record<string, string>, separator: string): string {
   return Object.entries(pairs)
     .map(([key, value]) => `${key}${separator}${value}`)
     .join("\n");
 }
 
-function parsePairs(text: string, separator: string): Record<string, string> {
+export function parsePairs(text: string, separator: string): Record<string, string> {
   const pairs: Record<string, string> = {};
   for (const line of text.split("\n")) {
     const at = line.indexOf(separator);

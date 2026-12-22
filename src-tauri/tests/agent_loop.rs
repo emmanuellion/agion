@@ -2,7 +2,7 @@
 //! `run_agent`, nothing else. Each test comes from a defect found by the audit of
 //! the agent loop, 2026-12-18.
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -115,6 +115,10 @@ struct Host {
     events: Mutex<Vec<AgentEvent>>,
     cancel: AtomicBool,
     store: Option<PathBuf>,
+    /// Nobody answers the requests for approval.
+    absent: bool,
+    unanswered: AtomicBool,
+    unattended: bool,
 }
 
 #[async_trait]
@@ -123,7 +127,14 @@ impl AgentHost for Host {
         self.events.lock().unwrap().push(event);
     }
     async fn approve(&self, _: ApprovalRequest) -> bool {
-        true
+        self.unanswered.store(self.absent, Ordering::Relaxed);
+        !self.absent
+    }
+    fn unanswered(&self) -> bool {
+        self.unanswered.load(Ordering::Relaxed)
+    }
+    fn unattended(&self) -> bool {
+        self.unattended
     }
     fn is_cancelled(&self) -> bool {
         false
@@ -613,4 +624,132 @@ async fn identical_reads_stop_quickly() {
 async fn a_session_closed_mid_run_reopens_with_its_finished_steps() {
     let (stored, _dir) = close_mid_stream().await;
     assert_eq!(stored.messages.iter().map(|m| m.role.as_str()).collect::<Vec<_>>(), ["user", "assistant", "tool", "assistant"]);
+}
+
+/// Results the compaction took out of the context can be read again: a loop is
+/// reading what the model still has.
+#[tokio::test]
+async fn files_read_again_after_a_compaction_do_not_end_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..30 {
+        std::fs::write(dir.path().join(format!("f{i}.txt")), "mot utile ".repeat(400)).unwrap();
+    }
+    let compacted = Arc::new(Mutex::new(None::<usize>));
+    let flag = compacted.clone();
+    let (client, _requests) = serve(move |index, body| {
+        let mut at = flag.lock().unwrap();
+        if body["stream"] == json!(false) {
+            *at = Some(index);
+            return Reply::Json(json!({"choices": [{"message": {"content": "Fichiers lus."}, "finish_reason": "stop"}]}));
+        }
+        match at.map(|at| index - at) {
+            None => call("read_file", json!({"path": format!("f{index}.txt")})),
+            Some(1) => call("read_file", json!({"path": "f0.txt"})),
+            Some(2) => call("read_file", json!({"path": "f1.txt"})),
+            Some(3) => call("write_file", json!({"path": "resultat.txt", "content": "fini"})),
+            Some(_) => text("fin"),
+        }
+    })
+    .await;
+    let mut session = Session::new(None);
+    session.messages = ask("Lis les fichiers puis écris resultat.txt");
+    let cfg = config(dir.path(), 60, 16_384);
+    run_agent(&Host::default(), &client, &cfg, &mut session, dir.path(), dir.path()).await.unwrap();
+    assert!(compacted.lock().unwrap().is_some());
+    assert!(dir.path().join("resultat.txt").exists());
+}
+
+#[tokio::test]
+async fn a_failed_read_is_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("sortie.log");
+    let (client, _requests) = serve(move |index, _| {
+        if index == 1 {
+            std::fs::write(&log, "PRET").unwrap();
+        }
+        if index < 2 { call("read_file", json!({"path": "sortie.log"})) } else { text("fin") }
+    })
+    .await;
+    let mut session = Session::new(None);
+    session.messages = ask("Attends sortie.log");
+    let cfg = config(dir.path(), 20, 200_000);
+    run_agent(&Host::default(), &client, &cfg, &mut session, dir.path(), dir.path()).await.unwrap();
+    let last = session.messages.iter().rfind(|m| m.role == "tool").unwrap();
+    assert!(last.content.as_deref().unwrap().contains("PRET"), "{last:?}");
+}
+
+/// A scheduled task on a computer that wakes up: the network is back 12 seconds
+/// later, when a run somebody watches has long given up.
+#[tokio::test]
+async fn a_run_nobody_watches_waits_for_the_network() {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = free.local_addr().unwrap();
+    drop(free);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        let listener = TcpListener::bind(address).await.unwrap();
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let _ = socket.read(&mut vec![0u8; 65_536]).await;
+            let body = delta(json!({"content": "fait"})) + &end("stop");
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n";
+            let _ = socket.write_all(format!("{head}Content-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await;
+            let _ = socket.shutdown().await;
+        }
+    });
+    let run = |unattended: bool| async move {
+        let dir = tempfile::tempdir().unwrap();
+        let client = ChatClient::from_url(format!("http://{address}"), reqwest::Client::new());
+        let mut session = Session::new(None);
+        session.messages = ask("Résume");
+        let host = Host { unattended, ..Host::default() };
+        run_agent(&host, &client, &config(dir.path(), 5, 64_000), &mut session, dir.path(), dir.path()).await
+    };
+    let (watched, alone) = tokio::join!(run(false), run(true));
+    assert!(watched.is_err(), "somebody waits: said at once");
+    assert!(alone.is_ok(), "{alone:?}");
+}
+
+/// Nobody there to approve: the run stops at that step, does not call it a
+/// refusal, and goes on from there once the user is back.
+#[tokio::test]
+async fn an_approval_without_an_answer_stops_the_run_until_it_is_taken_up_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = || call("write_file", json!({"path": "resume.md", "content": "x"}));
+    let (client, requests) = serve(move |index, _| if index < 2 { write() } else { text("écrit") }).await;
+    let mut cfg = config(dir.path(), 5, 64_000);
+    cfg.agent.approval_mode = ApprovalMode::AutoSafe;
+    let mut session = Session::new(None);
+    session.messages = ask("Écris resume.md");
+
+    let away = Host { absent: true, ..Host::default() };
+    let result = run_agent(&away, &client, &cfg, &mut session, dir.path(), dir.path()).await;
+    assert!(matches!(&result, Err(AgentError::Unanswered(summary)) if summary.contains("resume.md")), "{result:?}");
+    assert_eq!(requests.lock().unwrap().len(), 1, "the model is not asked to go on without the user");
+    let told = session.messages.last().unwrap().content.clone().unwrap();
+    assert!(told.contains("personne n'a répondu") && !told.contains("refusé"), "{told}");
+    assert_eq!(session.messages.iter().filter(|message| message.role == "tool").count(), 1, "one result per call");
+    assert!(!dir.path().join("resume.md").exists());
+
+    run_agent(&Host::default(), &client, &cfg, &mut session, dir.path(), dir.path()).await.unwrap();
+    assert!(dir.path().join("resume.md").exists());
+}
+
+#[tokio::test]
+async fn an_approval_a_sub_agent_waits_for_in_vain_stops_the_run_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (client, requests) = serve(|index, _| match index {
+        0 => call("delegate", json!({"task": "Écris resume.md", "write": true})),
+        1 => call("write_file", json!({"path": "resume.md", "content": "x"})),
+        _ => text("fini"),
+    })
+    .await;
+    let mut cfg = config(dir.path(), 5, 64_000);
+    cfg.agent.approval_mode = ApprovalMode::AutoSafe;
+    cfg.agent.subagents_enabled = true;
+    let mut session = Session::new(None);
+    session.messages = ask("Fais écrire resume.md");
+    let away = Host { absent: true, ..Host::default() };
+    let result = run_agent(&away, &client, &cfg, &mut session, dir.path(), dir.path()).await;
+    assert!(matches!(result, Err(AgentError::Unanswered(_))), "{result:?}");
+    assert_eq!(requests.lock().unwrap().len(), 2);
 }

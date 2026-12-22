@@ -61,12 +61,29 @@ pub fn kill_tree(pid: u32) {
     }
 }
 
-/// Runs a command to the end and returns its output, or None once `timeout`
-/// is over: the command is then killed with everything it started.
+/// What a command wrote, and how it ended.
+pub struct Captured {
+    /// None: killed at the timeout, with everything it started.
+    pub status: Option<std::process::ExitStatus>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// Appends all a pipe gives to `buffer`: what was read stays there if the
+/// caller gives up before the end.
+async fn drain(pipe: Option<impl tokio::io::AsyncRead + Unpin>, buffer: &mut Vec<u8>) -> std::io::Result<()> {
+    use tokio::io::AsyncReadExt;
+    if let Some(mut pipe) = pipe {
+        while pipe.read_buf(buffer).await? > 0 {}
+    }
+    Ok(())
+}
+
+/// Runs a command to the end, or until `timeout`.
 pub async fn output_within(
     mut command: tokio::process::Command,
     timeout: std::time::Duration,
-) -> std::io::Result<Option<std::process::Output>> {
+) -> std::io::Result<Captured> {
     use std::process::Stdio;
     command
         .stdin(Stdio::null())
@@ -75,20 +92,25 @@ pub async fn output_within(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    let child = command.spawn()?;
+    let mut child = command.spawn()?;
     let pid = child.id();
-    let wait = child.wait_with_output();
-    tokio::pin!(wait);
-    match tokio::time::timeout(timeout, &mut wait).await {
-        Ok(output) => output.map(Some),
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let ended = tokio::time::timeout(timeout, async {
+        tokio::try_join!(child.wait(), drain(out, &mut stdout), drain(err, &mut stderr))
+    })
+    .await;
+    let status = match ended {
+        Ok(ended) => Some(ended?.0),
         // Before the child is dropped: taskkill /T needs the parent alive.
         Err(_) => {
             if let Some(pid) = pid {
                 kill_tree(pid);
             }
-            Ok(None)
+            None
         }
-    }
+    };
+    Ok(Captured { status, stdout, stderr })
 }
 
 /// Whether an OS sandbox can be used on this platform.
@@ -105,6 +127,12 @@ pub fn available() -> bool {
     {
         false
     }
+}
+
+/// The folder a program run from `cwd` may write in: the whole workspace when
+/// it is there, since a commit or a build writes above its own folder.
+pub fn writable<'a>(cwd: &'a Path, workspace: &'a Path) -> &'a Path {
+    if cwd.starts_with(workspace) { workspace } else { cwd }
 }
 
 #[cfg(target_os = "macos")]
@@ -131,6 +159,10 @@ pub fn profile(workspace: &Path, data_dir: &Path) -> String {
     ];
     if let Some(home) = dirs::home_dir() {
         writable.push(quote(&home.join("Library/Caches")));
+    }
+    // $TMPDIR, under /var/folders: mktemp, compilers and `<<EOF` write there.
+    if let Ok(tmp) = crate::security::canonicalize(std::env::temp_dir()) {
+        writable.push(quote(&tmp));
     }
     let allow = writable
         .iter()
@@ -224,18 +256,8 @@ pub fn shell_command(
     }
 }
 
-#[cfg(target_os = "windows")]
-pub struct WindowsOutput {
-    pub status: std::process::ExitStatus,
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
-    pub backend: String,
-    pub duration_ms: u64,
-}
-
-/// AppContainer / Windows Sandbox execution. The crate fails closed when no
-/// backend is available; the caller receives an explicit error instead of
-/// silently running unsandboxed.
+/// Runs a program in the AppContainer, to the end or until `timeout`. Fails
+/// when Windows refuses it: never falls back to an ordinary process.
 #[cfg(target_os = "windows")]
 pub fn run_windows(
     program: &Path,
@@ -243,116 +265,27 @@ pub fn run_windows(
     cwd: &Path,
     workspace: &Path,
     data_dir: &Path,
-    timeout_secs: u64,
+    timeout: std::time::Duration,
     envs: &[(String, String)],
-) -> Result<WindowsOutput, String> {
-    use sandboxrs_windows::Stdio;
-    let (sandbox, program, scratch) = windows_sandbox(program, cwd, workspace, data_dir, timeout_secs)?;
-    let mut command = sandbox.command(&program);
-    command
-        .args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env("TEMP", &scratch)
-        .env("TMP", &scratch);
-    for (key, value) in envs {
-        command.env(key, value);
-    }
-    let output = command
-        .output()
-        .map_err(|error| format!("exécution sandbox Windows impossible : {error}"))?;
-    Ok(WindowsOutput {
-        status: output.status,
-        stdout: output.stdout,
-        stderr: output.stderr,
-        backend: output.backend.label().to_string(),
-        duration_ms: output.duration.as_millis() as u64,
-    })
+) -> Result<Captured, String> {
+    use std::io::Read;
+    let mut child = spawn_windows(program, args, cwd, workspace, data_dir, envs)?;
+    let read = |pipe: Option<std::fs::File>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.map(|mut pipe| pipe.read_to_end(&mut bytes));
+            bytes
+        })
+    };
+    let (stdout, stderr) = (read(child.stdout.take()), read(child.stderr.take()));
+    let status = child.wait(timeout).map_err(|error| format!("attente du sandbox Windows : {error}"))?;
+    // What the program left running would keep the pipes open.
+    child.kill();
+    Ok(Captured { status, stdout: stdout.join().unwrap_or_default(), stderr: stderr.join().unwrap_or_default() })
 }
 
-
-/// The AppContainer policy shared by foreground and background runs: the
-/// workspace, the cwd and a scratch folder writable, the program's folder
-/// readable. Returns the sandbox, the resolved program and the scratch folder.
-#[cfg(target_os = "windows")]
-fn windows_sandbox(
-    program: &Path,
-    cwd: &Path,
-    workspace: &Path,
-    data_dir: &Path,
-    timeout_secs: u64,
-) -> Result<(sandboxrs_windows::Sandbox, PathBuf, PathBuf), String> {
-    use sandboxrs_windows::Sandbox;
-    use std::time::Duration;
-
-    // Resolve bare command names (cmd.exe, python.exe) to absolute paths; the
-    // AppContainer policy builder rejects empty parent paths.
-    let program = if program.is_absolute() {
-        program.to_path_buf()
-    } else {
-        std::env::var_os("PATH")
-            .and_then(|paths| {
-                std::env::split_paths(&paths)
-                    .flat_map(|dir| {
-                        let direct = dir.join(program);
-                        let exe = dir.join(format!("{}.exe", program.to_string_lossy()));
-                        [direct, exe]
-                    })
-                    .find(|candidate| candidate.is_file())
-            })
-            .ok_or_else(|| format!("programme introuvable dans PATH : {}", program.display()))?
-    };
-    // Grants are ACEs set recursively on every file and left behind, so keep
-    // them narrow: no %TEMP% or whole data_dir (config, sessions, backups).
-    // shortcut: chaque run laisse une ACE d'un SID AppContainer neuf sur chaque
-    // fichier accordé ; le crate ne réutilise jamais une identité et ne retire
-    // pas ses grants, et n'expose pas le SID. À reprendre quand sandboxrs-windows
-    // retirera ses ACE au Drop (ou offrira une identité stable).
-    let scratch = scratch_dir(data_dir);
-    std::fs::create_dir_all(&scratch)
-        .map_err(|error| format!("dossier temporaire du sandbox impossible : {error}"))?;
-    // AppContainers can already read %SystemRoot%; granting there is denied
-    // (or, elevated, would rewrite system ACLs).
-    let system_root = std::env::var_os("SystemRoot").map(PathBuf::from);
-    let grantable = |path: &Path| {
-        !path.as_os_str().is_empty()
-            && !system_root.as_ref().is_some_and(|root| path.starts_with(root))
-    };
-    let mut builder = Sandbox::builder(workspace)
-        .read_write(workspace)
-        .read_write(&scratch)
-        .timeout(Duration::from_secs(timeout_secs.clamp(1, 300)))
-        .max_memory(2 * 1024 * 1024 * 1024)
-        .max_processes(32)
-        .identity("agion");
-    // Un cwd dans l'espace de travail est déjà couvert : un second grant
-    // reparcourrait son arbre et doublerait les ACE.
-    let canonical = |path: &Path| crate::security::canonicalize(path).ok();
-    let cwd_inside = canonical(cwd)
-        .zip(canonical(workspace))
-        .is_some_and(|(cwd, workspace)| cwd.starts_with(workspace));
-    if !cwd_inside {
-        builder = builder.read_write(cwd);
-    }
-    // Program folder and its parent (the bundled python/ and the resource dir);
-    // a batch in scratch is already covered and must not open data_dir.
-    if !program.starts_with(&scratch) {
-        for dir in program.ancestors().skip(1).take(2) {
-            if grantable(dir) {
-                builder = builder.read_only(dir);
-            }
-        }
-    }
-    let sandbox = builder.build().map_err(|error| {
-        format!("sandbox Windows indisponible ({error}). Désactive le sandbox ou utilise un système compatible.")
-    })?;
-    Ok((sandbox, program, scratch))
-}
-
-/// Starts a sandboxed process without waiting for it. Its job object kills
-/// the whole tree when the child is dropped or Agion exits.
+/// Starts a process in the AppContainer without waiting for it. It may write in
+/// the workspace, the cwd and the scratch folder, and read its own program.
 #[cfg(target_os = "windows")]
 pub fn spawn_windows(
     program: &Path,
@@ -361,24 +294,82 @@ pub fn spawn_windows(
     workspace: &Path,
     data_dir: &Path,
     envs: &[(String, String)],
-) -> Result<sandboxrs_windows::SandboxChild, String> {
-    use sandboxrs_windows::Stdio;
-    let (sandbox, program, scratch) = windows_sandbox(program, cwd, workspace, data_dir, 300)?;
-    let mut command = sandbox.command(&program);
-    command
-        .args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env("TEMP", &scratch)
-        .env("TMP", &scratch);
-    for (key, value) in envs {
-        command.env(key, value);
+) -> Result<crate::appcontainer::Child, String> {
+    use crate::appcontainer::{grant, spawn, Sid, MODIFY};
+    let program = if program.is_absolute() {
+        program.to_path_buf()
+    } else {
+        std::env::var_os("PATH")
+            .and_then(|paths| {
+                std::env::split_paths(&paths)
+                    .flat_map(|dir| [dir.join(program), dir.join(format!("{}.exe", program.to_string_lossy()))])
+                    .find(|candidate| candidate.is_file())
+            })
+            .ok_or_else(|| format!("programme introuvable dans PATH : {}", program.display()))?
+    };
+    let scratch = scratch_dir(data_dir);
+    std::fs::create_dir_all(&scratch).map_err(|error| format!("dossier temporaire du sandbox impossible : {error}"))?;
+
+    // One capability per workspace: code run in one cannot open another.
+    let canonical = |path: &Path| crate::security::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let (workspace, cwd) = (canonical(workspace), canonical(cwd));
+    let here = Sid::capability(&format!("agion.workspace.{}", workspace.display()));
+    let shared = Sid::capability("agion.shared");
+    let mut writable = vec![(&workspace, &here), (&scratch, &shared)];
+    if !cwd.starts_with(&workspace) {
+        writable.push((&cwd, &here));
     }
-    command
-        .spawn()
-        .map_err(|error| format!("lancement sandbox Windows impossible : {error}"))
+    for (folder, sid) in writable {
+        grant(folder, sid, MODIFY).map_err(|error| format!("sandbox Windows : accès à {} impossible ({error})", folder.display()))?;
+    }
+    if !program.starts_with(&scratch) {
+        let_read(program_folders(&program));
+    }
+    // The scripts of the plugins, to run without being able to change them.
+    let plugins = data_dir.join("plugins");
+    if plugins.is_dir() {
+        let_read(vec![plugins]);
+    }
+
+    let mut all = vec![("TEMP".to_string(), scratch.to_string_lossy().into_owned()), ("TMP".to_string(), scratch.to_string_lossy().into_owned())];
+    all.extend_from_slice(envs);
+    spawn(&program, args, &cwd, &all, &[here.clone(), shared.clone()])
+        .map_err(|error| format!("sandbox Windows indisponible ({error}). Désactive le sandbox ou utilise un système compatible."))
+}
+
+/// Lets sandboxed programs read these folders. Once per session: what is
+/// installed there later inherits the rights.
+#[cfg(windows)]
+pub fn let_read(folders: Vec<PathBuf>) {
+    use crate::appcontainer::{grant, Sid, READ};
+    static DONE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+    for folder in folders {
+        if !done.contains(&folder) {
+            // Refused in Program Files, where every AppContainer reads already.
+            let _ = grant(&folder, &Sid::capability("agion.shared"), READ);
+            done.push(folder);
+        }
+    }
+}
+
+/// What a program needs to read to start: its folder and, for a Python
+/// environment, the whole environment and the Python it was made from.
+#[cfg(target_os = "windows")]
+fn program_folders(program: &Path) -> Vec<PathBuf> {
+    let Some(folder) = program.parent() else { return Vec::new() };
+    let system = std::env::var_os("SystemRoot").map(PathBuf::from);
+    if system.is_some_and(|system| folder.starts_with(system)) {
+        return Vec::new();
+    }
+    let environment = folder.parent().and_then(|root| Some((root, std::fs::read_to_string(root.join("pyvenv.cfg")).ok()?)));
+    match environment {
+        Some((root, settings)) => {
+            let home = settings.lines().filter_map(|line| line.split_once('=')).find(|(key, _)| key.trim() == "home");
+            std::iter::once(root.to_path_buf()).chain(home.map(|(_, home)| PathBuf::from(home.trim()))).collect()
+        }
+        None => vec![folder.to_path_buf()],
+    }
 }
 
 #[cfg(test)]
@@ -387,7 +378,7 @@ mod tests {
 
     #[test]
     fn sandbox_capability_is_explicit() {
-        // Windows reports true and fails closed in run_windows when no backend works.
+        // Windows reports true, and spawn_windows fails when it cannot be used.
         assert_eq!(
             available(),
             cfg!(any(target_os = "macos", target_os = "windows"))
@@ -415,8 +406,7 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), r#""a b""#);
     }
 
-    // The real AppContainer run lives in tests/windows_sandbox.rs: its probe
-    // relaunches the current executable, which libtest's harness cannot answer.
+    // The real AppContainer runs live in tests/windows_sandbox.rs.
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -428,6 +418,8 @@ mod tests {
         assert!(text.contains("/tmp/agion-workspace"));
         assert!(text.contains("(subpath \"/tmp/agion-data/python-runs\")"));
         assert!(!text.contains("(subpath \"/tmp/agion-data\")"));
+        let tmp = crate::security::canonicalize(std::env::temp_dir()).unwrap();
+        assert!(text.contains(&quote(&tmp)));
         assert!(text.contains("(deny network*)"));
         assert!(text.contains("(deny file-write*)"));
     }

@@ -6,6 +6,71 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ### Ajouté
 
+- Tâches planifiées suivies jusqu'au bout : l'écran dit si la dernière est en
+  cours, terminée, en échec (avec la raison) ou en attente de ton accord. Une
+  tâche coupée par la fermeture d'Agion est montrée en échec.
+- Une tâche planifiée attend le retour du réseau une quinzaine de minutes au lieu
+  d'abandonner en quelques secondes, au réveil de l'ordinateur par exemple.
+- En-têtes HTTP propres à une connexion, pour les services qui en demandent.
+  `{conversation}` et `{key}` y sont remplacés par l'identifiant de la conversation
+  et la clé d'API. Ils sont déjà remplis pour CommandCode, Anthropic, Azure OpenAI,
+  xAI, Fireworks et Cloudflare Workers AI, et proposés pour OpenAI, OpenRouter et
+  Hugging Face.
+- Plugins : un dossier qui réunit des compétences et des serveurs MCP. Réglages,
+  Plugins les installe depuis GitHub, un dépôt Git en https ou un dossier. Agion
+  lit le format ouvert Agent Plugins et les plugins faits pour Claude Code ou
+  Codex, catalogues compris. Un plugin s'installe désactivé, avec les commandes
+  qu'il lance affichées ; ses hooks et ses agents sont ignorés, et l'écran le dit.
+- Évaluation comparative : `evals/compare` fait passer les mêmes 30 tâches, dont
+  10 difficiles (`--hard`), à Agion et à d'autres agents, vérifie le résultat avec
+  des tests cachés et garde la conversation de chaque passage.
+- Résultats d'outils allégés pour le modèle : ce qui répète l'appel ou décrit la
+  machine n'est plus envoyé, et les listes de fichiers tiennent en une ligne par
+  fichier. Environ un quart de texte en moins sur 674 résultats enregistrés. La
+  conversation garde le résultat complet.
+- « Toujours autoriser » sur une demande d'accord : pour cette commande exacte
+  dans ce dossier, pour ce site, ou pour cet outil. La carte dit ce que cela
+  couvre, et Réglages, Autorisations permet de revenir dessus. Une suppression ou
+  un accès hors de l'espace de travail demande toujours ton accord.
+- Sous-agents : l'agent choisit lui-même leur modèle, parmi ceux de tes
+  connexions et le modèle local, et leur effort de réflexion. Une conversation
+  tenue par un modèle local n'est jamais confiée à un service en ligne.
+- Mises à jour automatiques : une nouvelle version est téléchargée en
+  arrière-plan, sa signature est vérifiée, et un bouton l'installe. Se coupe
+  dans Réglages, Général. La première version qui les contient s'installe encore
+  à la main.
+- Recherche web avec relais : si le moteur choisi ne répond pas, Agion essaie
+  les autres (ceux dont la clé est remplie, puis DuckDuckGo et Bing sans clé, sauf
+  si tu as choisi ton propre SearXNG).
+  Réglages, Web permet de remplir plusieurs clés.
+- `browser_session` : un navigateur piloté qui reste ouvert, pour cliquer,
+  remplir un formulaire ou travailler sur un site où tu t'es connecté. Avec
+  `visible`, la fenêtre s'affiche et tu te connectes toi-même.
+- `ask_user` : l'agent pose une question avec des réponses à cliquer, ou une
+  réponse libre.
+- `fetch_url` donne les liens de la page (`links`) et la suite d'une page longue
+  (`offset`). `http_request` appelle une API avec en-têtes et corps.
+- Les lectures et recherches indépendantes d'une même réponse s'exécutent en
+  même temps, six au plus.
+- Compétences à la demande : une compétence longue est seulement annoncée, et
+  `load_skill` donne son texte en entier quand la tâche la concerne.
+- Sous-agents : 30 étapes au lieu de 12, outils MCP, et modifications avec
+  `write`, soumises aux mêmes validations.
+- Après chaque modification, les erreurs du fichier reviennent avec le
+  résultat : syntaxe JSON et Python, et serveur de langage s'il tourne déjà
+  (ou s'il est installé, en mode Tout autoriser avec le shell activé).
+- `code_navigation` : définition, usages et renommage d'un symbole. Sans serveur
+  de langage, la recherche se fait dans le texte et le renommage est refusé.
+- `office_edit` : modifie un Word, un Excel ou un PowerPoint sans le recréer. Un
+  classeur dont les graphiques seraient perdus est refusé.
+- `git` : commit, branches, annulation d'un commit et retour au dernier commit
+  d'un fichier, avec validation. Rien n'est envoyé à un serveur.
+- `read_image_text` : texte d'une image ou d'un PDF scanné, lu par Windows ou
+  macOS, sans modèle de vision.
+- `query_data` : questions en SQL sur un CSV ou une base SQLite, en lecture
+  seule, avec graphique en barres ou en courbes.
+- `clipboard` et `screenshot` : presse-papiers et capture d'écran, avec
+  validation.
 - Serveurs MCP en ligne (Streamable HTTP), avec jeton d'accès ou connexion
   OAuth : PKCE, retour sur une adresse locale, découverte du serveur
   d'autorisation, enregistrement automatique du client, renouvellement des
@@ -13,6 +78,14 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 - Serveurs prêts à connecter : GitHub (jeton personnel), Gmail, Google Drive et
   Google Agenda (client OAuth Google, réutilisé d'un service à l'autre).
 - Un serveur pas encore connecté ne propose pas ses outils au modèle.
+- Outils à la demande : les 17 outils les plus courants sont décrits en entier au
+  modèle, les autres (MCP compris) en une ligne. Il demande leur mode d'emploi
+  avec `use_tool` quand il en a besoin. Tous les outils restent proposés, même
+  avec un petit contexte.
+- Terminal Windows : `%` se comporte comme dans une invite de commandes (`git log
+  --format="%H %s"` marche), `python` lance celui d'Agion s'il n'y en a pas
+  d'autre et ses accents sont bien lus. `run_python` trouve les modules du projet
+  et ne laisse plus de `__pycache__`.
 - Réglages, Modèles : le modèle local se retire depuis la liste des
   connexions dès qu'une API est connectée ; « Ajouter un modèle local » le
   remet. Il quitte aussi le sélecteur de la zone de saisie.
@@ -95,6 +168,45 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ### Corrigé
 
+- macOS : une app ouverte depuis le Finder trouve les programmes de Homebrew, de
+  cargo et de `~/.local/bin` (serveurs MCP, serveurs de langage, commandes). Le
+  bac à sable laisse écrire dans le dossier temporaire du système, et dans tout
+  l'espace de travail quand la commande part d'un sous-dossier.
+- Navigateur piloté : une connexion faite juste avant sa fermeture est gardée, et
+  il se rouvre après la fermeture de sa fenêtre sur macOS.
+- Une tâche planifiée encore en cours n'est pas lancée une deuxième fois, et une
+  tâche qui n'a pas pu démarrer envoie une notification si la fenêtre est cachée.
+- Un plugin ne peut plus désigner un dossier réseau, et un plugin supprimé ne
+  revient plus activé après « Quitter sans enregistrer ».
+- La clé `AGION_API_KEY` n'est plus transmise aux commandes et aux scripts.
+- Une question de l'agent ne prend plus ce que tu étais en train de taper.
+- Un sous-agent ne change plus l'effort de réflexion de la conversation, et ne
+  reçoit d'images que si son modèle est connu pour les lire.
+- Une demande d'accord restée sans réponse n'est plus prise pour un refus : le
+  travail s'arrête à cette étape, et « Relancer » le reprend là.
+- « Relancer » et « Refaire la réponse » gardent les étapes déjà faites : une
+  commande lancée ou un message envoyé n'est plus refait. Le mode de validation de
+  la tâche planifiée est gardé aussi.
+- Notification perdue quand la fenêtre cachée se croyait encore au premier plan.
+- Sandbox Windows : chaque lancement ajoutait une permission sur chaque fichier
+  de l'espace de travail et du Python inclus, sans jamais la retirer. Elles sont
+  maintenant posées une seule fois, et celles des versions précédentes sont
+  retirées au premier lancement. Un espace de travail reste fermé au code lancé
+  dans un autre, et une jonction ne donne plus accès au dossier qu'elle vise.
+- Un résultat d'outil un peu trop long gardait un sixième de la place permise :
+  il l'utilise presque toute. `read_file` s'arrête à une ligne entière et
+  donne la suite à demander ; une longue sortie de commande garde sa fin, où
+  sont les erreurs.
+- Une commande ou un script Python arrêté au bout de son délai rend ce qu'il
+  avait écrit.
+- Relire un fichier après un résumé de la conversation n'est plus pris pour une
+  boucle, et un appel qui a échoué peut être retenté.
+- `recall` cherche par mots : « langue des rapports » trouve une note sur les
+  rapports.
+- « Raisonnement : aucun » est transmis aux API, qui raisonnaient sinon par
+  défaut. Le raisonnement est lu sous ses deux noms (`reasoning_content` et
+  `reasoning`), et un paramètre refusé avec un code 422 est retiré comme avec un
+  code 400.
 - Un serveur MCP lancé avec `python` démarre aussi sur macOS, qui n'a que
   `python3` : Agion utilise son propre Python.
 - L'agent indique le bon réglage quand un dossier est hors de l'espace de

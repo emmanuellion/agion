@@ -18,7 +18,7 @@ const APPROVALS: Array<{ id: NonNullable<ScheduledTask["approval"]>; label: stri
   { id: "auto_all", label: "Sans validation" },
 ];
 
-/** What "Lancer maintenant" came to. */
+/** What "Lancer maintenant" came to, until the run starts. */
 interface Launch {
   text: string;
   failed: boolean;
@@ -38,6 +38,13 @@ export function TasksTab({ draft, update }: TabProps) {
       .catch(() => undefined);
   }, []);
   useEffect(refresh, [refresh]);
+  // Shown while a task runs: its end must show too.
+  const running = Object.values(runs).some((run) => run.state === "running");
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(refresh, 3000);
+    return () => clearInterval(timer);
+  }, [running, refresh]);
 
   const set = (next: ScheduledTask[]) => update((config) => ({ ...config, scheduled_tasks: next }));
   const patch = (id: string, change: Partial<ScheduledTask>) =>
@@ -49,7 +56,8 @@ export function TasksTab({ draft, update }: TabProps) {
     say("Lancement");
     try {
       await api.runTaskNow(task);
-      say("Lancée : sa conversation est dans la liste.");
+      // From here on, the state of its run says more.
+      setLaunches(({ [task.id]: _started, ...rest }) => rest);
       refresh();
     } catch (cause) {
       say(errorMessage(cause), true);
@@ -248,8 +256,8 @@ function TaskEditor({
       )}
       {task.approval === "always_ask" && (
         <p className="hint" role="note">
-          Sans réponse au bout de cinq minutes, une demande est refusée : cette tâche n'avance que
-          si tu es là.
+          Sans réponse au bout de cinq minutes, la tâche s'arrête et t'attend : elle n'avance que si
+          tu es là.
         </p>
       )}
       <div className="task__foot">

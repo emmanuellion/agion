@@ -39,6 +39,26 @@ pub async fn delete_skill(state: State<'_, AppState>, id: String) -> Result<(), 
 }
 
 #[tauri::command]
+pub async fn list_plugins(state: State<'_, AppState>) -> Result<Vec<crate::plugins::Plugin>, String> {
+    Ok(crate::plugins::list(&state.paths.data_dir))
+}
+
+/// Installs a plugin from a folder or a repository, or updates it.
+#[tauri::command]
+pub async fn install_plugin(state: State<'_, AppState>, source: String) -> Result<crate::plugins::Installed, String> {
+    crate::plugins::install(&state.paths.data_dir, &source).await
+}
+
+#[tauri::command]
+pub async fn delete_plugin(state: State<'_, AppState>, name: String) -> Result<(), String> {
+    // Forgotten first: a later plugin of that name must start switched off.
+    let mut config = state.config.read().await.clone();
+    config.plugins.retain(|plugin| plugin.name != name);
+    state.update_config(config).await?;
+    crate::plugins::remove(&state.paths.data_dir, &name)
+}
+
+#[tauri::command]
 pub async fn save_config(state: State<'_, AppState>, config: Config) -> Result<Config, String> {
     state.update_config(config).await
 }

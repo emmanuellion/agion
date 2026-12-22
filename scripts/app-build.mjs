@@ -14,5 +14,10 @@ function run(command, args) {
 const tauri = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");
 
 run(process.execPath, ["scripts/stage-python.mjs"]);
-run(process.execPath, [tauri, "build", ...process.argv.slice(2)]);
+// The files of the automatic update need the signing key: a build without it
+// makes the installers only.
+const update = process.env.TAURI_SIGNING_PRIVATE_KEY
+  ? ["--config", JSON.stringify({ bundle: { createUpdaterArtifacts: true } })]
+  : [];
+run(process.execPath, [tauri, "build", ...update, ...process.argv.slice(2)]);
 if (process.platform === "darwin") run("sh", ["scripts/finalize-macos.sh"]);

@@ -139,10 +139,28 @@ pub fn read_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let offset = u64_or(args, "offset", 1).max(1) as usize;
     let limit = u64_or(args, "limit", 2000).clamp(1, 5000) as usize;
     let start = (offset - 1).min(total);
-    let end = (start + limit).min(total);
-    let content = lines[start..end].join("\n");
+    let wanted = (start + limit).min(total);
+    // Whole lines that fit in one result, escapes counted; the rest of the
+    // fields and the path need some room too.
+    let room = ctx.output_cap.saturating_sub(600);
+    let mut used = 0;
+    let fitting = lines[start..wanted]
+        .iter()
+        .take_while(|line| {
+            used += json!(line).to_string().chars().count();
+            used <= room
+        })
+        .count();
+    // A line longer than a whole result: its start, then the next lines.
+    let cut_line = fitting == 0 && start < wanted;
+    let end = start + if cut_line { 1 } else { fitting };
+    let content = if cut_line {
+        super::truncate_chars(lines[start], room / 2).0
+    } else {
+        lines[start..end].join("\n")
+    };
 
-    Ok(json!({
+    let mut value = json!({
         "path": display_path(ctx, &resolved.path),
         "content": content,
         "total_lines": total,
@@ -150,7 +168,12 @@ pub fn read_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         "end_line": end,
         "truncated": end < total || start > 0,
         "size": meta.len()
-    }))
+    });
+    if end < wanted || cut_line {
+        let cut = if cut_line { format!("La ligne {} est trop longue : seul son début est donné. ", start + 1) } else { String::new() };
+        value["note"] = json!(format!("{cut}Lignes {} à {end} sur {total}. Pour la suite, passe offset: {}.", start + 1, end + 1));
+    }
+    Ok(value)
 }
 
 pub fn write_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
@@ -1173,6 +1196,34 @@ b
         write_file(&ctx, &json!({"path": "run.sh", "content": "echo 2"})).unwrap();
         assert_eq!(fs::metadata(&script).unwrap().permissions().mode() & 0o777, 0o750);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A long file is read to its end by following the offsets given.
+    #[test]
+    fn a_long_file_is_read_in_whole_lines() {
+        let (dir, ctx) = setup();
+        let lines: Vec<String> = (1..=1_500).map(|n| format!("ligne {n} \t\"{}\"", "é".repeat(n % 60))).collect();
+        std::fs::write(dir.join("long.txt"), lines.join("\n")).unwrap();
+        let (mut offset, mut read) = (1, Vec::new());
+        while offset <= lines.len() {
+            let result = read_file(&ctx, &json!({"path": "long.txt", "offset": offset})).unwrap();
+            let sent = crate::tools::ToolRegistry::wrap(Ok(result), ctx.output_cap).content;
+            let result = serde_json::from_str::<Value>(&sent).unwrap();
+            assert!(result.get("truncated").is_none(), "coupé une seconde fois");
+            let result = &result["result"];
+            read.extend(result["content"].as_str().unwrap().split('\n').map(str::to_string));
+            let end = result["end_line"].as_u64().unwrap() as usize;
+            assert_eq!(result["note"].is_string(), end < lines.len());
+            offset = end + 1;
+        }
+        assert_eq!(read, lines);
+
+        std::fs::write(dir.join("mini.js"), format!("{}\nfin", "x".repeat(50_000))).unwrap();
+        let first = read_file(&ctx, &json!({"path": "mini.js"})).unwrap();
+        assert_eq!(first["end_line"], 1);
+        assert!(first["note"].as_str().unwrap().contains("offset: 2"));
+        assert_eq!(read_file(&ctx, &json!({"path": "mini.js", "offset": 2})).unwrap()["content"], "fin");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

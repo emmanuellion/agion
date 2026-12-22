@@ -167,6 +167,9 @@ impl Message {
     /// Converts to the OpenAI-compatible wire format used by llama-server.
     pub fn to_api(&self, preserve_reasoning: bool) -> Value {
         let mut content = self.content.clone().unwrap_or_default();
+        if let (true, Some(name)) = (self.role == "tool", &self.name) {
+            content = crate::tools::lean::for_model(name, &content);
+        }
         // The files stay out of the stored text, shown as chips; the model gets their paths.
         let attachments = self.attachments();
         if !attachments.is_empty() {
@@ -181,10 +184,9 @@ impl Message {
         });
         if preserve_reasoning {
             let reasoning = self.reasoning_content.clone().unwrap_or_default();
-            let has_calls = self.tool_calls.as_ref().is_some_and(|calls| !calls.is_empty());
-            // DeepSeek rejects the whole request when a past tool call carries
-            // no reasoning, even when the model wrote none for it.
-            if !reasoning.is_empty() || (self.role == "assistant" && has_calls) {
+            // Some services refuse the whole request when a past answer carries
+            // no reasoning, even when there was none: an interrupted answer.
+            if !reasoning.is_empty() || self.role == "assistant" {
                 value["reasoning_content"] = Value::String(reasoning);
             }
         }
@@ -358,12 +360,17 @@ pub fn build_request_messages(
     // older version stopped there) would otherwise be refused by the API.
     let mut unanswered: Vec<&ToolCall> = Vec::new();
     for message in history {
+        let mut sent = message.to_api(preserve_reasoning);
         if message.role == "tool" {
+            // The name its call had: a rare tool is called through use_tool.
+            if let Some(call) = unanswered.iter().find(|call| Some(&call.id) == message.tool_call_id.as_ref()) {
+                sent["name"] = json!(call.function.name);
+            }
             unanswered.retain(|call| Some(&call.id) != message.tool_call_id.as_ref());
         } else {
             answer_interrupted(&mut out, &mut unanswered);
         }
-        out.push(message.to_api(preserve_reasoning));
+        out.push(sent);
         if message.role == "assistant" {
             unanswered = message.tool_calls.iter().flatten().collect();
         }
@@ -379,7 +386,7 @@ fn answer_interrupted(out: &mut Vec<Value>, unanswered: &mut Vec<&ToolCall>) {
             "role": "tool",
             "tool_call_id": call.id,
             "name": call.function.name,
-            "content": r#"{"ok":false,"error":"appel interrompu"}"#
+            "content": r#"{"ok":false,"error":"appel interrompu : il a pu avoir un effet, vérifie avant de le refaire"}"#
         }));
     }
 }
@@ -427,7 +434,10 @@ pub fn build_structured_messages(
                     "content": json!({
                         "tool_result": {
                             "tool": message.name.clone().unwrap_or_default(),
-                            "content": message.content.clone().unwrap_or_default()
+                            "content": crate::tools::lean::for_model(
+                                message.name.as_deref().unwrap_or_default(),
+                                message.content.as_deref().unwrap_or_default(),
+                            )
                         }
                     }).to_string()
                 }));
@@ -446,8 +456,18 @@ pub fn message_tokens(message: &Message, preserve_reasoning: bool) -> usize {
 /// The call with the long texts of its arguments cut. None when nothing is long.
 fn short_call(call: &ToolCall) -> Option<ToolCall> {
     let mut args: Value = serde_json::from_str(&call.function.arguments).ok()?;
+    let cut = cut_long_texts(args.as_object_mut()?);
+    cut.then(|| ToolCall::new(call.id.clone(), call.function.name.clone(), args.to_string()))
+}
+
+fn cut_long_texts(args: &mut serde_json::Map<String, Value>) -> bool {
     let mut cut = false;
-    for value in args.as_object_mut()?.values_mut() {
+    for value in args.values_mut() {
+        // The arguments of a tool called through use_tool.
+        if let Some(inner) = value.as_object_mut() {
+            cut |= cut_long_texts(inner);
+            continue;
+        }
         let Some(text) = value.as_str() else { continue };
         let length = text.chars().count();
         if length > KEEP_ARGUMENT_CHARS {
@@ -456,7 +476,7 @@ fn short_call(call: &ToolCall) -> Option<ToolCall> {
             cut = true;
         }
     }
-    cut.then(|| ToolCall::new(call.id.clone(), call.function.name.clone(), args.to_string()))
+    cut
 }
 
 /// Cuts the long arguments of a message. True when something was cut.
@@ -621,6 +641,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_model_reads_a_lean_result_and_the_session_keeps_it_whole() {
+        let whole = r#"{"ok":true,"result":{"command":"x","exit_code":0,"stdout":"a\nb","success":true}}"#;
+        let message = Message::tool("1".into(), "run_command".into(), whole.into());
+        assert_eq!(message.to_api(false)["content"], "{\"exit_code\":0}\nstdout:\na\nb");
+        assert_eq!(message.content.as_deref(), Some(whole));
+    }
+
+    #[test]
     fn finds_words_inside_messages_but_not_inside_tool_results() {
         let mut session = Session::new(None);
         session.messages.push(Message::user("Compare les rapports trimestriels"));
@@ -704,13 +732,14 @@ mod tests {
     }
 
     #[test]
-    fn tool_calls_without_reasoning_send_an_empty_one() {
+    fn answers_without_reasoning_send_an_empty_one() {
         let call = ToolCall::new("c".into(), "list_dir".into(), "{}".into());
         let msg = Message::assistant(None, None, vec![call]);
         assert_eq!(msg.to_api(true)["reasoning_content"], "");
         assert!(msg.to_api(false).get("reasoning_content").is_none());
         let plain = Message::assistant(Some("ok".into()), None, vec![]);
-        assert!(plain.to_api(true).get("reasoning_content").is_none());
+        assert_eq!(plain.to_api(true)["reasoning_content"], "");
+        assert!(Message::user("ok").to_api(true).get("reasoning_content").is_none());
     }
 
     #[test]

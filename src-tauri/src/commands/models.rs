@@ -1,5 +1,7 @@
 //! The local model and its server, the API connections, their usage and credit.
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
 
@@ -8,7 +10,7 @@ use crate::events::ServerStatus;
 use crate::server;
 use crate::state::AppState;
 
-#[derive(serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct ApiProbe {
     pub models: Vec<String>,
     /// Context window per model, for the services that publish it.
@@ -21,6 +23,18 @@ pub async fn test_api_connection(
     state: State<'_, AppState>,
     base_url: String,
     api_key: String,
+    headers: BTreeMap<String, String>,
+) -> Result<ApiProbe, String> {
+    fetch_models(&state.http, &base_url, &api_key, &headers, std::time::Duration::from_secs(20)).await
+}
+
+/// The models a service publishes on /models.
+pub(crate) async fn fetch_models(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    headers: &BTreeMap<String, String>,
+    timeout: std::time::Duration,
 ) -> Result<ApiProbe, String> {
     let base = base_url.trim().trim_end_matches('/');
     if base.is_empty() {
@@ -33,15 +47,13 @@ pub async fn test_api_connection(
     };
     let endpoint = format!("{base}/models");
     let started = std::time::Instant::now();
-    let mut request = state
-        .http
+    // No conversation here: any stable text does.
+    let headers = crate::llm::connection_headers(headers, &key, "models")?;
+    let response = http
         .get(&endpoint)
-        .timeout(std::time::Duration::from_secs(20))
-        .header("Accept", "application/json");
-    if !key.is_empty() {
-        request = request.bearer_auth(&key);
-    }
-    let response = request
+        .timeout(timeout)
+        .header("Accept", "application/json")
+        .headers(headers)
         .send()
         .await
         .map_err(|error| format!("connexion impossible : {error}"))?;

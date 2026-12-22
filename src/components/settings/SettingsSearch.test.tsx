@@ -81,7 +81,7 @@ test("the search ignores case and accents, and knows other words for a setting",
 test("every setting of the index is found in its tab, word for word", async () => {
   open();
   // Shown only inside an API connection, which this configuration has none of.
-  const inApiConnection = ["Consommation et crédit"];
+  const inApiConnection = ["Consommation et crédit", "En-têtes HTTP"];
   for (const entry of SETTINGS) {
     type(entry.label);
     const result = found().find((button) => button.firstChild?.textContent === entry.label);

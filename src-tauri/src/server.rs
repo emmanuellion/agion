@@ -465,7 +465,8 @@ pub async fn idle_watch(app: AppHandle, state: AppState) {
             let cfg = state.config.read().await;
             (
                 cfg.server.idle_unload_minutes,
-                cfg.model.provider == crate::config::ModelProvider::Local,
+                // A sub-agent may be on it while the conversation uses an API.
+                cfg.model.provider == crate::config::ModelProvider::Local || cfg.agent.subagents_enabled,
             )
         };
         // A run in progress on the local model keeps it loaded.

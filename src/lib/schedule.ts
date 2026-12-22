@@ -44,11 +44,23 @@ export function describeSchedule(task: ScheduledTask): string {
   return `${when} à ${task.time}`;
 }
 
-/** What the last start of a task came to, in a few words. */
+/** Where the last start of a task stands, in a few words. */
 export function describeRun(run: TaskRun | undefined): { text: string; failed: boolean } {
   if (!run) return { text: "Jamais lancée", failed: false };
   const when = moment.format(run.at);
-  return run.error
-    ? { text: `Échec le ${when} : ${run.error}`, failed: true }
-    : { text: `Dernier lancement le ${when}`, failed: false };
+  switch (run.state) {
+    case "running":
+      return { text: `En cours depuis le ${when} : voir sa conversation`, failed: false };
+    case "done":
+      return { text: `Terminée, lancée le ${when}`, failed: false };
+    case "blocked":
+      return {
+        text: `En attente de ton accord, lancée le ${when} : ${run.error}. Ouvre sa conversation et relance.`,
+        failed: true,
+      };
+    case "failed":
+      return { text: `Échec, lancée le ${when} : ${run.error}`, failed: true };
+    default:
+      return { text: `Dernier lancement le ${when}`, failed: false };
+  }
 }

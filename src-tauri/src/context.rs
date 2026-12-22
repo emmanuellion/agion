@@ -57,7 +57,7 @@ fn split_point(history: &[Message], from: usize, keep: usize, preserve_reasoning
 }
 
 /// Keeps the start and the end of a text too long to be summarised at once.
-fn cut_middle(text: &str, max: usize) -> String {
+pub(crate) fn cut_middle(text: &str, max: usize) -> String {
     let length = text.chars().count();
     if length <= max {
         return text.to_string();
@@ -153,7 +153,7 @@ fn with_carried(carried: Option<&str>, recent: &[Message]) -> Vec<Message> {
 
 /// Longest text each message may keep so that all fit in `max` characters: short
 /// ones stay whole, and only the long ones are cut.
-fn fair_share(lengths: &[usize], max: usize) -> usize {
+pub(crate) fn fair_share(lengths: &[usize], max: usize) -> usize {
     let mut sorted = lengths.to_vec();
     sorted.sort_unstable();
     let mut left = max;

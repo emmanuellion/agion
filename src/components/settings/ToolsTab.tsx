@@ -30,6 +30,10 @@ function provided(tool: ToolInfo, draft: Config): boolean {
       return draft.agent.subagents_enabled;
     case "vision":
       return modelReadsImages(draft);
+    case "skills":
+      return (
+        draft.agent.enabled_skills.length > 0 || draft.plugins.some((plugin) => plugin.enabled)
+      );
     default:
       return true;
   }
@@ -94,7 +98,7 @@ export function ToolsTab(props: TabProps) {
           checked={agent.subagents_enabled}
           onChange={(subagents_enabled) => patchAgent(update, { subagents_enabled })}
           label="Sous-agents"
-          description={`L'agent peut confier une recherche à un second agent en lecture seule.${expert ? " Proposé à partir de 32 000 tokens de contexte." : ""}`}
+          description={`L'agent peut confier une mission à un second agent, dont il choisit le modèle parmi tes connexions et l'effort. Ses modifications demandent les mêmes validations.${expert ? " Proposé à partir de 32 000 tokens de contexte." : ""}`}
         />
       </Section>
 
@@ -103,7 +107,7 @@ export function ToolsTab(props: TabProps) {
       {expert && (
         <Section
           title="Outils proposés au modèle"
-          description={`${offered} outils sur ${tools.length}. Moins il y en a, plus un petit modèle choisit juste, et plus il reste de contexte.`}
+          description={`${offered} outils sur ${tools.length}. Moins il y en a, plus un petit modèle choisit juste, et plus il reste de contexte. Seuls les plus courants sont décrits en entier à chaque message ; le modèle demande le mode d'emploi des autres.`}
         >
           {error && <p className="form-error">{error}</p>}
           {GROUPS.map(([group, title]) => {
@@ -131,9 +135,11 @@ export function ToolsTab(props: TabProps) {
                         ? tool.description
                         : tool.requires === "vision"
                           ? "Indisponible : le modèle choisi ne lit pas les images (Réglages > Modèles)."
-                          : tool.requires === "web_search" || tool.requires === "web_fetch"
-                            ? "Indisponible : l'accès au web est désactivé (Réglages > Web)."
-                            : "Indisponible : la capacité correspondante est désactivée plus haut."
+                          : tool.requires === "skills"
+                            ? "Indisponible : aucune compétence n'est activée (Réglages > Compétences)."
+                            : tool.requires === "web_search" || tool.requires === "web_fetch"
+                              ? "Indisponible : l'accès au web est désactivé (Réglages > Web)."
+                              : "Indisponible : la capacité correspondante est désactivée plus haut."
                     }
                   />
                 ))}

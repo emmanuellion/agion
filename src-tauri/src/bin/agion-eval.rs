@@ -370,14 +370,55 @@ async fn run_task(
     Ok((failures.is_empty(), failures, final_content, elapsed))
 }
 
+/// `--workspace DIR --prompt-file FILE`: one request in a folder prepared by the
+/// caller, reported as one JSON line. This is how evals/compare.py runs Agion,
+/// like any other agent.
+async fn run_once(client: &ChatClient, workspace: &str, prompt_file: &str, resource_dir: &Path) -> Result<Value, String> {
+    let prompt = std::fs::read_to_string(prompt_file).map_err(|e| format!("{prompt_file} : {e}"))?;
+    let data_dir = std::env::temp_dir().join(format!("agion-once-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
+    let mut cfg = Config::default();
+    apply_env_options(&mut cfg, &data_dir, resource_dir);
+    cfg.agent.workspace = workspace.to_string();
+    cfg.agent.approval_mode = ApprovalMode::AutoAll;
+    cfg.agent.shell_enabled = true;
+    let mut session = Session::new(Some("eval".into()));
+    session.messages.push(Message::user(prompt));
+    let host = EvalHost::new();
+    let outcome = run_agent(&host, client, &cfg, &mut session, &data_dir, resource_dir).await;
+    std::fs::remove_dir_all(&data_dir).ok();
+    let mut report = serde_json::json!({"stop": "error", "error": outcome.err().map(|e| e.to_string())});
+    let mut calls: Vec<Value> = Vec::new();
+    let mut errors = 0;
+    for event in host.events.lock().unwrap().iter() {
+        match event {
+            AgentEvent::ToolFinished { name, ok, .. } => {
+                calls.push(name.clone().into());
+                errors += u32::from(!*ok);
+            }
+            AgentEvent::Error { message, .. } => report["error"] = message.clone().into(),
+            AgentEvent::RunFinished { steps, usage, stop, .. } => {
+                report["stop"] = (*stop).into();
+                report["steps"] = (*steps).into();
+                report["prompt"] = usage.prompt_tokens.into();
+                report["cached"] = usage.cached_tokens.into();
+                report["output"] = usage.completion_tokens.into();
+            }
+            _ => {}
+        }
+    }
+    // The whole conversation, to see why a run was slow or wrong.
+    if let Ok(path) = std::env::var("AGION_EVAL_TRACE") {
+        std::fs::write(&path, serde_json::to_string_pretty(&session.messages).unwrap_or_default()).map_err(|e| format!("{path} : {e}"))?;
+    }
+    report["tools"] = calls.into();
+    report["tool_errors"] = errors.into();
+    report["answer"] = session.messages.iter().rev().find(|m| m.role == "assistant").and_then(|m| m.content.clone()).into();
+    Ok(report)
+}
+
 #[tokio::main]
 async fn main() {
-    // The Windows sandbox probe relaunches this executable and expects an
-    // immediate exit 0 (same hook as src/main.rs): without it, evals never
-    // see the sandbox.
-    if std::env::var_os("SANDBOXRS_PROBE_SELF").is_some() {
-        return;
-    }
     let args: Vec<String> = std::env::args().collect();
     let base_url = arg(&args, "--base-url")
         .or_else(|| std::env::var("AGION_EVAL_BASE_URL").ok())
@@ -396,21 +437,37 @@ async fn main() {
         .map(|cwd| cwd.join(&resource_dir))
         .unwrap_or(resource_dir);
     agion_lib::mcp::use_python(agion_lib::tools::python::bundled_in(&resource_dir));
-    let raw = std::fs::read_to_string(&tasks_path).expect("tasks.json");
-    let tasks_doc: Value = serde_json::from_str(&raw).expect("tasks JSON");
-    let tasks = tasks_doc["tasks"].as_array().expect("tasks array");
     let local = base_url.contains("127.0.0.1") || base_url.contains("localhost");
     let mut client = ChatClient::from_url(base_url.clone(), reqwest::Client::new())
         .with_api_key(api_key)
         .with_model(model)
         .with_local(local);
-    // As the app builds it for an API profile (commands/runs.rs, api_client).
     if let Some((user, id)) = user_profile() {
         let profile = user.model.profiles.into_iter().find(|p| p.id == id).unwrap();
+        // AGION_EVAL_KEY: the key stays out of the copied config file.
+        let key = std::env::var("AGION_EVAL_KEY").unwrap_or(profile.api_key);
+        let conversation = uuid::Uuid::new_v4().to_string();
         client = ChatClient::from_url(profile.base_url, reqwest::Client::new())
-            .with_api_key(Some(profile.api_key).filter(|key| !key.is_empty()))
+            .with_headers(agion_lib::llm::connection_headers(&profile.headers, &key, &conversation).expect("headers"))
             .with_model(Some(profile.model));
     }
+    if let (Some(workspace), Some(prompt)) = (arg(&args, "--workspace"), arg(&args, "--prompt-file")) {
+        let report = run_once(&client, &workspace, &prompt, &resource_dir).await;
+        agion_lib::mcp::stop_all();
+        agion_lib::lsp::stop_all();
+        agion_lib::tools::browser_session::stop();
+        match report {
+            Ok(report) => println!("RESULT {report}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
+    let raw = std::fs::read_to_string(&tasks_path).expect("tasks.json");
+    let tasks_doc: Value = serde_json::from_str(&raw).expect("tasks JSON");
+    let tasks = tasks_doc["tasks"].as_array().expect("tasks array");
     let root = std::env::temp_dir().join(format!("agion-eval-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).expect("temp dir");
     let mut passed = 0;
@@ -448,6 +505,8 @@ async fn main() {
     }
     // MCP servers keep a pipe read pending: stop them so the runtime can end.
     agion_lib::mcp::stop_all();
+    agion_lib::lsp::stop_all();
+    agion_lib::tools::browser_session::stop();
     println!("\n{passed} passed, {failed} failed, {ran} run");
     std::fs::remove_dir_all(&root).ok();
     if failed > 0 {

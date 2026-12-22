@@ -28,6 +28,9 @@ interface Props {
   serviceName: string | null;
   /** Credit left on that service, when it is known. */
   credit?: CreditBadge | null;
+  /** New version, downloaded and waiting for a restart. */
+  update?: string | null;
+  onUpdate?: () => void;
   onNew: () => void;
   onSelect: (id: string) => void;
   onDelete: (session: SessionSummary) => void;
@@ -61,6 +64,8 @@ export function Sidebar({
   modelName,
   serviceName,
   credit,
+  update,
+  onUpdate,
   onNew,
   onSelect,
   onDelete,
@@ -253,6 +258,11 @@ export function Sidebar({
         ))}
       </nav>
 
+      {update && (
+        <button type="button" className="button sidebar__update" onClick={onUpdate}>
+          Installer Agion {update}
+        </button>
+      )}
       <div className="sidebar__bottom">
         <button
           type="button"

@@ -19,6 +19,8 @@ pub struct Config {
     pub projects: Vec<ProjectConfig>,
     /// Requests the agent runs by itself at set times.
     pub scheduled_tasks: Vec<ScheduledTask>,
+    /// What the user decided about the installed plugins.
+    pub plugins: Vec<crate::plugins::PluginSettings>,
     /// Project of the conversation being run, set for one run and never saved.
     #[serde(skip)]
     pub run_project: Option<ProjectConfig>,
@@ -119,6 +121,9 @@ pub struct ApiProfile {
     pub max_steps: u32,
     /// Answer length for this profile; 0 follows the agent setting.
     pub max_tokens: u32,
+    /// Extra headers the service asks for. `{conversation}` and `{key}` are
+    /// replaced when sent; an empty value is not sent.
+    pub headers: std::collections::BTreeMap<String, String>,
 }
 
 /// Whether a URL points at this computer.
@@ -157,6 +162,7 @@ impl Default for ApiProfile {
             vision: false,
             max_steps: 0,
             max_tokens: 0,
+            headers: Default::default(),
         }
     }
 }
@@ -249,12 +255,34 @@ impl Default for ServerConfig {
     }
 }
 
+/// A call the user no longer wants to be asked about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AllowRule {
+    pub tool: String,
+    /// The exact command, the site, or the action of the tool; empty for every call.
+    pub target: String,
+    /// Folder it holds in, for what runs code of the project; empty for anywhere.
+    pub folder: String,
+    /// What the user reads on the button and in the settings.
+    pub label: String,
+}
+
+impl AllowRule {
+    /// Whether this rule was given for the same thing, however it is worded.
+    pub fn covers(&self, other: &Self) -> bool {
+        (&self.tool, &self.target, &self.folder) == (&other.tool, &other.target, &other.folder)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentConfig {
     /// Root directory the agent is allowed to touch. Empty paths are relative to it.
     pub workspace: String,
     pub approval_mode: ApprovalMode,
+    /// Answers « Toujours autoriser », read in the auto_safe mode only.
+    pub always_allow: Vec<AllowRule>,
     pub max_steps: u32,
     pub temperature: f32,
     pub top_p: f32,
@@ -292,6 +320,7 @@ impl Default for AgentConfig {
         Self {
             workspace: default_workspace().to_string_lossy().to_string(),
             approval_mode: ApprovalMode::AutoSafe,
+            always_allow: Vec::new(),
             max_steps: 40,
             // Tool calls need precision more than variety.
             temperature: 0.3,
@@ -348,6 +377,9 @@ pub struct McpServer {
     pub command: String,
     pub args: Vec<String>,
     pub env: std::collections::BTreeMap<String, String>,
+    /// Folder it starts in: set for the servers of plugins, never saved.
+    #[serde(skip)]
+    pub cwd: String,
     /// Address of an http server.
     pub url: String,
     /// Extra headers sent to an http server (X-MCP-Toolsets...).
@@ -407,6 +439,8 @@ pub struct UiConfig {
     pub starters: Vec<Starter>,
     /// Closing the window leaves Agion running while a scheduled task is on.
     pub keep_running: bool,
+    /// Looks for new versions and downloads them. Installing stays a click.
+    pub auto_update: bool,
 }
 
 impl Default for UiConfig {
@@ -417,6 +451,7 @@ impl Default for UiConfig {
             expert_mode: false,
             chat_width: "medium".to_string(),
             keep_running: false,
+            auto_update: true,
             starters: vec![
                 starter(
                     "Ranger mes fichiers",
@@ -663,6 +698,7 @@ impl Config {
 
     fn normalize_agent(&mut self) {
         let agent = &mut self.agent;
+        agent.always_allow.retain(|rule| !rule.tool.trim().is_empty());
         agent.custom_instructions =
             crate::tools::truncate_chars(agent.custom_instructions.trim(), INSTRUCTIONS_CHARS).0;
         agent.max_steps = agent.max_steps.clamp(1, MAX_STEPS_LIMIT);

@@ -76,6 +76,9 @@ jobs:
       - name: Stage Python runtime
         run: npm run prepare:python
 
+      - name: Evaluation tasks check
+        run: python3 -X utf8 evals/compare/compare.py --self-test
+
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
@@ -86,6 +89,9 @@ jobs:
         run: npm run app:build
         env:
           CI: true
+          # Without this secret, the release has installers but no automatic update.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
       - name: Upload installers
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -108,3 +114,30 @@ jobs:
             src-tauri/target/release/bundle/dmg/*.dmg
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*.sig
+            src-tauri/target/release/bundle/msi/*.sig
+            src-tauri/target/release/bundle/macos/*.app.tar.gz
+            src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
+
+  update:
+    name: Automatic update
+    needs: build
+    # One system that failed must not keep the other from updating.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Agion
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Publish latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir signatures
+          if ! gh release download "$TAG" --pattern '*.sig' --dir signatures; then
+            echo "::warning::Aucune signature : les versions installées ne se mettront pas à jour (secret TAURI_SIGNING_PRIVATE_KEY)."
+            exit 0
+          fi
+          node scripts/latest-json.mjs signatures "$TAG" "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" latest.json --clobber

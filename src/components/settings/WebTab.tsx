@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { WebProvider } from "../../lib/types";
 import {
   Field,
@@ -11,6 +12,11 @@ import {
 
 export function WebTab({ draft, update, expert }: TabProps) {
   const tools = draft.tools;
+  // Keys already filled in stay visible: they are used when the chosen service fails.
+  const [others, setOthers] = useState(
+    Boolean(tools.brave_api_key || tools.tavily_api_key || tools.searxng_url),
+  );
+  const shown = (provider: WebProvider) => others || tools.web_provider === provider;
   const set = (patch: Partial<typeof tools>) => patchTools(update, patch);
 
   return (
@@ -32,7 +38,10 @@ export function WebTab({ draft, update, expert }: TabProps) {
         />
       </Section>
 
-      <Section title="Moteur de recherche">
+      <Section
+        title="Moteur de recherche"
+        description="Si le moteur choisi ne répond pas, Agion essaie les autres : ceux dont la clé ou l'adresse est remplie, puis DuckDuckGo et Bing, sans clé (sauf si tu as choisi SearXNG)."
+      >
         <div className="grid">
           <Field label="Moteur" wide={!expert}>
             <select
@@ -54,7 +63,7 @@ export function WebTab({ draft, update, expert }: TabProps) {
               onChange={(max_results) => set({ max_results })}
             />
           )}
-          {tools.web_provider === "brave" && (
+          {shown("brave") && (
             <Field label="Clé Brave Search" wide>
               <input
                 type="password"
@@ -64,7 +73,7 @@ export function WebTab({ draft, update, expert }: TabProps) {
               />
             </Field>
           )}
-          {tools.web_provider === "tavily" && (
+          {shown("tavily") && (
             <Field label="Clé Tavily" wide>
               <input
                 type="password"
@@ -74,7 +83,7 @@ export function WebTab({ draft, update, expert }: TabProps) {
               />
             </Field>
           )}
-          {tools.web_provider === "searxng" && (
+          {shown("searxng") && (
             <Field label="Adresse de SearXNG" wide>
               <input
                 value={tools.searxng_url}
@@ -83,6 +92,11 @@ export function WebTab({ draft, update, expert }: TabProps) {
                 onChange={(event) => set({ searxng_url: event.target.value })}
               />
             </Field>
+          )}
+          {!others && (
+            <button type="button" className="button" onClick={() => setOthers(true)}>
+              Ajouter un moteur de secours
+            </button>
           )}
         </div>
       </Section>

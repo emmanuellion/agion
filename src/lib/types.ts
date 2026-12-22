@@ -1,5 +1,13 @@
 export type Risk = "read" | "network" | "write" | "destructive" | "shell";
 export type ApprovalMode = "always_ask" | "auto_safe" | "auto_all";
+/** A call the user no longer wants to be asked about, as the backend words it. */
+export interface AllowRule {
+  tool: string;
+  target: string;
+  /** Folder it holds in; empty for anywhere. */
+  folder: string;
+  label: string;
+}
 export type ReasoningEffort = "none" | "low" | "medium" | "high";
 export type WebProvider = "duckduckgo" | "brave" | "tavily" | "searxng";
 export type Theme = "system" | "dark" | "light";
@@ -30,6 +38,8 @@ export interface ServerConfig {
 interface AgentConfig {
   workspace: string;
   approval_mode: ApprovalMode;
+  /** Answers « Toujours autoriser ». */
+  always_allow: AllowRule[];
   max_steps: number;
   temperature: number;
   top_p: number;
@@ -265,6 +275,8 @@ interface UiConfig {
   starters: Starter[];
   /** Closing the window leaves Agion running while a scheduled task is on. */
   keep_running: boolean;
+  /** Looks for new versions and downloads them; installing stays a click. */
+  auto_update: boolean;
 }
 
 type ModelProvider = "local" | "api";
@@ -282,6 +294,8 @@ export interface ApiProfile {
   max_steps: number;
   /** Answer length for this profile; 0 follows the Agent tab. */
   max_tokens: number;
+  /** Extra headers. `{conversation}` and `{key}` are replaced when sent; an empty value is not sent. */
+  headers: Record<string, string>;
 }
 
 interface ModelConfig {
@@ -305,6 +319,7 @@ export interface Config {
   ui: UiConfig;
   projects: ProjectConfig[];
   scheduled_tasks: ScheduledTask[];
+  plugins: PluginSettings[];
 }
 
 /** A request the agent runs by itself, in a new conversation, at set times. */
@@ -333,7 +348,9 @@ export interface ScheduledTask {
 export interface TaskRun {
   at: number;
   session_id: string | null;
-  /** Why it could not start. */
+  /** unknown: filed by a version that did not follow the runs to their end. */
+  state: "unknown" | "running" | "done" | "blocked" | "failed";
+  /** Why it could not start or finish; for `blocked`, what waits for approval. */
   error: string | null;
 }
 
@@ -429,7 +446,17 @@ export interface ToolInfo {
   risk: Risk;
   title: string;
   description: string;
-  requires: "nothing" | "web_search" | "web_fetch" | "python" | "shell" | "subagents" | "vision";
+  requires:
+    | "nothing"
+    | "web_search"
+    | "web_fetch"
+    | "python"
+    | "shell"
+    | "subagents"
+    | "vision"
+    | "browser"
+    | "skills"
+    | "user";
 }
 
 export interface PlanItem {
@@ -481,6 +508,8 @@ export interface ApprovalRequest {
   reason: string;
   /** Answers an MCP server offers, shown as buttons in place of Autoriser. */
   choices?: { value: string; label: string }[];
+  /** What « Toujours autoriser » would cover; absent when it is not offered. */
+  always?: AllowRule;
 }
 
 type BaseEvent = { session_id: string };
@@ -545,7 +574,16 @@ export interface Toast {
 }
 
 export type SettingsTab =
-  "models" | "agent" | "tasks" | "tools" | "web" | "skills" | "memory" | "permissions" | "general";
+  | "models"
+  | "agent"
+  | "tasks"
+  | "tools"
+  | "web"
+  | "skills"
+  | "plugins"
+  | "memory"
+  | "permissions"
+  | "general";
 
 export interface WorkspaceTreeEntry {
   name: string;
@@ -553,6 +591,34 @@ export interface WorkspaceTreeEntry {
   is_dir: boolean;
   children: WorkspaceTreeEntry[];
 }
+
+/** What the user decided about an installed plugin. */
+export interface PluginSettings {
+  name: string;
+  enabled: boolean;
+  variables: Record<string, string>;
+}
+
+/** An installed plugin: what it brings, as read from its folder. */
+export interface Plugin {
+  name: string;
+  version: string;
+  description: string;
+  source: string;
+  skills: Array<{ name: string; description: string }>;
+  servers: Array<{ name: string; runs: string }>;
+  variables: string[];
+  ignored: string[];
+}
+
+export interface FoundPlugin {
+  name: string;
+  description: string;
+  source: string;
+}
+
+/** A repository may hold several plugins: the user then picks one. */
+export type InstalledPlugin = { plugin: Plugin } | { choose: FoundPlugin[] };
 
 export interface Skill {
   id: string;

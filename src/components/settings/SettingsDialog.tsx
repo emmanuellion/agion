@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  Blocks,
   BookOpen,
   Bot,
   Brain,
@@ -22,6 +23,7 @@ import { GeneralTab } from "./GeneralTab";
 import { ModelsTab } from "./ModelsTab";
 import { MemoryTab } from "./MemoryTab";
 import { PermissionsTab } from "./PermissionsTab";
+import { PluginsTab } from "./PluginsTab";
 import { SkillsTab } from "./SkillsTab";
 import { TasksTab } from "./TasksTab";
 import { ToolsTab } from "./ToolsTab";
@@ -39,6 +41,7 @@ const GROUPS: Array<Array<[SettingsTab, string, LucideIcon]>> = [
   [
     ["agent", "Agent", Bot],
     ["skills", "Compétences", BookOpen],
+    ["plugins", "Plugins", Blocks],
     ["memory", "Mémoire", Brain],
     ["tasks", "Tâches planifiées", CalendarClock],
   ],
@@ -317,6 +320,8 @@ function TabContent({
       return <WebTab {...props} />;
     case "skills":
       return <SkillsTab {...props} />;
+    case "plugins":
+      return <PluginsTab {...props} />;
     case "memory":
       return <MemoryTab />;
     case "tasks":

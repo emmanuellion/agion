@@ -17,3 +17,4 @@ vendor/python/
 src-tauri/resources/python/
 *.gguf
 models/
+__pycache__/

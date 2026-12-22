@@ -78,6 +78,8 @@ export default function App() {
   const [pending, setPending] = useState<Record<string, Attachment[]>>({});
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [serverOpen, setServerOpen] = useState(false);
+  /** New version of Agion, downloaded and waiting for a restart. */
+  const [update, setUpdate] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [onboardingSkipped, setOnboardingSkipped] = useState(false);
   const [sidebarHidden, setSidebarHidden] = useState(false);
@@ -153,6 +155,16 @@ export default function App() {
     );
     return () => void subscription.then((unlisten) => unlisten());
   }, [toast]);
+
+  useEffect(() => {
+    const subscription = listen<string>("agion://update", (event) => setUpdate(event.payload));
+    // Announced while the window was away or loading.
+    void api
+      .updateReady()
+      .then((version) => version && setUpdate(version))
+      .catch(() => undefined);
+    return () => void subscription.then((unlisten) => unlisten());
+  }, []);
 
   // Server events are the fast path, the poll catches a missed one.
   useEffect(() => {
@@ -534,6 +546,16 @@ export default function App() {
         modelName={activeModelName(config)}
         serviceName={usesApi ? (activeProfile(config)?.name ?? null) : null}
         credit={credit}
+        update={update}
+        onUpdate={() =>
+          setConfirmation({
+            title: `Installer Agion ${update} ?`,
+            body: "Agion se ferme, s'installe et se rouvre. Tes conversations et tes réglages restent en place.",
+            confirmLabel: "Installer et redémarrer",
+            onConfirm: () =>
+              void api.installUpdate().catch((cause) => toast("error", errorMessage(cause))),
+          })
+        }
         onNew={() => void newChat()}
         onSelect={selectSession}
         onDelete={(target) =>
@@ -587,7 +609,18 @@ export default function App() {
 
         <PlanPanel messages={run.messages} running={running} waiting={Boolean(run.approval)} />
         {run.approval && (
-          <ApprovalCard request={run.approval} onDecision={(allow) => void run.decide(allow)} />
+          <ApprovalCard
+            request={run.approval}
+            onDecision={(allow) => void run.decide(allow)}
+            onAlways={async (rule) => {
+              // Saved first: the calls that follow this one must find the rule.
+              await applyConfig((current) => ({
+                ...current,
+                agent: { ...current.agent, always_allow: [...current.agent.always_allow, rule] },
+              }));
+              await run.decide(true);
+            }}
+          />
         )}
         <Composer
           value={currentId ? (drafts[currentId] ?? "") : ""}
@@ -656,7 +689,11 @@ export default function App() {
           initialTab={settingsTab}
           models={models}
           appInfo={appInfo}
-          onClose={() => setSettingsTab(null)}
+          onClose={() => {
+            setSettingsTab(null);
+            // Deleting a plugin changes the settings at once, saved or not.
+            void reloadConfig().catch(() => undefined);
+          }}
           onSave={saveSettings}
           onRefreshModels={async () => setModels(await api.listModels())}
           onOpenServer={() => {

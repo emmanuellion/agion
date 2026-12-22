@@ -40,7 +40,15 @@ Trois modes (`auto_safe` par défaut) :
 | Commande shell | demande | **demande** | auto |
 | Chemin hors espace de travail | demande | **demande** | auto |
 
-Une approbation vaut pour **un seul appel**. Elle expire après 300 s et est annulée si l'utilisateur arrête la génération.
+Une approbation vaut pour **un seul appel**, sauf « Toujours autoriser », qui enregistre une règle dans `config.json` :
+
+- une commande : son texte exact, dans le même dossier. Rien n'est accepté sur son début, donc ni `&& …` ni une option ajoutée ;
+- une requête ou une page : la méthode ou l'action, et l'origine exacte (schéma, domaine, port) ;
+- un autre outil : toutes ses actions du même genre.
+
+Une suppression, un chemin hors de l'espace de travail et une commande qui contient une clé demandent un accord à chaque fois. Les règles ne servent qu'en mode sûr, tâches planifiées et sous-agents compris. Toujours autoriser Python revient à laisser l'agent exécuter tout code dans ce dossier, dans les limites du bac à sable s'il est actif.
+
+Une approbation expire après 300 s et est annulée si l'utilisateur arrête la génération.
 
 ### Réseau
 
@@ -92,7 +100,22 @@ Les arguments complets ne sont pas journalisés (seulement le résumé et une so
 
 - Les clés Brave/Tavily sont stockées dans `config.json`, permissions `0600` sur Unix.
 - Aucun secret n'est transmis à la WebView au-delà du formulaire de réglages.
-- Aucune télémétrie, aucun appel réseau hors des outils web explicitement activés.
+- Aucune télémétrie. Hors des outils web, des serveurs MCP et du modèle en ligne que tu as configurés, le seul appel réseau est la recherche d'une nouvelle version sur GitHub (Réglages, Général pour la couper). Il n'envoie aucune donnée de l'utilisateur.
+
+### Plugins
+
+- Un plugin s'installe **désactivé**. L'écran montre les commandes et adresses de ses serveurs MCP ; ses hooks, agents et serveurs de langage ne sont jamais lancés.
+- Le téléchargement n'accepte que `https`, sans lien symbolique ni hook Git, avec une limite de taille. Les chemins d'un plugin ne sortent pas de son dossier.
+- Une variable attendue par un serveur vient seulement de ce que tu saisis pour ce plugin, jamais de l'environnement de l'ordinateur.
+- L'agent lit les fichiers d'un plugin, sans pouvoir les modifier avec ses outils de fichiers ni depuis le bac à sable.
+- Un plugin du même nom venant d'ailleurs est refusé tant que le premier n'est pas supprimé.
+- Limite : le texte d'une compétence est une consigne pour le modèle, et une mise à jour garde le plugin activé. N'installe que ce qui vient de quelqu'un de confiance.
+
+### Mises à jour
+
+- Le fichier `latest.json` et les installateurs viennent des releases GitHub du projet, en HTTPS.
+- Un installateur n'est accepté que signé par la clé du projet, dont la partie publique est dans `tauri.conf.json`. La signature porte aussi la version : une ancienne version, même authentique, ne peut pas être présentée comme nouvelle.
+- La clé privée n'est jamais dans le dépôt : elle est chez le mainteneur et dans les secrets GitHub Actions.
 
 ## Limites connues
 
