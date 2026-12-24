@@ -8,7 +8,7 @@ import { Dialog } from "../ui/Dialog";
 
 const STATE_LABELS: Record<string, string> = {
   running: "En marche",
-  starting: "Chargement du modèle",
+  starting: "Chargement du model",
   error: "Arrêté sur une erreur",
   stopped: "Arrêté",
 };
@@ -61,9 +61,9 @@ export function ServerPanel({ status, config, onClose, onOpenSettings }: Props) 
   const active = status.state === "running" || status.state === "starting";
   const failure = error ?? status.error;
   const facts: Array<[string, string]> = [
-    ["Modèle", modelDisplayName(config.model_path)],
+    ["Model", modelDisplayName(config.model_path)],
     ["Adresse", status.port ? `127.0.0.1:${status.port}` : "Aucune"],
-    ["Contexte", `${formatNumber(config.server.ctx)} tokens`],
+    ["Context", `${formatNumber(config.server.ctx)} tokens`],
     ["Couches sur le GPU", String(config.server.gpu_layers)],
     ["Cache KV", config.server.kv_cache_type],
   ];

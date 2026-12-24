@@ -105,6 +105,9 @@ fn clean_id(id: &str) -> String {
     id.trim_matches('-').to_string()
 }
 
+/// Longest instructions kept: a method with its rules, read in full by load_skill.
+const MAX_INSTRUCTIONS: usize = 60_000;
+
 pub fn save(data_dir: &Path, mut skill: Skill) -> Result<Skill, String> {
     skill.id = clean_id(&skill.id);
     skill.name = skill.name.trim().to_string();
@@ -113,8 +116,11 @@ pub fn save(data_dir: &Path, mut skill: Skill) -> Result<Skill, String> {
     if skill.id.is_empty() || skill.name.is_empty() {
         return Err("un skill doit avoir un identifiant et un nom".into());
     }
-    if skill.instructions.chars().count() > 16_000 {
-        return Err("les instructions d'un skill sont limitées à 16 000 caractères".into());
+    if skill.instructions.chars().count() > MAX_INSTRUCTIONS {
+        return Err(format!(
+            "les instructions d'un skill sont limitées à {} caractères",
+            MAX_INSTRUCTIONS
+        ));
     }
     skill.builtin = false;
     std::fs::create_dir_all(skills_dir(data_dir)).map_err(|e| e.to_string())?;
@@ -179,6 +185,94 @@ pub fn prompt(data_dir: &Path, ids: &[String], on_demand: bool) -> String {
     out
 }
 
+/// `/skill` or `/Nom du skill` at the start of a message: the agent is told to
+/// load that skill and follow it for the rest of the message. None when the
+/// word is not the id or the name of an enabled skill.
+pub fn expand_command(data_dir: &Path, ids: &[String], text: &str) -> Option<String> {
+    let rest = text.strip_prefix('/')?;
+    let (word, tail) = match rest.find(char::is_whitespace) {
+        Some(at) => (&rest[..at], rest[at..].trim_start()),
+        None => (rest, ""),
+    };
+    let wanted = word.trim().to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    let skill = enabled(data_dir, ids)
+        .into_iter()
+        .find(|skill| skill.id.to_lowercase() == wanted || skill.name.to_lowercase() == wanted)?;
+    let ask = if tail.is_empty() {
+        "Applique cette compétence.".to_string()
+    } else {
+        format!("Demande : {tail}")
+    };
+    Some(if is_long(&skill) {
+        format!(
+            "(Commande /{}) Charge la compétence « {} » avec load_skill (name: \"{}\"), puis suis-la. {ask}",
+            skill.id, skill.name, skill.id
+        )
+    } else {
+        format!("(Commande /{}) Suis la compétence « {} » de tes consignes. {ask}", skill.id, skill.name)
+    })
+}
+
+/// What `/goal` asks: fix the goal of the conversation, or clear it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GoalCommand {
+    Set(String),
+    Clear,
+}
+
+/// `/goal <objectif>` fixes the goal of the conversation; `/goal off` (or
+/// `clear`, `aucun`) clears it. None when the message is not that command, or
+/// is `/goal` alone: the interface shows the current goal then.
+pub fn goal_command(text: &str) -> Option<GoalCommand> {
+    let trimmed = text.trim_start();
+    let rest = trimmed.strip_prefix("/goal")?;
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    if matches!(rest.to_lowercase().as_str(), "off" | "clear" | "aucun" | "efface" | "effacer") {
+        return Some(GoalCommand::Clear);
+    }
+    Some(GoalCommand::Set(rest.to_string()))
+}
+
+/// `/plan` at the start of a message: the run is in plan mode, and the rest
+/// is the request. A message that is only `/plan` asks for a plan.
+pub fn plan_command(text: &str) -> (String, bool) {
+    let trimmed = text.trim_start();
+    let Some(rest) = trimmed.strip_prefix("/plan") else {
+        return (text.to_string(), false);
+    };
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return (text.to_string(), false);
+    }
+    let rest = rest.trim_start();
+    let request = if rest.is_empty() { "Propose un plan pour la suite." } else { rest };
+    (request.to_string(), true)
+}
+
+/// A message as the model reads it: a `/skill` command at the start of a
+/// message from the user is replaced by what it asks the agent to do. The
+/// stored message keeps what the user typed.
+pub fn expand_message(message: &crate::sessions::Message, data_dir: &Path, ids: &[String]) -> crate::sessions::Message {
+    if message.role != "user" {
+        return message.clone();
+    }
+    let Some(text) = message.content.as_deref() else {
+        return message.clone();
+    };
+    match expand_command(data_dir, ids, text) {
+        Some(expanded) => crate::sessions::Message { content: Some(expanded), ..message.clone() },
+        None => message.clone(),
+    }
+}
+
 /// `load_skill`: the full instructions of an enabled skill.
 pub fn load(ctx: &crate::tools::ToolContext, args: &serde_json::Value) -> Result<serde_json::Value, String> {
     let wanted = crate::tools::str_arg(args, "name")?.trim().to_lowercase();
@@ -198,6 +292,54 @@ pub fn load(ctx: &crate::tools::ToolContext, args: &serde_json::Value) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_goal_command_fixes_or_clears_the_goal() {
+        assert_eq!(goal_command("/goal finir le site"), Some(GoalCommand::Set("finir le site".into())));
+        assert_eq!(goal_command("  /goal   finir le site  "), Some(GoalCommand::Set("finir le site".into())));
+        assert_eq!(goal_command("/goal off"), Some(GoalCommand::Clear));
+        assert_eq!(goal_command("/goal clear"), Some(GoalCommand::Clear));
+        // Alone: the interface shows the current goal.
+        assert_eq!(goal_command("/goal"), None);
+        // Not the command.
+        assert_eq!(goal_command("/goalkeeper"), None);
+        assert_eq!(goal_command("mon goal"), None);
+    }
+
+    #[test]
+    fn a_slash_command_asks_for_an_enabled_skill() {
+        let dir = tempfile::tempdir().unwrap();
+        let ids = ["blender".to_string()];
+        let skill = Skill {
+            id: "blender".into(),
+            name: "Blender".into(),
+            description: "Règles".into(),
+            instructions: "Étape. ".repeat(200),
+            builtin: false,
+        };
+        save(dir.path(), skill).unwrap();
+        let expanded = expand_command(dir.path(), &ids, "/blender fais un cube").unwrap();
+        assert!(expanded.contains("load_skill") && expanded.contains("fais un cube"), "{expanded}");
+        // By name too, whatever the case, and without a request after it.
+        let alone = expand_command(dir.path(), &ids, "/Blender").unwrap();
+        assert!(alone.contains("Applique cette compétence"), "{alone}");
+        // Not enabled, or not a skill: the message stays as typed.
+        assert!(expand_command(dir.path(), &[], "/blender fais un cube").is_none());
+        assert!(expand_command(dir.path(), &ids, "/etc/hosts").is_none());
+        assert!(expand_command(dir.path(), &ids, "blender fais un cube").is_none());
+        // A short skill is already in the prompt: no tool to call.
+        let short = Skill {
+            id: "court".into(),
+            name: "Court".into(),
+            description: "Bref".into(),
+            instructions: "Sois bref.".into(),
+            builtin: false,
+        };
+        save(dir.path(), short).unwrap();
+        let ids = ["court".to_string()];
+        let expanded = expand_command(dir.path(), &ids, "/court résume").unwrap();
+        assert!(expanded.contains("Suis la compétence") && !expanded.contains("load_skill"), "{expanded}");
+    }
 
     #[test]
     fn builtins_and_user_skills_are_listed() {

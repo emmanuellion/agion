@@ -19,7 +19,6 @@ export function formatBytes(bytes: number): string {
   return `${formatted} ${units[unit]}`;
 }
 
-/** « 1 étape », « 3 étapes ». */
 const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
 
 /** Shortcut as the platform writes it: ⌘N on a Mac, Ctrl+N elsewhere. */
@@ -27,6 +26,7 @@ export function shortcut(key: string): string {
   return MAC ? `⌘${key}` : `Ctrl+${key}`;
 }
 
+/** « 1 étape », « 3 étapes ». */
 export function plural(count: number, word: string): string {
   return `${count} ${word}${count > 1 ? "s" : ""}`;
 }
@@ -70,7 +70,7 @@ export function riskLabel(risk?: string): string {
 }
 
 export function modelDisplayName(path: string | null | undefined): string {
-  if (!path) return "Aucun modèle";
+  if (!path) return "Aucun model";
   const parts = path.split(/[\\/]/);
   return parts[parts.length - 1] || path;
 }

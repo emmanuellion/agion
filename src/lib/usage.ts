@@ -1,4 +1,11 @@
-import type { ApiCredit, ModelPrice, SessionCost, UsageCounters, UsageSummary } from "./types";
+import type {
+  ApiCredit,
+  ModelPrice,
+  SessionCost,
+  Usage,
+  UsageCounters,
+  UsageSummary,
+} from "./types";
 
 export type Period = "today" | "month" | "total" | "since_reference";
 
@@ -117,6 +124,31 @@ export function formatTokens(count: number): string {
 }
 
 /**
+ * Tokens of a conversation. Both sources can fall short, so the larger one is
+ * the closest: the ledger follows each call but leaves out local models and
+ * older calls; the conversation has them all but is only read again when a run ends.
+ */
+export function sessionTokens(cost: SessionCost | null, usage: Usage | undefined): UsageCounters {
+  const counted = { ...NOTHING };
+  for (const model of cost?.models ?? []) {
+    counted.requests += model.requests;
+    counted.input += model.input;
+    counted.cached += model.cached;
+    counted.output += model.output;
+  }
+  if (!usage) return counted;
+  const cached = usage.cached_tokens ?? 0;
+  const whole = {
+    requests: 0,
+    input: Math.max(0, usage.prompt_tokens - cached),
+    cached,
+    output: usage.completion_tokens,
+  };
+  const sum = (tokens: UsageCounters) => tokens.input + tokens.cached + tokens.output;
+  return sum(whole) > sum(counted) ? whole : counted;
+}
+
+/**
  * The cost of a conversation as the activity panel shows it; null when none
  * of its calls was counted (a local model, or a conversation older than the count).
  */
@@ -124,11 +156,11 @@ export function sessionCostFigure(
   cost: SessionCost | null,
 ): { value: string; title: string } | null {
   if (!cost?.counted) return null;
-  const where = "Réglages, Modèles";
+  const where = "Réglages, Models ou Providers";
   if (cost.amounts.length === 0) {
     return {
       value: "Prix à renseigner",
-      title: `Renseigne les prix du modèle dans ${where} pour chiffrer cette conversation.`,
+      title: `Renseigne les prix du model dans ${where} pour chiffrer cette conversation.`,
     };
   }
   const missing = cost.unpriced.length

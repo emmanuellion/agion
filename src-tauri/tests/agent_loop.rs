@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agion_lib::agent::{run_agent, AgentError, AgentHost};
-use agion_lib::config::{ApprovalMode, Config};
+use agion_lib::config::{ApiProfile, ApprovalMode, Config};
 use agion_lib::events::AgentEvent;
 use agion_lib::llm::ChatClient;
 use agion_lib::sessions::{self, Message, Session};
@@ -752,4 +752,75 @@ async fn an_approval_a_sub_agent_waits_for_in_vain_stops_the_run_too() {
     let result = run_agent(&away, &client, &cfg, &mut session, dir.path(), dir.path()).await;
     assert!(matches!(result, Err(AgentError::Unanswered(_))), "{result:?}");
     assert_eq!(requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn the_reviewer_reads_the_changes_once_and_the_agent_hears_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "avant\n").unwrap();
+    let (reviewer, reviews) = serve(|_, _| {
+        let message = json!({"role": "assistant", "content": "a.txt : la deuxième ligne manque."});
+        Reply::Json(json!({"choices": [{"message": message, "finish_reason": "stop"}]}))
+    })
+    .await;
+    let (client, requests) = serve(|index, _| match index {
+        0 => call("write_file", json!({"path": "a.txt", "content": "après\n"})),
+        1 => text("Fini."),
+        _ => text("Vu, rien à corriger."),
+    })
+    .await;
+    let mut cfg = config(dir.path(), 10, 64_000);
+    cfg.model.profiles.push(ApiProfile {
+        id: "avis".into(),
+        base_url: reviewer.base_url.clone(),
+        model: "relecteur".into(),
+        ..Default::default()
+    });
+    cfg.agent.reviewer = Some(sessions::SessionModel {
+        profile: "avis".into(),
+        model: "relecteur".into(),
+        context_window: 64_000,
+        ..sessions::SessionModel::of(&cfg)
+    });
+    let mut session = Session::new(None);
+    session.messages = ask("Écris deux lignes dans a.txt");
+    run_agent(&Host::default(), &client, &cfg, &mut session, dir.path(), dir.path()).await.unwrap();
+
+    let reviews = reviews.lock().unwrap().clone();
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0]["model"], "relecteur");
+    let read = reviews[0]["messages"].to_string();
+    for part in ["Écris deux lignes", "avant", "après"] {
+        assert!(read.contains(part), "{part} : {read}");
+    }
+    let requests = requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[2]["messages"].to_string().contains("la deuxième ligne manque"));
+}
+
+
+/// A plan written once and never touched again: after a few steps the model
+/// is reminded of it, with what the user still sees on screen.
+#[tokio::test]
+async fn a_plan_left_untouched_is_reminded_to_the_model() {
+    let plan = json!({"items": [
+        {"text": "Lire", "status": "in_progress"},
+        {"text": "Écrire", "status": "pending"}
+    ]});
+    let outcome = run_with(12, 100_000, ask("fais le travail"), move |index, _| match index {
+        0 => call("update_plan", plan.clone()),
+        index if index < 8 => call("search_text", json!({"query": format!("mot{index}")})),
+        _ => text("fini"),
+    })
+    .await;
+    assert!(outcome.result.is_ok(), "{:?}", outcome.result);
+    let requests = turns(&outcome.requests);
+    let last = |request: &Value| request["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+    // Fresh for the first steps: no reminder yet.
+    assert!(!last(&requests[1]).contains("n'a pas été mis à jour"), "{}", last(&requests[1]));
+    assert!(!last(&requests[4]).contains("n'a pas été mis à jour"), "{}", last(&requests[4]));
+    // Then the reminder comes, with the plan as the user sees it.
+    let note = last(&requests[5]);
+    assert!(note.contains("1. [en cours] Lire") && note.contains("2. [à faire] Écrire"), "{note}");
+    assert!(note.contains("update_plan"), "{note}");
 }

@@ -4,9 +4,12 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::calls::{Call, CallLog};
 use crate::sessions::{ToolCall, Usage};
+
+mod messages;
 
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// A server on this computer may stay silent while it works: some send a tool
@@ -29,7 +32,7 @@ pub async fn cancelled(flag: &AtomicBool) {
 pub enum LlmError {
     #[error("génération annulée")]
     Cancelled,
-    #[error("modèle injoignable : {0}")]
+    #[error("model injoignable : {0}")]
     Http(String),
     #[error("le serveur a répondu {status} : {body}")]
     Api {
@@ -44,10 +47,18 @@ pub enum LlmError {
     Stream(String),
     #[error("flux interrompu : délai dépassé sans nouveau token")]
     Idle,
+    #[error("le model a refusé de répondre{0}")]
+    Refused(String),
+    #[error("Claude Code : {0}")]
+    ClaudeCode(String),
+    /// The plan of its account is used up, until `until` (epoch seconds) when known.
+    #[error("Claude Code : {message}")]
+    Limit { message: String, until: Option<i64> },
 }
 
 /// What servers say when the prompt is longer than their window.
-const OVERFLOW: [&str; 8] = [
+const OVERFLOW: [&str; 9] = [
+    "context limit",
     "context_length_exceeded",
     "exceed_context",
     "context length",
@@ -95,6 +106,21 @@ impl LlmError {
         overflows(text)
     }
 
+    /// Name of the failure, without what the server said. None: the user stopped.
+    fn kind(&self) -> Option<String> {
+        Some(match self {
+            LlmError::Cancelled => return None,
+            LlmError::Http(_) => "connection".into(),
+            LlmError::Api { status, .. } => format!("http_{status}"),
+            LlmError::Parse(_) => "invalid_response".into(),
+            LlmError::Stream(_) => "stream_interrupted".into(),
+            LlmError::Idle => "timeout".into(),
+            LlmError::Refused(_) => "refusal".into(),
+            LlmError::ClaudeCode(_) => "claude_code".into(),
+            LlmError::Limit { .. } => "usage_limit".into(),
+        })
+    }
+
     /// Seconds the server asked to wait before the next try.
     pub fn retry_after(&self) -> Option<u64> {
         match self {
@@ -125,6 +151,21 @@ fn rejected_param(error_body: &str) -> Option<&'static str> {
     OPTIONAL_PARAMS
         .into_iter()
         .find(|param| error_body.contains(param))
+}
+
+fn has_image(message: &Value) -> bool {
+    message["content"].as_array().is_some_and(|parts| parts.iter().any(|part| part["type"] == "image_url"))
+}
+
+/// The message with a word in place of each image.
+fn without_images(message: &Value) -> Value {
+    let mut message = message.clone();
+    for part in message["content"].as_array_mut().into_iter().flatten() {
+        if part["type"] == "image_url" {
+            *part = json!({"type": "text", "text": "(image non transmise : ce modèle ne lit pas les images. read_image_text en donne le texte.)"});
+        }
+    }
+    message
 }
 
 #[derive(Debug, Clone, Default)]
@@ -162,8 +203,11 @@ pub struct ChatParams {
 pub struct ChatClient {
     http: reqwest::Client,
     pub base_url: String,
-    /// Full URL of the chat completions endpoint.
+    /// Full URL requests go to.
     chat_url: String,
+    /// It speaks the Messages format, not chat completions.
+    messages: bool,
+    kept: Arc<Mutex<messages::Kept>>,
     api_key: Option<String>,
     /// Sent with every request, on top of the key.
     headers: HeaderMap,
@@ -173,6 +217,8 @@ pub struct ChatClient {
     rejected: Arc<Mutex<HashSet<&'static str>>>,
     /// Where the tokens of each call are counted, for an API connection.
     meter: Option<Arc<Meter>>,
+    /// Where each call is written down, for the tools that follow them.
+    log: Option<Arc<CallLog>>,
 }
 
 /// The API connection a client answers for, and the folder of its usage file.
@@ -220,12 +266,15 @@ impl ChatClient {
             http,
             base_url: format!("http://127.0.0.1:{port}"),
             chat_url: format!("http://127.0.0.1:{port}/v1/chat/completions"),
+            messages: false,
+            kept: Arc::default(),
             api_key: None,
             headers: HeaderMap::new(),
             model: None,
             local: true,
             rejected: Arc::default(),
             meter: None,
+            log: None,
         }
     }
 
@@ -235,6 +284,8 @@ impl ChatClient {
         Self {
             http,
             chat_url: format!("{base_url}/chat/completions"),
+            messages: false,
+            kept: Arc::default(),
             base_url,
             api_key: None,
             headers: HeaderMap::new(),
@@ -242,6 +293,7 @@ impl ChatClient {
             local: false,
             rejected: Arc::default(),
             meter: None,
+            log: None,
         }
     }
 
@@ -254,15 +306,22 @@ impl ChatClient {
         session: &str,
     ) -> Result<Self, String> {
         if profile.base_url.is_empty() || profile.model.is_empty() {
-            return Err("Le profil API est incomplet : renseigne l'URL et le modèle dans les réglages.".into());
+            return Err("Le profil API est incomplet : renseigne l'URL et le model dans les réglages.".into());
         }
         let key = if profile.api_key.is_empty() {
             std::env::var("AGION_API_KEY").unwrap_or_default()
         } else {
             profile.api_key.clone()
         };
-        Ok(Self::from_url(profile.base_url.clone(), http)
-            .with_headers(connection_headers(&profile.headers, &key, session)?)
+        let mut headers = connection_headers(&profile.headers, &key, session)?;
+        let mut client = Self::from_url(profile.base_url.clone(), http);
+        if profile.messages_api {
+            headers.entry("anthropic-version").or_insert(HeaderValue::from_static(messages::VERSION));
+            client.chat_url = format!("{}/messages", client.base_url);
+            client.messages = true;
+        }
+        Ok(client
+            .with_headers(headers)
             .with_model(Some(profile.model.clone()))
             .with_meter(Meter {
                 data_dir: data_dir.to_path_buf(),
@@ -294,6 +353,40 @@ impl ChatClient {
     pub fn with_meter(mut self, meter: Meter) -> Self {
         self.meter = Some(Arc::new(meter));
         self
+    }
+
+    /// Writes down every call of this client, whatever the model.
+    pub fn with_log(mut self, log: CallLog) -> Self {
+        self.log = Some(Arc::new(log));
+        self
+    }
+
+    /// Writes down a call that ended, unless the user stopped it.
+    fn log(&self, params: &ChatParams, auxiliary: bool, started: Instant, first_token: Option<Duration>, outcome: Result<Usage, &LlmError>) {
+        let Some(log) = &self.log else { return };
+        let outcome = match outcome {
+            Ok(usage) => Ok(usage),
+            Err(error) => match error.kind() {
+                Some(kind) => Err(kind),
+                None => return,
+            },
+        };
+        log.record(Call {
+            effort: self.sent_effort(params),
+            auxiliary,
+            duration: started.elapsed(),
+            first_token,
+            outcome,
+        });
+    }
+
+    /// The effort the requests carry: none once the service refused it.
+    fn sent_effort<'a>(&self, params: &'a ChatParams) -> Option<&'a str> {
+        let rejected = self.rejected.lock().unwrap_or_else(|e| e.into_inner());
+        let effort = params.reasoning_effort.as_str();
+        let field = if self.messages { "effort" } else { "reasoning_effort" };
+        let refused = rejected.contains(field) || effort == "none" && rejected.contains("none");
+        (!refused).then_some(effort)
     }
 
     fn count(&self, usage: Usage) {
@@ -391,6 +484,23 @@ impl ChatClient {
         tools: &[Value],
         params: &ChatParams,
     ) -> Result<(String, bool), LlmError> {
+        let started = Instant::now();
+        let answer = self.whole_answer(messages, tools, params).await;
+        self.log(params, true, started, None, answer.as_ref().map(|(usage, ..)| *usage));
+        let (usage, content, cut) = answer?;
+        self.count(usage);
+        match content.trim() {
+            "" => Err(LlmError::Parse("réponse de résumé vide".into())),
+            content => Ok((content.to_string(), cut)),
+        }
+    }
+
+    async fn whole_answer(
+        &self,
+        messages: &[Value],
+        tools: &[Value],
+        params: &ChatParams,
+    ) -> Result<(Usage, String, bool), LlmError> {
         let resp = loop {
             let mut body = self.chat_body(messages, tools, params);
             body["stream"] = json!(false);
@@ -407,7 +517,7 @@ impl ChatClient {
             }
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            if self.drop_rejected(status, &body, &params.reasoning_effort) {
+            if self.drop_refused(status, &body, messages, &params.reasoning_effort) {
                 continue;
             }
             let (body, _) = crate::tools::truncate_chars(body.trim(), 1200);
@@ -417,19 +527,22 @@ impl ChatClient {
             .json()
             .await
             .map_err(|e| LlmError::Parse(e.to_string()))?;
-        self.count(parse_usage(&value["usage"]));
-        let choice = &value["choices"][0];
-        choice["message"]["content"]
-            .as_str()
-            .map(|content| content.trim().to_string())
-            .filter(|content| !content.is_empty())
-            .map(|content| (content, choice["finish_reason"] == "length"))
-            .ok_or_else(|| LlmError::Parse("réponse de résumé vide".into()))
+        let (usage, (content, cut)) = if self.messages {
+            (messages::usage(&value["usage"], Usage::default()), messages::whole_answer(&value))
+        } else {
+            let choice = &value["choices"][0];
+            let content = choice["message"]["content"].as_str().unwrap_or_default().to_string();
+            (parse_usage(&value["usage"]), (content, choice["finish_reason"] == "length"))
+        };
+        Ok((usage, content, cut))
     }
 
     /// A refusal naming an optional parameter: drop it and ask again. True when
     /// the parameter was newly left out, so the request is worth sending again.
     fn drop_rejected(&self, status: u16, body: &str, effort: &str) -> bool {
+        if self.messages {
+            return status == 400 && self.drop_rejected_message(body);
+        }
         // Services without a "none" level do not always name the field.
         let unnamed = (effort == "none" && !overflows(body)).then_some("reasoning_effort");
         matches!(status, 400 | 422)
@@ -445,8 +558,45 @@ impl ChatClient {
             })
     }
 
+    /// Like `drop_rejected`, and leaves out the images too: many models read
+    /// none, and few services say which.
+    /// shortcut: forgotten at the next message, which is refused once again for
+    /// free; keep it by model if that wait shows.
+    fn drop_refused(&self, status: u16, body: &str, messages: &[Value], effort: &str) -> bool {
+        let images = !overflows(body) && !matches!(status, 401 | 402 | 403 | 408 | 429) && messages.iter().any(has_image);
+        let leave_out = || self.rejected.lock().unwrap_or_else(|e| e.into_inner()).insert("images");
+        images && body.to_lowercase().contains("image") && leave_out()
+            || self.drop_rejected(status, body, effort)
+            // Refused without a reason: the images are the likeliest one left.
+            || images && matches!(status, 400 | 404 | 415 | 422) && leave_out()
+    }
+
+    fn drop_rejected_message(&self, body: &str) -> bool {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        // Its thoughts only hold in the very conversation they came from: a
+        // reminder since removed, a compaction. All of them go, or none.
+        if (body.contains("thinking") || body.contains("signature")) && !kept.is_empty() {
+            kept.clear();
+            return true;
+        }
+        let named = ["thinking", "effort"].into_iter().find(|param| body.contains(param));
+        let param = named.or(body.contains("output_config").then_some("effort"));
+        param.is_some_and(|param| self.rejected.lock().unwrap_or_else(|e| e.into_inner()).insert(param))
+    }
+
     fn chat_body(&self, messages: &[Value], tools: &[Value], params: &ChatParams) -> Value {
         let rejected = self.rejected.lock().unwrap_or_else(|e| e.into_inner());
+        let bare: Vec<Value>;
+        let messages = if rejected.contains("images") {
+            bare = messages.iter().map(without_images).collect();
+            &bare
+        } else {
+            messages
+        };
+        if self.messages {
+            let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            return messages::request(self.model.as_deref(), messages, tools, params, &rejected, &kept);
+        }
         let mut body = json!({"messages": messages, "stream": true});
         if !rejected.contains("stream_options") {
             body["stream_options"] = json!({"include_usage": true});
@@ -493,9 +643,33 @@ impl ChatClient {
         cancel: &AtomicBool,
         on_delta: &mut (dyn FnMut(DeltaKind, &str) + Send),
     ) -> Result<AssistantTurn, LlmError> {
+        let started = Instant::now();
+        let mut first_token = None;
+        let turn = self
+            .read_stream(messages, tools, params, cancel, &mut |kind, text| {
+                first_token.get_or_insert_with(|| started.elapsed());
+                on_delta(kind, text);
+            })
+            .await;
+        self.log(params, false, started, first_token, turn.as_ref().map(|turn| turn.usage));
+        // An answer cut short carries no count: only finished calls are metered.
+        if let Ok(turn) = &turn {
+            self.count(turn.usage);
+        }
+        turn
+    }
+
+    async fn read_stream(
+        &self,
+        messages: &[Value],
+        tools: &[Value],
+        params: &ChatParams,
+        cancel: &AtomicBool,
+        on_delta: &mut (dyn FnMut(DeltaKind, &str) + Send),
+    ) -> Result<AssistantTurn, LlmError> {
         let resp = self.open_stream(messages, tools, params, cancel).await?;
         let mut stream = resp.bytes_stream();
-        let mut parser = SseParser::default();
+        let mut parser = SseParser { messages: self.messages, ..Default::default() };
 
         loop {
             if cancel.load(Ordering::Relaxed) {
@@ -525,10 +699,10 @@ impl ChatClient {
         if !parser.ended {
             return Err(LlmError::Stream("connexion fermée avant la fin de la réponse".into()));
         }
-        // An answer cut short carries no count: only finished calls are metered.
-        let turn = parser.finish()?;
-        self.count(turn.usage);
-        Ok(turn)
+        if let Some((id, answer)) = parser.to_keep() {
+            self.kept.lock().unwrap_or_else(|e| e.into_inner()).insert(id, answer);
+        }
+        parser.finish()
     }
 
     /// Sends the chat request until the endpoint accepts it, leaving out the
@@ -566,13 +740,13 @@ impl ChatClient {
                 .and_then(|value| value.to_str().ok()?.trim().parse().ok());
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            if self.drop_rejected(status, &body, &params.reasoning_effort) {
+            if self.drop_refused(status, &body, messages, &params.reasoning_effort) {
                 continue;
             }
             let (mut body, _) = crate::tools::truncate_chars(body.trim(), 1200);
             if status == 400 && body.contains("reasoning_content") {
                 body.push_str(
-                    "\nCe modèle veut relire sa réflexion : active « Renvoyer la réflexion au modèle » dans le profil API.",
+                    "\nCe model veut relire son thinking : active « Renvoyer le thinking au model » dans le profil API.",
                 );
             }
             return Err(LlmError::Api { status, body, retry_after });
@@ -599,6 +773,10 @@ struct SseParser {
     usage: Usage,
     finish_reason: Option<String>,
     timings: Option<Timings>,
+    /// The events are those of the Messages format.
+    messages: bool,
+    /// Its blocks as received, empty in the other format.
+    blocks: BTreeMap<usize, Value>,
 }
 
 impl SseParser {
@@ -643,6 +821,9 @@ impl SseParser {
 
         if let Some(error) = value.get("error") {
             return Err(stream_error(error));
+        }
+        if self.messages {
+            return self.push_event(&value, on_delta);
         }
         if let Some(usage) = value.get("usage").filter(|u| !u.is_null()) {
             self.usage = parse_usage(usage);
@@ -754,7 +935,7 @@ impl SseParser {
         };
         if content.is_none() && reasoning.is_none() && tool_calls.is_empty() {
             return Err(LlmError::Parse(
-                "réponse vide du modèle (contexte dépassé ou template invalide ?)".into(),
+                "réponse vide du model (context dépassé ou template invalide ?)".into(),
             ));
         }
 
@@ -805,6 +986,7 @@ fn parse_usage(usage: &Value) -> Usage {
             .as_u64()
             .or_else(|| usage["prompt_tokens_details"]["cached_tokens"].as_u64())
             .unwrap_or(0),
+        cache_write_tokens: 0,
     }
 }
 
@@ -821,6 +1003,78 @@ fn parse_timings(timings: &Value) -> Timings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A service that gives these answers, one by connection, then the bodies it received.
+    pub(super) async fn serve(
+        replies: Vec<(&'static str, &'static str)>,
+    ) -> (String, tokio::task::JoinHandle<Vec<Value>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut bodies = Vec::new();
+            for (status, reply) in replies {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buffer = vec![0u8; 8192];
+                loop {
+                    let read = socket.read(&mut buffer).await.unwrap();
+                    request.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&request).to_string();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let length = head
+                            .to_lowercase()
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                            .unwrap_or(0);
+                        if body.len() >= length || read == 0 {
+                            bodies.push(serde_json::from_str::<Value>(body).unwrap());
+                            break;
+                        }
+                    }
+                }
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            bodies
+        });
+        (format!("http://{address}"), server)
+    }
+
+    #[tokio::test]
+    async fn refused_images_are_left_out_and_the_request_sent_again() {
+        let done = r#"{"choices":[{"message":{"content":"ok"}}]}"#;
+        let messages = [json!({"role": "user", "content": [
+            {"type": "text", "text": "Regarde"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}]})];
+        let params = ChatParams { temperature: 0.3, top_p: 0.9, max_tokens: 10, reasoning_effort: "none".into(), grammar: None };
+        for refusal in [
+            ("404 Not Found", "No endpoints found that support image input"),
+            ("500 Internal Server Error", "image input is not supported"),
+            ("400 Bad Request", "unknown variant `image_url`, expected `text`"),
+        ] {
+            let (url, server) = serve(vec![refusal, ("200 OK", done), ("200 OK", done)]).await;
+            let client = ChatClient::from_url(url, reqwest::Client::new());
+            for _ in 0..2 {
+                assert_eq!(client.complete(&messages, &[], &params).await.unwrap().0, "ok");
+            }
+            let bodies = server.await.unwrap();
+            assert!(bodies[0].to_string().contains("QUJD"));
+            // Not tried again, and nothing else is given up.
+            for body in &bodies[1..] {
+                assert!(!body.to_string().contains("QUJD") && body["messages"][0]["content"][0]["text"] == "Regarde");
+                assert_eq!(body["reasoning_effort"], "none");
+            }
+        }
+        // Something else is wrong: the images stay.
+        let client = ChatClient::from_url("http://x".into(), reqwest::Client::new());
+        assert!(!client.drop_refused(429, "too many images", &messages, "low"));
+        assert!(!client.drop_refused(400, "maximum context length, images included", &messages, "low"));
+        assert!(!client.drop_refused(400, "bad", &[json!({"role": "user", "content": "x"})], "low"));
+    }
 
     #[test]
     fn a_connection_sends_its_own_headers() {
@@ -948,49 +1202,17 @@ mod tests {
     /// again without them.
     #[tokio::test]
     async fn complete_drops_parameters_the_endpoint_rejected() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let replies = [
-                ("400 Bad Request", r#"{"error":{"message":"Unsupported parameter: 'max_tokens'"}}"#),
-                ("400 Bad Request", r#"{"error":{"message":"Unsupported value: 'temperature'"}}"#),
-                (
-                    "200 OK",
-                    r#"{"choices":[{"message":{"content":"résumé"}}],"usage":{"prompt_tokens":40,"completion_tokens":6,"prompt_tokens_details":{"cached_tokens":10}}}"#,
-                ),
-            ];
-            let mut bodies = Vec::new();
-            for (status, reply) in replies {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = Vec::new();
-                let mut buffer = vec![0u8; 8192];
-                loop {
-                    let read = socket.read(&mut buffer).await.unwrap();
-                    request.extend_from_slice(&buffer[..read]);
-                    let text = String::from_utf8_lossy(&request).to_string();
-                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                        let length = head
-                            .to_lowercase()
-                            .lines()
-                            .find_map(|line| line.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
-                            .unwrap_or(0);
-                        if body.len() >= length || read == 0 {
-                            bodies.push(serde_json::from_str::<Value>(body).unwrap());
-                            break;
-                        }
-                    }
-                }
-                let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                    reply.len()
-                );
-                socket.write_all(response.as_bytes()).await.unwrap();
-            }
-            bodies
-        });
+        let (base_url, server) = serve(vec![
+            ("400 Bad Request", r#"{"error":{"message":"Unsupported parameter: 'max_tokens'"}}"#),
+            ("400 Bad Request", r#"{"error":{"message":"Unsupported value: 'temperature'"}}"#),
+            (
+                "200 OK",
+                r#"{"choices":[{"message":{"content":"résumé"}}],"usage":{"prompt_tokens":40,"completion_tokens":6,"prompt_tokens_details":{"cached_tokens":10}}}"#,
+            ),
+        ])
+        .await;
         let dir = tempfile::tempdir().unwrap();
-        let client = ChatClient::from_url(format!("http://{address}"), reqwest::Client::new())
+        let client = ChatClient::from_url(base_url, reqwest::Client::new())
             .with_model(Some("flash".into()))
             .with_meter(Meter {
                 data_dir: dir.path().to_path_buf(),

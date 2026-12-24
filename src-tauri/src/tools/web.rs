@@ -758,7 +758,7 @@ pub(crate) async fn check_target(ctx: &ToolContext, url: &Url) -> Result<(), Str
             // AppContainer network isolation: nothing outside reaches it.
             Some(true) => {
                 return Err(format!(
-                    "le serveur du port {port} tourne dans le bac à sable, qui l'isole du réseau : il n'est pas joignable. Dis à l'utilisateur de désactiver « Bac à sable pour Python et le shell » dans Réglages > Outils pour tester un serveur local."
+                    "le serveur du port {port} tourne dans le bac à sable, qui l'isole du réseau : il n'est pas joignable. Dis à l'utilisateur de désactiver « Sandbox pour Python et le shell » dans Réglages > Dossiers et autorisations pour tester un serveur local."
                 ))
             }
             None => {}
@@ -772,7 +772,7 @@ pub(crate) async fn check_target(ctx: &ToolContext, url: &Url) -> Result<(), Str
 }
 
 /// Port of a loopback http URL (localhost, 127.0.0.1, [::1]).
-fn agent_server_port(url: &Url) -> Option<u16> {
+pub(crate) fn agent_server_port(url: &Url) -> Option<u16> {
     if url.scheme() != "http" && url.scheme() != "https" {
         return None;
     }

@@ -11,9 +11,24 @@ remplacer `python` par `vendor/python/macos/python/bin/python3`.
 ```bash
 python -X utf8 evals/compare/compare.py --self-test          # les tâches elles-mêmes, sans modèle
 cargo build --manifest-path src-tauri/Cargo.toml --release --bin agion-eval
-npm install --prefix DOSSIER @earendil-works/pi-coding-agent  # facultatif, pour Pi
-python -X utf8 evals/compare/compare.py --agents agion pi --pi-dir DOSSIER --runs 3 --out evals/results/NOM
+npm ci --prefix evals/compare                                 # Claude Code, DeepSeek Harness, Pi et leur Node 24
+python -X utf8 evals/compare/compare.py --dry-run             # le branchement des agents, sans rien dépenser
+python -X utf8 evals/compare/compare.py --hard --runs 2 --out evals/results/NOM  # payant
 ```
+
+Sans `--agents`, les quatre passent : `agion`, `claude-code`, `dsh` (DeepSeek Harness)
+et `pi`. Leurs versions sont figées dans `compare/package.json`. Tous reçoivent le modèle,
+l'effort et la clé de la connexion active d'Agion, ou de `--profile ID`. Claude Code
+aussi : aucun modèle Claude n'est appelé, et le service doit donc accepter le format
+d'Anthropic (DeepSeek et CommandCode le font).
+
+Chaque agent part de ses réglages par défaut, sans les compétences, consignes et comptes
+de l'ordinateur. Ils travaillent sans demander d'autorisation et hors bac à sable, dans un
+dossier temporaire : rien ne les y enferme.
+
+`--dry-run` remplace le service par un faux, local. Il vérifie pour chaque agent le modèle
+demandé, la clé, les en-têtes et la lecture des tokens. À relancer après un changement de
+version ou de connexion.
 
 Les 20 tâches de `compare/tasks.py` et les 10 de `compare/hard.py` jugent le résultat, pas la méthode : code à
 corriger ou à écrire avec des tests cachés, Git, données sales, consignes cachées
@@ -24,6 +39,10 @@ d'Agion, le même pour tous. Un autre agent s'ajoute par sa ligne de commande :
 `--hard` ne lance que les 10 difficiles, et `--filter cron,http` que les tâches dont
 le nom contient un de ces textes. Quand le service refuse les demandes (clé ou
 solde), la comparaison s'arrête et ces passages ne sont pas comptés.
+
+`--budget 10 --prices 0.15 0.003 0.6` cesse de lancer des tâches à l'approche de 10 $.
+Les prix, par million de tokens (lus hors cache, lus en cache, écrits), sont ceux du
+service à l'heure de l'essai. C'est un calcul d'après les tokens, pas la facture.
 
 `--out` écrit `tableau.md`, `resultats.jsonl` et `traces/`, la conversation de
 chaque passage. C'est là qu'on voit pourquoi un agent est lent. Ne publie pas les

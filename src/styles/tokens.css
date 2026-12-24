@@ -1,51 +1,50 @@
 /* Light is the base. The dark values replace it under [data-theme="dark"]. */
-:root {
-  --bg: #faf9f5;
-  --bg-side: #f3f1ea;
+:root,
+[data-palette="sable"] {
+  --bg: #f9f8f5;
+  --bg-side: #f3f1eb;
   --bg-raised: #ffffff;
-  --surface: #efede5;
-  --surface-strong: #e6e3d9;
-  --line: #e3e0d6;
-  --line-strong: #cfccc1;
-  --text: #1f1e1c;
-  --text-2: #5f5d57;
-  --text-3: #8b8880;
+  --surface: #ebeae2;
+  --surface-strong: #e1dfd6;
+  --line: #dbd9d1;
+  --line-strong: #bdbbb1;
+  --text: #1f1e1a;
+  --text-2: #55534b;
+  --text-3: #69675e;
 
-  /* One accent: the primary action (send, save) and switches. */
-  --accent: #c6613f;
+  /* One accent per palette: the primary action (send, save) and switches. */
+  --accent: #ac4c29;
   --accent-text: #ffffff;
-  --accent-soft: #f5e4dc;
+  --accent-soft: #efe2da;
 
   /* Links, and the kind of action a tool performs. */
-  --blue: #2563a8;
-  --blue-soft: #e8f0f9;
-  --violet: #6d4bb5;
+  --blue: #1c5fa1;
+  --violet: #6445ae;
 
   /* States. */
-  --ok: #2c7a4b;
-  --warn: #9a5b00;
-  --danger: #b3261e;
-  --danger-soft: #fbeceb;
+  --ok: #276c3f;
+  --warn: #855204;
+  --danger: #ac2722;
+  --danger-soft: #fbe9e7;
 
-  --added: #e7f4ea;
-  --removed: #fbeceb;
+  --added: #e2f3e6;
+  --removed: #fbe9e7;
   --scrim: rgb(20 19 17 / 0.32);
   --shadow: 0 12px 32px rgb(20 19 17 / 0.14), 0 1px 3px rgb(20 19 17 / 0.08);
   --shadow-soft: 0 4px 16px rgb(20 19 17 / 0.06), 0 0 0 1px rgb(20 19 17 / 0.02);
 
-  --font:
-    -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  /* Greeting, page titles and the assistant's answers. */
-  --serif: "Iowan Old Style", "Charter", "Source Serif 4", Georgia, "Times New Roman", serif;
-  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  /* Shipped with the app: the same on every system, offline too. */
+  --font: "Geist Variable", system-ui, sans-serif;
+  --mono:
+    "Geist Mono Variable", ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
 
   /* Type scale. */
   --text-2xs: 11px;
   --text-xs: 12px;
   --text-s: 13px;
   --text-m: 15px;
-  /* The assistant's answers, set in the serif. */
-  --text-prose: 16.5px;
+  /* The assistant's answers. */
+  --text-prose: 15.5px;
   --text-l: 17px;
   --text-xl: 21px;
   --text-2xl: 28px;
@@ -77,39 +76,273 @@
   color-scheme: light;
 }
 
-[data-theme="dark"] {
-  --bg: #262624;
-  --bg-side: #1f1e1d;
-  --bg-raised: #30302e;
+[data-theme="dark"],
+[data-theme="dark"] [data-palette="sable"] {
+  --bg: #272623;
+  --bg-side: #1f1e1b;
+  --bg-raised: #302f2c;
   /* Lighter than raised surfaces, so a hover shows inside menus and dialogs. */
   --surface: #383734;
   --surface-strong: #42413d;
-  --line: #3a3935;
-  --line-strong: #4f4d48;
-  --text: #f5f4ef;
-  --text-2: #bdbab0;
-  --text-3: #8d8a82;
+  --line: #44433f;
+  --line-strong: #5d5c58;
+  --text: #f1f0ec;
+  --text-2: #c5c4c0;
+  --text-3: #a7a6a2;
 
-  --accent: #d97757;
-  --accent-text: #ffffff;
-  --accent-soft: #3e2c25;
+  --accent: #e47f5b;
+  --accent-text: #171613;
+  --accent-soft: #47352d;
 
-  --blue: #7fb4ec;
-  --blue-soft: #1f2c3b;
-  --violet: #b59cec;
+  --blue: #84bbf4;
+  --violet: #bba8f5;
 
-  --ok: #6bbf8f;
-  --warn: #dba64a;
-  --danger: #f1786b;
-  --danger-soft: #3b2422;
+  --ok: #7bcc98;
+  --warn: #e5b562;
+  --danger: #f78d85;
+  --danger-soft: #402a29;
 
-  --added: #20362a;
-  --removed: #3b2422;
+  --added: #22382b;
+  --removed: #402a29;
   --scrim: rgb(0 0 0 / 0.5);
   --shadow: 0 12px 32px rgb(0 0 0 / 0.45), 0 1px 3px rgb(0 0 0 / 0.3);
   --shadow-soft: 0 4px 18px rgb(0 0 0 / 0.22);
 
   color-scheme: dark;
+}
+
+/* The other palettes: their shades and their accent, on the same steps of lightness as Sable
+   (Encre is darker). Links and states are shared. On the document, or on the sample that shows
+   one in the settings. tokens.test.ts checks the contrasts. */
+[data-palette="ardoise"] {
+  --bg: #f6f9fb;
+  --bg-side: #edf2f6;
+  --bg-raised: #ffffff;
+  --surface: #e4eaf0;
+  --surface-strong: #d9e0e6;
+  --line: #d3dae0;
+  --line-strong: #b3bcc3;
+  --text: #1b1f22;
+  --text-2: #4d5359;
+  --text-3: #60686e;
+  --accent: #1d66a7;
+  --accent-text: #ffffff;
+  --accent-soft: #dae6f0;
+}
+
+[data-theme="dark"][data-palette="ardoise"],
+[data-theme="dark"] [data-palette="ardoise"] {
+  --bg: #21272c;
+  --bg-side: #191f24;
+  --bg-raised: #2a3035;
+  --surface: #32383e;
+  --surface-strong: #3b4247;
+  --line: #3d444a;
+  --line-strong: #565d63;
+  --text: #e9f1f9;
+  --text-2: #bdc5cc;
+  --text-3: #a0a7ae;
+  --accent: #6bb2f8;
+  --accent-text: #11171c;
+  --accent-soft: #2e3f4f;
+}
+
+[data-palette="mousse"] {
+  --bg: #f7f9f4;
+  --bg-side: #eff3ea;
+  --bg-raised: #ffffff;
+  --surface: #e6ece0;
+  --surface-strong: #dbe1d4;
+  --line: #d5dccf;
+  --line-strong: #b6beae;
+  --text: #1c1f19;
+  --text-2: #4f5549;
+  --text-3: #63695c;
+  --accent: #446c2a;
+  --accent-text: #ffffff;
+  --accent-soft: #e0e7da;
+}
+
+[data-theme="dark"][data-palette="mousse"],
+[data-theme="dark"] [data-palette="mousse"] {
+  --bg: #242720;
+  --bg-side: #1c2018;
+  --bg-raised: #2d3129;
+  --surface: #353931;
+  --surface-strong: #3e423a;
+  --line: #40453c;
+  --line-strong: #5a5e55;
+  --text: #edf2e8;
+  --text-2: #c1c6bc;
+  --text-3: #a3a89e;
+  --accent: #94c07c;
+  --accent-text: #141710;
+  --accent-soft: #374130;
+}
+
+[data-palette="encre"] {
+  --bg: #f8f8f8;
+  --bg-side: #f1f1f1;
+  --bg-raised: #ffffff;
+  --surface: #e9e9e9;
+  --surface-strong: #dedede;
+  --line: #d9d9d9;
+  --line-strong: #bababa;
+  --text: #1e1e1e;
+  --text-2: #525252;
+  --text-3: #666666;
+  --accent: #ac4c29;
+  --accent-text: #ffffff;
+  --accent-soft: #eee2dd;
+}
+
+[data-theme="dark"][data-palette="encre"],
+[data-theme="dark"] [data-palette="encre"] {
+  --bg: #1a1a1a;
+  --bg-side: #131313;
+  --bg-raised: #242424;
+  --surface: #2e2e2e;
+  --surface-strong: #383838;
+  --line: #3b3b3b;
+  --line-strong: #555555;
+  --text: #eeeeee;
+  --text-2: #c4c4c4;
+  --text-3: #a4a4a4;
+  --accent: #e47f5b;
+  --accent-text: #161616;
+  --accent-soft: #3c2b25;
+}
+
+[data-palette="lagon"] {
+  --bg: #f4fafa;
+  --bg-side: #e9f4f4;
+  --bg-raised: #ffffff;
+  --surface: #dfeded;
+  --surface-strong: #d3e2e3;
+  --line: #cedddd;
+  --line-strong: #adbfbf;
+  --text: #182020;
+  --text-2: #475656;
+  --text-3: #5a6a6b;
+  --accent: #056e73;
+  --accent-text: #ffffff;
+  --accent-soft: #d5e8e8;
+}
+
+[data-theme="dark"][data-palette="lagon"],
+[data-theme="dark"] [data-palette="lagon"] {
+  --bg: #1c2929;
+  --bg-side: #142121;
+  --bg-raised: #253233;
+  --surface: #2d3a3b;
+  --surface-strong: #364444;
+  --line: #384647;
+  --line-strong: #515f60;
+  --text: #e3f4f5;
+  --text-2: #b7c8c9;
+  --text-3: #9aaaaa;
+  --accent: #67c6cb;
+  --accent-text: #0c1919;
+  --accent-soft: #294445;
+}
+
+[data-palette="lavande"] {
+  --bg: #f9f8fc;
+  --bg-side: #f1f0f8;
+  --bg-raised: #ffffff;
+  --surface: #eae8f2;
+  --surface-strong: #dfdde9;
+  --line: #d9d7e3;
+  --line-strong: #bbb8c6;
+  --text: #1e1d23;
+  --text-2: #53515c;
+  --text-3: #676571;
+  --accent: #7250ba;
+  --accent-text: #ffffff;
+  --accent-soft: #e7e2f3;
+}
+
+[data-theme="dark"][data-palette="lavande"],
+[data-theme="dark"] [data-palette="lavande"] {
+  --bg: #26242f;
+  --bg-side: #1f1c27;
+  --bg-raised: #302d38;
+  --surface: #383641;
+  --surface-strong: #413f4b;
+  --line: #43414d;
+  --line-strong: #5d5a67;
+  --text: #f1eefd;
+  --text-2: #c5c2d0;
+  --text-3: #a7a4b2;
+  --accent: #b69dfd;
+  --accent-text: #17141e;
+  --accent-soft: #3e3952;
+}
+
+[data-palette="pivoine"] {
+  --bg: #fcf7f8;
+  --bg-side: #f7eff1;
+  --bg-raised: #ffffff;
+  --surface: #f1e6ea;
+  --surface-strong: #e7dbdf;
+  --line: #e1d6d9;
+  --line-strong: #c4b6bb;
+  --text: #221c1e;
+  --text-2: #5a4f53;
+  --text-3: #6f6367;
+  --accent: #ad3665;
+  --accent-text: #ffffff;
+  --accent-soft: #f2dee5;
+}
+
+[data-theme="dark"][data-palette="pivoine"],
+[data-theme="dark"] [data-palette="pivoine"] {
+  --bg: #2d2326;
+  --bg-side: #241b1e;
+  --bg-raised: #362c2f;
+  --surface: #3f3438;
+  --surface-strong: #483d41;
+  --line: #4a3f43;
+  --line-strong: #64595d;
+  --text: #faecf1;
+  --text-2: #cdc0c4;
+  --text-3: #afa2a6;
+  --accent: #fb7da8;
+  --accent-text: #1c1316;
+  --accent-soft: #50323c;
+}
+
+[data-palette="miel"] {
+  --bg: #fcf8f1;
+  --bg-side: #f7f0e4;
+  --bg-raised: #ffffff;
+  --surface: #f1e8da;
+  --surface-strong: #e8ddcc;
+  --line: #e2d8c7;
+  --line-strong: #c5b9a5;
+  --text: #221d15;
+  --text-2: #5b5141;
+  --text-3: #706553;
+  --accent: #895c04;
+  --accent-text: #ffffff;
+  --accent-soft: #ede4d2;
+}
+
+[data-theme="dark"][data-palette="miel"],
+[data-theme="dark"] [data-palette="miel"] {
+  --bg: #2a251d;
+  --bg-side: #221d15;
+  --bg-raised: #342e25;
+  --surface: #3c372e;
+  --surface-strong: #464037;
+  --line: #484239;
+  --line-strong: #615b52;
+  --text: #f6efe4;
+  --text-2: #cac3b8;
+  --text-3: #aca59a;
+  --accent: #e7af5c;
+  --accent-text: #1a150d;
+  --accent-soft: #4a3c28;
 }
 
 @media (prefers-reduced-motion: reduce) {

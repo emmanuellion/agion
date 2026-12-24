@@ -118,7 +118,7 @@ export function PromptPicker({ onInsert, onAttach, onError }: Props) {
 }
 
 /** What a prompt needs before its server can write it. */
-function PromptArguments({
+export function PromptArguments({
   prompt,
   onSubmit,
   onClose,

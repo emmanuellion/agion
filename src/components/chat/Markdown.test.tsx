@@ -1,11 +1,18 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { Markdown } from "./Markdown";
+import { api } from "../../lib/api";
+import type { FilePreview } from "../../lib/types";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
-afterEach(cleanup);
+vi.mock("../../lib/api", () => ({ api: { previewFile: vi.fn() } }));
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
 
 function links(text: string) {
   const { container } = render(<Markdown>{text}</Markdown>);
@@ -26,4 +33,35 @@ test("absolute paths in the text stay file links", () => {
 
 test("a bare name in inline code stays a file link", () => {
   expect(links("Ouvre `config.json` puis `src/lib`.")).toEqual(["config.json", "src/lib"]);
+});
+
+test("pictures and sounds of this computer show in the answer, once read", async () => {
+  vi.mocked(api.previewFile).mockImplementation(async (path) => {
+    const kind = path.endsWith(".mp3") ? "audio" : "image";
+    return { name: "x", path, kind, content: `data:${kind}/x;base64,AA` } as FilePreview;
+  });
+  const open = vi.fn();
+  const text = "![Mon chat](<C:/Mes images/chat é.webp>) ![Chanson](C:\\sons\\a.mp3)";
+  const { container, rerender } = render(<Markdown onOpenPath={open}>{text}</Markdown>);
+
+  fireEvent.click(await screen.findByAltText("Mon chat"));
+  expect(open).toHaveBeenCalledWith("C:/Mes images/chat é.webp");
+  expect(container.querySelector("audio")?.getAttribute("src")).toBe("data:audio/x;base64,AA");
+  // The rest of the answer arrives: nothing is read again.
+  rerender(<Markdown onOpenPath={open}>{`${text} suite`}</Markdown>);
+  expect(vi.mocked(api.previewFile).mock.calls.map(([path]) => path)).toEqual([
+    "C:/Mes images/chat é.webp",
+    "C:\\sons\\a.mp3",
+  ]);
+});
+
+test("a remote or network picture is never loaded by itself", () => {
+  render(
+    <Markdown>
+      {
+        "![a](https://x.test/a.png) ![b](//serveur/b.png) ![c](<\\\\\\\\serveur\\c.png>) ![d](file:////serveur/d.png)"
+      }
+    </Markdown>,
+  );
+  expect(api.previewFile).not.toHaveBeenCalled();
 });

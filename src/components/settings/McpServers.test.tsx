@@ -60,7 +60,7 @@ test("a server is added, filled from one command line and tested", async () => {
     enabled: true,
   });
   fireEvent.click(screen.getByRole("button", { name: "Tester" }));
-  expect(await screen.findByRole("status")).toHaveProperty("textContent", "1 outil : read");
+  expect(await screen.findByRole("status")).toHaveProperty("textContent", "1 tool : read");
 });
 
 test("a late test result does not show under another server", async () => {

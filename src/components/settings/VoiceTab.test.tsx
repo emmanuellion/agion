@@ -1,0 +1,57 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import { api } from "../../lib/api";
+import { testConfig } from "../../lib/testConfig";
+import type { VoiceStatus } from "../../lib/types";
+import { VoiceTab } from "./VoiceTab";
+
+vi.mock("../../lib/api", () => ({
+  api: { voiceStatus: vi.fn() },
+  errorMessage: String,
+}));
+
+const status = vi.mocked(api.voiceStatus);
+
+afterEach(cleanup);
+
+const READY: VoiceStatus = {
+  state: "ready",
+  model: "large-v3",
+  device: "cuda",
+  compute_type: "float16",
+  error: null,
+  source: "Swarm",
+};
+
+test("the engine says it is ready, and where it comes from", async () => {
+  status.mockResolvedValue(READY);
+  render(<VoiceTab draft={testConfig} update={() => {}} expert={false} />);
+  await waitFor(() => expect(screen.getByText("large-v3 · GPU (CUDA) · prêt")).toBeTruthy());
+  expect(screen.getByText(/Installation trouvée : celle de Swarm/)).toBeTruthy();
+});
+
+test("a missing engine says what to install", async () => {
+  status.mockResolvedValue({ ...READY, state: "missing", device: null, source: null });
+  render(<VoiceTab draft={testConfig} update={() => {}} expert={false} />);
+  await waitFor(() => expect(screen.getByText(/Moteur introuvable/)).toBeTruthy());
+  expect(screen.getByText(/installe Whisper large-v3/)).toBeTruthy();
+});
+
+test("the switch turns dictation off, and the language is kept", async () => {
+  status.mockResolvedValue(READY);
+  let draft = testConfig;
+  const update = vi.fn((change: (config: typeof testConfig) => typeof testConfig) => {
+    draft = change(draft);
+  });
+  const { rerender } = render(<VoiceTab draft={draft} update={update} expert={false} />);
+  fireEvent.click(screen.getByRole("switch", { name: /Dicter à la voix/ }));
+  expect(draft.ui.voice).toBe(false);
+
+  rerender(<VoiceTab draft={draft} update={update} expert={false} />);
+  const language = () => screen.getByRole<HTMLSelectElement>("combobox", { name: /Langue/ });
+  fireEvent.change(language(), { target: { value: "en" } });
+  expect(draft.ui.voice_language).toBe("en");
+  // Off, the language has nothing to say.
+  expect(language().disabled).toBe(true);
+});

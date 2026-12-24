@@ -16,14 +16,14 @@ test("the keys of the relay services can be filled in, whatever the chosen one",
     searxng_url: "",
   };
   const { unmount } = render(<WebTab draft={draft} update={vi.fn()} expert={false} />);
-  expect(screen.queryByLabelText("Clé Tavily")).toBeNull();
+  expect(screen.queryByLabelText("API key Tavily")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Ajouter un moteur de secours" }));
-  expect(screen.getByLabelText("Clé Tavily")).toBeTruthy();
-  expect(screen.getByLabelText("Clé Brave Search")).toBeTruthy();
+  expect(screen.getByLabelText("API key Tavily")).toBeTruthy();
+  expect(screen.getByLabelText("API key Brave Search")).toBeTruthy();
   unmount();
 
   // One that is filled in stays visible: it is in use.
   draft.tools = { ...draft.tools, tavily_api_key: "x" };
   render(<WebTab draft={draft} update={vi.fn()} expert={false} />);
-  expect(screen.getByLabelText("Clé Tavily")).toBeTruthy();
+  expect(screen.getByLabelText("API key Tavily")).toBeTruthy();
 });

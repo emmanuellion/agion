@@ -72,9 +72,13 @@ function errorOf(output: unknown): string {
   return typeof output === "string" ? output : "Erreur inconnue";
 }
 
-/** A call worth seeing in a folded group: it failed, or it shows checks or previews. */
-function isNotable(message: Message): boolean {
+/**
+ * A call worth seeing in a folded group: it failed, or it shows checks or previews.
+ * Those are `told` once by the card that ends the work.
+ */
+function isNotable(message: Message, told: boolean): boolean {
   if (message.meta?.is_error) return true;
+  if (told) return false;
   const result = resultOf(parseJson(message.content ?? ""));
   return Array.isArray(result?.previews) || Array.isArray(result?.checks);
 }
@@ -89,16 +93,22 @@ const FOLD_FROM = 3;
 export function ToolGroup({
   messages,
   live,
+  told = false,
   onOpenPath,
 }: {
   messages: Message[];
   live: boolean;
+  /** The card under the answer shows the pictures of these calls. */
+  told?: boolean;
   onOpenPath: (path: string) => void;
 }) {
   const [unfolded, setUnfolded] = useState<boolean | null>(null);
   const foldable = messages.length >= FOLD_FROM;
   const open = !foldable || (unfolded ?? live);
-  const notable = useMemo(() => messages.filter(isNotable), [messages]);
+  const notable = useMemo(
+    () => messages.filter((message) => isNotable(message, told)),
+    [messages, told],
+  );
   const failed = messages.filter((message) => message.meta?.is_error).length;
   const duration = messages.reduce((total, message) => total + (message.meta?.duration_ms ?? 0), 0);
   const shown = open ? messages : notable;
@@ -120,7 +130,7 @@ export function ToolGroup({
         </button>
       )}
       {shown.map((message) => (
-        <ToolRow key={message.id} message={message} onOpenPath={onOpenPath} />
+        <ToolRow key={message.id} message={message} told={told} onOpenPath={onOpenPath} />
       ))}
     </div>
   );
@@ -128,9 +138,11 @@ export function ToolGroup({
 
 export const ToolRow = memo(function ToolRow({
   message,
+  told = false,
   onOpenPath,
 }: {
   message: Message;
+  told?: boolean;
   onOpenPath: (path: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -144,7 +156,7 @@ export const ToolRow = memo(function ToolRow({
     <div className={cn("tool", failed && "is-failed")}>
       <ToolHead
         meta={meta}
-        summary={meta.summary ?? name ?? "Outil"}
+        summary={meta.summary ?? name ?? "Tool"}
         count={failed ? null : outcome(result)}
         open={open}
         onToggle={() => setOpen((value) => !value)}
@@ -152,7 +164,7 @@ export const ToolRow = memo(function ToolRow({
 
       {failed && !open && <p className="tool__error">{errorOf(output)}</p>}
 
-      <Artifact result={result} onOpenPath={onOpenPath} />
+      {(open || !told) && <Artifact result={result} onOpenPath={onOpenPath} />}
 
       {open && <ToolDetail name={name} args={meta.args} output={output} />}
     </div>

@@ -40,7 +40,7 @@ test("deleting the conversation on screen opens the first one left", async () =>
   const { result } = renderHook(() => useSessions(vi.fn(), undefined));
   await act(() => result.current.start([summary("a"), summary("b")]));
   mocked.listSessions.mockResolvedValue([summary("b")]);
-  await act(() => result.current.deleteSession("a"));
+  await act(() => result.current.deleteSessions(["a"]));
   expect(mocked.deleteSession).toHaveBeenCalledWith("a");
   expect(result.current.currentId).toBe("b");
   expect(result.current.sessions).toEqual([summary("b")]);
@@ -59,9 +59,34 @@ test("a new conversation keeps the folder of the one on screen, and failures bec
   expect(mocked.setSessionWorkspace).toHaveBeenCalledWith("new", "C:/projet");
   expect(result.current.currentId).toBe("new");
 
+  // A free talk has no folder to take.
+  mocked.setSessionWorkspace.mockClear();
+  await act(() => result.current.newChat(undefined, true));
+  expect(mocked.createSession).toHaveBeenLastCalledWith(true);
+  expect(mocked.setSessionWorkspace).not.toHaveBeenCalled();
+
   mocked.createSession.mockRejectedValue("disque plein");
   await act(() => result.current.newChat());
   expect(toast).toHaveBeenCalledWith("error", "disque plein");
+});
+
+test("a new conversation left without a message comes back instead of a second one", async () => {
+  mocked.getSession.mockImplementation(async (id) => session(id));
+  mocked.createSession.mockResolvedValue(session("new"));
+  mocked.listSessions.mockResolvedValue([summary("a")]);
+  const { result } = renderHook(() => useSessions(vi.fn(), undefined));
+  await act(() => result.current.start([summary("a")]));
+  await act(() => result.current.newChat());
+  await act(async () => result.current.selectSession("a"));
+  await act(() => result.current.newChat());
+  expect(result.current.currentId).toBe("new");
+  expect(mocked.createSession).toHaveBeenCalledTimes(1);
+
+  // Listed: it has its first message.
+  mocked.listSessions.mockResolvedValue([summary("new"), summary("a")]);
+  await act(() => result.current.editSessions());
+  await act(() => result.current.newChat());
+  expect(mocked.createSession).toHaveBeenCalledTimes(2);
 });
 
 test("shortcuts run on Ctrl or Cmd only, and leave other keys to the page", () => {

@@ -214,7 +214,7 @@ fn on_path(program: &str) -> bool {
 /// Finds `npx` as `npx.cmd` on Windows, where spawning needs the extension.
 /// `python` is missing from macOS, which has only `python3`: a server written
 /// for it runs with the Python shipped with Agion, or else with `python3`.
-fn resolve_program(program: &str) -> PathBuf {
+pub(crate) fn resolve_program(program: &str) -> PathBuf {
     if matches!(program, "python" | "python3") && !on_path(program) {
         if let Some(python) = PYTHON.get() {
             return python.clone();
@@ -564,7 +564,7 @@ async fn checked(http: &mut Http, response: reqwest::Response) -> Result<reqwest
 fn auth_refused(server: &McpServer, status: reqwest::StatusCode) -> String {
     match server.auth.kind.as_str() {
         "oauth" => format!(
-            "connexion requise ({status}) : clique sur « Se connecter » pour {} dans Réglages > Outils > Serveurs MCP",
+            "connexion requise ({status}) : clique sur « Se connecter » pour {} dans Réglages > Serveurs MCP",
             server.name
         ),
         "bearer" => format!("jeton refusé ({status}) : vérifie le jeton de {} dans les réglages", server.name),
@@ -1052,7 +1052,7 @@ async fn discover_one(server: &McpServer) -> Result<Vec<McpTool>, String> {
         };
         if missing {
             return Err(format!(
-                "serveur MCP « {} » ignoré : connexion requise dans Réglages > Outils > Serveurs MCP",
+                "serveur MCP « {} » ignoré : connexion requise dans Réglages > Serveurs MCP",
                 server.name
             ));
         }
@@ -1695,7 +1695,7 @@ for line in sys.stdin:
         assert_eq!(error, "ce serveur demande une connexion (403 Forbidden) : choisis une authentification dans les réglages");
         http.server.auth.kind = "oauth".into();
         let error = http_post(&mut http, &message).await.unwrap_err();
-        assert_eq!(error, "connexion requise (401 Unauthorized) : clique sur « Se connecter » pour srv dans Réglages > Outils > Serveurs MCP");
+        assert_eq!(error, "connexion requise (401 Unauthorized) : clique sur « Se connecter » pour srv dans Réglages > Serveurs MCP");
         let error = http_post(&mut http, &message).await.unwrap_err();
         assert_eq!(error, "session MCP expirée : elle sera rouverte au prochain appel");
         assert!(http.broken);

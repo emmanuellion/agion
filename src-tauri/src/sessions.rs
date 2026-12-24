@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
 
+use crate::config::{Config, ModelProvider, LOCAL_CONNECTION};
+
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -17,6 +19,8 @@ pub struct Usage {
     pub total_tokens: u64,
     /// Prompt tokens the service read from its cache instead of processing.
     pub cached_tokens: u64,
+    /// Prompt tokens it wrote to its cache, when it bills them apart.
+    pub cache_write_tokens: u64,
 }
 
 impl Usage {
@@ -25,6 +29,7 @@ impl Usage {
         self.completion_tokens += other.completion_tokens;
         self.total_tokens += other.total_tokens;
         self.cached_tokens += other.cached_tokens;
+        self.cache_write_tokens += other.cache_write_tokens;
     }
 }
 
@@ -133,6 +138,18 @@ impl Message {
         self
     }
 
+    /// The meta of a message being sent: its joined files, and those it names with `@`.
+    pub fn join(&mut self, attachments: &[crate::attachments::Attachment], guard: &crate::security::PathGuard) {
+        let mut meta = json!({});
+        if !attachments.is_empty() {
+            meta["attachments"] = json!(attachments);
+        }
+        if let Some(files) = crate::mentions::expand(self.content.as_deref().unwrap_or_default(), guard) {
+            meta["mentions"] = json!(files);
+        }
+        self.meta = Some(meta).filter(|meta| meta != &json!({}));
+    }
+
     /// Files the user joined to this message, kept in its meta.
     pub fn attachments(&self) -> Vec<crate::attachments::Attachment> {
         if self.role != "user" {
@@ -175,6 +192,9 @@ impl Message {
         if !attachments.is_empty() {
             content.push_str(&crate::attachments::prompt_lines(&attachments));
         }
+        if let Some(files) = self.meta.as_ref().and_then(|meta| meta["mentions"].as_str()) {
+            content.push_str(files);
+        }
         if let Some(context) = self.context() {
             content = format!("{context}\n\n# Message de l'utilisateur\n{content}");
         }
@@ -206,6 +226,94 @@ impl Message {
     }
 }
 
+/// The copy Claude Code keeps of a conversation it holds.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaudeSession {
+    pub id: String,
+    /// Messages it knows: those after come from another model.
+    pub seen: usize,
+    /// Folder it was started in.
+    pub folder: String,
+    /// How much its last request held.
+    #[serde(default)]
+    pub tokens: usize,
+}
+
+/// The model a conversation runs on, and its effort. Kept with it: what is
+/// picked in another conversation, or in the settings, does not reach it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionModel {
+    /// Id of its connection, or LOCAL_CONNECTION.
+    pub profile: String,
+    /// Its name there; the path of the file for a local one.
+    pub model: String,
+    pub context_window: u32,
+    pub text_only: bool,
+    pub messages_api: bool,
+    pub effort: String,
+}
+
+impl SessionModel {
+    /// The model and the effort of the settings.
+    pub fn of(cfg: &Config) -> Self {
+        let effort = cfg.agent.reasoning_effort.clone();
+        match cfg.model.active().filter(|_| cfg.model.provider == ModelProvider::Api) {
+            Some(profile) => Self {
+                profile: profile.id.clone(),
+                model: profile.model.clone(),
+                context_window: profile.context_window,
+                text_only: profile.text_only,
+                messages_api: profile.messages_api,
+                effort,
+            },
+            None => Self {
+                profile: LOCAL_CONNECTION.into(),
+                model: cfg.model_path.clone().unwrap_or_default(),
+                effort,
+                ..Self::default()
+            },
+        }
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.profile == LOCAL_CONNECTION
+    }
+
+    /// Puts this model in the settings of a run. Never another one instead: a
+    /// connection since removed, or a local file no longer loaded, is an error.
+    pub fn apply(&self, cfg: &mut Config) -> Result<(), String> {
+        cfg.agent.reasoning_effort = self.effort.clone();
+        if self.is_local() {
+            if cfg.model_path.as_deref() != Some(self.model.as_str()) {
+                let name = Path::new(&self.model).file_stem().unwrap_or_default().to_string_lossy();
+                return Err(format!(
+                    "Cette conversation utilise le model local « {name} », qui n'est plus chargé. Choisis-le de nouveau, ou un autre, sous la zone de saisie."
+                ));
+            }
+            cfg.model.provider = ModelProvider::Local;
+            return Ok(());
+        }
+        let Some(profile) = cfg.model.profiles.iter_mut().find(|profile| profile.id == self.profile) else {
+            return Err("La connexion de cette conversation n'existe plus. Choisis un autre model sous la zone de saisie.".into());
+        };
+        // Still the one set there: the settings of the connection hold.
+        if profile.model != self.model {
+            let set = profile.models.iter().flatten().find(|set| set.name == self.model);
+            let window = set.map_or(self.context_window, |set| set.context_window);
+            if window > 0 {
+                profile.context_window = window;
+            }
+            profile.model = self.model.clone();
+            profile.text_only = self.text_only;
+            profile.messages_api = self.messages_api;
+        }
+        cfg.model.provider = ModelProvider::Api;
+        cfg.model.active_profile = self.profile.clone();
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
@@ -224,6 +332,10 @@ pub struct Session {
     /// Number of messages represented by `compacted_summary`.
     #[serde(default)]
     pub summary_through: usize,
+    /// The long tool results before this message go shortened to the model: see
+    /// `context::shorten`.
+    #[serde(default)]
+    pub shortened_through: usize,
     /// Real prompt tokens for one estimated, learned from the last answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_ratio: Option<f64>,
@@ -235,12 +347,40 @@ pub struct Session {
     /// workspace of the settings.
     #[serde(default)]
     pub workspace: Option<String>,
+    /// Its own git copy of the project, where `workspace` then points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<Worktree>,
+    /// A free talk: no project, the agent starts from the user's own folder.
+    #[serde(default)]
+    pub chat: bool,
     /// Name of the collection the conversation is filed under.
     #[serde(default)]
     pub collection: Option<String>,
     /// Kept at the top of the list, whatever its date.
     #[serde(default)]
     pub pinned: bool,
+    /// Colour of its row in the list, "#rrggbb".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude: Option<ClaudeSession>,
+    /// Its own model. None, until the first message, follows the settings.
+    #[serde(default)]
+    pub choice: Option<SessionModel>,
+    /// What the conversation aims at, set with `/goal`. Given to the model at
+    /// every step, and shown above the box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+}
+
+/// A git copy of a project made for one conversation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Worktree {
+    pub repo: String,
+    pub path: String,
+    pub branch: String,
+    /// `workspace` of the conversation before.
+    pub origin: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -251,9 +391,16 @@ pub struct SessionSummary {
     pub updated_at: i64,
     pub message_count: usize,
     pub preview: String,
+    /// Start of the last answer, and the last picture of its work (a page, a
+    /// document, a chart), for the home screen.
+    pub result: String,
+    pub image: Option<String>,
     pub workspace: Option<String>,
+    pub chat: bool,
     pub collection: Option<String>,
     pub pinned: bool,
+    pub color: Option<String>,
+    pub choice: Option<SessionModel>,
 }
 
 impl Session {
@@ -269,12 +416,33 @@ impl Session {
             usage: Usage::default(),
             compacted_summary: None,
             summary_through: 0,
+            shortened_through: 0,
             token_ratio: None,
             draft: None,
             workspace: None,
+            worktree: None,
+            chat: false,
             collection: None,
             pinned: false,
+            color: None,
+            claude: None,
+            choice: None,
+            goal: None,
         }
+    }
+
+    /// Keeps the model of the settings from now on, unless it has its own.
+    pub fn settle_model(&mut self, cfg: &Config) {
+        self.choice.get_or_insert_with(|| SessionModel::of(cfg));
+    }
+
+    /// Opened but never used: neither listed nor written to disk.
+    pub fn is_blank(&self) -> bool {
+        self.messages.is_empty()
+            && self.title == "Nouvelle conversation"
+            && !self.pinned
+            && self.color.is_none()
+            && self.goal.is_none()
     }
 
     pub fn summary(&self) -> SessionSummary {
@@ -293,10 +461,45 @@ impl Session {
             updated_at: self.updated_at,
             message_count: self.messages.len(),
             preview,
-            workspace: self.workspace.clone(),
+            result: self.last_answer(),
+            image: self.last_picture(),
+            // Its project, whatever copy of it the conversation works in.
+            workspace: self.worktree.as_ref().map_or_else(|| self.workspace.clone(), |tree| tree.origin.clone()),
+            chat: self.chat,
             collection: self.collection.clone(),
             pinned: self.pinned,
+            color: self.color.clone(),
+            choice: self.choice.clone(),
         }
+    }
+
+    /// Start of the last answer, without the marks of its Markdown.
+    fn last_answer(&self) -> String {
+        let answer = self
+            .messages
+            .iter()
+            .rev()
+            .filter(|message| message.role == "assistant")
+            .find_map(|message| message.content.as_deref().filter(|text| !text.trim().is_empty()))
+            .unwrap_or_default();
+        // Enough to fill what is shown once the marks are gone.
+        let start: String = answer.chars().take(600).filter(|c| !matches!(c, '*' | '#' | '`' | '|')).collect();
+        let words = start.split_whitespace().collect::<Vec<_>>().join(" ");
+        crate::tools::truncate_chars(&words, 180).0
+    }
+
+    /// Last picture the work gave. The images the model only looked at are not results.
+    fn last_picture(&self) -> Option<String> {
+        self.messages
+            .iter()
+            .rev()
+            .filter(|message| message.role == "tool" && !message.name.as_deref().is_some_and(crate::tools::image::shows))
+            .filter_map(|message| message.content.as_deref())
+            .filter(|content| content.contains("\"previews\""))
+            .find_map(|content| {
+                let output: Value = serde_json::from_str(content).ok()?;
+                output["result"]["previews"][0]["path"].as_str().map(str::to_string)
+            })
     }
 
     pub fn touch(&mut self) {
@@ -572,6 +775,9 @@ pub fn trim_history(history: &[Message], budget: usize, preserve_reasoning: bool
 }
 
 pub async fn save(dir: &Path, session: &Session) -> std::io::Result<()> {
+    if session.is_blank() {
+        return Ok(());
+    }
     tokio::fs::create_dir_all(dir).await?;
     let path = dir.join(format!("{}.json", session.id));
     // Unique per write: two saves of one session must not share a file.
@@ -808,6 +1014,26 @@ mod tests {
     }
 
     #[test]
+    fn the_summary_tells_the_last_answer_and_picture() {
+        let picture = |tool: &str, path: &str| {
+            let content = serde_json::json!({"ok": true, "result": {"previews": [{"path": path}]}});
+            Message::tool("c".into(), tool.into(), content.to_string())
+        };
+        let mut session = Session::new(None);
+        assert_eq!((session.summary().result.as_str(), session.summary().image), ("", None));
+        session.messages = vec![
+            Message::user("fais un site"),
+            picture("browse", "a.png"),
+            picture("view_image", "b.png"),
+            Message::assistant(Some("## Fini\n\nLe **site** est prêt.".into()), None, vec![]),
+            Message::assistant(None, None, vec![]),
+        ];
+        let summary = session.summary();
+        assert_eq!(summary.result, "Fini Le site est prêt.");
+        assert_eq!(summary.image.as_deref(), Some("a.png"));
+    }
+
+    #[test]
     fn calls_left_without_a_result_get_one_in_the_request() {
         let call = |id: &str| ToolCall::new(id.into(), "read_file".into(), "{}".into());
         let history = vec![
@@ -843,6 +1069,18 @@ mod tests {
         assert_eq!(loaded[0].title, "deuxième");
         // No temporary file left behind.
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_conversation_is_stored_from_its_first_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::new(None);
+        save(dir.path(), &session).await.unwrap();
+        assert!(session.is_blank() && load_all_sync(dir.path()).is_empty());
+        session.messages.push(Message::user("bonjour".to_string()));
+        save(dir.path(), &session).await.unwrap();
+        assert!(!session.is_blank());
+        assert_eq!(load_all_sync(dir.path()).len(), 1);
     }
 
     #[test]

@@ -3,7 +3,6 @@ import type { Config, ToolGroup, ToolInfo } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
 import { riskLabel } from "../../lib/format";
 import { Section, Toggle, patchAgent, patchTools, type TabProps } from "./fields";
-import { McpServers } from "./McpServers";
 
 const GROUPS: Array<[ToolGroup, string]> = [
   ["files", "Fichiers"],
@@ -28,6 +27,8 @@ function provided(tool: ToolInfo, draft: Config): boolean {
       return draft.agent.shell_enabled;
     case "subagents":
       return draft.agent.subagents_enabled;
+    case "computer":
+      return draft.agent.computer_enabled && modelReadsImages(draft);
     case "vision":
       return modelReadsImages(draft);
     case "skills":
@@ -43,7 +44,7 @@ function provided(tool: ToolInfo, draft: Config): boolean {
 function modelReadsImages(draft: Config): boolean {
   if (draft.model.provider === "api") {
     return draft.model.profiles.some(
-      (profile) => profile.id === draft.model.active_profile && profile.vision,
+      (profile) => profile.id === draft.model.active_profile && !profile.text_only,
     );
   }
   return (
@@ -54,8 +55,7 @@ function modelReadsImages(draft: Config): boolean {
   );
 }
 
-export function ToolsTab(props: TabProps) {
-  const { draft, update, expert } = props;
+export function ToolsTab({ draft, update, expert }: TabProps) {
   const [tools, setTools] = useState<ToolInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
   const agent = draft.agent;
@@ -80,7 +80,7 @@ export function ToolsTab(props: TabProps) {
     <>
       <Section
         title="Capacités"
-        description="Ces interrupteurs ouvrent ou ferment des familles entières d'outils. L'accès au web se règle dans Web."
+        description="Ce que l'agent peut utiliser en plus de lire et d'écrire des fichiers. Le web et les subagents ont leur propre page."
       >
         <Toggle
           checked={agent.python_enabled}
@@ -95,19 +95,17 @@ export function ToolsTab(props: TabProps) {
           description="Commandes libres, tests et compilation du projet. Chaque commande demande ton accord, sauf sans validation."
         />
         <Toggle
-          checked={agent.subagents_enabled}
-          onChange={(subagents_enabled) => patchAgent(update, { subagents_enabled })}
-          label="Sous-agents"
-          description={`L'agent peut confier une mission à un second agent, dont il choisit le modèle parmi tes connexions et l'effort. Ses modifications demandent les mêmes validations.${expert ? " Proposé à partir de 32 000 tokens de contexte." : ""}`}
+          checked={agent.computer_enabled}
+          onChange={(computer_enabled) => patchAgent(update, { computer_enabled })}
+          label="Souris et clavier"
+          description={`L'agent voit ton écran, clique et tape dans tes logiciels, sous Windows seulement. Chaque action demande ton accord, sauf sans validation. ${modelReadsImages(draft) ? "Les captures partent au provider du model." : "Le model choisi ne lit pas les images : il ne pourra pas s'en servir."}`}
         />
       </Section>
 
-      <McpServers {...props} />
-
       {expert && (
         <Section
-          title="Outils proposés au modèle"
-          description={`${offered} outils sur ${tools.length}. Moins il y en a, plus un petit modèle choisit juste, et plus il reste de contexte. Seuls les plus courants sont décrits en entier à chaque message ; le modèle demande le mode d'emploi des autres.`}
+          title="Tools proposés au model"
+          description={`${offered} tools sur ${tools.length}. Moins il y en a, plus un petit model choisit juste, et plus il reste de context. Seuls les plus courants sont décrits en entier à chaque message ; le model demande le mode d'emploi des autres.`}
         >
           {error && <p className="form-error">{error}</p>}
           {GROUPS.map(([group, title]) => {
@@ -134,12 +132,12 @@ export function ToolsTab(props: TabProps) {
                       provided(tool, draft)
                         ? tool.description
                         : tool.requires === "vision"
-                          ? "Indisponible : le modèle choisi ne lit pas les images (Réglages > Modèles)."
+                          ? "Indisponible : le model choisi ne lit pas les images (Réglages > Models)."
                           : tool.requires === "skills"
-                            ? "Indisponible : aucune compétence n'est activée (Réglages > Compétences)."
+                            ? "Indisponible : aucun skill n'est activé (Réglages > Skills)."
                             : tool.requires === "web_search" || tool.requires === "web_fetch"
                               ? "Indisponible : l'accès au web est désactivé (Réglages > Web)."
-                              : "Indisponible : la capacité correspondante est désactivée plus haut."
+                              : "Indisponible : la capacité correspondante est désactivée, plus haut ou dans Subagents."
                     }
                   />
                 ))}

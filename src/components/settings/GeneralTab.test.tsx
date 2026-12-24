@@ -4,7 +4,6 @@ import { useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import type { Config } from "../../lib/types";
-import { Starters } from "../chat/EmptyState";
 import { GeneralTab } from "./GeneralTab";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
@@ -17,12 +16,16 @@ vi.mock("@tauri-apps/plugin-autostart", () => ({
 
 const config = {
   agent: { workspace: "/w" },
+  phone: { enabled: false, token: "" },
   ui: {
     theme: "system",
     expert_mode: false,
     chat_width: "medium",
     starters: [{ label: "Résumer", text: "Résume le dernier document." }],
     keep_running: false,
+    palette: "sable",
+    accent: "",
+    sounds: false,
   },
 } as unknown as Config;
 
@@ -79,36 +82,4 @@ test("keeping Agion alive without its window is a setting like the others", () =
   render(<Host />);
   fireEvent.click(screen.getByRole("switch", { name: /Garder Agion actif/ }));
   expect(latest.ui.keep_running).toBe(true);
-});
-
-test("suggestions are edited, added up to six and removed", () => {
-  render(<Host />);
-  fireEvent.change(screen.getByLabelText("Bouton de la suggestion 1"), {
-    target: { value: "Résumé" },
-  });
-  expect(latest.ui.starters[0]).toEqual({ label: "Résumé", text: "Résume le dernier document." });
-
-  const add = screen.getByRole("button", { name: "Ajouter une suggestion" }) as HTMLButtonElement;
-  for (let count = 1; count < 6; count += 1) fireEvent.click(add);
-  expect(latest.ui.starters).toHaveLength(6);
-  expect(add.disabled).toBe(true);
-  fireEvent.change(screen.getByLabelText("Demande de la suggestion 2"), {
-    target: { value: "Cherche les nouveautés." },
-  });
-  expect(latest.ui.starters[1].text).toBe("Cherche les nouveautés.");
-
-  fireEvent.click(screen.getByRole("button", { name: "Supprimer la suggestion 1" }));
-  expect(latest.ui.starters).toHaveLength(5);
-  expect(latest.ui.starters[0].text).toBe("Cherche les nouveautés.");
-});
-
-test("the welcome screen offers the suggestions of the settings, or none", () => {
-  const onPick = vi.fn();
-  const { rerender, container } = render(
-    <Starters starters={config.ui.starters} onPick={onPick} />,
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Résumer" }));
-  expect(onPick).toHaveBeenCalledWith("Résume le dernier document.");
-  rerender(<Starters starters={[]} onPick={onPick} />);
-  expect(container.innerHTML).toBe("");
 });

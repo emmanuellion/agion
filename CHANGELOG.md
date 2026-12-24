@@ -6,6 +6,161 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ### Ajouté
 
+- Objectif : `/goal <objectif>` garde l'agent au travail jusqu'à ce qu'il soit atteint,
+  ou jusqu'à ce qu'il dise ce qui le bloque.
+- `@` dans la zone de saisie cherche un fichier du dossier et le joint au message.
+- Subagents en arrière-plan : l'agent continue pendant qu'ils travaillent et reçoit leur
+  résultat tout seul. Il est aussi prévenu quand une commande en arrière-plan se termine.
+- Subagents personnalisés (réglages, « Subagents ») : nom, rôle, consignes, model, effort
+  et droit de modifier.
+- Copie git : une conversation peut travailler dans sa propre copie du dépôt, sur sa
+  branche, sans gêner les autres.
+- Pull requests : panneau pour les lire, noter une ligne, envoyer les notes à l'agent ou
+  les publier, et en ouvrir une. Demande GitHub CLI (`gh`).
+- Dupliquer une conversation, en entier ou depuis un message.
+- Téléphone (réglages, « Général »), désactivé de base : un QR code ouvre une page pour
+  suivre l'agent, lui répondre et valider ses actions depuis le même réseau.
+- Souris et clavier (réglages, « Tools »), désactivé de base et sous Windows seulement :
+  l'agent voit l'écran, clique et tape dans les programmes.
+- Hook « Avant une action » : une commande qui échoue bloque l'action, et l'agent lit
+  pourquoi. Vaut aussi pour Claude Code.
+- Instructions de projet : `CLAUDE.md` est lu aussi, et celles d'un sous-dossier arrivent
+  quand l'agent y travaille.
+- Sous Windows, les commandes passent par le vrai bash de Git quand il est installé.
+- Dictée vocale : le bouton micro de la zone de saisie enregistre ta voix et l'écrit.
+  Whisper large-v3 reste chargé en mémoire, les mots apparaissent pendant que tu parles,
+  Entrée arrête et insère le texte, Échap annule. Réglages, « Dictée vocale » : la langue
+  et l'état du moteur.
+- Écran d'accueil : une scène de saison en 3D sur toute la conversation vide. Flocons,
+  pétales, lucioles ou feuilles selon le mois, avec profondeur, parallaxe à la souris,
+  particules repoussées par le curseur et rafale au clic.
+- Bas de la barre latérale : ce que la journée a consommé (coût et tokens, ou tokens
+  seuls sans prix) à la place du nom du model. Le model local est compté aussi.
+- Minuteur du cache, plugin intégré et activé : en haut de la conversation, le temps
+  qu'il reste avant que le provider oublie le cache, et combien de tokens il garde.
+- Remarques sur une ligne : dans le panneau de fichiers, un clic sur un numéro de ligne
+  ouvre une note. Elles partent toutes ensemble à l'agent.
+- « Revenir ici » sous un message : la conversation repart de là et les fichiers que
+  l'agent a modifiés depuis retrouvent leur état d'avant.
+- Model de secours, désactivé de base : à une limite d'usage, un autre model reprend la
+  conversation au lieu d'attendre.
+- Relecture par un autre model, désactivée de base : il lit les changements avant que
+  l'agent rende son travail, une fois par demande.
+- Réglages réorganisés en cinq groupes, chaque page avec une phrase d'explication :
+  Application (Général, Apparence, Dictée vocale), Model (Models, Providers, Réponses et
+  limites, Subagents, Relecture), Personnalisation (Instructions, Mémoire, Skills), Ce que
+  l'agent peut faire (Dossiers et autorisations, Tools, Web) et Extensions et automatismes
+  (Plugins, Serveurs MCP, Hooks, Tâches planifiées).
+- Panneau de fichiers : l'arborescence reste toujours affichée à côté du fichier ouvert,
+  avec coloration syntaxique. Les modifications de l'agent s'y voient en direct, en vert
+  et en rouge ; « Suivre l'agent » ouvre chaque fichier qu'il modifie.
+- Terminal sous la conversation, dans son dossier : bouton en haut ou Ctrl + J.
+- Zone de saisie : model, effort, dossier, branche git, fichiers à commiter, context et
+  titre sont écrits dans sa bordure.
+- Compteur de tokens : le détail par subagent (entrée, cache, sortie, total) et une
+  estimation par tool, du plus au moins coûteux.
+- Hooks (réglages, « Hooks ») : tes commandes lancées après chaque modification de
+  l'agent ou à la fin de son travail, comme un formatage ou des tests. Une erreur lui
+  revient pour qu'il corrige. Vaut aussi pour Claude Code.
+- Vieux résultats de tools raccourcis avant de résumer la conversation. Le texte entier
+  reste dans un fichier que l'agent peut relire. Après une pause assez longue pour que
+  le cache du provider ait expiré, c'est fait dès 10 000 tokens à gagner au lieu de
+  40 000 : tout est relu de toute façon. Claude Code gère les siens : il reçoit
+  seulement la limite de longueur des sorties de commandes.
+- Une nouvelle conversation n'entre dans la liste qu'à son premier message. Laissée
+  sans message, elle revient au clic suivant avec le texte déjà tapé.
+- Clic droit sur une conversation : son menu s'ouvre. Sur une sélection, il épingle ou
+  supprime toutes celles qui en font partie.
+- Termes de l'IA en anglais dans toute l'interface : model, provider, skill, tool,
+  subagent, context, thinking, sandbox, et les efforts None, Minimal, Low, Medium,
+  High, XHigh, Max. Le reste est en français ; la recherche des réglages accepte les deux.
+- Moins d'usage consommé : une conversation est résumée à partir de 200 000 tokens,
+  même si son modèle en accepte plus, car chaque étape la relit en entier. Réglable
+  dans « Agent », « Auto-compact ». Vaut aussi pour Claude Code.
+- Conversation Claude lourde et en pause depuis plus d'une heure : Agion propose de
+  la résumer avant le prochain message, qui la ferait relire en entier au prix fort.
+- Images, sons et vidéos dans l'app : PNG, JPEG, WebP, SVG, GIF, AVIF, MP3, WAV, OGG,
+  FLAC, M4A, MP4, WebM. Ceux que l'agent montre s'affichent ou se jouent dans sa
+  réponse ; un clic sur un fichier de ce type l'ouvre dans le panneau, plus dans une
+  autre application. 60 Mo au plus par fichier.
+- Plusieurs conversations à la fois : Ctrl + clic en ajoute ou en retire une, Maj +
+  clic prend toutes celles entre les deux. On peut alors les épingler, les ranger
+  dans un projet ou les supprimer ensemble.
+- « Discuter librement », à côté de « Travailler dans un dossier » : une conversation sans dossier de travail. L'agent parle,
+  répond et cherche sur le web ; il garde ses outils et part du dossier personnel si
+  tu lui demandes un fichier. Avec le bac à sable ou le mode restreint, il reste dans
+  l'espace de travail des réglages.
+- Limite d'utilisation atteinte : Agion affiche l'heure de reprise, attend et reprend
+  tout seul, tant que l'app reste ouverte. « Arrêter » annule l'attente. Vaut pour
+  Claude Code et pour les services en ligne qui disent quand revenir (6 h au plus).
+- Sous-agents en direct : une piste par agent dans la conversation, sur la même
+  échelle de temps, avec un bloc de couleur par action. Un clic ouvre une piste :
+  ses actions, ce qu'il écrit, puis sa conclusion. Tout reste lisible une fois le
+  travail fini. Ceux de Claude Code s'affichent aussi.
+- Sous-agents en parallèle : sur un modèle en ligne, ils travaillent en même temps,
+  vingt au plus, y compris ceux qui modifient des fichiers. Leurs demandes d'accord
+  s'affichent l'une après l'autre. Sur un modèle local, ils passent l'un après l'autre.
+- Journal des appels : chaque requête à un modèle, local ou en ligne, laisse une
+  ligne dans `calls/` (dossier, modèle, effort, tokens, durée), sans message ni
+  clé. Un outil de suivi comme Captation peut la lire.
+- « Compacter », à côté du choix du modèle : le modèle choisi, de n'importe
+  quelle connexion, Claude Code compris, résume la conversation puis la continue sans la relire en
+  entier. En cas d'échec, le modèle actif ne change pas.
+- Liste des modèles : ceux de chaque connexion et les fichiers de cet ordinateur,
+  en entier, avec une recherche. Elle est gardée d'un lancement à l'autre. Choisir
+  un autre modèle local le charge aussitôt.
+- Fournisseurs, dans leur propre page des réglages, à part des modèles : OpenRouter,
+  CommandCode, Fireworks, Hugging Face, Cloudflare ou un autre. Tous leurs modèles
+  arrivent seuls dans le sélecteur, et un interrupteur dit lesquels les sous-agents
+  peuvent utiliser. Une connexion déjà faite à l'un d'eux y passe d'elle-même.
+- Claude Code dans Agion : s'il est installé sur l'ordinateur, la page Fournisseurs
+  propose de l'utiliser, avec le compte où il est déjà connecté. Agion ne voit ni le
+  mot de passe ni les jetons. Tes validations, la copie des fichiers avant chaque
+  modification, l'aperçu et « Annuler ces modifications » valent aussi pour lui. Il
+  garde ses propres outils et ne travaille pas dans le bac à sable d'Agion : si tu
+  l'as activé, chacune de ses commandes te demande ton accord.
+- Modèles servis au format Messages d'Anthropic, comme les Claude de CommandCode :
+  outils, images, réflexion et cache compris.
+- Modèles des sous-agents (Réglages, Outils) : active ou exclus chaque modèle. Un
+  modèle exclu n'est jamais appelé, même s'il tient la conversation. « Tout
+  autoriser » et « Tout retirer » valent pour une connexion entière ou pour le
+  résultat d'une recherche.
+- Réglages plus aérés, et une page par connexion dans Modèles au lieu d'un seul
+  long formulaire. Les limites et les en-têtes habituels d'une connexion sont dans
+  les réglages avancés.
+- Pendant l'attente du modèle, un mot qui change toutes les quelques secondes. La
+  réflexion en cours défile avec ce qui s'écrit, sauf si tu remontes la lire.
+- Compteur de tokens, plugin intégré : en haut de chaque conversation, les tokens
+  envoyés, écrits et lus en cache, mis à jour pendant le travail de l'agent. Un clic
+  donne le détail par modèle et le coût. Il se désactive dans Réglages, Plugins.
+- Conversations côte à côte, à deux ou plus : glisse-les depuis la barre latérale à
+  l'endroit voulu de la fenêtre, ou choisis « Ouvrir à côté » dans leur menu. Quand la
+  place manque, elles défilent de gauche à droite. Glisse la ligne qui les sépare pour
+  changer leur largeur ; un double-clic les égalise. La barre latérale les entoure d'un
+  même cadre, et elles se rouvrent ensemble. « Séparer », dans le menu ou en haut de
+  chacune, en retire une du groupe.
+- Résultat de chaque demande, sous sa réponse : les images de ce qui a été fait, les
+  fichiers créés, modifiés ou supprimés, à ouvrir d'un clic. « Annuler ces
+  modifications » remet les fichiers comme avant, sous-agents compris. Ce qu'une
+  commande a changé reste, et l'écran le dit.
+- Aperçu en direct : la page que l'agent écrit, ou le site qu'il lance, s'affiche à
+  côté de la conversation et suit chaque modification.
+- Accueil d'une conversation vide : ce qui est en cours ou attend ta validation, puis
+  tes dernières conversations en vignettes.
+- Apparence : huit ambiances (Sable, Ardoise, Mousse, Encre, Lagon, Lavande, Pivoine,
+  Miel), en clair et en sombre, chacune avec sa couleur principale, et des textes qui
+  restent lisibles sur tous les fonds. Tu peux aussi choisir ta propre couleur
+  principale, ajustée si elle manque de contraste.
+- Son discret à la fin d'une réponse et quand l'agent attend ta validation, coupé par
+  défaut.
+- Un double-clic sur une conversation de la barre latérale la renomme, et son menu
+  lui donne une couleur, prise dans la liste ou au choix.
+- Images envoyées à tous les modèles en ligne, sans option à cocher. Si un service
+  les refuse, la demande repart sans elles.
+- Barre de la zone de saisie sur une ligne : elle se resserre avec la fenêtre et les
+  panneaux.
+- Nouvelle typographie, Geist et Geist Mono, livrée avec l'application : le rendu
+  est le même sous Windows et macOS.
 - Tâches planifiées suivies jusqu'au bout : l'écran dit si la dernière est en
   cours, terminée, en échec (avec la raison) ou en attente de ton accord. Une
   tâche coupée par la fermeture d'Agion est montrée en échec.
@@ -144,6 +299,12 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ### Modifié
 
+- Écran d'accueil : la scène de saison n'a plus de fond en dégradé (halo et rayons
+  d'été retirés) ; seules les particules animent le fond de l'app.
+- Dictée vocale : les ondes défilent deux fois plus lentement (environ trois secondes
+  pour traverser la barre) et prennent la couleur principale de l'interface, sans le
+  point rouge ni le halo trop vif.
+- Plan : la liste défile toute seule pour garder l'étape en cours sous les yeux.
 - Réglages, Modèles : le modèle embarqué a ses propres limites (étapes par
   message, taille du contexte, longueur des réponses), visibles sans les
   réglages avancés. Il n'hérite plus des étapes de l'onglet Agent : 100 par
@@ -168,6 +329,42 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ### Corrigé
 
+- Écran d'accueil : le menu des models ne dépasse plus en haut de la fenêtre, le champ de
+  recherche reste visible.
+- La ligne de statut (model, dossier, branche git, context) est rentrée dans la zone de
+  saisie, sur le fond de l'app : elle ne déborde plus au-dessus de la bordure arrondie
+  et ne forme plus de bloc sombre sur l'écran vide.
+- Le plan avance. L'agent l'écrivait une fois puis ne le touchait plus : le panneau
+  restait sur « 0 sur 6, interrompu ». Après quatre étapes sans mise à jour, un rappel
+  lui redonne le plan affiché et demande de le tenir à jour ; le plan en cours figure
+  aussi dans la note « Contexte actuel » du message suivant.
+- Le panneau du plan ne recouvre plus la ligne de statut de la zone de saisie (model,
+  dossier, branche git, context).
+- « Choisir un autre dossier » ouvre enfin le sélecteur de dossier. Le plugin de
+  dialogue de Tauri ne montrait aucune fenêtre ici : les sélecteurs de dossier et de
+  fichiers passent par des commandes Agion dédiées, sur leur propre thread, et une
+  erreur s'affiche au lieu d'un clic sans réponse.
+- L'app ne se fige plus quand on redimensionne des conversations côte à côte : le
+  calcul des largeurs tournait sans fin si le curseur revenait à son point de départ
+  ou ne bougeait que de haut en bas.
+- L'agent ne reste plus muet. Avec Claude Code, une tâche de fond coupée à la fin
+  d'un message faisait passer sa notification pour la réponse au message suivant :
+  Agion attend maintenant que ton message soit lu et répondu. Une réponse vide est
+  redemandée une fois à un modèle, puis signalée ; Claude Code la signale aussitôt.
+- Un message écrit pendant que Claude Code travaille est lu à l'étape suivante, et
+  non plus à la fin. Plusieurs messages en attente reçoivent tous une réponse.
+- Claude Code ne lance plus de sous-agents sur ses propres modèles. Il passe par
+  ceux d'Agion, avec les seuls modèles que tu as activés, et jamais par défaut avec
+  celui de la conversation. Sans modèle activé, il travaille seul.
+- L'agent n'est plus enfermé dans l'espace de travail : c'est seulement là qu'il
+  commence. Il lit, regarde des images, modifie et ouvre des pages partout sur
+  l'ordinateur, selon le mode de validation choisi. Pour l'y garder, active « Mode
+  restreint » (Réglages, Autorisations), qui remplace « Autoriser tout l'ordinateur ».
+- Une commande arrêtée, par le délai ou par « Arrêter », s'arrête avec tout ce qu'elle
+  a lancé. Sous Windows, la suite d'un `a & b` ou un programme lancé par Git Bash
+  continuait en arrière-plan.
+- Sous Windows, une commande qui commence par un chemin entre guillemets et en
+  contient d'autres se lance.
 - macOS : une app ouverte depuis le Finder trouve les programmes de Homebrew, de
   cargo et de `~/.local/bin` (serveurs MCP, serveurs de langage, commandes). Le
   bac à sable laisse écrire dans le dossier temporaire du système, et dans tout
@@ -181,7 +378,7 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 - La clé `AGION_API_KEY` n'est plus transmise aux commandes et aux scripts.
 - Une question de l'agent ne prend plus ce que tu étais en train de taper.
 - Un sous-agent ne change plus l'effort de réflexion de la conversation, et ne
-  reçoit d'images que si son modèle est connu pour les lire.
+  reçoit pas d'images si son modèle est connu pour ne pas les lire.
 - Une demande d'accord restée sans réponse n'est plus prise pour un refus : le
   travail s'arrête à cette étape, et « Relancer » le reprend là.
 - « Relancer » et « Refaire la réponse » gardent les étapes déjà faites : une

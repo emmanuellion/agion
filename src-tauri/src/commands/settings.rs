@@ -20,6 +20,16 @@ pub async fn list_tools() -> Result<Vec<ToolInfo>, String> {
     Ok(ToolRegistry::catalog())
 }
 
+/// The interface is alive: called every second by the window. The watch
+/// reloads the webview when it stops answering.
+#[tauri::command]
+pub async fn ui_seen(state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .seen
+        .store(crate::sessions::now_ms() as u64, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn list_skills(state: State<'_, AppState>) -> Result<Vec<crate::skills::Skill>, String> {
     Ok(crate::skills::list(&state.paths.data_dir))

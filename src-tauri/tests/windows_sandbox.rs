@@ -16,12 +16,15 @@ fn ctx(workspace: &Path, data_dir: &Path, resource_dir: PathBuf) -> ToolContext 
         tools: ToolsConfig::default(),
         shell_enabled: true,
         python_enabled: true,
+        computer_enabled: false,
+        hooks: Vec::new(),
         sandbox_enabled: true,
         subagents: false,
         vision: false,
         output_cap: 16_000,
         skills: Vec::new(),
         user: true,
+        session: String::new(),
         mcp: Default::default(),
     }
 }

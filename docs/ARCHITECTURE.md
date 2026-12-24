@@ -67,7 +67,8 @@ Run::drive
     ├─ context::prepare : compte, résume ou écarte les anciens tours
     ├─ ChatClient::stream_chat (jusqu'à 2 nouveaux essais sur erreur transitoire)
     ├─ émet les deltas (contenu, raisonnement, nom de l'outil en préparation)
-    ├─ les lectures qui se suivent, sans approbation, s'exécutent ensemble
+    ├─ les lectures qui se suivent, sans approbation, s'exécutent ensemble ;
+    │  les `delegate` en lecture seule aussi, sauf sur un modèle local
     └─ pour chaque appel d'outil :
          ├─ validation JSON Schema des arguments
          ├─ ToolRegistry::assess : chemins résolus, risque, résumé
@@ -89,16 +90,25 @@ Run::drive
 | `lib.rs` | builder Tauri, plugins, auto-start, arrêt à la fermeture |
 | `state.rs` | `AppState`, chemins, chargement config/sessions |
 | `config.rs` | schéma des préférences, normalisation, découverte GGUF |
-| `commands.rs`, `commands/` | commandes IPC, un module par domaine : `runs` (exécutions, `TauriHost`, tâches planifiées), `sessions`, `models`, `mcp`, `files`, `settings` |
+| `terminal.rs` | terminal de l'utilisateur, un pseudo-terminal par conversation, fermé avec elle ou avec l'app |
+| `commands.rs`, `commands/` | commandes IPC, un module par domaine : `runs` (exécutions, `TauriHost`, tâches planifiées), `sessions`, `models`, `mcp`, `files`, `terminal`, `settings` |
 | `agent/mod.rs` | boucle agent, garde-fous, sous-agents, hôte abstrait |
-| `agent/models.rs` | modèles proposés aux sous-agents : ceux de chaque connexion (`/models`, 30 au plus par service) et le modèle local |
+| `agent/models.rs` | modèles proposés aux sous-agents : ceux de chaque connexion (`/models` ; au-delà de 30, celui de la connexion seulement ) et le modèle local, moins ceux que l'utilisateur exclut (`agent.subagent_models`) |
+| `agent/background.rs` | sous-agents en arrière-plan : ils vivent dans l'exécution qui les a lancés et s'arrêtent avec elle |
+| `agent/goal.rs` | objectif de la conversation (`/goal`), relancé jusqu'à ce que l'agent le dise atteint ou bloqué |
 | `agent/on_demand.rs` | outils courants envoyés en entier, les autres en une ligne avec `use_tool` ; la liste ne change pas pendant une exécution, pour garder le cache du modèle |
 | `plugins.rs` | plugins : lecture des formats, installation, ajout de leurs compétences et serveurs MCP à la configuration d'une exécution |
 | `agent/prompt.rs` | prompt système, assemblé selon les outils offerts |
 | `context.rs` | comptage de tokens, compaction, écartement des vieux tours |
+| `agent/claude_code.rs` | conversations tenues par le programme Claude Code de l'utilisateur, lancé tel quel : échange en JSON par lignes, validations et copies de fichiers d'Agion, messages lus en cours de travail, `delegate` d'Agion à la place de ses propres agents, reprise |
 | `llm.rs` | client HTTP SSE, repli sur les paramètres refusés par une API |
+| `llm/messages.rs` | même client au format Messages d'Anthropic, pour les modèles servis seulement ainsi (`ApiProfile.messages_api`) |
 | `sessions.rs` | messages, budget de contexte, persistance atomique |
 | `tools/lean.rs` | ce que le modèle lit d'un résultat d'outil ; la conversation garde le JSON complet pour l'interface |
+| `tools/hooks.rs` | hooks de l'utilisateur, après une modification (`edit`) ou avant la fin (`end`, trois relances au plus), ou avant une action qu'une erreur bloque (`before`) ; Claude Code les appelle par `hook_callback`. Les fichiers changés par une commande shell ne sont pas vus |
+| `tools/computer.rs` | souris et clavier, par l'API de Windows |
+| `phone.rs`, `phone.html` | page pour le téléphone, servie sur le réseau local |
+| `mentions.rs` | fichiers cités par `@` dans un message |
 | `tools/mod.rs` | types `ToolSpec`, `ToolRegistry`, plafonnement des sorties |
 | `tools/catalog.rs` | la table des outils : une entrée par outil |
 | `tools/*.rs` | implémentations |
@@ -124,6 +134,7 @@ Run::drive
 | `delete_session` / `rename_session` | `id` / `id,title` | — / session |
 | `send_message` | `sessionId`, `content` | — |
 | `regenerate` | `sessionId` | — |
+| `compact_session` | `sessionId`, `model` | messages résumés, tokens avant et après |
 | `list_tools` | — | catalogue des outils |
 | `cancel_run` | `sessionId` | — |
 | `resolve_approval` | `callId`, `allow` | — |
@@ -135,7 +146,9 @@ Les arguments Rust `snake_case` sont exposés en `camelCase` côté JavaScript p
 
 `AgentEvent` est une union étiquetée `type` :
 
-`run_started`, `step`, `delta`, `restarted`, `message`, `activity`, `tool_started`, `approval_request`, `approval_resolved`, `tool_finished`, `context`, `context_compacted`, `context_trimmed`, `run_finished`, `error`.
+`run_started`, `step`, `delta`, `restarted`, `message`, `activity`, `tool_started`, `approval_request`, `approval_resolved`, `tool_finished`, `context`, `context_compacted`, `context_trimmed`, `sub_agent`, `sub_agent_ended`, `goal`, `run_finished`, `error`.
+
+`sub_agent` enveloppe un événement du sous-agent (`event`) avec l'appel qui l'a lancé (`call_id`). Ses actions sont gardées dans `meta.agent` du résultat, pour l'interface seulement.
 
 `ServerStatus` : `stopped | starting | running | error`, port, modèle, PID, contexte, binaire, journal.
 
@@ -160,12 +173,20 @@ Garde-fous :
 9. **Panne du modèle** : un flux cassé, ou fermé sans marque de fin, est relancé (`restarted`). Les surcharges sont réessayées cinq fois, en respectant `Retry-After` jusqu'à deux minutes. Si le run s'arrête, le texte déjà écrit reste dans la conversation.
 10. **Cause de fin** : `run_finished` la donne (`answer`, `length`, `step_limit`, `loop`, `text_call`) et `audit.jsonl` la garde, erreurs et annulations comprises.
 
+Chaque requête au modèle finie ou en échec, sous-agents et résumés compris, ajoute une ligne à `calls/AAAA-MM.jsonl` (`calls.rs`). Ce format est lu par des outils extérieurs : y ajouter des champs, ne pas en renommer.
+
 ## Contexte
 
 La fenêtre vient du serveur local (`server.ctx`) ou du profil API actif
 (`context_window`). Le budget du prompt vaut `fenêtre - réponse - 512`, où la
 réponse réservée est plafonnée au quart de la fenêtre. Avant chaque requête :
 
+- les résultats de tools plus vieux que les 10 000 derniers tokens sont raccourcis
+  ensemble, dès que cela libère 40 000 tokens ou évite un résumé : pas plus souvent, pour
+  garder le cache. Une fois ce cache expiré (`Config::cache_life` : 5 minutes pour Claude,
+  24 heures pour DeepSeek, une heure ailleurs, jamais en local), 10 000 tokens suffisent.
+  Le texte entier va dans `result-<id>.txt`, dans les pièces jointes de
+  la session, et l'historique affiché ne change pas ;
 - quand les messages occupent 85 % de la place laissée par le système et les
   outils, les plus anciens sont résumés, même au milieu d'un long tour. Les 30 %
   les plus récents restent tels quels. Le résumé est stocké dans la session
@@ -179,6 +200,18 @@ réponse réservée est plafonnée au quart de la fenêtre. Avant chaque requêt
 - si le serveur refuse un prompt trop long, le budget est réduit, la
   conversation résumée et la requête renvoyée ;
 - un résultat d'outil est plafonné à environ un tiers du budget.
+
+Le budget s'arrête à `agent.context_limit` (200 000 tokens), même si la fenêtre du
+modèle est plus grande : chaque étape relit toute la conversation. Claude Code reçoit
+la même limite (`--autocompact`).
+
+« Compact » (`compact_session`) résume à la demande, avec le modèle qui va
+reprendre la conversation : le précédent n'a peut-être plus de crédit. Il lit au
+plus 120 000 caractères, les plus longs messages étant coupés, et environ 8 000
+tokens d'échanges récents restent tels quels. Le modèle actif ne change que si le
+résumé a réussi. Un modèle de Claude Code l'écrit par une question à part
+(`claude -p`, sans outils ni conversation gardée), puis repart de ce résumé dans
+une nouvelle conversation de son côté.
 
 Le comptage utilise `/tokenize` de llama.cpp, et une estimation prudente
 (`caractères / 3 + 8`) pour les API. Le compte rendu par le serveur après chaque

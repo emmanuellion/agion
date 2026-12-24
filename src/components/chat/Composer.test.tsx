@@ -12,6 +12,10 @@ vi.mock("../../lib/api", () => ({
     mcpGetPrompt: vi.fn(),
     mcpListResources: vi.fn(),
     mcpReadResource: vi.fn(),
+    listSkills: vi.fn(),
+    findFiles: vi.fn(),
+    previewFile: vi.fn(),
+    gitState: vi.fn(),
   },
   errorMessage: String,
 }));
@@ -33,6 +37,7 @@ function composer(running: boolean, extra: Partial<Parameters<typeof Composer>[0
       config={CONFIG}
       onAgentChange={() => {}}
       apiModels={{}}
+      localModels={[]}
       onModelChange={() => {}}
       onOpenSettings={() => {}}
       context={null}
@@ -48,6 +53,63 @@ function composer(running: boolean, extra: Partial<Parameters<typeof Composer>[0
     />
   );
 }
+
+test("a message starting with a slash offers the enabled skills", async () => {
+  const skills = [
+    {
+      id: "blender",
+      name: "Blender",
+      description: "Règles Blender",
+      instructions: "",
+      builtin: false,
+    },
+    {
+      id: "redaction",
+      name: "Rédaction claire",
+      description: "Écrire",
+      instructions: "",
+      builtin: false,
+    },
+  ];
+  vi.mocked(api.listSkills).mockResolvedValue(skills);
+  vi.mocked(api.mcpListPrompts).mockResolvedValue({ prompts: [], errors: [] });
+  vi.mocked(api.mcpListResources).mockResolvedValue({ resources: [], errors: [] });
+  const onChange = vi.fn();
+  const onSend = vi.fn();
+  const config = { ...CONFIG, agent: { ...CONFIG.agent, enabled_skills: ["blender"] } };
+  render(composer(false, { value: "/blen", onChange, onSend, config }));
+  // Only the enabled skills are offered.
+  expect(await screen.findByRole("option", { name: /blender/i })).toBeTruthy();
+  expect(screen.queryByRole("option", { name: /redaction/i })).toBeNull();
+  // Enter picks the highlighted skill instead of sending the message.
+  fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
+  expect(onChange).toHaveBeenCalledWith("/blender ");
+  expect(onSend).not.toHaveBeenCalled();
+});
+
+test("the slash menu offers /plan and the MCP prompts with their server", async () => {
+  vi.mocked(api.listSkills).mockResolvedValue([]);
+  vi.mocked(api.mcpListPrompts).mockResolvedValue({
+    prompts: [
+      {
+        server: "docs",
+        name: "resume",
+        title: "Résumer",
+        description: "Résume un texte",
+        arguments: [],
+      },
+    ],
+    errors: [],
+  });
+  vi.mocked(api.mcpListResources).mockResolvedValue({ resources: [], errors: [] });
+  const config = {
+    ...CONFIG,
+    tools: { ...CONFIG.tools, mcp_servers: [{ name: "docs", enabled: true } as never] },
+  };
+  render(composer(false, { value: "/", onChange: vi.fn(), config }));
+  expect(await screen.findByRole("option", { name: /\/plan.*Agent/ })).toBeTruthy();
+  expect(await screen.findByRole("option", { name: /Résumer.*MCP docs/ })).toBeTruthy();
+});
 
 test("the composer takes the focus back when a run ends and nothing holds it", () => {
   const { rerender } = render(composer(true));
@@ -105,6 +167,24 @@ test("a joined file alone can be sent, and its chip removes it", () => {
   expect(onRemoveAttachment).toHaveBeenCalledWith("/data/a/rapport.pdf");
 });
 
+test("an image joined to the message shows a small picture of it", async () => {
+  vi.mocked(api.previewFile).mockResolvedValue({
+    name: "photo.png",
+    path: "/data/a/photo.png",
+    kind: "image",
+    content: "data:image/png;base64,AAAA",
+    size: 4,
+    truncated: false,
+  });
+  const file = { name: "photo.png", path: "/data/a/photo.png", size: 4, image: true };
+  const { container } = render(composer(false, { attachments: [file], sessionId: "a" }));
+  await waitFor(() => expect(container.querySelector("img.attachment__thumb")).toBeTruthy());
+  expect(container.querySelector("img.attachment__thumb")?.getAttribute("src")).toBe(
+    "data:image/png;base64,AAAA",
+  );
+  expect(api.previewFile).toHaveBeenCalledWith("/data/a/photo.png", "a");
+});
+
 test("during a run, a message can be sent to the agent and the run still be stopped", () => {
   const onSend = vi.fn();
   const { rerender } = render(composer(true, { onSend }));
@@ -139,13 +219,11 @@ test("its own run is not a reason to wait, whatever generates elsewhere", () => 
   expect(onSend).toHaveBeenCalledTimes(1);
 });
 
-test("what the MCP servers offer shows once a server is on: a prompt joins the draft, a resource the files", async () => {
-  const { rerender } = render(composer(false));
-  expect(screen.queryByRole("button", { name: "MCP" })).toBeNull();
-
+test("the MCP prompts and resources are offered by the slash menu, with their server", async () => {
   const server = { name: "docs", enabled: true } as Config["tools"]["mcp_servers"][number];
   const config = { ...CONFIG, tools: { ...CONFIG.tools, mcp_servers: [server] } };
   const onChange = vi.fn();
+  vi.mocked(api.listSkills).mockResolvedValue([]);
   vi.mocked(api.mcpListPrompts).mockResolvedValue({
     prompts: [
       { server: "docs", name: "bonjour", title: "Bonjour", description: "", arguments: [] },
@@ -159,14 +237,57 @@ test("what the MCP servers offer shows once a server is on: a prompt joins the d
   });
   vi.mocked(api.mcpReadResource).mockResolvedValue({ name: "Guide.md", data: "IyBHdWlkZQ==" });
   const onAttachData = vi.fn();
-  rerender(composer(false, { config, onChange, onAttachData, value: "Contexte : réunion.  " }));
-  fireEvent.click(screen.getByRole("button", { name: "MCP" }));
-  fireEvent.click(await screen.findByRole("menuitem", { name: /Bonjour/ }));
-  // Added after what is already written, never in its place.
-  await waitFor(() => expect(onChange).toHaveBeenCalledWith("Contexte : réunion.\n\nDis bonjour."));
+  const { rerender } = render(composer(false, { config, onChange, onAttachData, value: "/bon" }));
+  // The prompt is offered with its server, and picked with Enter.
+  expect(await screen.findByRole("option", { name: /Bonjour.*MCP docs/ })).toBeTruthy();
+  fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
+  await waitFor(() => expect(onChange).toHaveBeenCalledWith("Dis bonjour."));
 
   // A resource is joined the way a pasted file is.
-  fireEvent.click(screen.getByRole("button", { name: "MCP" }));
-  fireEvent.click(await screen.findByRole("menuitem", { name: /Guide/ }));
+  rerender(composer(false, { config, onChange, onAttachData, value: "/gui" }));
+  fireEvent.mouseDown(await screen.findByRole("option", { name: /Guide.*MCP docs/ }));
   await waitFor(() => expect(onAttachData).toHaveBeenCalledWith("Guide.md", "IyBHdWlkZQ=="));
+});
+
+test("the border of the box says where the agent works, and nothing for a free talk", async () => {
+  vi.mocked(api.gitState).mockResolvedValue({ branch: "main", changed: 7 });
+  const extra = {
+    sessionId: "a",
+    workspace: "C:\\projets\\omp-irc",
+    title: "Analyse",
+    context: { tokens: 19_000, budget: 1_000_000 },
+  };
+  const { rerender } = render(composer(false, extra));
+  expect(await screen.findByText("main")).toBeTruthy();
+  expect(screen.getByText("+7")).toBeTruthy();
+  expect(screen.getByText("omp-irc")).toBeTruthy();
+  expect(screen.getByText("Analyse")).toBeTruthy();
+  expect(screen.getByRole("img", { name: /^Context/ }).textContent).toMatch(/^2 % \/ 1\sM$/);
+
+  rerender(composer(false, { ...extra, workspace: null }));
+  expect(screen.queryByText("omp-irc")).toBeNull();
+  expect(screen.queryByText("main")).toBeNull();
+});
+
+test("an @ offers the files of the project and puts the path at the caret", async () => {
+  vi.mocked(api.findFiles).mockResolvedValue(["src/app.ts", "docs/mon plan.md"]);
+  const onChange = vi.fn();
+  const extra = { sessionId: "s", workspace: "C:/p", onChange };
+  const { rerender } = render(composer(false, extra));
+  const box = screen.getByLabelText("Message") as HTMLTextAreaElement;
+  const type = (value: string, caret: number) => {
+    fireEvent.change(box, { target: { value, selectionStart: caret, selectionEnd: caret } });
+    rerender(composer(false, { ...extra, value }));
+    box.setSelectionRange(caret, caret);
+    fireEvent.select(box);
+  };
+  // The address of someone is not a file.
+  type("moi@pl", 6);
+  type("Lis @pl et résume", 7);
+  await screen.findByRole("listbox", { name: "Fichiers du projet" });
+  expect(api.findFiles).toHaveBeenCalledTimes(1);
+  expect(api.findFiles).toHaveBeenCalledWith("s", "pl");
+  fireEvent.keyDown(box, { key: "ArrowDown" });
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(onChange).toHaveBeenLastCalledWith('Lis @"docs/mon plan.md" et résume');
 });

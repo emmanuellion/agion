@@ -1,22 +1,32 @@
 //! The commands the interface calls, one module per domain.
 
+mod dialog;
 mod files;
 mod mcp;
 mod models;
+mod pulls;
 mod runs;
 mod sessions;
 mod settings;
+mod terminal;
+mod voice;
+mod worktree;
 
+pub use dialog::*;
 pub use files::*;
 pub use mcp::*;
 pub use models::*;
+pub use pulls::*;
 pub use runs::*;
 pub use sessions::*;
 pub use settings::*;
+pub use terminal::*;
+pub use voice::*;
+pub use worktree::*;
 
 /// An application state over a folder of the test, holding one conversation.
 #[cfg(test)]
-fn test_state(data_dir: std::path::PathBuf, session: &crate::sessions::Session) -> crate::state::AppState {
+pub(crate) fn test_state(data_dir: std::path::PathBuf, session: &crate::sessions::Session) -> crate::state::AppState {
     use std::collections::HashMap;
     use std::sync::Arc;
     use tokio::sync::{Mutex, RwLock};
@@ -29,6 +39,8 @@ fn test_state(data_dir: std::path::PathBuf, session: &crate::sessions::Session) 
         cancels: Arc::new(Mutex::new(HashMap::new())),
         running: Arc::new(Mutex::new(Default::default())),
         pending: Arc::default(),
+        resumes: Arc::default(),
+        seen: Arc::default(),
         paths,
         http: reqwest::Client::new(),
     }

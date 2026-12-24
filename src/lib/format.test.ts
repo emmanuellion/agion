@@ -92,8 +92,8 @@ test("a risk has its French name, an unknown one a neutral name", () => {
 });
 
 test("a model is named by its file, on either kind of path", () => {
-  expect(modelDisplayName(null)).toBe("Aucun modèle");
-  expect(modelDisplayName("")).toBe("Aucun modèle");
+  expect(modelDisplayName(null)).toBe("Aucun model");
+  expect(modelDisplayName("")).toBe("Aucun model");
   expect(modelDisplayName("/Users/moi/Models/olala-q5.gguf")).toBe("olala-q5.gguf");
   expect(modelDisplayName("C:\\Models\\olala-q5.gguf")).toBe("olala-q5.gguf");
   // A folder given with its last slash: the path itself, rather than nothing.
@@ -115,7 +115,7 @@ test("the model of the next message: the profile's model, its name, or the local
     "API non configurée",
   );
   expect(activeModelName(config({ provider: "local" }, "/m/Olala-q5.GGUF"))).toBe("Olala-q5");
-  expect(activeModelName(config({ provider: "local" }))).toBe("Aucun modèle");
+  expect(activeModelName(config({ provider: "local" }))).toBe("Aucun model");
 });
 
 test("a date falls in the bucket the session list shows", () => {

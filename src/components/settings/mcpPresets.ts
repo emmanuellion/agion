@@ -104,7 +104,7 @@ export const MCP_PRESETS: McpPreset[] = [
     description: "Une commande lancée sur cet ordinateur",
     name: "serveur",
     server: { transport: "stdio" },
-    help: "Le serveur est lancé sur ton ordinateur, avec tes droits et sans bac à sable : n'ajoute que des serveurs de confiance.",
+    help: "Le serveur est lancé sur ton ordinateur, avec tes droits et sans sandbox : n'ajoute que des serveurs de confiance.",
   },
 ];
 

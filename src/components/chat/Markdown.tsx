@@ -1,7 +1,10 @@
-import ReactMarkdown from "react-markdown";
+import { useMemo } from "react";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Plugin } from "unified";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { isMedia } from "../../lib/work";
+import { LocalMedia } from "./Media";
 
 type HastNode = {
   type: string;
@@ -14,7 +17,7 @@ type HastNode = {
 type WalkContext = { pre: boolean; link: boolean; code: boolean };
 
 const EXTENSIONS =
-  "md|markdown|txt|docx?|xlsx?|pptx?|pdf|html?|css|jsx?|tsx?|json|ya?ml|csv|py|rs|go|java|sh|png|jpe?g|webp|svg|gif|mp4|mov|zip";
+  "md|markdown|txt|docx?|xlsx?|pptx?|pdf|html?|css|jsx?|tsx?|json|ya?ml|csv|py|rs|go|java|sh|png|jpe?g|webp|svg|gif|avif|bmp|mp3|wav|ogg|opus|m4a|flac|mp4|webm|mov|zip";
 const EXT_RE = new RegExp(`\\.(?:${EXTENSIONS})$`, "i");
 const ABSOLUTE_RE =
   /(?<![\w.:/])(?:~\/|\/)[^\s<>"'`]+|(?<![\w])(?:[A-Za-z]:\\[^\s<>"'`]+)|(?<![\w])(?:\\\\[^\s<>"'`]+)/g;
@@ -134,6 +137,22 @@ const rehypeLocalPaths: Plugin = () => {
   };
 };
 
+/**
+ * Path of a picture or a sound of this computer, or null. A network path is
+ * refused: reading it by itself would send the user's identity to that machine.
+ */
+function mediaPath(src: string): string | null {
+  let path = src;
+  try {
+    path = decodeURIComponent(src);
+  } catch {
+    /* keep the encoded value */
+  }
+  path = path.replace(/^file:\/\/\/(?=[A-Za-z]:)|^file:\/\/(?=\/)/i, "");
+  if (/^[\\/][\\/?]/.test(path) || /^[a-z][\w+.-]+:/i.test(path)) return null;
+  return isMedia(path) ? path : null;
+}
+
 export function Markdown({
   children,
   onOpenPath,
@@ -141,78 +160,90 @@ export function Markdown({
   children: string;
   onOpenPath?: (path: string) => void;
 }) {
+  // Kept between renders: otherwise a picture is read again at each streamed word.
+  const components = useMemo<Components>(
+    () => ({
+      a({ href, children: linkChildren }) {
+        const localPrefix = "#agion-path=";
+        if (href?.startsWith(localPrefix)) {
+          let path = href.slice(localPrefix.length);
+          try {
+            path = decodeURIComponent(path);
+          } catch {
+            /* keep the encoded value */
+          }
+          return (
+            <a
+              href={href}
+              className="local-path"
+              title="Ouvrir ce chemin"
+              onClick={(event) => {
+                event.preventDefault();
+                onOpenPath?.(path);
+              }}
+            >
+              {linkChildren}
+            </a>
+          );
+        }
+
+        const external = href?.startsWith("http") ?? false;
+        return (
+          <a
+            href={href}
+            target="_blank"
+            rel="noreferrer noopener"
+            onClick={(event) => {
+              event.preventDefault();
+              if (external && href) void openUrl(href);
+            }}
+          >
+            {linkChildren}
+          </a>
+        );
+      },
+      code({ className, children: codeChildren }) {
+        return <code className={className}>{codeChildren}</code>;
+      },
+      pre({ children: preChildren }) {
+        return <pre className="code-block">{preChildren}</pre>;
+      },
+      img({ src, alt }) {
+        const href = typeof src === "string" ? src : undefined;
+        const path = href ? mediaPath(href) : null;
+        if (path) {
+          const name = alt?.trim() || path.split(/[\\/]/).pop();
+          return <LocalMedia path={path} label={name} onOpenPath={onOpenPath} />;
+        }
+        const label = alt?.trim() || "Image";
+        return (
+          <a
+            href={href}
+            className="md-image"
+            target="_blank"
+            rel="noreferrer noopener"
+            onClick={(event) => {
+              event.preventDefault();
+              if (href?.startsWith("http")) {
+                void openUrl(href);
+              }
+            }}
+          >
+            {label} (image non chargée)
+          </a>
+        );
+      },
+    }),
+    [onOpenPath],
+  );
   return (
     <div className="markdown">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeLocalPaths]}
-        components={{
-          a({ href, children: linkChildren }) {
-            const localPrefix = "#agion-path=";
-            if (href?.startsWith(localPrefix)) {
-              let path = href.slice(localPrefix.length);
-              try {
-                path = decodeURIComponent(path);
-              } catch {
-                /* keep the encoded value */
-              }
-              return (
-                <a
-                  href={href}
-                  className="local-path"
-                  title="Ouvrir ce chemin"
-                  onClick={(event) => {
-                    event.preventDefault();
-                    onOpenPath?.(path);
-                  }}
-                >
-                  {linkChildren}
-                </a>
-              );
-            }
-
-            const external = href?.startsWith("http") ?? false;
-            return (
-              <a
-                href={href}
-                target="_blank"
-                rel="noreferrer noopener"
-                onClick={(event) => {
-                  event.preventDefault();
-                  if (external && href) void openUrl(href);
-                }}
-              >
-                {linkChildren}
-              </a>
-            );
-          },
-          code({ className, children: codeChildren }) {
-            return <code className={className}>{codeChildren}</code>;
-          },
-          pre({ children: preChildren }) {
-            return <pre className="code-block">{preChildren}</pre>;
-          },
-          img({ src, alt }) {
-            const href = typeof src === "string" ? src : undefined;
-            const label = alt?.trim() || "Image";
-            return (
-              <a
-                href={href}
-                className="md-image"
-                target="_blank"
-                rel="noreferrer noopener"
-                onClick={(event) => {
-                  event.preventDefault();
-                  if (href?.startsWith("http")) {
-                    void openUrl(href);
-                  }
-                }}
-              >
-                {label} (image non chargée)
-              </a>
-            );
-          },
-        }}
+        // "C:" reads as an unknown protocol; `img` sorts out what it may load.
+        urlTransform={(url, key) => (key === "src" ? url : defaultUrlTransform(url))}
+        components={components}
       >
         {children}
       </ReactMarkdown>

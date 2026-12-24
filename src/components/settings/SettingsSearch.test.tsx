@@ -16,7 +16,9 @@ vi.mock("../../lib/api", () => ({
           ? { models: [], reference: null }
           : name === "fetchApiCredit"
             ? null
-            : [],
+            : name === "phoneStatus"
+              ? null
+              : [],
     },
   ),
   errorMessage: String,
@@ -26,6 +28,8 @@ const CONFIG: Config = {
   ...testConfig,
   // A local model in use: its settings are on screen in Modèles.
   model_path: "/m/petit.gguf",
+  // On, for the settings it brings.
+  agent: { ...testConfig.agent, subagents_enabled: true },
   ui: { ...testConfig.ui, expert_mode: true },
 };
 
@@ -38,6 +42,7 @@ function open(expert = true, config = CONFIG) {
       config={{ ...config, ui: { ...config.ui, expert_mode: expert } }}
       initialTab="general"
       models={[]}
+      apiModels={{}}
       appInfo={null}
       onClose={onClose}
       onSave={async (config) => ({ config, restart: false })}
@@ -61,18 +66,21 @@ const labels = () =>
 
 test("the search ignores case and accents, and knows other words for a setting", () => {
   const names = (query: string) => searchSettings(query).map((entry) => entry.label);
-  expect(names("TEMPERATURE")).toEqual(["Température"]);
+  expect(names("TEMPERATURE")).toEqual(["Temperature"]);
   expect(names("dark")).toEqual(["Thème"]);
   // Every word must be found, in the label or the other words.
   expect(names("gpu couches")).toEqual(["Couches sur le GPU"]);
   expect(names("gpu licorne")).toEqual([]);
   expect(names("   ")).toEqual([]);
   // A label that starts with the word, then labels that hold it, then the other words.
-  expect(names("modèle")).toEqual([
-    "Modèle local",
-    "Décharger le modèle quand il ne sert pas",
-    "Renvoyer la réflexion au modèle",
-    "Outils proposés au modèle",
+  expect(names("model")).toEqual([
+    "Model local",
+    "Models des subagents",
+    "Décharger le model quand il ne sert pas",
+    "Passer à un model de secours",
+    "Renvoyer le thinking au model",
+    "Faire relire le travail par un autre model",
+    "Tools proposés au model",
     "Connexions",
   ]);
   expect(searchSettings("e").length).toBe(8);
@@ -118,16 +126,30 @@ test("a setting inside a connection that is not open opens that connection", asy
   expect(document.querySelector(".is-sought h3")?.textContent).toBe("Consommation et crédit");
 });
 
+test("what a provider has is found in the page of the providers", async () => {
+  const profile = { id: "p1", name: "OpenRouter", base_url: "https://openrouter.ai/api/v1" };
+  const model = { provider: "api", profiles: [{ ...profile, models: [] }], active_profile: "p1" };
+  open(false, { ...CONFIG, model } as unknown as Config);
+  type("crédit restant");
+  expect(found()[0].textContent).toBe("Consommation et créditProviders");
+  fireEvent.click(found()[0]);
+  await waitFor(() => expect(labels()).toContain("Consommation et crédit"));
+});
+
 test("an advanced setting turns the advanced settings on", async () => {
   open(false);
   const advanced = screen.getByRole<HTMLInputElement>("switch", { name: "Réglages avancés" });
   expect(advanced.checked).toBe(false);
   type("temperature");
-  expect(found().map((button) => button.textContent)).toEqual(["TempératureAgent, avancé"]);
+  expect(found().map((button) => button.textContent)).toEqual([
+    "TemperatureRéponses et limites, avancé",
+  ]);
   fireEvent.click(found()[0]);
-  await waitFor(() => expect(labels()).toContain("Température"));
+  await waitFor(() => expect(labels()).toContain("Temperature"));
   expect(advanced.checked).toBe(true);
-  expect(screen.getByRole("button", { name: "Agent" }).getAttribute("aria-current")).toBe("true");
+  expect(
+    screen.getByRole("button", { name: "Réponses et limites" }).getAttribute("aria-current"),
+  ).toBe("true");
 });
 
 test("Enter opens the first setting found, and Escape empties the search before it closes anything", () => {
@@ -142,7 +164,7 @@ test("Enter opens the first setting found, and Escape empties the search before 
 
   type("bac a sable");
   fireEvent.keyDown(field(), { key: "Enter" });
-  expect(labels()).toContain("Bac à sable pour Python et le shell");
+  expect(labels()).toContain("Sandbox pour Python et le shell");
   // Empty again, Escape is the dialog's.
   fireEvent.keyDown(field(), { key: "Escape" });
   expect(onClose).toHaveBeenCalledTimes(1);

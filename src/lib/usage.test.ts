@@ -8,6 +8,7 @@ import {
   periodTotals,
   remaining,
   sessionCostFigure,
+  sessionTokens,
 } from "./usage";
 
 const none: UsageCounters = { requests: 0, input: 0, cached: 0, output: 0 };
@@ -108,11 +109,12 @@ test("money and tokens are written the French way, small sums with more decimals
 
 test("a conversation shows its cost, asks for prices, or shows nothing", () => {
   expect(sessionCostFigure(null)).toBeNull();
-  expect(sessionCostFigure({ amounts: [], unpriced: [], counted: false })).toBeNull();
-  expect(sessionCostFigure({ amounts: [], unpriced: ["flash"], counted: true })?.value).toBe(
-    "Prix à renseigner",
-  );
+  expect(sessionCostFigure({ models: [], amounts: [], unpriced: [], counted: false })).toBeNull();
+  expect(
+    sessionCostFigure({ models: [], amounts: [], unpriced: ["flash"], counted: true })?.value,
+  ).toBe("Prix à renseigner");
   const both = sessionCostFigure({
+    models: [],
     amounts: [
       { currency: "EUR", amount: 6 },
       { currency: "USD", amount: 1.5 },
@@ -131,4 +133,33 @@ test("a credit is low at or under the threshold, the default one without a choic
   expect(isLow(left(4), 5)).toBe(true);
   expect(isLow(left(0.5), 0)).toBe(false);
   expect(isLow({ kind: "unknown" }, 100)).toBe(false);
+});
+
+test("the tokens of a conversation come from the source that saw the most", () => {
+  const model = { requests: 2, input: 100, cached: 300, output: 40 };
+  const cost = {
+    models: [
+      { model: "a", ...model },
+      { model: "b", ...model },
+    ],
+    amounts: [],
+    unpriced: ["a", "b"],
+    counted: true,
+  };
+  const usage = (prompt_tokens: number) => ({
+    prompt_tokens,
+    completion_tokens: 40,
+    total_tokens: prompt_tokens + 40,
+    cached_tokens: 300,
+  });
+  // During a run, the conversation is behind the ledger.
+  expect(sessionTokens(cost, usage(400))).toEqual({
+    requests: 4,
+    input: 200,
+    cached: 600,
+    output: 80,
+  });
+  // A local model, or calls older than the ledger: only the conversation knows.
+  expect(sessionTokens(cost, usage(5000)).input).toBe(4700);
+  expect(sessionTokens(null, usage(400))).toMatchObject({ input: 100, cached: 300, output: 40 });
 });

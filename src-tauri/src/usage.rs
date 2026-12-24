@@ -111,9 +111,19 @@ pub struct Amount {
     pub amount: f64,
 }
 
+/// Tokens a conversation used with one model.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ModelTokens {
+    pub model: String,
+    #[serde(flatten)]
+    pub tokens: Counters,
+}
+
 /// What a conversation cost, at the prices known today.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct SessionCost {
+    /// Every model it used online, sub-agents and summaries included.
+    pub models: Vec<ModelTokens>,
     /// One sum per currency: connections may be billed in different ones.
     pub amounts: Vec<Amount>,
     /// Models it used that have no price: left out of the sums.
@@ -251,12 +261,14 @@ pub fn session_cost(data_dir: &Path, session: &str) -> SessionCost {
     };
     let mut sums: BTreeMap<String, f64> = BTreeMap::new();
     let mut unpriced = Vec::new();
+    let mut tokens: BTreeMap<String, Counters> = BTreeMap::new();
     for (profile, models) in used {
         let known = ledger.profiles.get(profile);
         let currency = known
             .and_then(|profile| profile.currency.clone())
             .unwrap_or_else(|| "USD".to_string());
         for (model, counters) in models {
+            tokens.entry(model.clone()).or_default().add(*counters);
             match known.and_then(|profile| profile.prices.get(model)) {
                 Some(price) => *sums.entry(currency.clone()).or_default() += cost(*counters, *price),
                 None => unpriced.push(model.clone()),
@@ -266,6 +278,7 @@ pub fn session_cost(data_dir: &Path, session: &str) -> SessionCost {
     unpriced.sort();
     unpriced.dedup();
     SessionCost {
+        models: tokens.into_iter().map(|(model, tokens)| ModelTokens { model, tokens }).collect(),
         amounts: sums
             .into_iter()
             .map(|(currency, amount)| Amount { currency, amount })
@@ -398,7 +411,7 @@ pub fn set_price(
 ) -> Result<Summary, String> {
     let model = model.trim();
     if model.is_empty() {
-        return Err("modèle manquant".into());
+        return Err("model manquant".into());
     }
     if let Some(price) = price {
         let amounts = [Some(price.input), price.cached, Some(price.output)];
@@ -533,6 +546,7 @@ mod tests {
             completion_tokens: completion,
             total_tokens: prompt + completion,
             cached_tokens: cached,
+            ..Default::default()
         }
     }
 
@@ -617,6 +631,15 @@ mod tests {
         let unpriced = session_cost(path, "s1");
         assert!(unpriced.counted && unpriced.amounts.is_empty());
         assert_eq!(unpriced.unpriced, ["autre", "flash", "pro"]);
+        // Each model with its own tokens, without those of the other conversation.
+        assert_eq!(unpriced.models.len(), 3);
+        assert_eq!(
+            unpriced.models[0],
+            ModelTokens {
+                model: "autre".into(),
+                tokens: Counters { requests: 1, input: 1_000_000, cached: 1_000_000, output: 0 }
+            }
+        );
 
         let flash = Price { input: 2.0, cached: None, output: 8.0 };
         set_price(path, "p1", "flash", Some(flash), Some("eur")).unwrap();

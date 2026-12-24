@@ -1,8 +1,7 @@
 import { useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
 import { Check } from "lucide-react";
 import type { Config, ModelCandidate } from "../../lib/types";
-import { errorMessage } from "../../lib/api";
+import { api, errorMessage } from "../../lib/api";
 import { cn, formatBytes } from "../../lib/format";
 import { Dialog } from "../ui/Dialog";
 
@@ -30,12 +29,12 @@ export function Onboarding({
   const [error, setError] = useState<string | null>(null);
 
   const browse = async (directory: boolean, apply: (path: string) => void) => {
-    const picked = await open({
-      multiple: false,
-      directory,
-      filters: directory ? undefined : [{ name: "Modèle GGUF", extensions: ["gguf"] }],
-    });
-    if (typeof picked === "string") apply(picked);
+    try {
+      const picked = directory ? await api.pickFolder() : (await api.pickFile(["gguf"], false))[0];
+      if (picked) apply(picked);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
   };
 
   const launch = async () => {
@@ -54,12 +53,12 @@ export function Onboarding({
     <Dialog label="Configuration d'Agion" onClose={onDismiss} className="onboarding">
       <h1>Configurer Agion</h1>
       <p className="onboarding__lead">
-        Agion fait tourner un modèle sur cet ordinateur et lui donne accès à un dossier. Deux choix
+        Agion fait tourner un model sur cet ordinateur et lui donne accès à un dossier. Deux choix
         suffisent pour commencer.
       </p>
 
       <section>
-        <h2>1. Le modèle</h2>
+        <h2>1. Le model</h2>
         <p className="hint">Un fichier .gguf, chargé par llama.cpp.</p>
         {models.length > 0 && (
           <ul className="choices">
@@ -85,7 +84,7 @@ export function Onboarding({
           <input
             value={modelPath}
             placeholder="/chemin/vers/modele.gguf"
-            aria-label="Chemin du modèle"
+            aria-label="Chemin du model"
             onChange={(event) => setModelPath(event.target.value)}
           />
           <button type="button" className="button" onClick={() => void browse(false, setModelPath)}>
@@ -106,14 +105,14 @@ export function Onboarding({
       </section>
 
       <section>
-        <h2>2. L'espace de travail</h2>
+        <h2>2. Le workspace</h2>
         <p className="hint">
           Le dossier où l'agent lit et écrit. Il ne sort pas de ce dossier sans ton accord.
         </p>
         <div className="field-row">
           <input
             value={workspace}
-            aria-label="Espace de travail"
+            aria-label="Workspace"
             onChange={(event) => setWorkspace(event.target.value)}
           />
           <button type="button" className="button" onClick={() => void browse(true, setWorkspace)}>
@@ -138,7 +137,7 @@ export function Onboarding({
           onClick={() => void launch()}
           disabled={busy || !modelPath.trim() || !workspace.trim()}
         >
-          {busy ? "Démarrage du modèle" : "Démarrer le modèle"}
+          {busy ? "Démarrage du model" : "Démarrer le model"}
         </button>
       </div>
     </Dialog>

@@ -42,8 +42,8 @@ export function SkillsTab({ draft, update }: TabProps) {
 
   return (
     <Section
-      title="Activer des compétences"
-      description="Une compétence est une consigne ajoutée aux instructions du modèle : une méthode, un ton, des vérifications. Active seulement celles qui servent à la tâche du moment."
+      title="Activer des skills"
+      description="Un skill est une instruction ajoutée au prompt du model : une méthode, un ton, des vérifications. Active seulement ceux qui servent à la tâche du moment."
     >
       {skills.map((skill) => (
         <div className="skill" key={skill.id}>
@@ -76,7 +76,7 @@ export function SkillsTab({ draft, update }: TabProps) {
                 onChange={(event) => setEditing({ ...editing, description: event.target.value })}
               />
             </Field>
-            <Field label="Consigne" hint="Ajoutée telle quelle aux instructions du modèle." wide>
+            <Field label="Instruction" hint="Ajoutée telle quelle au prompt du model." wide>
               <textarea
                 rows={7}
                 value={editing.instructions}
@@ -91,7 +91,7 @@ export function SkillsTab({ draft, update }: TabProps) {
               onClick={() => void save()}
               disabled={!editing.name.trim()}
             >
-              Enregistrer la compétence
+              Enregistrer le skill
             </button>
             <button type="button" className="button" onClick={() => setEditing(null)}>
               Annuler
@@ -122,7 +122,7 @@ export function SkillsTab({ draft, update }: TabProps) {
             })
           }
         >
-          Créer une compétence
+          Créer un skill
         </button>
       )}
       {error && <p className="form-error">{error}</p>}

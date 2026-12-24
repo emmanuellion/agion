@@ -19,7 +19,7 @@ const APPROVALS: Array<{
   {
     id: "always_ask",
     title: "Tout valider",
-    description: "Chaque appel d'outil attend ton accord, même une simple lecture.",
+    description: "Chaque tool call attend ton accord, même une simple lecture.",
   },
   {
     id: "auto_all",
@@ -40,8 +40,34 @@ export function PermissionsTab({ draft, update, expert }: TabProps) {
       .catch(() => setAudit(""));
   }, []);
 
+  const pickWorkspace = async () => {
+    try {
+      const picked = await api.pickFolder();
+      if (picked) patchAgent(update, { workspace: picked });
+    } catch {
+      // The field stays as it was: the path can still be typed by hand.
+    }
+  };
+
   return (
     <>
+      <Section
+        title="Workspace"
+        description="Dossier par défaut des nouvelles conversations. Chacune peut choisir le sien dans la barre du haut."
+      >
+        <div className="field-row">
+          <input
+            value={draft.agent.workspace}
+            aria-label="Workspace"
+            spellCheck={false}
+            onChange={(event) => patchAgent(update, { workspace: event.target.value })}
+          />
+          <button type="button" className="button" onClick={() => void pickWorkspace()}>
+            Choisir
+          </button>
+        </div>
+      </Section>
+
       <Section
         title="Validation des actions"
         description="Ce choix se change aussi sous la zone de saisie, pendant une conversation."
@@ -69,7 +95,7 @@ export function PermissionsTab({ draft, update, expert }: TabProps) {
       {agent.always_allow.length > 0 && (
         <Section
           title="Toujours autorisé"
-          description="Ce que tu as accepté une fois pour toutes. Ne sert qu'avec « Valider les modifications ». Une suppression ou un accès hors de l'espace de travail demande toujours ton accord."
+          description="Ce que tu as accepté une fois pour toutes. Ne sert qu'avec « Valider les modifications ». Une suppression demande toujours ton accord."
         >
           <ul className="starter-list">
             {agent.always_allow.map((rule, index) => (
@@ -95,39 +121,34 @@ export function PermissionsTab({ draft, update, expert }: TabProps) {
         </Section>
       )}
 
-      <Section
-        title="Isolation"
-        description="L'agent travaille dans l'espace de travail, choisi dans Général."
-      >
+      <Section title="Isolation" description="Jusqu'où l'agent peut aller en dehors du workspace.">
         <Toggle
           checked={agent.sandbox_enabled}
           onChange={(sandbox_enabled) => set({ sandbox_enabled })}
-          label="Bac à sable pour Python et le shell"
-          description="Écriture limitée à l'espace de travail et réseau coupé, sur macOS et Windows."
+          label="Sandbox pour Python et le shell"
+          description="Écriture limitée au workspace et réseau coupé, sur macOS et Windows."
         />
-        {expert && (
-          <>
-            <LinesField
-              label="Autres dossiers accessibles"
-              hint="Un chemin absolu par ligne. Les validations s'y appliquent comme ailleurs."
-              value={agent.extra_allowed_paths}
-              placeholder="/Users/moi/Projets"
-              onChange={(extra_allowed_paths) => set({ extra_allowed_paths })}
-            />
-            <Toggle
-              checked={agent.allow_outside_workspace}
-              onChange={(allow_outside_workspace) => set({ allow_outside_workspace })}
-              label="Autoriser tout l'ordinateur"
-              description="L'agent peut viser n'importe quel chemin. Chaque accès hors de l'espace de travail demande quand même ton accord."
-            />
-          </>
+        <Toggle
+          checked={agent.restrict_to_workspace}
+          onChange={(restrict_to_workspace) => set({ restrict_to_workspace })}
+          label="Mode restreint"
+          description="Les tools de fichiers restent dans le workspace. Désactivé, l'agent lit et modifie des fichiers partout sur l'ordinateur. Python et les commandes ne sont limités que par le sandbox."
+        />
+        {agent.restrict_to_workspace && (
+          <LinesField
+            label="Autres dossiers accessibles"
+            hint="Un chemin absolu par ligne. Les validations s'y appliquent comme ailleurs."
+            value={agent.extra_allowed_paths}
+            placeholder="/Users/moi/Projets"
+            onChange={(extra_allowed_paths) => set({ extra_allowed_paths })}
+          />
         )}
       </Section>
 
       {expert && (
         <Section
           title="Journal d'audit"
-          description="Chaque outil exécuté et chaque validation y sont consignés, les plus récents en bas."
+          description="Chaque tool exécuté et chaque validation y sont consignés, les plus récents en bas."
         >
           <pre className="audit">{audit || "Aucune action enregistrée."}</pre>
         </Section>

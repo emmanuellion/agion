@@ -8,7 +8,7 @@ export interface AllowRule {
   folder: string;
   label: string;
 }
-export type ReasoningEffort = "none" | "low" | "medium" | "high";
+export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type WebProvider = "duckduckgo" | "brave" | "tavily" | "searxng";
 export type Theme = "system" | "dark" | "light";
 
@@ -50,14 +50,53 @@ interface AgentConfig {
   structured_tools: boolean;
   plan_mode: boolean;
   python_enabled: boolean;
-  allow_outside_workspace: boolean;
+  /** Mouse and keyboard of this computer. */
+  computer_enabled: boolean;
+  restrict_to_workspace: boolean;
   extra_allowed_paths: string[];
   subagents_enabled: boolean;
+  /** Models allowed to the sub-agents, or not, against the default. */
+  subagent_models: Array<{ profile: string; model: string; allowed: boolean }>;
+  custom_agents: CustomAgent[];
+  hooks: Hook[];
+  /** Takes over at a usage limit; null: Agion waits. */
+  fallback: SessionModel | null;
+  /** Reads the changes before the agent ends; null: nobody. */
+  reviewer: SessionModel | null;
   enabled_skills: string[];
   preserve_reasoning: boolean;
   max_tool_output_chars: number;
+  /** Tokens a conversation may hold before its start is summarised; 0 for the whole window. */
+  context_limit: number;
   /** Added to every conversation: who the user is, how to answer. */
   custom_instructions: string;
+}
+
+/** A sub-agent the user prepared: the model picks it by its name. */
+export interface CustomAgent {
+  name: string;
+  /** When to use it, read by the model. */
+  description: string;
+  /** Its role, given before each mission. */
+  prompt: string;
+  /** Connection and name of its model; empty: the agent chooses. */
+  profile: string;
+  model: string;
+  effort: ReasoningEffort | "";
+  write: boolean;
+}
+
+/** A command of the user, run by Agion around what the agent does. */
+export interface Hook {
+  /**
+   * `{file}` stands for the file changed. Before an action, `{tool}` is the
+   * name of the tool and `{args}` a JSON file with its arguments.
+   */
+  command: string;
+  /** Glob filters. Empty: every file. */
+  files: string[];
+  /** After each change, before the final answer, or before each action. */
+  when: "edit" | "end" | "before";
 }
 
 /** Settings of a collection used as a project, keyed by its name. */
@@ -133,6 +172,10 @@ export interface BackupInfo {
   created_at: number;
   /** Already undone. */
   restored: boolean;
+  /** Conversation it was made for. Empty in the older ones. */
+  session: string;
+  /** A command: the whole folder was saved, not only what it changed. */
+  command: boolean;
   /** False when its files were too large to save: nothing to go back to. */
   undoable: boolean;
   paths: string[];
@@ -142,6 +185,8 @@ export interface BackupInfo {
 
 /** What a conversation cost, at the prices set for its connections. */
 export interface SessionCost {
+  /** Every model it used online, sub-agents and summaries included. */
+  models: Array<UsageCounters & { model: string }>;
   /** One sum per currency: connections may be billed in different ones. */
   amounts: Array<{ currency: string; amount: number }>;
   /** Models it used that have no price: left out of the sums. */
@@ -169,7 +214,7 @@ export interface MemoryEntry {
 export interface FilePreview {
   name: string;
   path: string;
-  kind: "text" | "markdown" | "image" | "other";
+  kind: "text" | "markdown" | "image" | "audio" | "video" | "other";
   content: string;
   size: number;
   truncated: boolean;
@@ -277,9 +322,48 @@ interface UiConfig {
   keep_running: boolean;
   /** Looks for new versions and downloads them; installing stays a click. */
   auto_update: boolean;
+  /** Built-in plugin: the tokens of the conversation, in its top bar. */
+  token_counter: boolean;
+  cache_meter: boolean;
+  palette: Palette;
+  /** Main colour, "#rrggbb". Empty: the one of Agion. */
+  accent: string;
+  /** A short sound when an answer ends or waits for a decision. */
+  sounds: boolean;
+  /** Dictation: the microphone's voice becomes text with Whisper, kept loaded. */
+  voice: boolean;
+  /** Language Whisper listens for: "fr", "en" or "auto". */
+  voice_language: string;
 }
 
+/** State of the dictation engine: off, missing, loading, ready or error. */
+export interface VoiceStatus {
+  state: "off" | "missing" | "loading" | "ready" | "error";
+  model: string;
+  device: string | null;
+  compute_type: string | null;
+  error: string | null;
+  /** Where the engine comes from: "Agion" or "Swarm". */
+  source: string | null;
+}
+
+export interface VoiceResult {
+  text: string;
+  language: string;
+  elapsed_ms: number;
+}
+
+/** Shades of the interface, each in light and in dark. */
+export type Palette =
+  "sable" | "ardoise" | "mousse" | "encre" | "lagon" | "lavande" | "pivoine" | "miel";
+
 type ModelProvider = "local" | "api";
+
+/** What the user set for one model of a provider, over what its list says. */
+export interface ProviderModel {
+  name: string;
+  context_window: number;
+}
 
 export interface ApiProfile {
   id: string;
@@ -289,13 +373,25 @@ export interface ApiProfile {
   model: string;
   context_window: number;
   keep_reasoning: boolean;
-  vision: boolean;
+  /** The service publishes that the model in use reads no images. Else they are sent, and left out if refused. */
+  text_only: boolean;
   /** Steps per message for this profile; 0 follows the Agent tab. */
   max_steps: number;
   /** Answer length for this profile; 0 follows the Agent tab. */
   max_tokens: number;
   /** Extra headers. `{conversation}` and `{key}` are replaced when sent; an empty value is not sent. */
   headers: Record<string, string>;
+  /** The model in use is served on /messages, the format of Anthropic, and not on /chat/completions. */
+  messages_api: boolean;
+  /** A provider, and the models the user changed something of there. Null for an API. */
+  models: ProviderModel[] | null;
+}
+
+/** The Claude Code of this computer. */
+export interface ClaudeStatus {
+  signed_in: boolean;
+  /** What pays for it, in words: a plan or a key. */
+  account: string;
 }
 
 interface ModelConfig {
@@ -304,9 +400,23 @@ interface ModelConfig {
   active_profile: string;
 }
 
+/** What a compaction asked by the user did, in estimated tokens. */
+export interface Compacted {
+  /** Zero when the conversation was already short. */
+  summarized_messages: number;
+  before: number;
+  after: number;
+}
+
 export interface ApiProbe {
   models: string[];
   context_windows: Record<string, number>;
+  /** Those published as reading no images. */
+  text_only: string[];
+  /** Those served on /messages and not on /chat/completions. */
+  messages_only: string[];
+  /** Levels of effort per model, where they are known; empty for one that does not think. */
+  efforts?: Record<string, ReasoningEffort[]>;
   latency_ms: number;
 }
 
@@ -320,6 +430,8 @@ export interface Config {
   projects: ProjectConfig[];
   scheduled_tasks: ScheduledTask[];
   plugins: PluginSettings[];
+  /** Following the agent from a phone; an empty token is replaced when saved. */
+  phone: { enabled: boolean; token: string };
 }
 
 /** A request the agent runs by itself, in a new conversation, at set times. */
@@ -354,7 +466,7 @@ export interface TaskRun {
   error: string | null;
 }
 
-interface Usage {
+export interface Usage {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
@@ -375,6 +487,25 @@ export interface MessageMeta {
   args?: unknown;
   duration_ms?: number;
   is_error?: boolean;
+  /** What a sub-agent did, on the result of the call that started it. */
+  agent?: {
+    started_at?: number;
+    /** Of one that worked in the background: it ended after its call. */
+    ended_at?: number;
+    answer?: string;
+    error?: string;
+    tokens?: number;
+    model?: string;
+    effort?: string;
+    usage?: SubAgentUsage;
+    steps: Array<{
+      summary: string;
+      risk: Risk;
+      at: number;
+      duration_ms: number;
+      is_error: boolean;
+    }>;
+  };
   /** Files the user joined to the message. */
   attachments?: Attachment[];
 }
@@ -391,6 +522,25 @@ export interface Message {
   meta?: MessageMeta | null;
 }
 
+/** The model a conversation runs on and its effort, its own from the first message. */
+export interface SessionModel {
+  /** Id of its connection, or LOCAL. */
+  profile: string;
+  model: string;
+  context_window: number;
+  text_only: boolean;
+  messages_api: boolean;
+  effort: ReasoningEffort;
+}
+
+/** What a sub-agent added to the conversation. */
+export interface SubAgentUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  cached_tokens: number;
+  cache_write_tokens: number;
+}
+
 export interface Session {
   id: string;
   title: string;
@@ -401,7 +551,17 @@ export interface Session {
   usage: Usage;
   /** Folder of this conversation. Null uses the workspace of the settings. */
   workspace?: string | null;
+  /** A free talk, without a project folder. */
+  chat?: boolean;
   collection?: string | null;
+  /** The copy Claude Code keeps, and the tokens it holds. */
+  claude?: { tokens?: number } | null;
+  /** Null, until the first message, follows the settings. */
+  choice?: SessionModel | null;
+  /** What the conversation aims at, set with `/goal`. */
+  goal?: string | null;
+  /** Its own copy of the repository, on its own branch. */
+  worktree?: { repo: string; path: string; branch: string; origin: string | null } | null;
 }
 
 export interface SessionSummary {
@@ -411,10 +571,18 @@ export interface SessionSummary {
   updated_at: number;
   message_count: number;
   preview: string;
+  /** Start of the last answer. */
+  result?: string;
+  /** Last picture of its work, read with `readPreview`. */
+  image?: string | null;
   workspace?: string | null;
+  chat?: boolean;
   collection?: string | null;
   /** Kept at the top of the list, whatever its date. */
   pinned?: boolean;
+  /** Colour of its row, "#rrggbb". */
+  color?: string | null;
+  choice?: SessionModel | null;
 }
 
 export interface ServerStatus {
@@ -456,7 +624,8 @@ export interface ToolInfo {
     | "vision"
     | "browser"
     | "skills"
-    | "user";
+    | "user"
+    | "computer";
 }
 
 export interface PlanItem {
@@ -515,9 +684,10 @@ export interface ApprovalRequest {
 type BaseEvent = { session_id: string };
 
 export type AgentEvent =
-  | ({ type: "run_started"; messages: Message[] } & BaseEvent)
+  | ({ type: "run_started"; messages: Message[]; choice?: SessionModel | null } & BaseEvent)
   | ({ type: "restarted" } & BaseEvent)
   | ({ type: "activity"; text: string } & BaseEvent)
+  | ({ type: "goal"; goal: string | null } & BaseEvent)
   | ({ type: "step"; step: number; max_steps: number } & BaseEvent)
   | ({ type: "context"; tokens: number; budget: number } & BaseEvent)
   | ({
@@ -552,6 +722,16 @@ export type AgentEvent =
       output: string;
       summary: string;
     } & BaseEvent)
+  | ({ type: "sub_agent"; call_id: string; event: AgentEvent } & BaseEvent)
+  | ({
+      type: "sub_agent_ended";
+      call_id: string;
+      ok: boolean;
+      answer: string;
+      model?: string | null;
+      effort?: string | null;
+      usage?: SubAgentUsage | null;
+    } & BaseEvent)
   | ({ type: "context_trimmed"; dropped: number } & BaseEvent)
   | ({
       type: "run_finished";
@@ -560,7 +740,7 @@ export type AgentEvent =
       tokens_per_second: number | null;
       prefill_tokens_per_second: number | null;
       prefill_estimated: boolean;
-      stop: "answer" | "length" | "step_limit" | "loop" | "text_call";
+      stop: "answer" | "length" | "step_limit" | "loop" | "text_call" | "empty";
     } & BaseEvent)
   | ({ type: "error"; message: string; cancelled: boolean } & BaseEvent)
   | ({ type: "warning"; message: string } & BaseEvent);
@@ -575,6 +755,7 @@ export interface Toast {
 
 export type SettingsTab =
   | "models"
+  | "providers"
   | "agent"
   | "tasks"
   | "tools"
@@ -583,13 +764,20 @@ export type SettingsTab =
   | "plugins"
   | "memory"
   | "permissions"
-  | "general";
+  | "general"
+  | "appearance"
+  | "instructions"
+  | "subagents"
+  | "mcp"
+  | "checks"
+  | "voice"
+  | "review"
+  | "hooks";
 
 export interface WorkspaceTreeEntry {
   name: string;
   path: string;
   is_dir: boolean;
-  children: WorkspaceTreeEntry[];
 }
 
 /** What the user decided about an installed plugin. */
@@ -626,4 +814,50 @@ export interface Skill {
   description: string;
   instructions: string;
   builtin: boolean;
+}
+
+/** An open pull request, as `gh` tells it. */
+export interface Pull {
+  number: number;
+  title: string;
+  author: { login: string } | null;
+  headRefName: string;
+  baseRefName: string;
+  isDraft: boolean;
+  /** APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, or empty. */
+  reviewDecision?: string;
+  url: string;
+}
+
+export interface PullList {
+  pulls: Pull[];
+  /** Branch of the conversation; empty when it is on none. */
+  branch: string;
+  base: string;
+}
+
+export interface PullDetail extends Pull {
+  body: string;
+  comments: Array<{ author: { login: string } | null; body: string }>;
+  reviews: Array<{ author: { login: string } | null; body: string; state: string }>;
+  /** A check has a conclusion, a status only a state. */
+  statusCheckRollup: Array<{
+    name?: string;
+    context?: string;
+    conclusion?: string;
+    state?: string;
+  }> | null;
+  diff: string;
+  /** The diff was too long to be shown whole. */
+  cut: boolean;
+}
+
+export type PullVerdict = "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
+
+/** A remark on a line of a pull request, `old` when the line was removed. */
+export interface PullNote {
+  path: string;
+  line: number;
+  old: boolean;
+  text: string;
 }

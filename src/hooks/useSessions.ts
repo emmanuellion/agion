@@ -1,12 +1,19 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { Session, SessionSummary } from "../lib/types";
 import { api, errorMessage } from "../lib/api";
+import {
+  placeBeside,
+  splitOf,
+  storedSplits,
+  storeSplits,
+  without,
+  type Split,
+} from "../lib/splits";
 import { useAgentRun } from "./useAgentRun";
 import type { PushToast } from "./useToasts";
 
 /**
- * The conversation list and the one on screen. It owns the agent run, because
+ * The conversation list and those on screen. It owns the agent run, because
  * a finished run refreshes the list.
  */
 export function useSessions(toast: PushToast, settingsWorkspace: string | undefined) {
@@ -21,18 +28,37 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
       .catch(() => undefined);
   }, []);
   const run = useAgentRun(toast, refreshSessions);
-  const { session, show } = run;
+  const { session, show, loaded, focus } = run;
   const currentId = session?.id ?? null;
+
+  const [splits, setSplits] = useState<Split[]>(storedSplits);
+  const keepSplits = useCallback((next: Split[]) => {
+    setSplits(next);
+    storeSplits(next);
+  }, []);
+  /** Conversations on screen, from left to right. */
+  const panes = splitOf(splits, currentId)?.filter(loaded) ?? (currentId ? [currentId] : []);
 
   // Only the latest click wins: a slow reply for an earlier one is dropped.
   const latestOpen = useRef(0);
   const openSession = useCallback(
-    async (id: string) => {
+    async (id: string, known: Split[]) => {
       const request = ++latestOpen.current;
-      const next = await api.getSession(id);
-      if (request === latestOpen.current) show(next);
+      const load = async (id: string) => loaded(id) ?? (await api.getSession(id));
+      const others = splitOf(known, id)?.filter((item) => item !== id) ?? [];
+      const [next, ...beside] = await Promise.all([
+        load(id),
+        // Gone meanwhile: the rest opens without it.
+        ...others.map((other) => load(other).catch(() => null)),
+      ]);
+      if (request === latestOpen.current) {
+        show(
+          next!,
+          beside.filter((session) => session !== null),
+        );
+      }
     },
-    [show],
+    [show, loaded],
   );
 
   /** Shows the latest conversation of the list loaded at start, or a new one. */
@@ -40,47 +66,109 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
     async (list: SessionSummary[]) => {
       if (list.length > 0) {
         setSessions(list);
-        await openSession(list[0].id);
+        const there = without(splits, (id) => !list.some((item) => item.id === id));
+        keepSplits(there);
+        await openSession(list[0].id, there);
       } else {
         show(await api.createSession());
         setSessions(await api.listSessions());
       }
     },
-    [openSession, show],
+    // The groups are read once, when the app starts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [openSession, show, keepSplits],
   );
 
+  /** New conversations without a message yet, by kind: the list does not show them. */
+  const unsent = useRef<Record<string, string>>({});
+  // The copy of a repository belongs to its conversation alone.
+  const folder = session?.worktree ? session.worktree.origin : session?.workspace;
   /** With a collection, the conversation starts in that project and takes its folder. */
   const newChat = useCallback(
-    async (collection?: string) => {
+    async (collection?: string, chat = false) => {
       latestOpen.current += 1;
       try {
-        let created = await api.createSession();
+        // The one left without a message comes back, with the text typed in it.
+        const kind = `${chat} ${collection ?? ""}`;
+        const id = unsent.current[kind];
+        const left =
+          id && !sessions.some((item) => item.id === id)
+            ? (loaded(id) ?? (await api.getSession(id).catch(() => null)))
+            : null;
+        let created = left?.messages.length === 0 ? left : await api.createSession(chat);
+        unsent.current[kind] = created.id;
         if (collection) created = await api.setSessionCollection(created.id, collection);
         // Otherwise it stays in the folder of the one on screen.
-        else if (session?.workspace)
-          created = await api.setSessionWorkspace(created.id, session.workspace);
+        else if (!chat && folder) created = await api.setSessionWorkspace(created.id, folder);
         show(created);
         setSessions(await api.listSessions());
       } catch (cause) {
         toast("error", errorMessage(cause));
       }
     },
-    [session?.workspace, show, toast],
+    [folder, sessions, loaded, show, toast],
   );
 
   const selectSession = useCallback(
     (id: string) => {
       if (id !== currentId) {
-        openSession(id).catch((cause) => toast("error", errorMessage(cause)));
+        openSession(id, splits).catch((cause) => toast("error", errorMessage(cause)));
       }
     },
-    [currentId, openSession, toast],
+    [currentId, openSession, splits, toast],
   );
 
-  const deleteSession = useCallback(
-    async (id: string) => {
+  /** Opens a copy of a conversation, or of what came before one of its messages. */
+  const duplicate = async (id: string, before?: string) => {
+    try {
+      const copy = await api.duplicateSession(id, before);
+      setSessions(await api.listSessions());
+      await openSession(copy.id, splits);
+      return copy.id;
+    } catch (cause) {
+      toast("error", errorMessage(cause));
+      return null;
+    }
+  };
+
+  /** Shows a conversation among those on screen, at place `at` from the left. */
+  const openBeside = async (id: string, at: number) => {
+    const next = placeBeside(splits, panes, id, at);
+    if (next === splits) return;
+    try {
+      await openSession(id, next);
+      keepSplits(next);
+    } catch (cause) {
+      toast("error", errorMessage(cause));
+    }
+  };
+
+  /** Takes a conversation out of its group. If it is on screen, the others stay there. */
+  const separate = (id: string) => {
+    keepSplits(without(splits, (other) => other === id));
+    if (!panes.includes(id)) return;
+    const others = panes.filter((other) => other !== id);
+    const kept = others.find((other) => other === currentId) ?? others[0];
+    const [next, ...beside] = [kept, ...others.filter((other) => other !== kept)].flatMap(
+      (other) => loaded(other) ?? [],
+    );
+    if (next) show(next, beside);
+  };
+
+  const deleteSessions = useCallback(
+    async (ids: string[]) => {
+      const gone: string[] = [];
       try {
-        await api.deleteSession(id);
+        for (const id of ids) {
+          await api.deleteSession(id);
+          gone.push(id);
+        }
+      } catch (cause) {
+        toast("error", errorMessage(cause));
+      }
+      // What was deleted before a failure still leaves the screen.
+      if (gone.length === 0) return;
+      try {
         const list = await api.listSessions();
         if (list.length === 0) {
           latestOpen.current += 1;
@@ -89,77 +177,89 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
           return;
         }
         setSessions(list);
-        if (id === currentId) await openSession(list[0].id);
+        const left = without(splits, (other) => gone.includes(other));
+        keepSplits(left);
+        if (panes.some((id) => gone.includes(id))) {
+          await openSession(panes.find((id) => !gone.includes(id)) ?? list[0].id, left);
+        }
       } catch (cause) {
         toast("error", errorMessage(cause));
       }
     },
-    [currentId, openSession, show, toast],
-  );
-
-  const rename = useCallback(
-    async (title: string) => {
-      if (!currentId) return;
-      try {
-        run.setSession(await api.renameSession(currentId, title));
-        setSessions(await api.listSessions());
-      } catch (cause) {
-        toast("error", errorMessage(cause));
-      }
-    },
-    [currentId, run, toast],
+    [panes, splits, keepSplits, openSession, show, toast],
   );
 
   // The settings' folder, then the folders of the latest conversations.
   const workspaces = useMemo(() => {
-    const own = sessions.flatMap((item) => (item.workspace ? [item.workspace] : []));
+    // The git copy of a conversation is for it alone.
+    const own = sessions.flatMap(({ workspace }) =>
+      workspace && !/[\\/]com\.agion\.app[\\/]worktrees[\\/]/.test(workspace) ? [workspace] : [],
+    );
     return [...new Set([settingsWorkspace ?? "", ...own])].filter(Boolean).slice(0, 9);
   }, [sessions, settingsWorkspace]);
 
   const changeWorkspace = useCallback(
-    async (path: string) => {
-      if (!currentId) return;
+    async (id: string, path: string) => {
       try {
         // The settings' folder is stored as no choice, so it follows the settings.
         const own = path === settingsWorkspace ? null : path;
-        run.setSession(await api.setSessionWorkspace(currentId, own));
+        run.setSession(await api.setSessionWorkspace(id, own));
         setSessions(await api.listSessions());
       } catch (cause) {
         toast("error", errorMessage(cause));
       }
     },
-    [currentId, settingsWorkspace, run, toast],
+    [settingsWorkspace, run, toast],
   );
 
-  const pickWorkspace = useCallback(async () => {
-    const picked = await openDialog({ directory: true, multiple: false });
-    if (typeof picked === "string") await changeWorkspace(picked);
-  }, [changeWorkspace]);
-
-  const editSessions = useCallback(
-    async (change: Promise<Session | void>) => {
+  const pickWorkspace = useCallback(
+    async (id: string) => {
       try {
-        const updated = await change;
-        if (updated && updated.id === currentId) run.setSession(updated);
-        setSessions(await api.listSessions());
+        const picked = await api.pickFolder();
+        if (picked) await changeWorkspace(id, picked);
       } catch (cause) {
         toast("error", errorMessage(cause));
       }
     },
-    [currentId, run, toast],
+    [changeWorkspace, toast],
+  );
+
+  /** Shows what these changes made. False when one failed, which is said. */
+  const editSessions = useCallback(
+    async (...changes: Promise<Session | void>[]): Promise<boolean> => {
+      try {
+        const done = await Promise.allSettled(changes);
+        for (const change of done) {
+          if (change.status === "fulfilled" && change.value) run.setSession(change.value);
+        }
+        setSessions(await api.listSessions());
+        const failed = done.find((change) => change.status === "rejected");
+        if (failed) throw failed.reason;
+        return true;
+      } catch (cause) {
+        toast("error", errorMessage(cause));
+        return false;
+      }
+    },
+    [run, toast],
   );
 
   return {
     run,
     sessions,
     currentId,
+    panes,
+    splits,
+    focus,
+    openBeside,
+    duplicate,
+    separate,
     revision,
     setRevision,
     start,
     newChat,
     selectSession,
-    deleteSession,
-    rename,
+    deleteSessions,
     workspaces,
     changeWorkspace,
     pickWorkspace,

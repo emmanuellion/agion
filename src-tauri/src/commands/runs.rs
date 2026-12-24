@@ -11,15 +11,17 @@ use tokio::sync::oneshot;
 
 use crate::agent::{run_agent, AgentError, AgentHost, ASK_USER};
 use crate::audit;
+use crate::calls::CallLog;
 use crate::config::{self, Config, ModelProvider};
+use crate::context::Writer;
 use crate::events::{AgentEvent, ServerStatus};
-use crate::llm::ChatClient;
+use crate::llm::{ChatClient, LlmError, Meter};
 use crate::schedule::{self, LastRun, RunState};
-use crate::sessions::{self, Message, Session};
+use crate::sessions::{self, Message, Session, SessionModel};
 use crate::state::AppState;
 use crate::tools::ApprovalRequest;
 use super::models::start_server;
-use super::sessions::{edit_session, new_session, project_of, remove_session};
+use super::sessions::{edit_session, folder_of, new_session, project_of, remove_session};
 
 struct TauriHost {
     app: AppHandle,
@@ -58,13 +60,14 @@ impl TauriHost {
 
     /// Waits for the dialog's answer: the value of the choice picked (empty
     /// for a plain approval), None for a refusal, a cancel or a timeout.
-    async fn wait(&self, request: ApprovalRequest) -> Option<String> {
+    async fn wait(&self, request: ApprovalRequest, choices: &[crate::mcp::Choice]) -> Option<String> {
         let (tx, mut rx) = oneshot::channel::<Option<String>>();
         self.state
             .approvals
             .lock()
             .await
             .insert(request.call_id.clone(), tx);
+        crate::phone::asked(&request, choices);
         let started = Instant::now();
         let answer = loop {
             if self.cancel.load(Ordering::Relaxed) {
@@ -81,6 +84,7 @@ impl TauriHost {
             }
         };
         self.state.approvals.lock().await.remove(&request.call_id);
+        crate::phone::answered(&request.call_id);
         answer
     }
 }
@@ -170,11 +174,11 @@ impl AgentHost for TauriHost {
     }
 
     async fn approve(&self, request: ApprovalRequest) -> bool {
-        self.wait(request).await.is_some()
+        self.wait(request, &[]).await.is_some()
     }
 
-    async fn choose(&self, request: ApprovalRequest, _choices: &[crate::mcp::Choice]) -> Option<String> {
-        self.wait(request).await
+    async fn choose(&self, request: ApprovalRequest, choices: &[crate::mcp::Choice]) -> Option<String> {
+        self.wait(request, choices).await
     }
 
     async fn always_allowed(&self, rule: &config::AllowRule) -> bool {
@@ -210,6 +214,38 @@ impl AgentHost for TauriHost {
         self.unattended
     }
 
+    async fn goal(&self, session: &Session) -> Option<String> {
+        let stored = self.state.sessions.read().await;
+        stored.get(&session.id).map_or_else(|| session.goal.clone(), |stored| stored.goal.clone())
+    }
+
+    async fn goal_reached(&self, session_id: &str) {
+        let cleared = edit_session(&self.state, session_id, |session| {
+            session.goal = None;
+            Ok(())
+        })
+        .await;
+        if let Err(error) = cleared {
+            eprintln!("agion: {error}");
+        }
+        self.emit(AgentEvent::Goal { session_id: session_id.into(), goal: None });
+    }
+
+    async fn mcp_servers(&self) -> Result<Vec<config::McpServer>, String> {
+        let mut cfg = self.state.config.read().await.clone();
+        crate::plugins::apply(&mut cfg, &self.state.paths.data_dir);
+        Ok(cfg.tools.mcp_servers)
+    }
+
+    async fn save_mcp_servers(&self, servers: Vec<config::McpServer>) -> Result<(), String> {
+        let mut cfg = self.state.config.read().await.clone();
+        cfg.tools.mcp_servers = servers;
+        self.state.update_config(cfg).await?;
+        // The interface holds its own copy of the settings: it reads them again.
+        let _ = self.app.emit("agion://config", ());
+        Ok(())
+    }
+
     async fn persist(&self, session: &Session) {
         if let Err(error) = save_run_copy(&self.state, session).await {
             eprintln!("agion: sauvegarde de session impossible : {error}");
@@ -231,6 +267,8 @@ async fn save_run_copy(state: &AppState, session: &Session) -> std::io::Result<(
         session.title = current.title.clone();
         session.collection = current.collection.clone();
         session.pinned = current.pinned;
+        session.color = current.color.clone();
+        session.goal = current.goal.clone();
     }
     stored.insert(session.id.clone(), session.clone());
     // Saved under the lock: disk writes keep the order of the edits.
@@ -240,14 +278,25 @@ async fn save_run_copy(state: &AppState, session: &Session) -> std::io::Result<(
 /// Whether one more conversation can start generating right now: a place is
 /// free, and the local model is not still loading.
 pub(crate) async fn can_start_run(state: &AppState) -> bool {
+    // A scheduled task starts a conversation of its own, on the model of the settings.
     let (limit, local) = {
         let cfg = state.config.read().await;
-        (run_limit(&cfg).0, cfg.model.provider == ModelProvider::Local)
+        let local = cfg.model.provider == ModelProvider::Local;
+        (run_limit(&cfg, local).0, local)
     };
     if local && state.server.lock().await.status().state == "starting" {
         return false;
     }
-    state.running.lock().await.len() < limit
+    let same = same_kind(state, local).await;
+    state.running.lock().await.intersection(&same).count() < limit
+}
+
+/// Conversations whose model runs on this computer, or those that use a service.
+async fn same_kind(state: &AppState, local: bool) -> std::collections::HashSet<String> {
+    let default = state.config.read().await.model.provider == ModelProvider::Local;
+    let sessions = state.sessions.read().await;
+    let kind = |session: &&Session| session.choice.as_ref().map_or(default, SessionModel::is_local) == local;
+    sessions.values().filter(kind).map(|session| session.id.clone()).collect()
 }
 
 /// The conversation a scheduled task starts in: named after it, and filed
@@ -333,37 +382,53 @@ pub async fn send_message(
     content: String,
     attachments: Option<Vec<crate::attachments::Attachment>>,
 ) -> Result<bool, String> {
+    say(&app, state.inner(), session_id, content, attachments.unwrap_or_default()).await
+}
+
+/// Gives a message to a conversation: to its run when it works (true), or in a new one.
+pub(crate) async fn say(
+    app: &AppHandle,
+    state: &AppState,
+    session_id: String,
+    content: String,
+    mut attachments: Vec<crate::attachments::Attachment>,
+) -> Result<bool, String> {
     let content = content.trim().to_string();
-    let attachments = match attachments.filter(|list| !list.is_empty()) {
-        Some(list) => {
-            let dir = crate::attachments::dir(&state.paths.data_dir, &session_id)?;
-            crate::attachments::validate(&dir, list)?
-        }
-        None => Vec::new(),
-    };
+    if !attachments.is_empty() {
+        let dir = crate::attachments::dir(&state.paths.data_dir, &session_id)?;
+        attachments = crate::attachments::validate(&dir, attachments)?;
+    }
     if content.is_empty() && attachments.is_empty() {
         return Err("message vide".into());
     }
     if content.chars().count() > 100_000 {
         return Err("message trop long (100 000 caractères maximum)".into());
     }
+    let guard = {
+        let restricted = state.config.read().await.agent.restrict_to_workspace;
+        let workspace = super::sessions::workspace_of(state, Some(&session_id)).await;
+        crate::security::PathGuard::new(&workspace, !restricted)
+    };
     // Written while the conversation generates: its run takes the message at
     // its next step. The check and the queue share the lock a run ends under.
     {
         let running = state.running.lock().await;
         if running.contains(&session_id) {
             let mut message = Message::user(content);
-            if !attachments.is_empty() {
-                message.meta = Some(json!({ "attachments": attachments }));
-            }
+            message.join(&attachments, &guard);
             let mut pending = state.pending.lock().unwrap_or_else(|e| e.into_inner());
             pending.entry(session_id).or_default().push(message);
             return Ok(true);
         }
     }
-    start_run(&app, state.inner(), session_id, Some(content), attachments, None)
-        .await
-        .map(|()| false)
+    start_run(app, state, session_id, Some(content), attachments, None).await.map(|()| false)
+}
+
+/// Conversations generating now: the interface reads them again after the
+/// window was reloaded, so their runs are shown as still going.
+#[tauri::command]
+pub async fn running_sessions(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    Ok(state.running.lock().await.iter().cloned().collect())
 }
 
 /// Answers the last user message again, or goes on with a run that broke off.
@@ -394,10 +459,17 @@ async fn start_run(
     attachments: Vec<crate::attachments::Attachment>,
     task: Option<&config::ScheduledTask>,
 ) -> Result<(), String> {
+    // Started by hand: the resume planned for a usage limit is no longer needed.
+    state.resumes.lock().await.remove(&session_id);
     {
-        let limit = run_limit(&*state.config.read().await);
-        let mut running = state.running.lock().await;
-        reserve_run(&mut running, &session_id, limit)?;
+        let own = state.sessions.read().await.get(&session_id).and_then(|session| session.choice.clone());
+        let (limit, local) = {
+            let cfg = state.config.read().await;
+            let local = own.map_or(cfg.model.provider == ModelProvider::Local, |own| own.is_local());
+            (run_limit(&cfg, local), local)
+        };
+        let same = same_kind(state, local).await;
+        reserve_run(&mut *state.running.lock().await, &same, &session_id, limit)?;
     }
     let result =
         prepare_and_spawn(app, state, session_id.clone(), content, attachments, task).await;
@@ -411,57 +483,55 @@ async fn start_run(
 /// server: one unless the settings say more.
 const MAX_API_RUNS: usize = 4;
 
-/// How many conversations may generate at once, and why not more.
-fn run_limit(cfg: &Config) -> (usize, &'static str) {
-    match cfg.model.provider {
-        ModelProvider::Api => (
+/// How many conversations may generate at once on this kind of model, and why not more.
+fn run_limit(cfg: &Config, local: bool) -> (usize, &'static str) {
+    match local {
+        false => (
             MAX_API_RUNS,
             "Quatre conversations génèrent déjà. Attends la fin de l'une d'elles.",
         ),
-        ModelProvider::Local => (
+        true => (
             cfg.server.parallel.max(1) as usize,
-            "Le modèle local répond déjà à une autre conversation. Attends la fin, ou augmente « Requêtes en parallèle » dans les réglages du serveur.",
+            "Le model local répond déjà à une autre conversation. Attends la fin, ou augmente « Requêtes en parallèle » dans les réglages du serveur.",
         ),
     }
 }
 
 /// Takes a place for the run of a conversation, unless it already has one
-/// or every place is taken.
+/// or every place is taken by those of the `same` kind.
 fn reserve_run(
     running: &mut std::collections::HashSet<String>,
+    same: &std::collections::HashSet<String>,
     session_id: &str,
     (limit, full): (usize, &'static str),
 ) -> Result<(), String> {
     if running.contains(session_id) {
         return Err("Cette conversation génère déjà une réponse. Arrête-la ou attends la fin.".into());
     }
-    if running.len() >= limit {
+    if running.intersection(same).count() >= limit {
         return Err(full.into());
     }
     running.insert(session_id.to_string());
     Ok(())
 }
 
-/// Settings of one run: those of the app, in the folder and with the
-/// instructions of the conversation's project. `approval` replaces the
+/// Settings of one run: those of the app, on the conversation's own model, in
+/// the folder and with the instructions of its project. `approval` replaces the
 /// approval mode for this run alone: the settings keep theirs.
-fn run_config(cfg: &Config, session: &Session, approval: Option<config::ApprovalMode>) -> Config {
+fn run_config(cfg: &Config, session: &Session, approval: Option<config::ApprovalMode>) -> Result<Config, String> {
     let mut cfg = cfg.clone();
-    // Folder: the conversation's own, else its project's, else the settings'.
-    let project = project_of(&cfg, session);
-    if let Some(workspace) = session.workspace.clone().or_else(|| {
-        project
-            .as_ref()
-            .map(|project| project.workspace.clone())
-            .filter(|path| !path.is_empty())
-    }) {
+    if let Some(choice) = &session.choice {
+        choice.apply(&mut cfg)?;
+    }
+    if let Some(workspace) = folder_of(&cfg, session) {
         cfg.agent.workspace = workspace;
     }
-    cfg.run_project = project;
+    cfg.run_project = project_of(&cfg, session);
+    cfg.run_chat = session.chat;
     if let Some(mode) = approval {
         cfg.agent.approval_mode = mode;
     }
-    cfg
+    Ok(cfg)
 }
 
 async fn prepare_and_spawn(
@@ -479,7 +549,38 @@ async fn prepare_and_spawn(
             .cloned()
             .ok_or_else(|| "session introuvable".to_string())?
     };
-    let mut cfg = run_config(&*state.config.read().await, &session, task.and_then(|task| task.approval));
+    // `/plan` at the start of a message: this run only is in plan mode.
+    let (content, plan) = match content {
+        Some(text) => {
+            let (text, plan) = crate::skills::plan_command(&text);
+            (Some(text), plan)
+        }
+        None => (None, false),
+    };
+    // `/goal <objectif>` fixes the goal of the conversation, `/goal off` clears it.
+    let (content, goal) = match content {
+        Some(text) => match crate::skills::goal_command(&text) {
+            Some(crate::skills::GoalCommand::Set(goal)) => {
+                (Some(format!("Objectif de la conversation : {goal}")), Some(Some(goal)))
+            }
+            Some(crate::skills::GoalCommand::Clear) => {
+                (Some("L'objectif de la conversation est effacé.".to_string()), Some(None))
+            }
+            None => (Some(text), None),
+        },
+        None => (None, None),
+    };
+    let mut cfg = {
+        let settings = state.config.read().await;
+        session.settle_model(&settings);
+        run_config(&settings, &session, task.and_then(|task| task.approval))?
+    };
+    if plan {
+        cfg.agent.plan_mode = true;
+    }
+    if let Some(goal) = goal {
+        session.goal = goal;
+    }
     // Joined files live outside the workspace: the agent may read them anyway.
     let attachments_dir = crate::attachments::dir(&state.paths.data_dir, &session_id)?;
     cfg.agent
@@ -491,16 +592,21 @@ async fn prepare_and_spawn(
     }
 
     fit_local_context(&mut cfg, &state.http).await;
-    let client = chat_client(app, state, &cfg, &session_id).await?;
+    // Claude Code talks to its service by itself.
+    let client = match claude_code(&cfg) {
+        true => None,
+        false => Some(chat_client(app, state, &cfg, &session_id).await?),
+    };
 
     let added = content.is_some();
     record_message(&mut session, content)?;
-    if added && !attachments.is_empty() {
+    if added {
         if let Some(first) = attachments.first() {
             session.maybe_set_title(&first.name);
         }
         if let Some(message) = session.messages.last_mut() {
-            message.meta = Some(json!({ "attachments": attachments }));
+            let workspace = config::expand_tilde(&cfg.agent.workspace);
+            message.join(&attachments, &crate::security::PathGuard::new(&workspace, !cfg.agent.restrict_to_workspace));
         }
     }
     // Memory changes only once the disk has the message: a failed save
@@ -515,6 +621,7 @@ async fn prepare_and_spawn(
         AgentEvent::RunStarted {
             session_id: session_id.clone(),
             messages: session.messages.clone(),
+            choice: session.choice.clone(),
         },
     );
 
@@ -539,12 +646,17 @@ async fn fit_local_context(cfg: &mut Config, http: &reqwest::Client) {
         .timeout(std::time::Duration::from_secs(3));
     let Ok(response) = request.send().await else { return };
     let Ok(value) = response.json::<serde_json::Value>().await else { return };
-    let (_, windows) = crate::commands::models::parse_models(&value);
+    let windows = crate::commands::models::parse_models(&value).context_windows;
     if let Some(&served) = windows.get(&profile.model) {
         if served >= 2_048 && served < profile.context_window as u64 {
             profile.context_window = served as u32;
         }
     }
+}
+
+/// Whether the model in use is one of Claude Code, which then holds the conversation.
+fn claude_code(cfg: &Config) -> bool {
+    cfg.model.provider == ModelProvider::Api && cfg.model.active().is_some_and(config::ApiProfile::is_claude_code)
 }
 
 /// Client for the provider of the settings: the local server or the API.
@@ -554,13 +666,14 @@ async fn chat_client(
     cfg: &Config,
     session_id: &str,
 ) -> Result<ChatClient, String> {
-    match cfg.model.provider {
-        ModelProvider::Local => local_client(app, state, session_id).await,
+    let client = match cfg.model.provider {
+        ModelProvider::Local => local_client(app, state, session_id).await?,
         ModelProvider::Api => {
             let profile = cfg.model.active().ok_or("Aucun profil API n'est choisi dans les réglages.")?;
-            ChatClient::for_profile(profile, state.http.clone(), &state.paths.data_dir, session_id)
+            ChatClient::for_profile(profile, state.http.clone(), &state.paths.data_dir, session_id)?
         }
-    }
+    };
+    Ok(client.with_log(CallLog::new(cfg, &state.paths.data_dir, session_id, "main")))
 }
 
 async fn local_client(
@@ -579,7 +692,7 @@ async fn local_client(
             "agion://agent",
             AgentEvent::Activity {
                 session_id: session_id.to_string(),
-                text: "Recharge le modèle local".into(),
+                text: "Recharge le model local".into(),
             },
         );
         start_server(app, state).await?;
@@ -588,7 +701,14 @@ async fn local_client(
     }
     check_server_ready(&status)?;
     state.server.lock().await.touch();
-    let client = ChatClient::new(status.port, state.http.clone()).with_api_key(api_key);
+    // Counted under "local": the sidebar shows what the day consumed, the model installed here too.
+    let client = ChatClient::new(status.port, state.http.clone())
+        .with_api_key(api_key)
+        .with_meter(Meter {
+            data_dir: state.paths.data_dir.clone(),
+            profile: "local".into(),
+            session: Some(session_id.to_string()),
+        });
     if !client.health().await {
         return Err("Le serveur local ne répond pas. Redémarre-le.".into());
     }
@@ -606,7 +726,7 @@ async fn wait_until_running(state: &AppState) -> Result<(), String> {
             "starting" if std::time::Instant::now() < deadline => {
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             }
-            "starting" => return Err("Le modèle local met trop de temps à charger.".into()),
+            "starting" => return Err("Le model local met trop de temps à charger.".into()),
             _ => {
                 return Err(status
                     .error
@@ -619,7 +739,7 @@ async fn wait_until_running(state: &AppState) -> Result<(), String> {
 fn check_server_ready(status: &ServerStatus) -> Result<(), String> {
     match status.state.as_str() {
         "running" => Ok(()),
-        "starting" => Err("Le modèle local est encore en train de charger.".into()),
+        "starting" => Err("Le model local est encore en train de charger.".into()),
         _ => Err("Le serveur local est arrêté. Démarre-le pour envoyer un message.".into()),
     }
 }
@@ -644,6 +764,9 @@ fn record_message(session: &mut Session, content: Option<String>) -> Result<(), 
                 .rposition(|message| message.role != "assistant" || message.tool_calls.iter().flatten().next().is_some())
                 .unwrap_or(0);
             session.messages.truncate(last_user + steps + 1);
+            if let Some(claude) = &mut session.claude {
+                claude.seen = claude.seen.min(session.messages.len());
+            }
         }
     }
     session.touch();
@@ -654,7 +777,7 @@ async fn spawn_run(
     app: &AppHandle,
     state: &AppState,
     cfg: Config,
-    client: ChatClient,
+    client: Option<ChatClient>,
     mut session: Session,
     unattended: bool,
 ) {
@@ -671,22 +794,37 @@ async fn spawn_run(
     let state_clone = state.clone();
     let cancel_id = session_id;
     tauri::async_runtime::spawn(async move {
-        let outcome = run_agent(
-            &host,
-            &client,
-            &cfg,
-            &mut session,
-            &state_clone.paths.data_dir,
-            &state_clone.paths.resource_dir,
-        )
-        .await;
+        let (data, resources) = (&state_clone.paths.data_dir, &state_clone.paths.resource_dir);
+        let outcome = match &client {
+            Some(client) => run_agent(&host, client, &cfg, &mut session, data, resources).await,
+            None => crate::agent::claude_code::run(&host, &cfg, &mut session, &state_clone.http, data, resources).await,
+        };
         host.file_end(&outcome);
+        let mut resume_at: Option<i64> = None;
+        let other = match &outcome {
+            Err(error) if !unattended && is_used_up(error) => cfg.takes_over().cloned(),
+            _ => None,
+        };
+        if let Some(other) = other {
+            host.log_end("limit", None, None, None);
+            release_run(&state_clone, &cancel_id).await;
+            switch_model(&app_clone, &state_clone, cancel_id, other);
+            return;
+        }
         if let Err(error) = &outcome {
             let message = match error {
                 AgentError::Cancelled => "Génération annulée.".to_string(),
                 AgentError::Unanswered(summary) => format!(
                     "Sans réponse de ta part en cinq minutes, le travail s'est arrêté à cette étape : {summary}. Relance pour la reprendre."
                 ),
+                AgentError::Llm(LlmError::Limit { until, .. }) => {
+                    let end = limit_end(*until);
+                    resume_at = Some(end);
+                    format!(
+                        "{}. Tu peux changer de model et cliquer sur Relancer sans attendre.",
+                        crate::agent::resumes_at(end)
+                    )
+                }
                 AgentError::Llm(e) => format!("{e}"),
             };
             let stop = match error {
@@ -704,24 +842,192 @@ async fn spawn_run(
                 },
             );
         }
-        state_clone.cancels.lock().await.remove(&cancel_id);
-        // Under the lock send_message queues under: nothing can be queued for
-        // a run that is gone. What it never took is dropped, and the interface
-        // puts it back in the composer.
-        let mut running = state_clone.running.lock().await;
-        running.remove(&cancel_id);
-        state_clone
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&cancel_id);
+        release_run(&state_clone, &cancel_id).await;
+        if let Some(end) = resume_at {
+            plan_resume(&app_clone, &state_clone, &cancel_id, end);
+        }
     });
+}
+
+/// The plan, the quota or the credit of the model is used up.
+fn is_used_up(error: &AgentError) -> bool {
+    matches!(error, AgentError::Llm(LlmError::Limit { .. } | LlmError::Api { status: 402 | 429, .. }))
+}
+
+/// Gives a conversation to the model `other`, which goes on from its last
+/// step. In its own task: a run cannot await the one that follows it.
+fn switch_model(app: &AppHandle, state: &AppState, session_id: String, other: sessions::SessionModel) {
+    let (app, state) = (app.clone(), state.clone());
+    tauri::async_runtime::spawn(async move {
+        let name = other.model.clone();
+        let chosen = edit_session(&state, &session_id, |session| {
+            session.choice = Some(other);
+            Ok(())
+        })
+        .await;
+        let started = match chosen {
+            Ok(_) => start_run(&app, &state, session_id.clone(), None, Vec::new(), None).await.map(|_| ()),
+            Err(error) => Err(error),
+        };
+        let event = match started {
+            Ok(()) => AgentEvent::Warning {
+                session_id,
+                message: format!("Limite d'usage atteinte : {name} prend la suite dans cette conversation."),
+            },
+            Err(error) => AgentEvent::Error {
+                session_id,
+                message: format!("Limite d'usage atteinte, et le model de secours n'a pas pu prendre la suite : {error}"),
+                cancelled: false,
+            },
+        };
+        let _ = app.emit("agion://agent", event);
+    });
+}
+
+/// Between two tries when the limit does not say when it ends.
+const LIMIT_RETRY: i64 = 600;
+
+/// When the account is free again, in epoch seconds: a little after the time
+/// the service gives, since its clock is not this one.
+fn limit_end(until: Option<i64>) -> i64 {
+    let now = sessions::now_ms() / 1000;
+    until.map(|until| until + 20).filter(|end| *end > now).unwrap_or(now + LIMIT_RETRY)
+}
+
+/// Plans the automatic resume of a conversation stopped by a usage limit, at
+/// `end` (epoch seconds). A run started before, by hand or by another plan,
+/// cancels it.
+fn plan_resume(app: &AppHandle, state: &AppState, session_id: &str, end: i64) {
+    let id = sessions::now_ms() as u64;
+    let (app, state, session) = (app.clone(), state.clone(), session_id.to_string());
+    tauri::async_runtime::spawn(async move {
+        state.resumes.lock().await.insert(session.clone(), id);
+        loop {
+            let now = sessions::now_ms() / 1000;
+            if now >= end {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs((end - now).min(30) as u64)).await;
+        }
+        // Cancelled by a run started since, or replaced by a newer plan.
+        if state.resumes.lock().await.get(&session).copied() != Some(id) {
+            return;
+        }
+        state.resumes.lock().await.remove(&session);
+        // Answered since, or generating now: nothing to resume.
+        let waiting = {
+            let sessions = state.sessions.read().await;
+            sessions.get(&session).is_some_and(|session| {
+                session.messages.last().is_some_and(|message| {
+                    message.role != "assistant" || message.tool_calls.iter().flatten().next().is_some()
+                })
+            })
+        };
+        if !waiting {
+            return;
+        }
+        if let Err(error) = start_run(&app, &state, session.clone(), None, Vec::new(), None).await {
+            eprintln!("agion: reprise automatique impossible : {error}");
+        }
+    });
+}
+
+/// Gives back the place of a conversation that stopped generating.
+async fn release_run(state: &AppState, session_id: &str) {
+    state.cancels.lock().await.remove(session_id);
+    // Under the lock send_message queues under: nothing can be queued for
+    // a run that is gone. What it never took is dropped, and the interface
+    // puts it back in the composer.
+    let mut running = state.running.lock().await;
+    running.remove(session_id);
+    state
+        .pending
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(session_id);
+}
+
+/// Takes the summary just written. Claude Code keeps a whole conversation of its
+/// own, which it would go on with: it starts a new one from the summary.
+fn keep_summary(stored: &mut Session, written: Session, claude_code: bool) {
+    stored.compacted_summary = written.compacted_summary;
+    stored.summary_through = written.summary_through;
+    stored.shortened_through = written.shortened_through;
+    if claude_code && stored.compacted_summary.is_some() {
+        stored.claude = None;
+    }
+}
+
+/// Summarises a conversation with `model`, which is about to take it over. The
+/// settings are left alone: the interface switches once this has worked.
+#[tauri::command]
+pub async fn compact_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    model: config::ModelConfig,
+    focus: Option<String>,
+) -> Result<crate::context::Compacted, String> {
+    let state = state.inner();
+    let mut cfg = state.config.read().await.clone();
+    cfg.model = model;
+    let local = cfg.model.provider == ModelProvider::Local;
+    let same = same_kind(state, local).await;
+    reserve_run(&mut *state.running.lock().await, &same, &session_id, run_limit(&cfg, local))?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    state.cancels.lock().await.insert(session_id.clone(), cancel.clone());
+    let compacted = async {
+        let mut session = state
+            .sessions
+            .read()
+            .await
+            .get(&session_id)
+            .cloned()
+            .ok_or_else(|| "session introuvable".to_string())?;
+        if let Some(choice) = &session.choice {
+            cfg.agent.reasoning_effort = choice.effort.clone();
+        }
+        // A local model just picked is still loading.
+        let loading = state.server.lock().await.status().state == "starting";
+        if cfg.model.provider == ModelProvider::Local && loading {
+            tokio::select! {
+                ready = wait_until_running(state) => ready?,
+                _ = crate::llm::cancelled(&cancel) => return Err("Résumé annulé.".into()),
+            }
+        }
+        fit_local_context(&mut cfg, &state.http).await;
+        let client;
+        let writer = match cfg.model.active().filter(|_| claude_code(&cfg)) {
+            Some(profile) => Writer::ClaudeCode(&profile.model),
+            None => {
+                client = chat_client(&app, state, &cfg, &session_id).await?;
+                Writer::Client(&client)
+            }
+        };
+        let compacted = crate::context::compact_with(writer, &cfg, &mut session, &cancel, focus.as_deref())
+            .await
+            .map_err(|error| format!("La conversation n'a pas pu être résumée : {error}"))?;
+        // Only the summary: the name or the project may have changed meanwhile.
+        edit_session(state, &session_id, |stored| {
+            keep_summary(stored, session, claude_code(&cfg));
+            Ok(())
+        })
+        .await?;
+        Ok(compacted)
+    }
+    .await;
+    release_run(state, &session_id).await;
+    compacted
 }
 
 #[tauri::command]
 pub async fn cancel_run(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    stop_run(state.inner(), &session_id).await
+}
+
+pub(crate) async fn stop_run(state: &AppState, session_id: &str) -> Result<(), String> {
     let cancels = state.cancels.lock().await;
-    match cancels.get(&session_id) {
+    match cancels.get(session_id) {
         Some(flag) => {
             flag.store(true, Ordering::SeqCst);
             Ok(())
@@ -737,7 +1043,11 @@ pub async fn resolve_approval(
     allow: bool,
     choice: Option<String>,
 ) -> Result<(), String> {
-    let sender = state.approvals.lock().await.remove(&call_id);
+    answer_approval(state.inner(), &call_id, allow, choice).await
+}
+
+pub(crate) async fn answer_approval(state: &AppState, call_id: &str, allow: bool, choice: Option<String>) -> Result<(), String> {
+    let sender = state.approvals.lock().await.remove(call_id);
     match sender {
         Some(sender) => sender
             .send(allow.then(|| choice.unwrap_or_default()))
@@ -756,24 +1066,67 @@ mod tests {
     fn several_conversations_run_at_once_up_to_the_limit_of_the_provider() {
         let mut cfg = Config::default();
         let mut running = std::collections::HashSet::new();
+        let ids = |list: &str| list.split(' ').map(String::from).collect::<std::collections::HashSet<_>>();
+        let (local, api) = (ids("a b"), ids("c d e f g"));
         // A local model has one slot unless its server was given more.
-        assert_eq!(run_limit(&cfg).0, 1);
-        reserve_run(&mut running, "a", run_limit(&cfg)).unwrap();
-        let full = reserve_run(&mut running, "b", run_limit(&cfg)).unwrap_err();
+        assert_eq!(run_limit(&cfg, true).0, 1);
+        reserve_run(&mut running, &local, "a", run_limit(&cfg, true)).unwrap();
+        let full = reserve_run(&mut running, &local, "b", run_limit(&cfg, true)).unwrap_err();
         assert!(full.contains("Requêtes en parallèle"), "{full}");
         cfg.server.parallel = 2;
-        reserve_run(&mut running, "b", run_limit(&cfg)).unwrap();
+        reserve_run(&mut running, &local, "b", run_limit(&cfg, true)).unwrap();
 
-        cfg.model.provider = ModelProvider::Api;
-        assert_eq!(run_limit(&cfg).0, MAX_API_RUNS);
+        // Those on a service have their own places.
+        assert_eq!(run_limit(&cfg, false).0, MAX_API_RUNS);
+        for id in ["c", "d", "e", "f"] {
+            reserve_run(&mut running, &api, id, run_limit(&cfg, false)).unwrap();
+        }
         // One run per conversation, whatever room is left.
-        let twice = reserve_run(&mut running, "a", run_limit(&cfg)).unwrap_err();
+        let twice = reserve_run(&mut running, &api, "c", run_limit(&cfg, false)).unwrap_err();
         assert!(twice.contains("génère déjà"), "{twice}");
-        reserve_run(&mut running, "c", run_limit(&cfg)).unwrap();
-        reserve_run(&mut running, "d", run_limit(&cfg)).unwrap();
-        assert!(reserve_run(&mut running, "e", run_limit(&cfg)).is_err());
-        running.remove("a");
-        reserve_run(&mut running, "e", run_limit(&cfg)).unwrap();
+        assert!(reserve_run(&mut running, &api, "g", run_limit(&cfg, false)).is_err());
+        running.remove("c");
+        reserve_run(&mut running, &api, "g", run_limit(&cfg, false)).unwrap();
+    }
+
+    #[test]
+    fn a_conversation_keeps_its_model_and_effort_whatever_the_settings_become() {
+        let profile = |id: &str, model: &str, window: u32| config::ApiProfile {
+            id: id.into(),
+            model: model.into(),
+            context_window: window,
+            ..Default::default()
+        };
+        let mut cfg = Config { model_path: Some("/m/petit.gguf".into()), ..Default::default() };
+        cfg.model.provider = ModelProvider::Api;
+        cfg.model.profiles = vec![profile("x", "grand", 200_000), profile("y", "autre", 32_000)];
+        cfg.model.active_profile = "x".into();
+        cfg.agent.reasoning_effort = "max".into();
+        let mut session = Session::new(None);
+        // Before its first message it follows the settings.
+        assert_eq!(run_config(&cfg, &session, None).unwrap().agent.reasoning_effort, "max");
+        session.settle_model(&cfg);
+
+        // Another model and effort are picked everywhere else.
+        cfg.model.active_profile = "y".into();
+        cfg.model.profiles[0].model = "minuscule".into();
+        cfg.model.profiles[0].context_window = 8_000;
+        cfg.agent.reasoning_effort = "low".into();
+        session.settle_model(&cfg);
+        let run = run_config(&cfg, &session, None).unwrap();
+        let active = run.model.active().unwrap();
+        assert_eq!((active.id.as_str(), active.model.as_str(), active.context_window), ("x", "grand", 200_000));
+        assert_eq!(run.agent.reasoning_effort, "max");
+        // What it was read from is left alone.
+        assert_eq!(cfg.model.profiles[0].model, "minuscule");
+
+        // Never another model instead: its connection is gone, its file is not loaded.
+        cfg.model.profiles.remove(0);
+        assert!(run_config(&cfg, &session, None).unwrap_err().contains("n'existe plus"));
+        session.choice = Some(SessionModel { profile: "local".into(), model: "/m/gros.gguf".into(), ..Default::default() });
+        assert!(run_config(&cfg, &session, None).unwrap_err().contains("« gros »"));
+        cfg.model_path = Some("/m/gros.gguf".into());
+        assert_eq!(run_config(&cfg, &session, None).unwrap().model.provider, ModelProvider::Local);
     }
 
     #[tokio::test]
@@ -785,6 +1138,7 @@ mod tests {
         let mut copy = session.clone();
         edit_session(&state, &session.id, |stored| {
             stored.pinned = true;
+            stored.color = Some("#2f855a".into());
             stored.title = "Renommée".into();
             Ok(())
         })
@@ -795,6 +1149,7 @@ mod tests {
         save_run_copy(&state, &copy).await.unwrap();
         let stored = state.sessions.read().await[&session.id].clone();
         assert!(stored.pinned, "the run's save dropped the pin");
+        assert_eq!(stored.color.as_deref(), Some("#2f855a"), "the run's save dropped the colour");
         assert_eq!((stored.title.as_str(), stored.messages.len()), ("Renommée", 1));
         let on_disk = sessions::load_all_sync(&state.paths.sessions_dir);
         assert!(on_disk.iter().any(|saved| saved.id == session.id && saved.pinned));
@@ -809,6 +1164,31 @@ mod tests {
         .unwrap();
         save_run_copy(&state, &copy).await.unwrap();
         assert!(!state.sessions.read().await[&session.id].pinned);
+    }
+
+    #[test]
+    fn a_usage_limit_resumes_when_the_account_is_free_again() {
+        let now = sessions::now_ms() / 1000;
+        // The service says when: a little after, since its clock is not this one.
+        assert_eq!(limit_end(Some(now + 3600)), now + 3620);
+        // It says nothing, or a time already past: try again in ten minutes.
+        assert_eq!(limit_end(None), now + LIMIT_RETRY);
+        assert_eq!(limit_end(Some(now - 100)), now + LIMIT_RETRY);
+    }
+
+    #[test]
+    fn claude_code_goes_on_from_the_summary_and_not_from_its_own_copy() {
+        let claude = Some(sessions::ClaudeSession { id: "a".into(), seen: 9, folder: String::new(), tokens: 0 });
+        let mut stored = Session { claude, ..Session::new(None) };
+        // Too short to be summarised: its own copy is still the best.
+        keep_summary(&mut stored, Session::new(None), true);
+        assert!(stored.claude.is_some());
+        let written = Session { compacted_summary: Some("Le début.".into()), summary_through: 6, ..Session::new(None) };
+        keep_summary(&mut stored, written.clone(), false);
+        assert!(stored.claude.is_some());
+        keep_summary(&mut stored, written, true);
+        assert!(stored.claude.is_none());
+        assert_eq!(stored.summary_through, 6);
     }
 
     #[test]
@@ -827,14 +1207,14 @@ mod tests {
         let mut session = Session::new(None);
         assert_eq!(cfg.agent.approval_mode, ApprovalMode::AutoSafe);
         // A message of the user, or a task that follows the settings.
-        assert_eq!(run_config(&cfg, &session, None).agent.approval_mode, ApprovalMode::AutoSafe);
+        assert_eq!(run_config(&cfg, &session, None).unwrap().agent.approval_mode, ApprovalMode::AutoSafe);
         // Its own mode, for this run alone: the settings keep theirs.
-        let run = run_config(&cfg, &session, Some(ApprovalMode::AutoAll));
+        let run = run_config(&cfg, &session, Some(ApprovalMode::AutoAll)).unwrap();
         assert_eq!(run.agent.approval_mode, ApprovalMode::AutoAll);
         assert_eq!(cfg.agent.approval_mode, ApprovalMode::AutoSafe);
         // Stricter than the settings works the same way.
         cfg.agent.approval_mode = ApprovalMode::AutoAll;
-        let run = run_config(&cfg, &session, Some(ApprovalMode::AutoSafe));
+        let run = run_config(&cfg, &session, Some(ApprovalMode::AutoSafe)).unwrap();
         assert_eq!(run.agent.approval_mode, ApprovalMode::AutoSafe);
 
         // The mode is saved with the task; a task written before has none.
@@ -850,7 +1230,7 @@ mod tests {
             instructions: "Sois bref.".into(),
         });
         session.collection = Some("Veille".into());
-        let run = run_config(&cfg, &session, None);
+        let run = run_config(&cfg, &session, None).unwrap();
         assert_eq!(run.agent.workspace, "/veille");
         assert_eq!(run.run_project.map(|project| project.instructions).as_deref(), Some("Sois bref."));
     }
@@ -974,7 +1354,7 @@ mod tests {
         status.state = "starting".into();
         assert_eq!(
             check_server_ready(&status).unwrap_err(),
-            "Le modèle local est encore en train de charger."
+            "Le model local est encore en train de charger."
         );
         for state in ["stopped", "error"] {
             status.state = state.into();

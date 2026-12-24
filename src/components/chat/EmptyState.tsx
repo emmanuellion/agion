@@ -5,10 +5,12 @@ function greeting(hour = new Date().getHours()): string {
 }
 
 /** Shown above the composer while the conversation is empty. The folder sits in the top bar. */
-export function EmptyState() {
+export function EmptyState({ chat = false }: { chat?: boolean }) {
   return (
     <div className="empty">
-      <h2>{greeting()}, par quoi on commence ?</h2>
+      <h2>
+        {greeting()}, {chat ? "de quoi on parle ?" : "par quoi on commence ?"}
+      </h2>
     </div>
   );
 }

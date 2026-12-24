@@ -10,7 +10,7 @@ vi.mock("../../lib/api", () => ({
 
 afterEach(cleanup);
 
-function tool(content: string, meta: Message["meta"], name = "outil"): Message {
+function tool(content: string, meta: Message["meta"], name = "tool"): Message {
   return { id: "m", role: "tool", content, name, created_at: 0, meta };
 }
 

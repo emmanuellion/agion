@@ -1,7 +1,6 @@
 import { useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
 import type { ProjectConfig } from "../../lib/types";
-import { errorMessage } from "../../lib/api";
+import { api, errorMessage } from "../../lib/api";
 import { Dialog } from "../ui/Dialog";
 
 interface Props {
@@ -23,8 +22,12 @@ export function ProjectDialog({ project, defaultWorkspace, onSave, onDissolve, o
   const set = (patch: Partial<ProjectConfig>) => setDraft((current) => ({ ...current, ...patch }));
 
   const pick = async () => {
-    const picked = await open({ multiple: false, directory: true });
-    if (typeof picked === "string") set({ workspace: picked });
+    try {
+      const picked = await api.pickFolder();
+      if (picked) set({ workspace: picked });
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
   };
 
   const save = async () => {
@@ -43,7 +46,7 @@ export function ProjectDialog({ project, defaultWorkspace, onSave, onDissolve, o
     <Dialog label={`Projet « ${project.name} »`} onClose={onClose} className="project">
       <h2>Projet</h2>
       <p className="project__lead">
-        Ses conversations partagent ces consignes et ce dossier, en plus de tes consignes
+        Ses conversations partagent ces instructions et ce dossier, en plus de tes instructions
         personnelles.
       </p>
 
@@ -57,13 +60,13 @@ export function ProjectDialog({ project, defaultWorkspace, onSave, onDissolve, o
       </label>
 
       <label className="field">
-        <span className="field__label">Consignes du projet</span>
+        <span className="field__label">Instructions du projet</span>
         <textarea
           rows={6}
           maxLength={8000}
           value={draft.instructions}
           autoFocus
-          placeholder="Contexte, vocabulaire, format attendu. Par exemple : « Clients de l'agence. Vouvoie toujours et signe Marie. »"
+          placeholder="Context, vocabulaire, format attendu. Par exemple : « Clients de l'agence. Vouvoie toujours et signe Marie. »"
           onChange={(event) => set({ instructions: event.target.value })}
         />
       </label>

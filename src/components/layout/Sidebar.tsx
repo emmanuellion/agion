@@ -1,29 +1,58 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+} from "react";
 import {
   ChevronLeft,
   ChevronRight,
+  Columns2,
   FolderKanban,
+  MessageCircle,
   MoreHorizontal,
+  Pin,
+  PinOff,
   Plus,
   Search,
   Settings,
   SlidersHorizontal,
+  Trash2,
+  X,
 } from "lucide-react";
 import type { ServerStatus, SessionSummary } from "../../lib/types";
 import { api } from "../../lib/api";
 import type { RunMark } from "../../hooks/useAgentRun";
 import type { CreditBadge } from "../../hooks/useCredit";
+import type { TodayUsage } from "../../hooks/useTodayUsage";
+import { formatMoney, formatTokens } from "../../lib/usage";
 import { cn, dayBucket, shortcut } from "../../lib/format";
+import { COLORS } from "../../lib/look";
+import { enumeration } from "../../lib/schedule";
+import { splitOf, type Split } from "../../lib/splits";
 import { useDismiss } from "../../hooks/useDismiss";
+import { Menu } from "../ui/Menu";
 
 interface Props {
   sessions: SessionSummary[];
   currentId: string | null;
+  /** Conversations that open side by side. */
+  splits: Split[];
+  /** A press on a conversation: it may become a drag beside those on screen. */
+  onDrag: (press: PointerEvent, session: SessionSummary) => void;
+  /** Opens a conversation beside those on screen. */
+  onBeside: (id: string) => void;
+  onSeparate: (id: string) => void;
   /** Runs in progress, or finished and not seen yet, by conversation. */
   runs: Record<string, RunMark>;
   /** Null when a remote API is used: there is no local server to report on. */
   server: ServerStatus | null;
-  modelName: string;
+  /** What the day consumed on the connection in use; null while it is read. */
+  today?: TodayUsage | null;
   /** Name of the API service in use; null for the local model. */
   serviceName: string | null;
   /** Credit left on that service, when it is known. */
@@ -32,13 +61,18 @@ interface Props {
   update?: string | null;
   onUpdate?: () => void;
   onNew: () => void;
+  /** A free talk, without a folder. */
+  onNewChat: () => void;
   onSelect: (id: string) => void;
-  onDelete: (session: SessionSummary) => void;
+  onDelete: (sessions: SessionSummary[]) => void;
+  onDuplicate: (id: string) => void;
   onRename: (id: string, title: string) => void;
-  /** Null takes the conversation out of its project. */
-  onMove: (id: string, collection: string | null) => void;
-  /** Keeps a conversation at the top of the list, or lets it go back. */
-  onPin: (id: string, pinned: boolean) => void;
+  /** Null takes the conversations out of their project. */
+  onMove: (ids: string[], collection: string | null) => void;
+  /** Keeps conversations at the top of the list, or lets them go back. */
+  onPin: (ids: string[], pinned: boolean) => void;
+  /** "#rrggbb", or null for none. */
+  onColor: (id: string, color: string | null) => void;
   /** Opens the settings of a project: name, instructions, folder. */
   onOpenProject: (name: string) => void;
   onNewInProject: (name: string) => void;
@@ -51,7 +85,7 @@ type Editing = { kind: "session"; id: string } | { kind: "new"; id: string };
 
 const SERVER_LABELS: Record<string, string> = {
   running: "Prêt sur cet ordinateur",
-  starting: "Chargement du modèle",
+  starting: "Chargement du model",
   error: "Erreur du serveur local",
   stopped: "Serveur local arrêté",
 };
@@ -59,19 +93,26 @@ const SERVER_LABELS: Record<string, string> = {
 export function Sidebar({
   sessions,
   currentId,
+  splits,
+  onDrag,
+  onBeside,
+  onSeparate,
   runs,
   server,
-  modelName,
+  today,
   serviceName,
   credit,
   update,
   onUpdate,
   onNew,
+  onNewChat,
   onSelect,
   onDelete,
+  onDuplicate,
   onRename,
   onMove,
   onPin,
+  onColor,
   onOpenProject,
   onNewInProject,
   onOpenSettings,
@@ -79,6 +120,11 @@ export function Sidebar({
 }: Props) {
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<Editing | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  /** Where a Shift + click starts from: the last one clicked. */
+  const anchor = useRef<string | null>(null);
+  /** The name of a new project for the selection is being typed. */
+  const [naming, setNaming] = useState(false);
   const [folded, setFolded] = useState<Set<string>>(new Set());
   // Conversations whose messages hold the query, with the passage that matched.
   const [hits, setHits] = useState<Record<string, string>>({});
@@ -124,17 +170,26 @@ export function Sidebar({
               .includes(needle),
         )
       : sessions;
-    const collections = new Map<string, SessionSummary[]>(names.map((name) => [name, []]));
-    const days = new Map<string, SessionSummary[]>();
-    // A pinned conversation is listed once, at the top, not in its project or its day too.
-    const pinned = visible.filter((session) => session.pinned);
+    const collections = new Map<string, SessionSummary[][]>(names.map((name) => [name, []]));
+    const days = new Map<string, SessionSummary[][]>();
+    const pinned: SessionSummary[][] = [];
+    const listed = new Set<string>();
     for (const session of visible) {
-      if (session.pinned) continue;
-      if (session.collection) {
-        collections.get(session.collection)?.push(session);
+      if (listed.has(session.id)) continue;
+      // Conversations side by side make one block, where the latest of them goes.
+      const together = (splitOf(splits, session.id) ?? []).flatMap(
+        (id) => visible.find((item) => item.id === id) ?? [],
+      );
+      const group = together.length > 1 ? together : [session];
+      for (const item of group) listed.add(item.id);
+      // A pinned conversation is listed once, at the top, not in its project or its day too.
+      if (group.some((item) => item.pinned)) {
+        pinned.push(group);
+      } else if (session.collection) {
+        collections.get(session.collection)?.push(group);
       } else {
         const bucket = dayBucket(session.updated_at);
-        days.set(bucket, [...(days.get(bucket) ?? []), session]);
+        days.set(bucket, [...(days.get(bucket) ?? []), group]);
       }
     }
     return {
@@ -142,7 +197,7 @@ export function Sidebar({
       collections: [...collections].filter(([, items]) => items.length > 0),
       days: [...days],
     };
-  }, [sessions, query, names, hits]);
+  }, [sessions, splits, query, names, hits]);
 
   const state = server?.state ?? "running";
   const toggle = (name: string) =>
@@ -152,6 +207,46 @@ export function Sidebar({
       else next.add(name);
       return next;
     });
+
+  // Several conversations, picked with Ctrl or Shift. Only what is in sight counts:
+  // a row hidden by the search or a closed project is never acted upon.
+  const isOpen = (name: string) => !folded.has(name) || query.trim() !== "";
+  const listed = [
+    ...pinned,
+    ...collections.flatMap(([name, items]) => (isOpen(name) ? items : [])),
+    ...days.flatMap(([, items]) => items),
+  ].flat();
+  const chosen = listed.filter((session) => selected.has(session.id));
+  const chosenIds = chosen.map((session) => session.id);
+  const working = chosen.some((session) => runs[session.id]?.state === "running");
+  const allPinned = chosen.every((session) => session.pinned);
+  const unselect = () => {
+    setSelected(new Set());
+    setNaming(false);
+  };
+  const press = (event: MouseEvent, id: string) => {
+    if (event.shiftKey) {
+      const at = listed.findIndex((session) => session.id === id);
+      const from = listed.findIndex((session) => session.id === (anchor.current ?? currentId));
+      const [first, last] = from < 0 ? [at, at] : [Math.min(from, at), Math.max(from, at)];
+      const range = listed.slice(first, last + 1).map((session) => session.id);
+      setSelected(new Set(event.ctrlKey || event.metaKey ? [...chosenIds, ...range] : range));
+      return;
+    }
+    anchor.current = id;
+    if (event.ctrlKey || event.metaKey) {
+      setSelected(
+        new Set(selected.has(id) ? chosenIds.filter((other) => other !== id) : [...chosenIds, id]),
+      );
+      return;
+    }
+    unselect();
+    onSelect(id);
+  };
+  const actOnAll = (action: (ids: string[]) => void) => {
+    action(chosenIds);
+    unselect();
+  };
 
   const row = (session: SessionSummary) => (
     <SessionRow
@@ -163,13 +258,36 @@ export function Sidebar({
       collections={names}
       editing={editing}
       setEditing={setEditing}
-      onSelect={onSelect}
+      selected={selected.has(session.id)}
+      group={selected.has(session.id) ? chosen : [session]}
+      busy={selected.has(session.id) ? working : runs[session.id]?.state === "running"}
+      onUnselect={unselect}
+      onPress={press}
       onDelete={onDelete}
+      onDuplicate={onDuplicate}
       onRename={onRename}
       onMove={onMove}
       onPin={onPin}
+      onColor={onColor}
+      paired={splitOf(splits, session.id) !== undefined}
+      onDrag={onDrag}
+      onBeside={onBeside}
+      onSeparate={onSeparate}
     />
   );
+  const block = (group: SessionSummary[]) =>
+    group.length === 1 ? (
+      row(group[0])
+    ) : (
+      <div
+        key={group[0].id}
+        className={cn("pair", group.some((item) => item.id === currentId) && "is-open")}
+        role="group"
+        aria-label={`Côte à côte : ${enumeration.format(group.map((item) => item.title))}`}
+      >
+        {group.map(row)}
+      </div>
+    );
 
   return (
     <aside className="sidebar">
@@ -177,12 +295,23 @@ export function Sidebar({
         type="button"
         className="sidebar__new"
         onClick={onNew}
-        title={`Nouvelle conversation (${shortcut("N")})`}
+        title={`L'agent travaille sur les fichiers du dossier choisi (${shortcut("N")})`}
       >
         <span className="sidebar__new-icon" aria-hidden>
           <Plus size={14} strokeWidth={2.5} />
         </span>
-        Nouvelle conversation
+        Travailler dans un dossier
+      </button>
+      <button
+        type="button"
+        className="sidebar__new is-chat"
+        onClick={onNewChat}
+        title="Poser une question, discuter, chercher sur le web, sans choisir de dossier"
+      >
+        <span className="sidebar__new-icon" aria-hidden>
+          <MessageCircle size={14} />
+        </span>
+        Discuter librement
       </button>
 
       <label className="sidebar__search">
@@ -195,7 +324,15 @@ export function Sidebar({
         />
       </label>
 
-      <nav className="sidebar__sessions" aria-label="Conversations">
+      <nav
+        className="sidebar__sessions"
+        aria-label="Conversations"
+        onKeyDown={(event) => {
+          if (chosen.length === 0 || event.target instanceof HTMLInputElement) return;
+          if (event.key === "Escape") unselect();
+          if (event.key === "Delete" && !working) onDelete(chosen);
+        }}
+      >
         {pinned.length === 0 && collections.length === 0 && days.length === 0 && (
           <p className="sidebar__empty">
             {query ? "Aucune conversation ne correspond." : "Aucune conversation."}
@@ -204,11 +341,11 @@ export function Sidebar({
         {pinned.length > 0 && (
           <section>
             <h3>Épinglées</h3>
-            {pinned.map(row)}
+            {pinned.map(block)}
           </section>
         )}
         {collections.map(([name, items]) => {
-          const open = !folded.has(name) || query.trim() !== "";
+          const open = isOpen(name);
           return (
             <section key={name} className="collection">
               <div className="collection__head">
@@ -225,7 +362,7 @@ export function Sidebar({
                   />
                   <FolderKanban size={13} aria-hidden />
                   <span className="collection__name">{name}</span>
-                  <span className="collection__count">{items.length}</span>
+                  <span className="collection__count">{items.flat().length}</span>
                 </button>
                 <button
                   type="button"
@@ -240,23 +377,95 @@ export function Sidebar({
                   type="button"
                   className="row-action"
                   onClick={() => onOpenProject(name)}
-                  title="Consignes et dossier du projet"
+                  title="Instructions et dossier du projet"
                   aria-label={`Réglages du projet « ${name} »`}
                 >
                   <SlidersHorizontal size={13} aria-hidden />
                 </button>
               </div>
-              {open && <div className="collection__items">{items.map(row)}</div>}
+              {open && <div className="collection__items">{items.map(block)}</div>}
             </section>
           );
         })}
         {days.map(([bucket, items]) => (
           <section key={bucket}>
             <h3>{bucket}</h3>
-            {items.map(row)}
+            {items.map(block)}
           </section>
         ))}
       </nav>
+
+      {chosen.length > 0 &&
+        (naming ? (
+          <NameInput
+            initial=""
+            label="Nom du nouveau projet"
+            onDone={(value) => {
+              setNaming(false);
+              if (value) actOnAll((ids) => onMove(ids, value));
+            }}
+          />
+        ) : (
+          <div className="selection" role="toolbar" aria-label="Actions sur la sélection">
+            <span className="selection__count" role="status">
+              {chosen.length} {chosen.length > 1 ? "sélectionnées" : "sélectionnée"}
+            </span>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => actOnAll((ids) => onPin(ids, !allPinned))}
+              title={allPinned ? "Désépingler" : "Épingler"}
+              aria-label={allPinned ? "Désépingler la sélection" : "Épingler la sélection"}
+            >
+              {allPinned ? <PinOff size={15} aria-hidden /> : <Pin size={15} aria-hidden />}
+            </button>
+            <Menu
+              label="Ranger dans un projet"
+              items={[
+                ...names.map((name) => ({ id: `in:${name}`, label: name })),
+                ...(chosen.some((session) => session.collection)
+                  ? [{ id: "out", label: "Retirer du projet" }]
+                  : []),
+              ]}
+              onSelect={(id) =>
+                actOnAll((ids) => onMove(ids, id === "out" ? null : id.slice("in:".length)))
+              }
+              footer={(close) => (
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    close();
+                    setNaming(true);
+                  }}
+                >
+                  Nouveau projet
+                </button>
+              )}
+            >
+              <FolderKanban size={15} aria-hidden />
+            </Menu>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => onDelete(chosen)}
+              disabled={working}
+              title={working ? "Arrête d'abord la génération en cours" : "Supprimer (Suppr)"}
+              aria-label="Supprimer la sélection"
+            >
+              <Trash2 size={15} aria-hidden />
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={unselect}
+              title="Annuler la sélection (Échap)"
+              aria-label="Annuler la sélection"
+            >
+              <X size={15} aria-hidden />
+            </button>
+          </div>
+        ))}
 
       {update && (
         <button type="button" className="button sidebar__update" onClick={onUpdate}>
@@ -268,27 +477,42 @@ export function Sidebar({
           type="button"
           className="sidebar__status"
           onClick={server ? onOpenServer : onOpenSettings}
-          title={server ? "Ouvrir le serveur local" : "Ouvrir les réglages du modèle"}
+          title={
+            server
+              ? "Ce que le model local a consommé aujourd'hui. Ouvre le serveur local."
+              : "Ce que tes appels ont consommé aujourd'hui, sous-agents et tools compris. Ouvre les réglages du model."
+          }
         >
           {/* The dot reports the local server; a remote service has no state to show. */}
           {server && <span className={cn("dot", `is-${state}`)} aria-hidden />}
           <span className="sidebar__status-text">
-            <span className="sidebar__model-name">{modelName}</span>
+            <span className="sidebar__model-name">{todayMain(today)}</span>
             <span className="sidebar__model">
-              {server
-                ? server.unloaded
-                  ? "Déchargé, rechargé au prochain message"
-                  : (SERVER_LABELS[state] ?? SERVER_LABELS.stopped)
-                : (serviceName ?? "Service en ligne")}
-              {!server && credit && (
+              {server ? (
+                server.unloaded ? (
+                  "Déchargé, rechargé au prochain message"
+                ) : (
+                  (SERVER_LABELS[state] ?? SERVER_LABELS.stopped)
+                )
+              ) : (
                 <>
-                  <span aria-hidden>{" · "}</span>
-                  <span
-                    className={cn("sidebar__credit", credit.low && "is-low")}
-                    title={credit.title}
-                  >
-                    {credit.text}
-                  </span>
+                  {today && today.cost && today.tokens > 0 && (
+                    <span>{`${formatTokens(today.tokens)} tokens`}</span>
+                  )}
+                  {today && today.cost && today.tokens > 0 && credit && (
+                    <span aria-hidden>{" · "}</span>
+                  )}
+                  {credit ? (
+                    <span
+                      className={cn("sidebar__credit", credit.low && "is-low")}
+                      title={credit.title}
+                    >
+                      {credit.text}
+                    </span>
+                  ) : (
+                    !(today && today.cost && today.tokens > 0) &&
+                    (serviceName ?? "Service en ligne")
+                  )}
                 </>
               )}
             </span>
@@ -308,6 +532,18 @@ export function Sidebar({
   );
 }
 
+/** The big line of the sidebar: what the day cost, or what it consumed. */
+export function todayMain(today: TodayUsage | null | undefined): string {
+  if (!today) return "Aujourd'hui";
+  if (today.tokens === 0) return "Aucun usage aujourd'hui";
+  if (today.cost) return `${formatMoney(today.cost.amount, today.cost.currency)} aujourd'hui`;
+  return `${formatTokens(today.tokens)} tokens aujourd'hui`;
+}
+
+/** Ctrl, ⌘ or Shift held: the click picks conversations instead of opening one. */
+const isPicking = (event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) =>
+  event.ctrlKey || event.metaKey || event.shiftKey;
+
 /** Moves the focus to the next or previous enabled row of a menu. */
 function focusRow(menu: HTMLElement, step: 1 | -1) {
   const rows = Array.from(menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
@@ -323,11 +559,21 @@ function SessionRow({
   collections,
   editing,
   setEditing,
-  onSelect,
+  selected,
+  group,
+  busy,
+  onUnselect,
+  onPress,
   onDelete,
+  onDuplicate,
   onRename,
   onMove,
   onPin,
+  onColor,
+  paired,
+  onDrag,
+  onBeside,
+  onSeparate,
 }: {
   session: SessionSummary;
   /** Passage of its messages that matches the search. */
@@ -337,16 +583,31 @@ function SessionRow({
   collections: string[];
   editing: Editing | null;
   setEditing: (editing: Editing | null) => void;
-  onSelect: (id: string) => void;
-  onDelete: (session: SessionSummary) => void;
+  /** Part of the selection of several. */
+  selected: boolean;
+  /** What its menu acts on: the whole selection when it is part of it. */
+  group: SessionSummary[];
+  /** One of them generates: they cannot be deleted. */
+  busy: boolean;
+  onUnselect: () => void;
+  onPress: (event: MouseEvent, id: string) => void;
+  onDelete: Props["onDelete"];
+  onDuplicate: Props["onDuplicate"];
   onRename: (id: string, title: string) => void;
-  onMove: (id: string, collection: string | null) => void;
-  onPin: (id: string, pinned: boolean) => void;
+  onMove: Props["onMove"];
+  onPin: Props["onPin"];
+  onColor: (id: string, color: string | null) => void;
+  /** Opens side by side with others. */
+  paired: boolean;
+  onDrag: Props["onDrag"];
+  onBeside: Props["onBeside"];
+  onSeparate: Props["onSeparate"];
 }) {
   const [menu, setMenu] = useState(false);
   const [view, setView] = useState<"root" | "projects">("root");
   const root = useRef<HTMLDivElement>(null);
-  const busy = mark?.state === "running";
+  const many = group.length > 1;
+  const allPinned = group.every((item) => item.pinned);
   const status = markStatus(mark);
   useDismiss(root, menu, () => setMenu(false));
   const act = (action: () => void) => () => {
@@ -354,8 +615,13 @@ function SessionRow({
     action();
   };
   const rename = act(() => setEditing({ kind: "session", id: session.id }));
-  const remove = act(() => onDelete(session));
-  const pin = act(() => onPin(session.id, !session.pinned));
+  const remove = act(() => onDelete(group));
+  const pin = act(() =>
+    onPin(
+      group.map((item) => item.id),
+      !allPinned,
+    ),
+  );
   /** Arrows move between rows; the letters shown at the right act at once. */
   const onMenuKey = (event: KeyboardEvent<HTMLDivElement>) => {
     // ⌘R or Ctrl+D belong to the system, not to this menu.
@@ -373,7 +639,7 @@ function SessionRow({
         : {
             arrowright: onSubmenu && (() => setView("projects")),
             p: pin,
-            r: rename,
+            r: !many && rename,
             d: !busy && remove,
           };
     const run = actions[key];
@@ -403,19 +669,39 @@ function SessionRow({
         className={cn(
           "session",
           current && "is-current",
+          selected && "is-selected",
           menu && "is-menu-open",
           status && "has-status",
+          session.color && "has-color",
         )}
+        style={session.color ? ({ "--session": session.color } as CSSProperties) : undefined}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          if (menu) return;
+          // As in a file explorer: a right click outside the selection drops it.
+          if (!selected) onUnselect();
+          setView("root");
+          setMenu(true);
+        }}
       >
         <button
           type="button"
           className="session__open"
-          onClick={() => onSelect(session.id)}
+          onClick={(event) => onPress(event, session.id)}
+          onDoubleClick={(event) => !isPicking(event) && rename()}
+          onPointerDown={(event) => !isPicking(event) && onDrag(event, session)}
           title={session.preview || session.title}
           aria-current={current}
           aria-label={status ? `${session.title}, ${status.label}` : undefined}
+          aria-pressed={selected || undefined}
         >
-          <span className="session__title">{session.title}</span>
+          <span className="session__title">
+            {session.chat && (
+              <MessageCircle size={13} className="session__paired" aria-label="Discussion" />
+            )}
+            {paired && <Columns2 size={13} className="session__paired" aria-hidden />}
+            {session.title}
+          </span>
           {snippet && <span className="session__snippet">{snippet}</span>}
         </button>
         {status && <span className={cn("dot session__dot", status.className)} aria-hidden />}
@@ -428,7 +714,7 @@ function SessionRow({
           }}
           aria-haspopup="menu"
           aria-expanded={menu}
-          title="Renommer, classer ou supprimer"
+          title="Renommer, colorer, classer ou supprimer"
           aria-label={`Actions pour « ${session.title} »`}
         >
           <MoreHorizontal size={14} aria-hidden />
@@ -437,7 +723,7 @@ function SessionRow({
           <div
             className="row-menu"
             role="menu"
-            aria-label={session.title}
+            aria-label={many ? `${group.length} conversations` : session.title}
             // Remounted on each view so the first row takes the focus.
             key={view}
             onKeyDown={onMenuKey}
@@ -451,37 +737,111 @@ function SessionRow({
                   autoFocus
                   onClick={pin}
                 >
-                  {session.pinned ? "Désépingler" : "Épingler"}
+                  {allPinned ? "Désépingler" : "Épingler"}
                   <kbd className="menu__hint" aria-hidden>
                     P
                   </kbd>
                 </button>
-                <button type="button" role="menuitem" className="menu__item" onClick={rename}>
-                  Renommer
-                  <kbd className="menu__hint" aria-hidden>
-                    R
-                  </kbd>
-                </button>
-                <div className="row-menu__separator" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="menu__item"
-                  aria-haspopup="menu"
-                  onClick={() => setView("projects")}
-                >
-                  Ranger dans un projet
-                  <ChevronRight size={14} className="menu__hint" aria-hidden />
-                </button>
-                {session.collection && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="menu__item"
-                    onClick={act(() => onMove(session.id, null))}
-                  >
-                    <span className="menu__label">Retirer de « {session.collection} »</span>
-                  </button>
+                {!many && (
+                  <>
+                    <button type="button" role="menuitem" className="menu__item" onClick={rename}>
+                      Renommer
+                      <kbd className="menu__hint" aria-hidden>
+                        R
+                      </kbd>
+                    </button>
+                    <div className="swatches" role="group" aria-label="Couleur">
+                      {COLORS.map(([name, value]) => (
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={session.color === value}
+                          key={value}
+                          className="swatch"
+                          style={{ background: value }}
+                          title={name}
+                          aria-label={name}
+                          // The colour it already has: a second click takes it off.
+                          onClick={act(() =>
+                            onColor(session.id, session.color === value ? null : value),
+                          )}
+                        />
+                      ))}
+                      <input
+                        type="color"
+                        className="swatch"
+                        title="Autre couleur"
+                        aria-label="Autre couleur"
+                        defaultValue={session.color ?? "#888888"}
+                        // The native event, once the picker closes: React's fires at every move in it.
+                        ref={(field) => {
+                          if (field) field.onchange = act(() => onColor(session.id, field.value));
+                        }}
+                      />
+                    </div>
+                    {session.color && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="menu__item"
+                        onClick={act(() => onColor(session.id, null))}
+                      >
+                        Retirer la couleur
+                      </button>
+                    )}
+                    <div className="row-menu__separator" />
+                    {paired ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="menu__item"
+                        onClick={act(() => onSeparate(session.id))}
+                      >
+                        Séparer
+                      </button>
+                    ) : (
+                      !current && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="menu__item"
+                          onClick={act(() => onBeside(session.id))}
+                        >
+                          Ouvrir à côté
+                        </button>
+                      )
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="menu__item"
+                      onClick={act(() => onDuplicate(session.id))}
+                      disabled={busy}
+                      title={busy ? "Attends la fin de la réponse" : undefined}
+                    >
+                      Dupliquer
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="menu__item"
+                      aria-haspopup="menu"
+                      onClick={() => setView("projects")}
+                    >
+                      Ranger dans un projet
+                      <ChevronRight size={14} className="menu__hint" aria-hidden />
+                    </button>
+                    {session.collection && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="menu__item"
+                        onClick={act(() => onMove([session.id], null))}
+                      >
+                        <span className="menu__label">Retirer de « {session.collection} »</span>
+                      </button>
+                    )}
+                  </>
                 )}
                 <div className="row-menu__separator" />
                 <button
@@ -492,7 +852,7 @@ function SessionRow({
                   disabled={busy}
                   title={busy ? "Arrête d'abord la génération en cours" : undefined}
                 >
-                  Supprimer
+                  {many ? `Supprimer les ${group.length} conversations` : "Supprimer"}
                   <kbd className="menu__hint" aria-hidden>
                     D
                   </kbd>
@@ -519,7 +879,7 @@ function SessionRow({
                       role="menuitem"
                       key={name}
                       className="menu__item"
-                      onClick={act(() => onMove(session.id, name))}
+                      onClick={act(() => onMove([session.id], name))}
                     >
                       <FolderKanban size={14} aria-hidden />
                       <span className="menu__label">{name}</span>
@@ -545,7 +905,7 @@ function SessionRow({
           label="Nom du nouveau projet"
           onDone={(value) => {
             setEditing(null);
-            if (value) onMove(session.id, value);
+            if (value) onMove([session.id], value);
           }}
         />
       )}

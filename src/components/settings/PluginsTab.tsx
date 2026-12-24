@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
 import { FolderOpen } from "lucide-react";
 import type { FoundPlugin, Plugin, PluginSettings } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
@@ -9,7 +8,7 @@ import { Field, Section, Toggle, type TabProps } from "./fields";
 function contents(plugin: Plugin): string {
   const count = (n: number, one: string, many: string) => (n ? [`${n} ${n > 1 ? many : one}`] : []);
   return [
-    ...count(plugin.skills.length, "compétence", "compétences"),
+    ...count(plugin.skills.length, "skill", "skills"),
     ...count(plugin.servers.length, "serveur MCP", "serveurs MCP"),
   ].join(", ");
 }
@@ -75,15 +74,41 @@ export function PluginsTab({ draft, update }: TabProps) {
       }));
     });
   const browse = async () => {
-    const folder = await open({ directory: true });
-    if (typeof folder === "string") await install(folder);
+    try {
+      const folder = await api.pickFolder();
+      if (folder) await install(folder);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
   };
 
   return (
     <>
       <Section
+        title="Plugins intégrés"
+        description="Livrés avec Agion. Désactivé, un plugin disparaît de l'application."
+      >
+        <Toggle
+          checked={draft.ui.token_counter}
+          onChange={(token_counter) =>
+            update((config) => ({ ...config, ui: { ...config.ui, token_counter } }))
+          }
+          label="Compteur de tokens"
+          description="En haut de chaque conversation : tokens envoyés, écrits et lus en cache. Un clic donne le détail par model et le coût."
+        />
+        <Toggle
+          checked={draft.ui.cache_meter}
+          onChange={(cache_meter) =>
+            update((config) => ({ ...config, ui: { ...config.ui, cache_meter } }))
+          }
+          label="Minuteur du cache"
+          description="En haut de chaque conversation : ce que le provider garde en cache, et le temps qu'il reste avant qu'il l'oublie. Rien pour un model local, dont le cache n'expire pas."
+        />
+      </Section>
+
+      <Section
         title="Plugins installés"
-        description="Un plugin réunit des compétences et des serveurs MCP. Il est installé désactivé : regarde ce qu'il lance, puis active-le. Un serveur MCP est un programme qui tourne avec tes droits, hors du bac à sable."
+        description="Un plugin réunit des skills et des serveurs MCP. Il est installé désactivé : regarde ce qu'il lance, puis active-le. Un serveur MCP est un programme qui tourne avec tes droits, hors du sandbox."
       >
         {plugins?.length === 0 && <p className="hint">Aucun plugin pour l'instant.</p>}
         {plugins?.map((plugin) => {

@@ -117,7 +117,7 @@ export function UsageSection({ profile, expert }: { profile: ApiProfile; expert:
   return (
     <Section
       title="Consommation et crédit"
-      description="Ce que cette connexion a consommé depuis Agion, et ce qu'il reste sur le compte. Le comptage commence avec cette version ; une réponse interrompue n'est pas comptée."
+      description="Ce que cette connexion a consommé depuis Agion, et ce qu'il reste sur le compte. Une réponse interrompue n'est pas comptée."
     >
       <div className="credit">
         <div className="credit__main">

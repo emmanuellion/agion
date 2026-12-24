@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Agion</title>
+<style>
+:root { --bg: #f9f8f5; --raised: #fff; --surface: #ebeae2; --line: #dbd9d1; --text: #1f1e1a; --soft: #69675e; --accent: #ac4c29; --on: #fff; --danger: #ac2722; }
+@media (prefers-color-scheme: dark) { :root { --bg: #1c1b18; --raised: #262521; --surface: #302e29; --line: #3d3b35; --text: #edebe4; --soft: #a8a599; --accent: #e08a63; --on: #1c1b18; --danger: #f08a80; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+header { display: flex; align-items: center; gap: 8px; padding: max(8px, env(safe-area-inset-top)) 12px 8px; border-bottom: 1px solid var(--line); min-height: 60px; }
+h1 { font-size: 17px; margin: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button, textarea { font: inherit; color: inherit; }
+button { min-height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); }
+button.main { background: var(--accent); border-color: var(--accent); color: var(--on); }
+button:disabled { opacity: .5; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main { flex: 1; overflow-y: auto; padding: 12px; overscroll-behavior: contain; }
+.row { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; padding: 12px 4px; }
+.row span { display: block; overflow-wrap: anywhere; }
+.row small, .tool, .state { color: var(--soft); font-size: 14px; }
+.user, .assistant { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 16px; }
+.user { background: var(--surface); border-radius: 12px; padding: 10px 14px; margin-left: 15%; }
+.tool { margin: 0 0 8px; overflow-wrap: anywhere; }
+.ask { border: 1px solid var(--accent); border-radius: 12px; padding: 14px; background: var(--raised); margin: 0 0 16px; }
+.ask p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.ask pre { margin: 0 0 12px; max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; background: var(--surface); border-radius: 8px; padding: 10px; }
+.ask div { display: flex; flex-wrap: wrap; gap: 8px; }
+.ask textarea { width: 100%; margin-bottom: 8px; }
+textarea { border: 1px solid var(--line); border-radius: 8px; background: var(--raised); padding: 10px 12px; resize: none; }
+footer { display: flex; gap: 8px; align-items: flex-end; padding: 8px 12px max(8px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+footer textarea { flex: 1; min-width: 0; }
+#error { color: var(--danger); padding: 8px 12px 0; margin: 0; }
+</style>
+</head>
+<body>
+<header>
+  <button id="back" hidden>Retour</button>
+  <h1 id="title">Agion</h1>
+  <button id="stop" hidden>Arrêter</button>
+</header>
+<p id="error" role="alert" hidden></p>
+<main id="main"></main>
+<footer id="write" hidden>
+  <textarea id="text" rows="2" aria-label="Message" placeholder="Écris à Agion"></textarea>
+  <button id="send" class="main">Envoyer</button>
+</footer>
+<script>
+"use strict";
+const token = location.hash.slice(1);
+const $ = (id) => document.getElementById(id);
+let open = null;
+let shown = "";
+
+// Text only: nothing that comes from a conversation is ever read as HTML.
+const make = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+const fail = (error) => {
+  $("error").hidden = !error;
+  $("error").textContent = error ? error.message : "";
+};
+async function call(path, body) {
+  let response;
+  try {
+    response = await fetch(path, {
+      method: body ? "POST" : "GET",
+      headers: { "X-Agion-Token": token },
+      body: body && JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("Agion ne répond pas : l'ordinateur est éteint, ou ce téléphone est sur un autre réseau.");
+  }
+  const value = await response.json();
+  if (!response.ok) throw new Error(value.error);
+  return value;
+}
+const act = async (path, body) => {
+  try {
+    await call(path, body);
+    fail(null);
+  } catch (error) {
+    fail(error);
+    return false;
+  }
+  await refresh();
+  return true;
+};
+
+function rows(sessions) {
+  if (!sessions.length) return [make("p", "state", "Aucune conversation.")];
+  return sessions.map((session) => {
+    const row = make("button", "row");
+    row.append(make("span", "", session.title));
+    const when = new Date(session.updated_at).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" });
+    row.append(make("small", "", session.waiting ? "Attend ta réponse" : session.running ? "Travaille" : when));
+    row.onclick = () => go(session.id);
+    return row;
+  });
+}
+
+function ask(request) {
+  const card = make("section", "ask");
+  card.append(make("p", "", request.summary));
+  if (request.reason) card.append(make("p", "state", request.reason));
+  if (request.detail && !request.question) card.append(make("pre", "", request.detail));
+  const answer = (allow, choice) => act("/api/answer", { call_id: request.call_id, allow, choice });
+  const buttons = make("div");
+  const add = (label, run, main) => {
+    const button = make("button", main ? "main" : "", label);
+    button.onclick = run;
+    buttons.append(button);
+  };
+  for (const choice of request.choices) add(choice.label, () => answer(true, choice.value));
+  if (request.question) {
+    const free = make("textarea");
+    free.rows = 2;
+    free.setAttribute("aria-label", "Réponse");
+    card.append(free);
+    add("Répondre", () => free.value.trim() && answer(true, free.value.trim()), true);
+  } else if (!request.choices.length) {
+    add("Autoriser", () => answer(true), true);
+  }
+  add(request.question ? "Passer" : "Refuser", () => answer(false));
+  card.append(buttons);
+  return card;
+}
+
+function talk(session) {
+  const nodes = session.messages.map((message) => make("p", message.role, message.text));
+  if (session.asked.length) nodes.push(...session.asked.map(ask));
+  else if (session.running) nodes.push(make("p", "state", "Agion travaille…"));
+  return nodes;
+}
+
+async function refresh() {
+  const at = open;
+  try {
+    const value = await call(at ? `/api/session?id=${encodeURIComponent(at)}` : "/api/sessions");
+    if (at !== open) return;
+    fail(null);
+    $("title").textContent = at ? value.title : "Agion";
+    $("stop").hidden = !at || !value.running;
+    const next = JSON.stringify([at, value]);
+    if (next === shown) return;
+    shown = next;
+    const main = $("main");
+    // An answer being written is not thrown away by a refresh.
+    const written = main.querySelector(".ask textarea")?.value;
+    const focused = main.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA";
+    const low = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
+    main.replaceChildren(...(at ? talk(value) : rows(value)));
+    const field = main.querySelector(".ask textarea");
+    if (field && written) field.value = written;
+    if (field && focused) field.focus();
+    if (at && low) main.scrollTop = main.scrollHeight;
+  } catch (error) {
+    if (at === open) fail(error);
+  }
+}
+
+function go(id) {
+  open = id;
+  shown = "";
+  $("main").replaceChildren();
+  $("back").hidden = $("write").hidden = !id;
+  $("stop").hidden = true;
+  // The phone's own back button returns to the list.
+  if (id && !history.state) history.pushState({ id }, "");
+  refresh();
+}
+onpopstate = () => go(null);
+$("back").onclick = () => history.back();
+$("stop").onclick = () => act("/api/stop", { id: open });
+$("send").onclick = async () => {
+  const text = $("text").value.trim();
+  if (!text) return;
+  $("send").disabled = true;
+  if (await act("/api/send", { id: open, text })) $("text").value = "";
+  $("send").disabled = false;
+};
+
+if (history.state) history.replaceState(null, "");
+go(null);
+(async function loop() {
+  for (;;) {
+    await new Promise((done) => setTimeout(done, 2000));
+    if (!document.hidden) await refresh();
+  }
+})();
+</script>
+</body>
+</html>

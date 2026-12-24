@@ -47,7 +47,10 @@ fn validate(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
         if let Some(required) = schema.get("required").and_then(|v| v.as_array()) {
             for key in required.iter().filter_map(|v| v.as_str()) {
                 if !object.contains_key(key) {
-                    return Err(format!("{path}.{key} est requis"));
+                    // The names received: the model sees which one it got wrong.
+                    let received: Vec<&str> = object.keys().map(String::as_str).collect();
+                    let received = if received.is_empty() { "rien".into() } else { received.join(", ") };
+                    return Err(format!("{path}.{key} est requis (reçu : {received})"));
                 }
             }
         }
@@ -89,6 +92,48 @@ fn validate(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// Names other agents give to the arguments of the same tools, already
+/// normalised. A model trained on them writes these ones.
+const ALIASES: [(&str, &[&str]); 6] = [
+    ("command", &["cmd", "commandline", "script"]),
+    ("path", &["filepath", "file", "filename", "absolutepath", "targetfile"]),
+    ("cwd", &["workingdirectory", "workdir", "directory"]),
+    ("content", &["contents", "text", "codecontent"]),
+    ("timeout_secs", &["timeout", "timeoutms", "timeoutseconds"]),
+    ("background", &["runinbackground", "isbackground"]),
+];
+
+/// Gives their real name to arguments written under a neighbouring one
+/// (`CommandLine` for `command`). Only an unknown name moves, and only to a
+/// property left empty. True when something changed.
+pub fn repair_names(definitions: &[Value], name: &str, arguments: &mut Value) -> bool {
+    let plain = |key: &str| -> String { key.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_lowercase() };
+    let Some(definition) = definitions.iter().find(|item| item["function"]["name"] == name) else { return false };
+    let Some(properties) = definition["function"]["parameters"]["properties"].as_object() else { return false };
+    let Some(object) = arguments.as_object_mut() else { return false };
+    let unknown: Vec<String> = object.keys().filter(|key| !properties.contains_key(*key)).cloned().collect();
+    let mut changed = false;
+    for key in unknown {
+        let written = plain(&key);
+        let known = |property: &&String| {
+            plain(property) == written || ALIASES.iter().any(|(real, others)| *real == property.as_str() && others.contains(&written.as_str()))
+        };
+        let Some(real) = properties.keys().filter(|property| !object.contains_key(*property)).find(known) else { continue };
+        let Some(mut value) = object.remove(&key) else { continue };
+        if real == "timeout_secs" {
+            // The others count in milliseconds.
+            if let Some(number) = value.as_f64() {
+                let seconds = if number > 1000.0 || written.ends_with("ms") { number / 1000.0 } else { number };
+                let most = properties[real]["maximum"].as_f64().unwrap_or(f64::MAX);
+                value = Value::from(seconds.ceil().clamp(1.0, most) as u64);
+            }
+        }
+        object.insert(real.clone(), value);
+        changed = true;
+    }
+    changed
 }
 
 /// Best-effort repair for small-model tool arguments. Keeps the original value
@@ -178,6 +223,21 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("extra"));
+    }
+
+    #[test]
+    fn gives_back_their_name_to_neighbouring_arguments() {
+        let tools = [json!({"function": {"name": "run_command", "parameters": {"type": "object", "properties": {
+            "command": {"type": "string"}, "timeout_secs": {"type": "integer", "maximum": 300}, "cwd": {"type": "string"}
+        }, "required": ["command"]}}})];
+        let mut args = json!({"CommandLine": "npm test", "description": "tests", "timeout": 600_000});
+        assert!(repair_names(&tools, "run_command", &mut args));
+        assert_eq!(args, json!({"command": "npm test", "description": "tests", "timeout_secs": 300}));
+        // A name already there is never replaced.
+        let mut both = json!({"command": "a", "cmd": "b"});
+        assert!(!repair_names(&tools, "run_command", &mut both));
+        let error = validate_tool_arguments(&tools, "run_command", &json!({"foo": 1})).unwrap_err();
+        assert!(error.contains("command est requis (reçu : foo)"), "{error}");
     }
 
     #[test]

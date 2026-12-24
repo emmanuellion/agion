@@ -1,48 +1,47 @@
-import type { ReasoningEffort } from "../../lib/types";
+import { EFFORTS, effortsOf, fitEffort } from "../../lib/efforts";
+import type { ApiProbe, ModelCandidate } from "../../lib/types";
 import { NumberField, Section, Segmented, Toggle, patchAgent, type TabProps } from "./fields";
+import { ModelOption } from "./ModelOption";
 
-const EFFORTS: Array<{ id: ReasoningEffort; label: string }> = [
-  { id: "none", label: "Aucune" },
-  { id: "low", label: "Légère" },
-  { id: "medium", label: "Moyenne" },
-  { id: "high", label: "Poussée" },
-];
-
-export function AgentTab({ draft, update, expert }: TabProps) {
+export function AgentTab({
+  draft,
+  update,
+  expert,
+  apiModels,
+  models,
+}: TabProps & { apiModels: Record<string, ApiProbe>; models: ModelCandidate[] }) {
   const agent = draft.agent;
+  const levels = effortsOf(draft, apiModels);
   const set = (patch: Partial<typeof agent>) => patchAgent(update, patch);
 
   return (
     <>
-      <Section
-        title="Consignes personnelles"
-        description="Ajoutées à chaque conversation : qui tu es, ce que tu fais, comment tu veux qu'on te réponde. Un projet peut en ajouter d'autres."
-      >
-        <div className="field">
-          <textarea
-            rows={6}
-            value={agent.custom_instructions}
-            maxLength={8000}
-            aria-label="Consignes personnelles"
-            placeholder="Je suis comptable dans une PME. Réponds en français, court, avec des tableaux quand il y a des chiffres."
-            onChange={(event) => set({ custom_instructions: event.target.value })}
+      {levels.length > 0 && (
+        <Section
+          title="Effort"
+          description="Un effort plus élevé améliore les tâches complexes et ralentit les réponses. Ce choix vaut pour les nouvelles conversations : chacune garde ensuite le sien, sous sa zone de saisie."
+        >
+          <Segmented
+            label="Effort"
+            value={fitEffort(agent.reasoning_effort, levels)}
+            options={EFFORTS.filter((item) => levels.includes(item.id))}
+            onChange={(reasoning_effort) => set({ reasoning_effort })}
           />
-          <span className="hint">
-            Un fichier AGION.md ou AGENTS.md dans l'espace de travail s'y ajoute, pour ce dossier
-            seulement.
-          </span>
-        </div>
-      </Section>
+        </Section>
+      )}
 
       <Section
-        title="Réflexion"
-        description="Une réflexion plus poussée améliore les tâches complexes et ralentit les réponses. Elle se change aussi sous la zone de saisie."
+        title="Limite d'usage"
+        description="Quand ton abonnement, ton quota ou ton crédit est épuisé, Agion attend normalement qu'il revienne."
       >
-        <Segmented
-          label="Réflexion avant de répondre"
-          value={agent.reasoning_effort}
-          options={EFFORTS}
-          onChange={(reasoning_effort) => set({ reasoning_effort })}
+        <ModelOption
+          label="Passer à un model de secours"
+          description="Au lieu d'attendre, un autre model reprend la conversation là où elle s'est arrêtée. Il est facturé sur son propre compte. Les tâches planifiées ne s'en servent pas."
+          value={agent.fallback}
+          onChange={(fallback) => set({ fallback })}
+          draft={draft}
+          apiModels={apiModels}
+          models={models}
         />
       </Section>
 
@@ -50,7 +49,7 @@ export function AgentTab({ draft, update, expert }: TabProps) {
         <div className="grid">
           <NumberField
             label="Étapes par message"
-            hint="Allers-retours entre le modèle et ses outils. Un site ou une refonte en demande des dizaines. Un modèle peut avoir les siennes, dans l'onglet Modèles."
+            hint="Allers-retours entre le model et ses tools. Un site ou une refonte en demande des dizaines. Un model peut avoir les siennes, dans Models."
             value={agent.max_steps}
             min={1}
             max={500}
@@ -73,8 +72,8 @@ export function AgentTab({ draft, update, expert }: TabProps) {
               />
               {agent.max_tokens === 0 ? (
                 <span className="hint">
-                  Modèle local : un quart du contexte, pour écrire des fichiers entiers. API : 12,8
-                  % du contexte, au moins 4 096 tokens. Réflexion comprise.
+                  Model local : un quart du context, pour écrire des fichiers entiers. API : 12,8 %
+                  du context, au moins 4 096 tokens. Thinking compris.
                 </span>
               ) : (
                 <input
@@ -89,10 +88,19 @@ export function AgentTab({ draft, update, expert }: TabProps) {
               )}
             </div>
           )}
+          <NumberField
+            label="Auto-compact"
+            hint="En tokens. Au-delà, le début de la conversation est résumé. Chaque étape relit toute la conversation : plus c'est petit, moins ton abonnement ou ton crédit s'use. 0 : jusqu'au maximum du model."
+            value={agent.context_limit}
+            min={0}
+            max={2_000_000}
+            step={50_000}
+            onChange={(context_limit) => set({ context_limit })}
+          />
           {expert && (
             <NumberField
-              label="Taille d'un résultat d'outil"
-              hint="En caractères. Au-delà, le résultat est raccourci avant d'être rendu au modèle."
+              label="Taille d'un tool result"
+              hint="En caractères. Au-delà, le résultat est raccourci avant d'être rendu au model."
               value={agent.max_tool_output_chars}
               min={1000}
               max={200_000}
@@ -106,12 +114,12 @@ export function AgentTab({ draft, update, expert }: TabProps) {
       {expert && (
         <Section
           title="Génération"
-          description="Envoyés avec chaque requête, quel que soit le modèle choisi."
+          description="Envoyés avec chaque requête, quel que soit le model choisi."
         >
           <div className="grid">
             <NumberField
-              label="Température"
-              hint="Basse : appels d'outils plus fiables. Haute : texte plus varié."
+              label="Temperature"
+              hint="Basse : tool calls plus fiables. Haute : texte plus varié."
               value={agent.temperature}
               min={0}
               max={2}
@@ -130,14 +138,14 @@ export function AgentTab({ draft, update, expert }: TabProps) {
           <Toggle
             checked={agent.preserve_reasoning}
             onChange={(preserve_reasoning) => set({ preserve_reasoning })}
-            label="Renvoyer la réflexion au modèle"
-            description="Le modèle relit ses réflexions précédentes. Meilleure continuité, contexte rempli plus vite. Un modèle local a son propre réglage, dans l'onglet Modèles."
+            label="Renvoyer le thinking au model"
+            description="Le model relit son thinking précédent. Meilleure continuité, context rempli plus vite. Un model local a son propre réglage, dans Models."
           />
           <Toggle
             checked={agent.structured_tools}
             onChange={(structured_tools) => set({ structured_tools })}
-            label="Appels d'outils contraints par grammaire"
-            description="Modèle local seulement. Force des appels en JSON valide quand le modèle gère mal le format d'appel natif."
+            label="Tool calls contraints par grammaire"
+            description="Model local seulement. Force des appels en JSON valide quand le model gère mal le format d'appel natif."
           />
         </Section>
       )}

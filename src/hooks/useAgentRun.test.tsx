@@ -22,7 +22,7 @@ vi.mock("../lib/api", () => ({
 test("a refused send reports false and shows a toast, not the run error box", async () => {
   const toast = vi.fn();
   const { result } = renderHook(() => useAgentRun(toast, () => {}));
-  act(() => result.current.setSession({ id: "s1", messages: [] } as unknown as Session));
+  act(() => result.current.show({ id: "s1", messages: [] } as unknown as Session));
   let sent = true;
   await act(async () => {
     sent = await result.current.send("bonjour");

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Circle, Pause, X } from "lucide-react";
 import type { Message, PlanItem } from "../../lib/types";
 import { cn } from "../../lib/format";
@@ -18,10 +18,10 @@ function latestPlan(messages: Message[]): { id: string | null; items: PlanItem[]
   return { id: null, items: [] };
 }
 
-function isHidden(items: PlanItem[], done: number, running: boolean, closed: boolean) {
+function isHidden(items: PlanItem[], done: number, closed: boolean) {
   if (items.length === 0) return true;
-  // A finished plan has nothing left to say once the run is over, nor one the user closed.
-  return !running && (done === items.length || closed);
+  // A finished plan has nothing left to say, even while the run goes on; nor one the user closed.
+  return done === items.length || closed;
 }
 
 /** Status shown for a step: one left in progress by a stopped run is interrupted. */
@@ -53,13 +53,34 @@ export function PlanPanel({
   const [dismissed, setDismissed] = useState<string | null>(null);
   const { id, items } = useMemo(() => latestPlan(messages), [messages]);
   const done = items.filter((item) => item.status === "done").length;
+  const listRef = useRef<HTMLOListElement | null>(null);
+  const currentIndex = items.findIndex((item) => item.status === "in_progress");
 
-  if (isHidden(items, done, running, id === dismissed)) return null;
+  // Follows the step being worked on: the list scrolls to keep it in view.
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list || currentIndex < 0) return;
+    const item = list.children[currentIndex] as HTMLElement | undefined;
+    if (!item) return;
+    const listRect = list.getBoundingClientRect();
+    const itemRect = item.getBoundingClientRect();
+    const top = itemRect.top - listRect.top + list.scrollTop;
+    const bottom = top + itemRect.height;
+    if (top < list.scrollTop || bottom > list.scrollTop + list.clientHeight) {
+      const smooth = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      list.scrollTo?.({
+        top: Math.max(0, top - list.clientHeight / 3),
+        behavior: smooth ? "smooth" : "auto",
+      });
+    }
+  }, [currentIndex, items.length, open]);
+
+  if (isHidden(items, done, id === dismissed)) return null;
   const current = items.find((item) => item.status === "in_progress");
   const interrupted = Boolean(current) && !running;
 
   return (
-    <section className="plan" aria-label="Plan de la tâche">
+    <section className={cn("plan", running && "is-running")} aria-label="Plan de la tâche">
       <div className="plan__box">
         <div className="plan__top">
           <button
@@ -92,7 +113,7 @@ export function PlanPanel({
           )}
         </div>
         {open && (
-          <ol className="plan__items">
+          <ol className="plan__items" ref={listRef}>
             {items.map((item, index) => (
               <li key={index} className={`is-${stepStatus(item, running)}`}>
                 <StepIcon status={stepStatus(item, running)} />

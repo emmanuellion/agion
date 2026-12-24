@@ -5,58 +5,168 @@ import {
   Bot,
   Brain,
   CalendarClock,
+  Cloud,
   Cpu,
+  Eye,
   Globe,
+  Mic,
+  Palette,
+  PenLine,
+  Plug,
   Search,
   Settings2,
   ShieldCheck,
+  SlidersHorizontal,
+  Webhook,
   Wrench,
   X,
   type LucideIcon,
 } from "lucide-react";
-import type { AppInfo, Config, ModelCandidate, SettingsTab } from "../../lib/types";
+import type { ApiProbe, AppInfo, Config, ModelCandidate, SettingsTab } from "../../lib/types";
 import { cn } from "../../lib/format";
+import { modelsTab } from "../../lib/models";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { AgentTab } from "./AgentTab";
+import { AppearanceTab } from "./AppearanceTab";
 import { GeneralTab } from "./GeneralTab";
+import { HooksTab } from "./HooksTab";
+import { InstructionsTab } from "./InstructionsTab";
+import { McpServers } from "./McpServers";
 import { ModelsTab } from "./ModelsTab";
 import { MemoryTab } from "./MemoryTab";
 import { PermissionsTab } from "./PermissionsTab";
 import { PluginsTab } from "./PluginsTab";
+import { ReviewTab } from "./ReviewTab";
 import { SkillsTab } from "./SkillsTab";
+import { SubagentModels } from "./SubagentModels";
 import { TasksTab } from "./TasksTab";
 import { ToolsTab } from "./ToolsTab";
+import { VoiceTab } from "./VoiceTab";
 import { WebTab } from "./WebTab";
 import { Toggle, type TabProps } from "./fields";
 import { searchSettings, type SettingEntry } from "./searchIndex";
 import { useSettingsDraft } from "./useSettingsDraft";
 
-/** Grouped as in the nav: the app, how the agent behaves, what it may use. */
-const GROUPS: Array<Array<[SettingsTab, string, LucideIcon]>> = [
-  [
-    ["general", "Général", Settings2],
-    ["models", "Modèles", Cpu],
-  ],
-  [
-    ["agent", "Agent", Bot],
-    ["skills", "Compétences", BookOpen],
-    ["plugins", "Plugins", Blocks],
-    ["memory", "Mémoire", Brain],
-    ["tasks", "Tâches planifiées", CalendarClock],
-  ],
-  [
-    ["tools", "Outils", Wrench],
-    ["web", "Web", Globe],
-    ["permissions", "Autorisations", ShieldCheck],
-  ],
+/** The nav: each page with, under its title, what it is for in plain words. */
+const GROUPS: Array<{ title: string; tabs: Array<[SettingsTab, string, LucideIcon, string]> }> = [
+  {
+    title: "Application",
+    tabs: [
+      ["general", "Général", Settings2, "Le démarrage d'Agion, ses sons et ses mises à jour."],
+      [
+        "appearance",
+        "Apparence",
+        Palette,
+        "Les couleurs, la largeur du texte et l'écran d'accueil.",
+      ],
+      [
+        "voice",
+        "Dictée vocale",
+        Mic,
+        "Parle au lieu d'écrire : ta voix devient du texte dans la zone de saisie.",
+      ],
+    ],
+  },
+  {
+    title: "Model",
+    tabs: [
+      [
+        "models",
+        "Models",
+        Cpu,
+        "Le model est l'IA qui te répond. Choisis-le ici : en ligne avec une API key, ou installé sur cet ordinateur.",
+      ],
+      [
+        "providers",
+        "Providers",
+        Cloud,
+        "Les comptes qui donnent accès à plusieurs models d'un coup, comme ton abonnement Claude ou OpenRouter.",
+      ],
+      [
+        "agent",
+        "Réponses et limites",
+        SlidersHorizontal,
+        "Combien le model réfléchit, jusqu'où il va, et ce qui se passe quand ton usage est épuisé.",
+      ],
+      [
+        "subagents",
+        "Subagents",
+        Bot,
+        "Les assistants à qui l'agent confie une partie du travail, et les models qu'ils ont le droit d'utiliser.",
+      ],
+      [
+        "review",
+        "Relecture",
+        Eye,
+        "Un autre model relit les changements avant que l'agent te rende son travail.",
+      ],
+    ],
+  },
+  {
+    title: "Personnalisation",
+    tabs: [
+      [
+        "instructions",
+        "Instructions",
+        PenLine,
+        "Ce que l'agent doit savoir de toi et comment il doit te répondre.",
+      ],
+      ["memory", "Mémoire", Brain, "Ce que l'agent garde d'une conversation à l'autre."],
+      [
+        "skills",
+        "Skills",
+        BookOpen,
+        "Des méthodes toutes prêtes que l'agent suit pour un type de travail.",
+      ],
+    ],
+  },
+  {
+    title: "Ce que l'agent peut faire",
+    tabs: [
+      [
+        "permissions",
+        "Dossiers et autorisations",
+        ShieldCheck,
+        "Où l'agent travaille, et ce qu'il doit te demander avant d'agir.",
+      ],
+      ["tools", "Tools", Wrench, "Les outils que l'agent peut utiliser sur cet ordinateur."],
+      ["web", "Web", Globe, "La recherche et la lecture de pages sur internet."],
+    ],
+  },
+  {
+    title: "Extensions et automatismes",
+    tabs: [
+      ["plugins", "Plugins", Blocks, "Des fonctions à ajouter à Agion, ou à retirer."],
+      [
+        "mcp",
+        "Serveurs MCP",
+        Plug,
+        "Pour relier l'agent à d'autres logiciels : GitHub, Gmail, Blender…",
+      ],
+      [
+        "hooks",
+        "Hooks",
+        Webhook,
+        "Des commandes lancées toutes seules quand l'agent modifie des fichiers : formatage, tests…",
+      ],
+      [
+        "tasks",
+        "Tâches planifiées",
+        CalendarClock,
+        "Des demandes que l'agent lance tout seul, à l'heure de ton choix.",
+      ],
+    ],
+  },
 ];
-const TABS = GROUPS.flat();
+const TABS = GROUPS.flatMap((group) => group.tabs);
 
 interface Props {
   config: Config;
   initialTab: SettingsTab;
   models: ModelCandidate[];
+  /** Models of each connection, by its id. */
+  apiModels: Record<string, ApiProbe>;
   appInfo: AppInfo | null;
   onClose: () => void;
   /** Resolves with the config as stored, and whether the running local server must restart. */
@@ -71,6 +181,7 @@ export function SettingsDialog({
   config,
   initialTab,
   models,
+  apiModels,
   appInfo,
   onClose,
   onSave,
@@ -81,6 +192,7 @@ export function SettingsDialog({
   const settings = useSettingsDraft(config, onSave, onRestartServer);
   const { draft, setDraft, dirty, saving, error, restart, restarting } = settings;
   const [tab, setTab] = useState(initialTab);
+  const current = TABS.find(([id]) => id === tab);
   const expert = draft.ui.expert_mode;
   const props = { draft, update: setDraft, expert };
   const [confirmClose, setConfirmClose] = useState(false);
@@ -92,11 +204,17 @@ export function SettingsDialog({
   /** The setting whose connection was opened to reach it: one try, never a loop. */
   const opened = useRef<SettingEntry | null>(null);
   const [lookAgain, setLookAgain] = useState(0);
+  /** A setting is looked for from the start of its tab, not from the page open there. */
+  const [visit, setVisit] = useState(0);
 
   const requestClose = () => (dirty ? setConfirmClose(true) : onClose());
 
+  /** What every online connection has is shown on the one in use, in either page. */
+  const tabOf = (entry: SettingEntry) =>
+    entry.connection === "api" ? modelsTab(draft) : entry.tab;
   const openSetting = (entry: SettingEntry) => {
-    setTab(entry.tab);
+    setTab(tabOf(entry));
+    setVisit((count) => count + 1);
     if (entry.expert && !expert) {
       setDraft((value) => ({ ...value, ui: { ...value.ui, expert_mode: true } }));
     }
@@ -117,9 +235,11 @@ export function SettingsDialog({
     const own = named(sought.label);
     if (!own && sought.connection && opened.current !== sought) {
       opened.current = sought;
-      const connection = content.current?.querySelector<HTMLElement>(
-        `[data-connection="${sought.connection}"]`,
-      );
+      const kind = `[data-connection="${sought.connection}"]`;
+      // The one in use rather than the first of its kind.
+      const connection =
+        content.current?.querySelector<HTMLElement>(`${kind}[aria-current="true"]`) ??
+        content.current?.querySelector<HTMLElement>(kind);
       if (connection) {
         connection.click();
         setLookAgain((count) => count + 1);
@@ -174,7 +294,7 @@ export function SettingsDialog({
                 >
                   {entry.label}
                   <span className="settings__result-tab">
-                    {TABS.find(([id]) => id === entry.tab)?.[1]}
+                    {TABS.find(([id]) => id === tabOf(entry))?.[1]}
                     {entry.expert && ", avancé"}
                   </span>
                 </button>
@@ -182,8 +302,14 @@ export function SettingsDialog({
             </div>
           ) : (
             GROUPS.map((group) => (
-              <div className="settings__group" key={group[0][0]}>
-                {group.map(([id, label, Icon]) => (
+              <div
+                className="settings__group"
+                role="group"
+                aria-label={group.title}
+                key={group.title}
+              >
+                <p className="settings__group-title">{group.title}</p>
+                {group.tabs.map(([id, label, Icon]) => (
                   <button
                     type="button"
                     key={id}
@@ -221,12 +347,14 @@ export function SettingsDialog({
           >
             <X size={16} aria-hidden />
           </button>
-          <div className="settings__content" key={tab} ref={content}>
-            <h2 className="settings__title">{TABS.find(([id]) => id === tab)?.[1]}</h2>
+          <div className="settings__content" key={`${tab} ${visit}`} ref={content}>
+            <h2 className="settings__title">{current?.[1]}</h2>
+            <p className="settings__intro">{current?.[3]}</p>
             <TabContent
               tab={tab}
               props={props}
               models={models}
+              apiModels={apiModels}
               appInfo={appInfo}
               onRefreshModels={onRefreshModels}
               onOpenServer={onOpenServer}
@@ -291,6 +419,7 @@ function TabContent({
   tab,
   props,
   models,
+  apiModels,
   appInfo,
   onRefreshModels,
   onOpenServer,
@@ -298,24 +427,41 @@ function TabContent({
   tab: SettingsTab;
   props: TabProps;
   models: ModelCandidate[];
+  apiModels: Record<string, ApiProbe>;
   appInfo: AppInfo | null;
   onRefreshModels: () => Promise<void>;
   onOpenServer: () => void;
 }) {
   switch (tab) {
     case "models":
+    case "providers":
       return (
         <ModelsTab
           {...props}
+          providers={tab === "providers"}
           models={models}
           onRefreshModels={onRefreshModels}
           onOpenServer={onOpenServer}
         />
       );
     case "agent":
-      return <AgentTab {...props} />;
+      return <AgentTab {...props} apiModels={apiModels} models={models} />;
     case "tools":
       return <ToolsTab {...props} />;
+    case "subagents":
+      return <SubagentModels {...props} apiModels={apiModels} />;
+    case "mcp":
+      return <McpServers {...props} />;
+    case "review":
+      return <ReviewTab {...props} apiModels={apiModels} />;
+    case "hooks":
+      return <HooksTab {...props} />;
+    case "voice":
+      return <VoiceTab {...props} />;
+    case "instructions":
+      return <InstructionsTab {...props} />;
+    case "appearance":
+      return <AppearanceTab {...props} />;
     case "web":
       return <WebTab {...props} />;
     case "skills":

@@ -1,12 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
+/** The conversation shown at a point of the window, given in physical pixels. */
+function sessionAt({ x, y }: { x: number; y: number }): string | null {
+  const scale = window.devicePixelRatio;
+  const pane = document
+    .elementFromPoint(x / scale, y / scale)
+    ?.closest<HTMLElement>("[data-session]");
+  return pane?.dataset.session ?? null;
+}
+
 /**
  * Files dropped anywhere on the window. The webview gives their paths, which a
- * browser drop never does. Returns whether files are being dragged over it.
+ * browser drop never does. Returns the conversation they are dragged over, null
+ * elsewhere on the window, and false while nothing is dragged.
  */
-export function useFileDrop(onDrop: (paths: string[]) => void): boolean {
-  const [over, setOver] = useState(false);
+export function useFileDrop(
+  onDrop: (paths: string[], session: string | null) => void,
+): string | null | false {
+  const [over, setOver] = useState<string | null | false>(false);
   const latest = useRef(onDrop);
   latest.current = onDrop;
 
@@ -17,11 +29,17 @@ export function useFileDrop(onDrop: (paths: string[]) => void): boolean {
       getCurrentWebview()
         .onDragDropEvent((event) => {
           const payload = event.payload;
-          if (payload.type === "enter") setOver(payload.paths.length > 0);
-          else if (payload.type === "leave") setOver(false);
+          if (payload.type === "enter") {
+            setOver(payload.paths.length > 0 && sessionAt(payload.position));
+          } else if (payload.type === "over") {
+            const session = sessionAt(payload.position);
+            setOver((previous) => previous !== false && session);
+          } else if (payload.type === "leave") setOver(false);
           else if (payload.type === "drop") {
             setOver(false);
-            if (payload.paths.length > 0) latest.current(payload.paths);
+            if (payload.paths.length > 0) {
+              latest.current(payload.paths, sessionAt(payload.position));
+            }
           }
         })
         .then((stop) => (cancelled ? stop() : (unlisten = stop)))

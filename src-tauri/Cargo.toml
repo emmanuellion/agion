@@ -45,6 +45,8 @@ regex = "1"
 scraper = "0.23"
 trash = "5"
 url = "2"
+# The QR code that opens Agion on a phone. No dependency of its own.
+qrcodegen = "1.8"
 percent-encoding = "2"
 # PKCE (S256) for the OAuth sign-in of MCP servers.
 sha2 = "0.10"
@@ -52,6 +54,10 @@ sha2 = "0.10"
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect"] }
 # Text clipboard, on the three systems.
 arboard = { version = "3", default-features = false }
+# The terminal beside a conversation: ConPTY on Windows, a pty elsewhere.
+portable-pty = "0.9"
+# The folder picker, on its own thread: the dialog plugin's one never opened here.
+rfd = "0.18"
 
 [profile.release]
 codegen-units = 1
@@ -74,6 +80,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_JobObjects",
     "Win32_System_Pipes",
     "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 # Also in the tree through tauri: the text recognition built into Windows.
 windows = { version = "0.62", features = ["Foundation", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }

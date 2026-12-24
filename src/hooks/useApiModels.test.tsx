@@ -18,10 +18,12 @@ function profile(base_url: string): ApiProfile {
     model: "",
     context_window: 0,
     keep_reasoning: false,
-    vision: false,
+    text_only: false,
     max_steps: 0,
     max_tokens: 0,
     headers: {},
+    messages_api: false,
+    models: null,
   };
 }
 
@@ -29,6 +31,8 @@ test("models of a service the profile no longer points to are forgotten", async 
   testApiConnection.mockResolvedValueOnce({
     models: ["ancien"],
     context_windows: {},
+    text_only: [],
+    messages_only: [],
     latency_ms: 1,
   });
   const { result, rerender } = renderHook(({ profiles }) => useApiModels(profiles), {
@@ -45,7 +49,13 @@ test("models of a service the profile no longer points to are forgotten", async 
 
 test("renaming a profile keeps its models without asking again", async () => {
   testApiConnection.mockReset();
-  testApiConnection.mockResolvedValueOnce({ models: ["m"], context_windows: {}, latency_ms: 1 });
+  testApiConnection.mockResolvedValueOnce({
+    models: ["m"],
+    context_windows: {},
+    text_only: [],
+    messages_only: [],
+    latency_ms: 1,
+  });
   const { result, rerender } = renderHook(({ profiles }) => useApiModels(profiles), {
     initialProps: { profiles: [profile("http://a")] },
   });
@@ -54,4 +64,25 @@ test("renaming a profile keeps its models without asking again", async () => {
   await act(async () => {});
   expect(result.current.p1?.models).toEqual(["m"]);
   expect(testApiConnection).toHaveBeenCalledTimes(1);
+});
+
+test("the models of the last time are there while the service does not answer", async () => {
+  testApiConnection.mockReset();
+  testApiConnection.mockResolvedValueOnce({
+    models: ["m"],
+    context_windows: {},
+    text_only: [],
+    messages_only: [],
+    latency_ms: 1,
+  });
+  const props = { initialProps: { profiles: [{ ...profile("http://c"), api_key: "sk-secret" }] } };
+  const first = renderHook(({ profiles }) => useApiModels(profiles), props);
+  await act(async () => {});
+  first.unmount();
+  testApiConnection.mockRejectedValueOnce(new Error("injoignable"));
+  const { result } = renderHook(({ profiles }) => useApiModels(profiles), props);
+  await act(async () => {});
+  expect(result.current.p1?.models).toEqual(["m"]);
+  // The key stays in the settings file.
+  expect(JSON.stringify(localStorage)).not.toContain("sk-secret");
 });

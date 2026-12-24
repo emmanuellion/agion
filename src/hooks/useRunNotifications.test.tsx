@@ -49,7 +49,7 @@ afterEach(() => vi.restoreAllMocks());
 function setup(onOpen = vi.fn()) {
   return renderHook(
     ({ runs, failed }: { runs: Record<string, RunMark>; failed: boolean }) =>
-      useRunNotifications(runs, sessions, failed, onOpen),
+      useRunNotifications(runs, sessions, () => failed, onOpen),
     { initialProps: { runs: {}, failed: false } },
   );
 }

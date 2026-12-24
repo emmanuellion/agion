@@ -205,11 +205,7 @@ async fn allowed(ctx: &ToolContext, url: &str) -> Result<(), String> {
         "about" | "data" | "blob" => Ok(()),
         "file" => {
             let path = parsed.to_file_path().map_err(|_| "chemin local invalide".to_string())?;
-            let resolved = ctx.guard.resolve(&path.to_string_lossy())?;
-            if resolved.outside {
-                return Err("le navigateur n'ouvre que les fichiers du workspace".into());
-            }
-            Ok(())
+            ctx.guard.resolve(&path.to_string_lossy()).map(|_| ())
         }
         other => Err(format!("adresse {other}: refusée")),
     }
@@ -301,7 +297,7 @@ impl Browser {
             .stderr(Stdio::null())
             .kill_on_drop(true);
         if !visible {
-            command.arg("--headless");
+            command.arg("--headless").arg("--mute-audio");
         }
         command.arg("about:blank");
         let mut child = command.spawn().map_err(|e| format!("navigateur impossible à lancer : {e}"))?;

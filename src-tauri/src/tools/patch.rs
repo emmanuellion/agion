@@ -129,6 +129,7 @@ type Write = (PathBuf, Option<String>);
 /// Applies every hunk by matching its context lines, ignoring the numbers in
 /// the @@ header. Nothing is written unless every hunk of every file fits.
 fn apply_by_context(ctx: &ToolContext, root: &Path, patch: &str) -> Result<Vec<String>, String> {
+    let _editing = super::files::editing();
     let mut writes: Vec<Write> = Vec::new();
     // A second section on a file would reread the disk and its write would
     // silently drop the first one's changes.

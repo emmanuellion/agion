@@ -1,11 +1,13 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, type Channel } from "@tauri-apps/api/core";
 import type {
   ApiCredit,
   ApiProbe,
   ApiProfile,
+  ClaudeStatus,
   AppInfo,
   Attachment,
   BackupInfo,
+  Compacted,
   Config,
   FilePreview,
   McpAuthStatus,
@@ -21,7 +23,12 @@ import type {
   SearchHit,
   ServerStatus,
   Session,
+  PullDetail,
+  PullList,
+  PullNote,
+  PullVerdict,
   SessionCost,
+  SessionModel,
   SessionSummary,
   Plugin,
   InstalledPlugin,
@@ -29,8 +36,11 @@ import type {
   TaskRun,
   ToolInfo,
   UsageSummary,
+  VoiceResult,
+  VoiceStatus,
   WorkspaceTreeEntry,
 } from "./types";
+import { CLAUDE_CODE } from "./models";
 
 export const api = {
   getConfig: () => invoke<Config>("get_config"),
@@ -55,8 +65,39 @@ export const api = {
   getTaskRuns: () => invoke<Record<string, TaskRun>>("get_task_runs"),
   /** Starts the task now, as the form has it; gives the id of its conversation. */
   runTaskNow: (task: ScheduledTask) => invoke<string>("run_task_now", { task }),
-  workspaceTree: (sessionId: string | null, path?: string, depth = 2) =>
-    invoke<WorkspaceTreeEntry[]>("workspace_tree", { path, depth, sessionId }),
+  /** One folder of the workspace, the root without `path`. */
+  workspaceTree: (sessionId: string | null, path?: string) =>
+    invoke<WorkspaceTreeEntry[]>("workspace_tree", { path, sessionId }),
+  /** Changes when the file does; null once it is gone. */
+  fileStamp: (path: string, sessionId: string | null) =>
+    invoke<string | null>("file_stamp", { path, sessionId }),
+  /** Its text before the conversation: empty when it created it, null when unknown. */
+  fileBefore: (path: string, sessionId: string) =>
+    invoke<string | null>("file_before", { path, sessionId }),
+  /** Files the agent changed in the conversation, the last one first. */
+  changedFiles: (sessionId: string) =>
+    invoke<{ path: string; at: number }[]>("changed_files", { sessionId }),
+  /** Branch of the conversation's folder; null outside a git repository. */
+  gitState: (sessionId: string) =>
+    invoke<{ branch: string; changed: number | null } | null>("git_state", { sessionId }),
+  /** `output` receives what the shell writes, then an empty block at its end. */
+  terminalOpen: (sessionId: string, cols: number, rows: number, output: Channel<ArrayBuffer>) =>
+    invoke<void>("terminal_open", { sessionId, cols, rows, output }),
+  terminalWrite: (sessionId: string, text: string) =>
+    invoke<void>("terminal_write", { sessionId, text }),
+  terminalResize: (sessionId: string, cols: number, rows: number) =>
+    invoke<void>("terminal_resize", { sessionId, cols, rows }),
+  terminalClose: (sessionId: string) => invoke<void>("terminal_close", { sessionId }),
+  voiceStatus: () => invoke<VoiceStatus>("voice_status"),
+  voiceStart: () => invoke<VoiceStatus>("voice_start"),
+  /** Adds a chunk of recorded audio (base64 f32le, 16 kHz mono); `last` transcribes all of it. */
+  voiceTranscribe: (session: number, chunk: string, language: string, last: boolean) =>
+    invoke<VoiceResult>("voice_transcribe", { session, chunk, language, last }),
+  voiceCancel: (session: number) => invoke<void>("voice_cancel", { session }),
+  /** The Claude Code of this computer; null when there is none. */
+  claudeCodeStatus: () => invoke<ClaudeStatus | null>("claude_code_status"),
+  claudeCodeModels: () =>
+    invoke<ApiProbe>("test_api_connection", { baseUrl: CLAUDE_CODE, apiKey: "", headers: {} }),
   testApiConnection: ({ base_url, api_key, headers }: ApiProfile) =>
     invoke<ApiProbe>("test_api_connection", {
       baseUrl: base_url,
@@ -84,6 +125,11 @@ export const api = {
   installPlugin: (source: string) => invoke<InstalledPlugin>("install_plugin", { source }),
   deletePlugin: (name: string) => invoke<void>("delete_plugin", { name }),
   importModel: (path: string) => invoke<Config>("import_model", { path }),
+  /** The native folder picker: the chosen folder, or null when closed. */
+  pickFolder: () => invoke<string | null>("pick_folder"),
+  /** The native file picker: the chosen files, empty when closed. */
+  pickFile: (extensions: string[] | null = null, multiple = false) =>
+    invoke<string[]>("pick_file", { extensions, multiple }),
 
   serverStatus: () => invoke<ServerStatus>("server_status"),
   serverLogs: (limit = 200) => invoke<string>("server_logs", { limit }),
@@ -92,14 +138,50 @@ export const api = {
   serverRestart: () => invoke<ServerStatus>("server_restart"),
 
   listSessions: () => invoke<SessionSummary[]>("list_sessions"),
-  createSession: () => invoke<Session>("create_session"),
+  createSession: (chat = false) => invoke<Session>("create_session", { chat }),
   getSession: (id: string) => invoke<Session>("get_session", { id }),
+  /** With `before`, only what came before this message of the user. */
+  duplicateSession: (id: string, before?: string) =>
+    invoke<Session>("duplicate_session", { id, before }),
+  startWorktree: (id: string) => invoke<Session>("start_worktree", { id }),
+  leaveWorktree: (id: string) => invoke<Session>("leave_worktree", { id }),
+  /** Files of the project whose path holds the text. */
+  findFiles: (sessionId: string, query: string) =>
+    invoke<string[]>("find_files", { sessionId, query }),
+  listPulls: (sessionId: string) => invoke<PullList>("list_pulls", { sessionId }),
+  readPull: (sessionId: string, number: number) =>
+    invoke<PullDetail>("read_pull", { sessionId, number }),
+  /** Sends the branch, then gives the address of the new pull request. */
+  createPull: (sessionId: string, title: string, body: string, base: string, draft: boolean) =>
+    invoke<string>("create_pull", { sessionId, title, body, base, draft }),
+  reviewPull: (
+    sessionId: string,
+    number: number,
+    event: PullVerdict,
+    body: string,
+    notes: PullNote[],
+  ) => invoke<void>("review_pull", { sessionId, number, event, body, notes }),
+  /** Null while it is off. */
+  phoneStatus: () =>
+    invoke<{ url: string; qr: string[]; error: string | null } | null>("phone_status"),
   deleteSession: (id: string) => invoke<void>("delete_session", { id }),
   renameSession: (id: string, title: string) => invoke<Session>("rename_session", { id, title }),
+  rewindSession: (id: string, messageId: string) =>
+    invoke<Session>("rewind_session", { id, messageId }),
   setSessionWorkspace: (id: string, workspace: string | null) =>
     invoke<Session>("set_session_workspace", { id, workspace }),
+  setSessionModel: (id: string, choice: SessionModel) =>
+    invoke<Session>("set_session_model", { id, choice }),
+  setSessionGoal: (id: string, goal: string | null) =>
+    invoke<Session>("set_session_goal", { id, goal }),
+  /** The interface is alive: the backend reloads the window when it stops answering. */
+  uiSeen: () => invoke<void>("ui_seen"),
+  /** Conversations generating now, read again after the window was reloaded. */
+  runningSessions: () => invoke<string[]>("running_sessions"),
   setSessionPinned: (id: string, pinned: boolean) =>
     invoke<Session>("set_session_pinned", { id, pinned }),
+  setSessionColor: (id: string, color: string | null) =>
+    invoke<Session>("set_session_color", { id, color }),
   setSessionCollection: (id: string, collection: string | null) =>
     invoke<Session>("set_session_collection", { id, collection }),
   /** A null name dissolves the collection; its conversations stay. */
@@ -118,12 +200,19 @@ export const api = {
   previewFile: (path: string, sessionId: string | null) =>
     invoke<FilePreview>("preview_file", { path, sessionId }),
 
+  /** Address of a page to show beside the conversation: one of its files, or a site it runs. */
+  livePage: (page: string, sessionId: string | null) =>
+    invoke<string>("live_page", { page, sessionId }),
+
   listMemories: () => invoke<MemoryEntry[]>("list_memories"),
   readMemory: (name: string) => invoke<string>("read_memory", { name }),
   saveMemory: (name: string, content: string) =>
     invoke<MemoryEntry>("save_memory", { name, content }),
   deleteMemory: (name: string) => invoke<void>("delete_memory", { name }),
   regenerate: (sessionId: string) => invoke<void>("regenerate", { sessionId }),
+  /** Has `model` summarise the conversation, before it takes it over. */
+  compactSession: (sessionId: string, model: Config["model"], focus?: string) =>
+    invoke<Compacted>("compact_session", { sessionId, model, focus }),
   cancelRun: (sessionId: string) => invoke<void>("cancel_run", { sessionId }),
   /** `choice`: the value of the server's answer picked, when it offered some. */
   resolveApproval: (callId: string, allow: boolean, choice?: string) =>

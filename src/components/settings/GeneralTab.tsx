@@ -1,23 +1,11 @@
 import { useEffect, useState } from "react";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
-import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { Trash2 } from "lucide-react";
-import type { AppInfo, ChatWidth, Starter, Theme } from "../../lib/types";
+import type { AppInfo } from "../../lib/types";
 import { errorMessage } from "../../lib/api";
-import { Section, Segmented, Toggle, patchAgent, type TabProps } from "./fields";
-
-const THEMES: Array<{ id: Theme; label: string }> = [
-  { id: "system", label: "Comme le système" },
-  { id: "light", label: "Clair" },
-  { id: "dark", label: "Sombre" },
-];
-
-const WIDTHS: Array<{ id: ChatWidth; label: string }> = [
-  { id: "narrow", label: "Étroite" },
-  { id: "medium", label: "Moyenne" },
-  { id: "large", label: "Large" },
-];
+import { chime } from "../../lib/chime";
+import { Phone } from "./Phone";
+import { Section, Toggle, type TabProps } from "./fields";
 
 export function GeneralTab({
   draft,
@@ -25,77 +13,16 @@ export function GeneralTab({
   expert,
   appInfo,
 }: TabProps & { appInfo: AppInfo | null }) {
-  const pickWorkspace = async () => {
-    const picked = await open({ multiple: false, directory: true });
-    if (typeof picked === "string") patchAgent(update, { workspace: picked });
-  };
-
   const folders: Array<[string, string | null | undefined]> = [
     ["Données de l'application", appInfo?.data_dir],
-    ["Espace de travail", appInfo?.workspace],
-    ["Modèles", appInfo?.models_dir],
+    ["Workspace", appInfo?.workspace],
+    ["Models", appInfo?.models_dir],
     ["Journaux du serveur", appInfo?.logs_dir],
     ["Journal d'audit", appInfo?.audit_log],
   ];
 
   return (
     <>
-      <Section title="Apparence">
-        <div className="field">
-          <span className="field__label">Thème</span>
-          <Segmented
-            label="Thème"
-            value={draft.ui.theme}
-            options={THEMES}
-            onChange={(theme) => update((config) => ({ ...config, ui: { ...config.ui, theme } }))}
-          />
-        </div>
-        <div className="field">
-          <span className="field__label">Largeur de la conversation</span>
-          <Segmented
-            label="Largeur de la conversation"
-            value={draft.ui.chat_width}
-            options={WIDTHS}
-            onChange={(chat_width) =>
-              update((config) => ({
-                ...config,
-                ui: { ...config.ui, chat_width },
-              }))
-            }
-          />
-          <span className="hint">Elle ne dépasse jamais la fenêtre.</span>
-        </div>
-      </Section>
-
-      <Section
-        title="Suggestions d'accueil"
-        description="Les demandes proposées sous la zone de saisie d'une conversation vide. Six au plus ; une suggestion sans bouton ou sans demande n'est pas gardée."
-      >
-        <StartersEditor
-          starters={draft.ui.starters}
-          onChange={(starters) =>
-            update((config) => ({ ...config, ui: { ...config.ui, starters } }))
-          }
-        />
-      </Section>
-
-      <Section
-        title="Espace de travail"
-        description="Dossier par défaut des nouvelles conversations. Chacune peut choisir le sien dans la barre du haut."
-      >
-        <div className="field-row">
-          <input
-            value={draft.agent.workspace}
-            aria-label="Espace de travail"
-            spellCheck={false}
-            onChange={(event) => patchAgent(update, { workspace: event.target.value })}
-          />
-          <button type="button" className="button" onClick={() => void pickWorkspace()}>
-            Choisir
-          </button>
-        </div>
-      </Section>
-
       <Section
         title="Démarrage et arrière-plan"
         description="Pour que les tâches planifiées partent à leur heure sans avoir à garder la fenêtre ouverte."
@@ -110,6 +37,21 @@ export function GeneralTab({
           description="Tant qu'une tâche planifiée est active, fermer la fenêtre ne quitte plus Agion. Une icône reste dans la barre des menus ou la zone de notification, pour le rouvrir ou le quitter."
         />
       </Section>
+
+      <Section title="Sons" description="Pour savoir où en est l'agent sans regarder la fenêtre.">
+        <Toggle
+          checked={draft.ui.sounds}
+          onChange={(sounds) => {
+            // Heard at once, to know what is being turned on.
+            if (sounds) chime("done");
+            update((config) => ({ ...config, ui: { ...config.ui, sounds } }));
+          }}
+          label="Jouer un son à la fin d'une réponse"
+          description="Un autre son prévient quand l'agent attend ta validation."
+        />
+      </Section>
+
+      <Phone draft={draft} update={update} />
 
       <Section title="Mises à jour">
         <Toggle
@@ -195,63 +137,6 @@ function LoginToggle() {
         description="Appliqué tout de suite, sans « Enregistrer ». Avec l'option ci-dessous et une tâche planifiée active, Agion démarre alors sans fenêtre."
       />
       {error && <p className="form-error">{error}</p>}
-    </>
-  );
-}
-
-const MAX_STARTERS = 6;
-
-/** One row per suggestion: the text of its button, then what it writes in the composer. */
-function StartersEditor({
-  starters,
-  onChange,
-}: {
-  starters: Starter[];
-  onChange: (next: Starter[]) => void;
-}) {
-  const patch = (index: number, change: Partial<Starter>) =>
-    onChange(starters.map((item, at) => (at === index ? { ...item, ...change } : item)));
-  return (
-    <>
-      {starters.length > 0 && (
-        <ul className="starter-list">
-          {starters.map((starter, index) => (
-            <li key={index} className="starter-edit">
-              <input
-                value={starter.label}
-                maxLength={40}
-                placeholder="Texte du bouton"
-                aria-label={`Bouton de la suggestion ${index + 1}`}
-                onChange={(event) => patch(index, { label: event.target.value })}
-              />
-              <input
-                value={starter.text}
-                maxLength={2000}
-                placeholder="Demande écrite dans la zone de saisie"
-                aria-label={`Demande de la suggestion ${index + 1}`}
-                onChange={(event) => patch(index, { text: event.target.value })}
-              />
-              <button
-                type="button"
-                className="icon-button"
-                title="Supprimer"
-                aria-label={`Supprimer la suggestion ${index + 1}`}
-                onClick={() => onChange(starters.filter((_, at) => at !== index))}
-              >
-                <Trash2 size={15} aria-hidden />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <button
-        type="button"
-        className="button"
-        disabled={starters.length >= MAX_STARTERS}
-        onClick={() => onChange([...starters, { label: "", text: "" }])}
-      >
-        Ajouter une suggestion
-      </button>
     </>
   );
 }

@@ -69,6 +69,8 @@ beforeEach(() => {
   calls = [];
   backend = {
     get_config: () => CONFIG,
+    ui_seen: () => undefined,
+    running_sessions: () => [],
     get_app_info: () =>
       ({
         model: { path: "/m/petit.gguf", exists: true, size: 1, name: "petit", error: null },
@@ -211,6 +213,8 @@ test("undoing an operation that later ones touched asks first", async () => {
     label,
     created_at: 0,
     restored: false,
+    session: "a",
+    command: false,
     undoable: true,
     paths: ["/ws/notes.txt"],
     later,
@@ -235,6 +239,104 @@ test("undoing an operation that later ones touched asks first", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Annuler « modifier notes.txt »" }));
   await waitFor(() => expect(called("undo_backup")).toHaveLength(2));
   expect(called("undo_backup")[1][1]).toEqual({ id: "b2" });
+});
+
+/** A conversation where the agent wrote a page. */
+function withPage(): Session {
+  return {
+    ...SESSION,
+    messages: [
+      { id: "u1", role: "user", content: "Fais une page", created_at: 10 },
+      {
+        id: "t1",
+        role: "tool",
+        content: JSON.stringify({ ok: true, result: { path: "site/index.html", created: true } }),
+        created_at: 20,
+        meta: { tool: "write_file", risk: "write", summary: "Écrire la page" },
+      },
+      { id: "r1", role: "assistant", content: "La page est prête.", created_at: 30 },
+    ],
+  };
+}
+
+test("a finished request shows its files, and undoes them once confirmed", async () => {
+  const entry = (id: string, created_at: number, restored: boolean): BackupInfo => ({
+    id,
+    label: "écriture de fichier",
+    created_at,
+    restored,
+    session: "a",
+    command: false,
+    undoable: true,
+    paths: [`/ws/${id}`],
+    later: [],
+  });
+  let undone = false;
+  backend.get_session = withPage;
+  backend.list_backups = () => [entry("b2", 16, undone), entry("b1", 15, undone)];
+  backend.undo_backup = () => ((undone = true), "ok");
+  await opened();
+  const card = await screen.findByRole("region", { name: "Résultat du travail" });
+  expect(within(card).getByRole("heading").textContent).toBe("1 fichier créé");
+  fireEvent.click(await within(card).findByRole("button", { name: "Annuler ces modifications" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(called("undo_backup")).toHaveLength(0);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Annuler les modifications" }));
+  // The latest first: the oldest state is the one that stays.
+  await waitFor(() =>
+    expect(called("undo_backup").map(([, args]) => args.id)).toEqual(["b2", "b1"]),
+  );
+  expect(await within(card).findByText("Modifications annulées")).toBeTruthy();
+});
+
+test("the page of a conversation shows beside it, or says why it cannot", async () => {
+  backend.get_session = withPage;
+  backend.live_page = () => "http://127.0.0.1:5000/site/index.html";
+  await opened();
+  fireEvent.click(await screen.findByRole("button", { name: "Voir la page" }));
+  const frame = await screen.findByTitle("Aperçu de site/index.html");
+  expect(frame.getAttribute("src")).toBe("http://127.0.0.1:5000/site/index.html");
+  // It may run its scripts, never take the place of Agion.
+  expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-same-origin allow-forms");
+  expect(called("live_page")[0][1]).toEqual({ page: "site/index.html", sessionId: "a" });
+
+  backend.live_page = () => {
+    throw "cette page n'existe plus";
+  };
+  fireEvent.click(screen.getByRole("button", { name: "Recharger la page" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("cette page n'existe plus");
+});
+
+test("an empty conversation offers the latest ones, and what waits for the user first", async () => {
+  const item = (id: string, title: string, updated_at: number) => ({
+    id,
+    title,
+    created_at: 0,
+    updated_at,
+    message_count: 2,
+    preview: "",
+    result: `Résultat de ${title}`,
+  });
+  backend.list_sessions = () => [
+    { id: "a", title: "Vide", created_at: 0, updated_at: 9, message_count: 0, preview: "" },
+    item("b", "Budget", 1),
+    item("c", "Voyage", 2),
+    item("d", "Site", 3),
+  ];
+  await opened();
+  const recent = await screen.findByRole("region", { name: "Reprendre" });
+  const titles = () =>
+    within(recent)
+      .getAllByRole("button")
+      .map((button) => button.querySelector(".tile__title")?.textContent);
+  expect(titles()).toEqual(["Site", "Voyage", "Budget"]);
+  expect(within(recent).getByText("Résultat de Site")).toBeTruthy();
+
+  emit("agion://agent", { type: "run_started", session_id: "c" });
+  const active = await screen.findByRole("region", { name: "En ce moment" });
+  expect(within(active).getByRole("button").textContent).toContain("VoyageEn cours");
+  // Listed once.
+  expect(titles()).toEqual(["Site", "Budget"]);
 });
 
 test("a scheduled task that could not start is said in a toast", async () => {
@@ -266,7 +368,7 @@ test("Toujours autoriser saves the rule before it lets the call go", async () =>
   backend.save_config = (args) => (args as { config: Config }).config;
   backend.resolve_approval = () => null;
   await opened();
-  const always = { tool: "write_file", target: "", folder: "", label: "l'outil « Écrire »" };
+  const always = { tool: "write_file", target: "", folder: "", label: "le tool « Écrire »" };
   emit("agion://agent", {
     type: "approval_request",
     session_id: "a",
@@ -285,4 +387,241 @@ test("Toujours autoriser saves the rule before it lets the call go", async () =>
   const saved = called("save_config")[0][1] as { config: Config };
   expect(saved.config.agent.always_allow).toEqual([always]);
   expect(called("resolve_approval")[0][1]).toMatchObject({ callId: "c1", allow: true });
+});
+
+test("requests of several sub-agents are answered one after the other", async () => {
+  backend.resolve_approval = () => null;
+  await opened();
+  const ask = (call_id: string, summary: string) =>
+    emit("agion://agent", {
+      type: "approval_request",
+      session_id: "a",
+      call_id,
+      name: "write_file",
+      args: { path: "a.txt", content: "x" },
+      risk: "write",
+      summary,
+      reason: "",
+    });
+  ask("c1", "Écrire « un »");
+  ask("c2", "Écrire « deux »");
+  ask("c3", "Écrire « trois »");
+  expect(screen.getByRole("heading", { name: "Écrire « un »" })).toBeTruthy();
+  // The second expires before its turn.
+  emit("agion://agent", {
+    type: "approval_resolved",
+    session_id: "a",
+    call_id: "c2",
+    allowed: false,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Autoriser" }));
+  expect(await screen.findByRole("heading", { name: "Écrire « trois »" })).toBeTruthy();
+  expect(called("resolve_approval")[0][1]).toMatchObject({ callId: "c1", allow: true });
+});
+
+test("Compact lists every connection, and switches only once the summary is written", async () => {
+  const profile = (id: string, name: string, model: string) => ({
+    id,
+    name,
+    base_url: `https://${id}.test/v1`,
+    api_key: "",
+    model,
+    context_window: 100_000,
+    keep_reasoning: false,
+    text_only: false,
+    max_steps: 0,
+    max_tokens: 0,
+    headers: {},
+    messages_api: false,
+    models: null,
+  });
+  const model: Config["model"] = {
+    provider: "api",
+    active_profile: "un",
+    profiles: [
+      profile("un", "Service un", "grand"),
+      profile("deux", "Service deux", "leger"),
+      { ...profile("trois", "Claude Code", "opus"), base_url: "claude-code:" },
+    ],
+  };
+  const message = { id: "m1", role: "user", content: "Range le dossier", created_at: 0 };
+  backend.get_config = () => ({ ...CONFIG, model });
+  backend.get_session = () => ({ ...SESSION, messages: [message] });
+  backend.save_config = (args) => (args as { config: Config }).config;
+  backend.set_session_model = (args) => ({ ...SESSION, choice: args.choice });
+  backend.compact_session = () => {
+    throw "Insufficient Balance";
+  };
+  await opened();
+  const pick = () => {
+    fireEvent.click(screen.getByRole("button", { name: "Compact" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "leger" }));
+  };
+  fireEvent.click(screen.getByRole("button", { name: "Compact" }));
+  expect(screen.getByRole("menuitem", { name: /grand.*Actuel/ })).toBeTruthy();
+  expect(screen.getByRole("menuitem", { name: "opus" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Compact" }));
+
+  // Refused: the conversation keeps its model, or the next message would send everything to the other.
+  pick();
+  expect(await screen.findByText("Insufficient Balance")).toBeTruthy();
+  expect(called("set_session_model")).toHaveLength(0);
+  expect(called("save_config")).toHaveLength(0);
+
+  backend.compact_session = () => ({ summarized_messages: 40, before: 90_000, after: 7_000 });
+  pick();
+  expect(await screen.findByText(/Elle continue avec leger/)).toBeTruthy();
+  expect(called("compact_session")[1][1]).toMatchObject({
+    sessionId: "a",
+    model: { provider: "api", active_profile: "deux" },
+  });
+  // The conversation takes the new model; the settings keep theirs.
+  expect(called("set_session_model")[0][1]).toMatchObject({
+    id: "a",
+    choice: { profile: "deux", model: "leger" },
+  });
+  expect(called("save_config")).toHaveLength(0);
+});
+
+test("compacting to another local file loads it first, without switching before the summary", async () => {
+  const model = { path: "/m/grand.gguf", name: "grand.gguf", size: 1, source: "" };
+  const message = { id: "m1", role: "user", content: "Range le dossier", created_at: 0 };
+  let config = { ...CONFIG, model: { ...CONFIG.model, provider: "api" } } as Config;
+  backend.get_config = () => config;
+  backend.list_models = () => [model];
+  backend.get_session = () => ({ ...SESSION, messages: [message] });
+  backend.save_config = (args) => (config = (args as { config: Config }).config);
+  backend.set_session_model = (args) => ({ ...SESSION, choice: args.choice });
+  backend.server_restart = () => ({ ...SERVER, state: "starting" });
+  backend.compact_session = () => ({ summarized_messages: 0, before: 10, after: 10 });
+  await opened();
+  fireEvent.click(screen.getByRole("button", { name: "Compact" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "grand" }));
+  expect(await screen.findByText(/Elle continue avec grand/)).toBeTruthy();
+  const order = calls
+    .map(([name]) => name)
+    .filter((name) => /save_config|restart|compact|set_session_model/.test(name));
+  expect(order).toEqual(["save_config", "server_restart", "compact_session", "set_session_model"]);
+  const saves = called("save_config").map(([, args]) => (args as { config: Config }).config);
+  expect(saves.map((item) => [item.model_path, item.model.provider])).toEqual([
+    ["/m/grand.gguf", "api"],
+  ]);
+  expect(called("set_session_model")[0][1]).toMatchObject({
+    id: "a",
+    choice: { profile: "local", model: "/m/grand.gguf" },
+  });
+});
+
+/** Three conversations in the list, each with its own first message. */
+function someConversations() {
+  const session = (id: string, title: string): Session => ({
+    ...SESSION,
+    id,
+    title,
+    messages: [{ id: `m-${id}`, role: "user", content: `Bonjour ${title}`, created_at: 0 }],
+  });
+  const all = [session("a", "Site perso"), session("b", "Budget"), session("c", "Voyage")];
+  backend.list_sessions = () => all.map((item) => ({ ...item, message_count: 1, preview: "" }));
+  backend.get_session = ({ id }) => all.find((item) => item.id === id);
+  backend.send_message = () => false;
+}
+
+/** jsdom has no layout: the panes are given one, 1000 px wide in all from x = 300. */
+function dragTo(title: string, x: number) {
+  const zone = document.querySelector<HTMLElement>(".panes")!;
+  zone.getBoundingClientRect = () => new DOMRect(300, 0, 1000, 800);
+  const panes = screen.getAllByRole("main");
+  const width = 1000 / panes.length;
+  panes.forEach((pane, index) => {
+    pane.getBoundingClientRect = () => new DOMRect(300 + index * width, 0, width, 800);
+  });
+  const row = screen.getByRole("navigation").querySelector(`[title^="${title}"]`)!;
+  const at = (type: string, clientX: number) =>
+    new MouseEvent(type, { bubbles: true, clientX, clientY: 100, button: 0 });
+  act(() => void row.dispatchEvent(at("pointerdown", 20)));
+  act(() => void window.dispatchEvent(at("pointermove", x)));
+  return () => act(() => void window.dispatchEvent(at("pointerup", x)));
+}
+
+test("a conversation dropped on the right opens beside, answers on its own, then separates", async () => {
+  localStorage.clear();
+  someConversations();
+  await opened();
+  const drop = dragTo("Budget", 1200);
+  expect(screen.getByText("Ouvrir ici")).toBeTruthy();
+  drop();
+
+  await screen.findByText("Bonjour Budget");
+  expect(screen.getByText("Bonjour Site perso")).toBeTruthy();
+  expect(screen.getByRole("group", { name: "Côte à côte : Site perso et Budget" })).toBeTruthy();
+
+  // Each side writes to its own conversation, and only shows its own run.
+  const [left, right] = screen.getAllByLabelText("Message") as HTMLTextAreaElement[];
+  write(right, "Fais le total");
+  await waitFor(() => expect(called("send_message")).toHaveLength(1));
+  expect(called("send_message")[0][1]).toMatchObject({ sessionId: "b", content: "Fais le total" });
+  // A local model answers one conversation at a time: the other side waits for its turn.
+  emit("agion://agent", { type: "run_finished", session_id: "b" });
+  write(left, "Range le dossier");
+  await waitFor(() => expect(called("send_message")).toHaveLength(2));
+  expect(called("send_message")[1][1]).toMatchObject({ sessionId: "a" });
+  emit("agion://agent", { type: "activity", session_id: "a", text: "Lit index.html" });
+  const [first, second] = screen.getAllByRole("main");
+  expect(within(first).getByText("Lit index.html")).toBeTruthy();
+  expect(within(second).queryByText("Lit index.html")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Séparer et fermer « Site perso »" }));
+  await waitFor(() => expect(screen.getAllByRole("main")).toHaveLength(1));
+  expect(screen.getByText("Bonjour Budget")).toBeTruthy();
+  expect(screen.queryByRole("group", { name: /Côte à côte/ })).toBeNull();
+});
+
+test("a third conversation opens between two, and closing one leaves the others", async () => {
+  localStorage.setItem("agion-splits", JSON.stringify([["a", "b"]]));
+  someConversations();
+  await opened();
+  await screen.findByText("Bonjour Budget");
+  const shown = () => screen.getAllByRole("main").map((pane) => pane.dataset.session);
+  dragTo("Voyage", 800)();
+  await screen.findByText("Bonjour Voyage");
+  expect(shown()).toEqual(["a", "c", "b"]);
+  expect(
+    screen.getByRole("group", { name: "Côte à côte : Site perso, Voyage et Budget" }),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Séparer et fermer « Voyage »" }));
+  await waitFor(() => expect(shown()).toEqual(["a", "b"]));
+  expect(JSON.parse(localStorage.getItem("agion-splits")!)).toEqual([["a", "b"]]);
+  localStorage.clear();
+});
+
+test("the edge between two conversations changes their widths, which are kept", async () => {
+  localStorage.setItem("agion-splits", JSON.stringify([["a", "b"]]));
+  someConversations();
+  await opened();
+  await screen.findByText("Bonjour Budget");
+  const flex = () => screen.getAllByRole("main").map((pane) => pane.style.flex);
+  const edge = screen.getByRole("separator");
+  vi.spyOn(document.querySelector(".panes")!, "clientWidth", "get").mockReturnValue(1001);
+  for (const pane of screen.getAllByRole("main"))
+    pane.getBoundingClientRect = () => new DOMRect(0, 0, 500, 800);
+  fireEvent.keyDown(edge, { key: "ArrowRight" });
+  expect(flex()).toEqual(["540 1 540px", "460 1 460px"]);
+  expect(JSON.parse(localStorage.getItem("agion-pane-sizes")!)).toEqual({
+    "a b": { widths: [540, 460], scrolls: false },
+  });
+  fireEvent.doubleClick(edge);
+  expect(flex()).toEqual(["", ""]);
+  localStorage.clear();
+});
+
+test("a pair comes back at the next start, and a drag outside changes nothing", async () => {
+  localStorage.setItem("agion-splits", JSON.stringify([["b", "a"]]));
+  someConversations();
+  await opened();
+  await screen.findByText("Bonjour Budget");
+  const titles = screen.getAllByRole("main").map((pane) => pane.dataset.session);
+  expect(titles).toEqual(["b", "a"]);
+  dragTo("Budget", 50)();
+  expect(screen.getAllByRole("main")).toHaveLength(2);
+  localStorage.clear();
 });

@@ -16,8 +16,8 @@ pub fn canonicalize(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Resolves every path the model gives us and guarantees it stays inside the
-/// workspace unless the user explicitly allowed otherwise.
+/// Resolves every path the model gives us and, in the restricted mode,
+/// guarantees it stays inside the workspace.
 #[derive(Clone, Debug)]
 pub struct PathGuard {
     pub workspace: PathBuf,
@@ -32,7 +32,6 @@ pub struct ResolvedPath {
     /// Path as requested by the model, used for operations that act on the
     /// link itself (deletion, for example).
     pub requested: PathBuf,
-    pub outside: bool,
 }
 
 impl PathGuard {
@@ -111,14 +110,9 @@ impl PathGuard {
             }
         }
 
-        let in_extra = self
-            .extra_allowed
-            .iter()
-            .any(|root| is_within(root, &resolved));
-        let outside = !is_within(&self.workspace, &resolved) && !in_extra;
-        if outside && !self.allow_outside {
+        if !self.allow_outside && !roots.iter().any(|root| is_within(root, &resolved)) {
             return Err(format!(
-                "accès refusé : {} est hors de l'espace de travail ({}). Indique à l'utilisateur le réglage : Réglages, Autorisations, dans les réglages avancés (dossiers accessibles, ou accès hors de l'espace de travail). L'espace de travail se change dans Réglages, Général.",
+                "accès refusé : {} est hors de l'espace de travail ({}). Indique à l'utilisateur le réglage : Réglages, Dossiers et autorisations, « Mode restreint ». L'espace de travail se change au même endroit.",
                 resolved.display(),
                 self.workspace.display()
             ));
@@ -127,7 +121,6 @@ impl PathGuard {
         Ok(ResolvedPath {
             path: resolved,
             requested: candidate,
-            outside,
         })
     }
 
@@ -232,7 +225,6 @@ mod tests {
         assert!(inside
             .path
             .starts_with(canonicalize(&tmp).unwrap()));
-        assert!(!inside.outside);
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
@@ -251,8 +243,8 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("agion-guard-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
         let guard = PathGuard::new(&tmp, true);
-        let outside = guard.resolve("/tmp").unwrap();
-        assert!(outside.outside);
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert!(guard.resolve(&elsewhere.path().to_string_lossy()).is_ok());
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
@@ -290,9 +282,6 @@ mod tests {
         std::fs::write(extra.path().join("ok.txt"), "x").unwrap();
         let guard =
             PathGuard::new(workspace.path(), false).allow_paths([extra.path().to_path_buf()]);
-        let resolved = guard
-            .resolve(&extra.path().join("ok.txt").to_string_lossy())
-            .unwrap();
-        assert!(!resolved.outside);
+        assert!(guard.resolve(&extra.path().join("ok.txt").to_string_lossy()).is_ok());
     }
 }

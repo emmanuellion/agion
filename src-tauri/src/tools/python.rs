@@ -346,7 +346,7 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
 
     // Python can modify many files; snapshot the workspace for undo.
     if !ctx.data_dir.starts_with(&ctx.workspace) {
-        ctx.backup(&[&ctx.workspace], "exécution Python");
+        ctx.backup(&[&ctx.workspace], crate::backup::PYTHON);
     }
 
     let (program, prefix, environment) = interpreter(ctx).await?;

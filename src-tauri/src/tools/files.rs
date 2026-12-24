@@ -284,6 +284,13 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
+/// Held from the reading of a file to its writing: of two agents in the same
+/// file, the second edits what the first wrote.
+pub(super) fn editing() -> std::sync::MutexGuard<'static, ()> {
+    static EDITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    EDITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub fn edit_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let raw = str_arg(args, "path")?;
     // One replacement, or several in one call with `edits`.
@@ -295,6 +302,7 @@ pub fn edit_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         return Err("50 remplacements maximum par appel".into());
     }
     let resolved = ctx.guard.resolve(&raw)?;
+    let _editing = editing();
     let meta = fs::metadata(&resolved.path).map_err(|e| format!("fichier introuvable : {e}"))?;
     if meta.len() > MAX_READ_BYTES {
         return Err("fichier trop volumineux pour une édition ciblée".into());
@@ -635,7 +643,7 @@ fn walk_files(dir: &Path, mut visit: impl FnMut(&Path) -> bool) {
 
 /// Calls `visit` on every entry under `dir` (not `dir` itself), skipping
 /// IGNORED_DIRS, until it returns false. Returns the unreadable entries.
-fn walk_entries(dir: &Path, max_depth: usize, mut visit: impl FnMut(&walkdir::DirEntry) -> bool) -> usize {
+pub(crate) fn walk_entries(dir: &Path, max_depth: usize, mut visit: impl FnMut(&walkdir::DirEntry) -> bool) -> usize {
     let walker = walkdir::WalkDir::new(dir)
         .follow_links(false)
         .max_depth(max_depth)
@@ -669,7 +677,7 @@ fn walk_entries(dir: &Path, max_depth: usize, mut visit: impl FnMut(&walkdir::Di
 
 /// What a glob filter is matched against: the path under `base` when the
 /// filter names folders, else the file name.
-fn glob_target(filter: &str, base: &Path, path: &Path) -> String {
+pub(super) fn glob_target(filter: &str, base: &Path, path: &Path) -> String {
     if filter.contains('/') || filter.contains('\\') {
         let relative = path.strip_prefix(base).unwrap_or(path);
         relative.to_string_lossy().replace('\\', "/")

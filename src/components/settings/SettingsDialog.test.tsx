@@ -16,8 +16,9 @@ function setup(restart = false, onRestartServer = vi.fn(async () => {})) {
     return (
       <SettingsDialog
         config={config}
-        initialTab="general"
+        initialTab="permissions"
         models={[]}
+        apiModels={{}}
         appInfo={null}
         onClose={onClose}
         onSave={(next) =>
@@ -42,7 +43,7 @@ function setup(restart = false, onRestartServer = vi.fn(async () => {})) {
     );
   }
   render(<Host />);
-  const workspace = () => screen.getByLabelText<HTMLInputElement>("Espace de travail");
+  const workspace = () => screen.getByLabelText<HTMLInputElement>("Workspace");
   const type = (value: string) => fireEvent.change(workspace(), { target: { value } });
   const finish = () => act(async () => pending.shift()?.());
   return { onClose, workspace, type, finish };

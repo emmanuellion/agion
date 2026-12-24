@@ -10,6 +10,9 @@ def capture(request):
 
     image = ImageGrab.grab(all_screens=bool(request.get("all_screens")))
     image = image.convert("RGB")
+    width = request.get("width")
+    if width and image.width > width:
+        image = image.resize((width, round(image.height * width / image.width)))
     image.save(request["target"])
     # A Retina screen can weigh more than view_image takes.
     if os.path.getsize(request["target"]) > 10 * 1024 * 1024:

@@ -4,7 +4,7 @@ import type { ScheduledTask, TaskRun } from "./types";
 export const MAX_TASKS = 20;
 
 const DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
-const enumeration = new Intl.ListFormat("fr", { style: "long", type: "conjunction" });
+export const enumeration = new Intl.ListFormat("fr", { style: "long", type: "conjunction" });
 const moment = new Intl.DateTimeFormat("fr-FR", {
   day: "numeric",
   month: "short",

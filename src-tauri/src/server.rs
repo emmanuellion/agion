@@ -98,12 +98,12 @@ impl ServerManager {
         let model = config::expand_tilde(model_path);
         if !model.is_file() {
             return Err(format!(
-                "modèle introuvable : {}. Choisis un fichier .gguf dans les réglages.",
+                "model introuvable : {}. Choisis un fichier .gguf dans les réglages.",
                 model.display()
             ));
         }
         if model.extension().and_then(|e| e.to_str()) != Some("gguf") {
-            return Err("le modèle doit être un fichier .gguf".into());
+            return Err("le model doit être un fichier .gguf".into());
         }
 
         let binary = resolve_binary(app)?;
@@ -327,7 +327,7 @@ fn choose_port(preferred: u16) -> u16 {
     preferred
 }
 
-/// Finds the bundled sidecar, a dev build, or `llama-server` on PATH.
+/// The llama-server of `AGION_LLAMA_SERVER`, or the one found by `find_sidecar`.
 pub fn resolve_binary(app: &AppHandle) -> Result<PathBuf, String> {
     if let Ok(explicit) = std::env::var("AGION_LLAMA_SERVER") {
         let explicit = explicit.trim();
@@ -343,6 +343,21 @@ pub fn resolve_binary(app: &AppHandle) -> Result<PathBuf, String> {
         }
     }
 
+    find_sidecar(app, "llama-server").map_err(|dirs| {
+        format!(
+            "llama-server introuvable. Lance scripts/build-llama.sh (ou .ps1) pour l'empaqueter, ou définis AGION_LLAMA_SERVER. Emplacements essayés : {}",
+            dirs.iter()
+                .map(|d| d.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
+}
+
+/// Finds a bundled sidecar, a dev build, or one on PATH; else the folders tried.
+/// An empty file is the placeholder of a build made without it.
+pub fn find_sidecar(app: &AppHandle, base: &str) -> Result<PathBuf, Vec<PathBuf>> {
+    let present = |path: &PathBuf| path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
     let triple = env!("AGION_TARGET");
     let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
     let exe_dir = std::env::current_exe()
@@ -366,13 +381,13 @@ pub fn resolve_binary(app: &AppHandle) -> Result<PathBuf, String> {
     dirs.push(cwd.join("binaries"));
 
     let names = [
-        format!("llama-server{exe_suffix}"),
-        format!("llama-server-{triple}{exe_suffix}"),
+        format!("{base}{exe_suffix}"),
+        format!("{base}-{triple}{exe_suffix}"),
     ];
     for dir in &dirs {
         for name in &names {
             let candidate = dir.join(name);
-            if candidate.is_file() {
+            if present(&candidate) {
                 return Ok(candidate);
             }
         }
@@ -382,20 +397,14 @@ pub fn resolve_binary(app: &AppHandle) -> Result<PathBuf, String> {
         for dir in std::env::split_paths(&path) {
             for name in &names {
                 let candidate = dir.join(name);
-                if candidate.is_file() {
+                if present(&candidate) {
                     return Ok(candidate);
                 }
             }
         }
     }
 
-    Err(format!(
-        "llama-server introuvable. Lance scripts/build-llama.sh (ou .ps1) pour l'empaqueter, ou définis AGION_LLAMA_SERVER. Emplacements essayés : {}",
-        dirs.iter()
-            .map(|d| d.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    ))
+    Err(dirs)
 }
 
 pub fn log_tail(path: &Path, lines: usize) -> String {
@@ -421,7 +430,7 @@ pub async fn monitor(
     let result = loop {
         if Instant::now() > deadline {
             break Err(format!(
-                "le serveur n'a pas répondu après {timeout_secs}s (modèle trop lourd ? Essaie --lazy-mode ou un contexte plus petit)"
+                "le serveur n'a pas répondu après {timeout_secs}s (model trop lourd ? Essaie --lazy-mode ou un context plus petit)"
             ));
         }
         let mut request = state.http.get(&health_url).timeout(Duration::from_secs(3));

@@ -54,7 +54,7 @@ export function useCredit(
           text: estimated ? `≈ ${amount}` : amount,
           low,
           title: low
-            ? "Crédit bas. Le détail est dans les réglages du modèle."
+            ? "Crédit bas. Le détail est dans les réglages du model."
             : estimated
               ? "Crédit restant, estimé depuis ton dernier relevé."
               : "Crédit restant.",

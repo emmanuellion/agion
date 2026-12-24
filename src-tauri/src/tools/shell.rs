@@ -73,6 +73,30 @@ fn sandbox_batch(
     Ok((name, batch, envs))
 }
 
+/// Whether the commands of the agent go to bash: everywhere but on a Windows
+/// without Git, or in its sandbox, where only cmd.exe starts.
+pub fn speaks_bash(sandbox_enabled: bool) -> bool {
+    #[cfg(windows)]
+    return !(sandbox_enabled && crate::sandbox::available()) && crate::sandbox::git_bash().is_some();
+    #[cfg(not(windows))]
+    {
+        let _ = sandbox_enabled;
+        true
+    }
+}
+
+/// The process of a command out of the Windows sandbox. The hooks of the user
+/// (`bash` false) keep the shell of their system.
+fn process(ctx: &ToolContext, command: &str, cwd: &std::path::Path, bash: bool) -> tokio::process::Command {
+    #[cfg(windows)]
+    if let Some(program) = crate::sandbox::git_bash().filter(|_| bash) {
+        return crate::sandbox::bash_command(program, command);
+    }
+    let _ = bash;
+    let writable = crate::sandbox::writable(cwd, &ctx.guard.workspace);
+    crate::sandbox::shell_command(command, writable, &ctx.data_dir, ctx.sandbox_enabled)
+}
+
 pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     if !ctx.shell_enabled {
         return Err("l'exécution de commandes est désactivée dans les réglages".into());
@@ -88,21 +112,26 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     }
     if args["background"].as_bool() == Some(true) {
         let wait = u64_or(args, "wait_secs", 3).clamp(0, 30);
-        return jobs::start(ctx, &command, &cwd.path, wait).await;
+        return jobs::start(ctx, &command, &cwd.path, wait, args["notify"].as_bool() == Some(true)).await;
     }
     let timeout_secs = u64_or(args, "timeout_secs", 60).clamp(1, 300);
 
     // A shell command can modify many files; snapshot the workspace so the
     // global undo can restore the whole operation (bounded by backup limits).
     if !ctx.data_dir.starts_with(&ctx.workspace) {
-        ctx.backup(&[&ctx.workspace], "exécution shell");
+        ctx.backup(&[&ctx.workspace], crate::backup::SHELL);
     }
 
+    execute(ctx, &command, &cwd.path, timeout_secs, true).await
+}
+
+/// Runs a command to its end, in the sandbox when it is on.
+pub(super) async fn execute(ctx: &ToolContext, command: &str, cwd: &std::path::Path, timeout_secs: u64, bash: bool) -> Result<Value, String> {
     #[cfg(windows)]
     if ctx.sandbox_enabled && crate::sandbox::available() {
-        return run_sandboxed(ctx, &command, &cwd.path, timeout_secs).await;
+        return run_sandboxed(ctx, command, cwd, timeout_secs).await;
     }
-    run_plain(ctx, &command, &cwd.path, timeout_secs).await
+    run_plain(ctx, command, cwd, timeout_secs, bash).await
 }
 
 /// `run` in the Windows AppContainer.
@@ -150,11 +179,9 @@ async fn run_sandboxed(ctx: &ToolContext, command: &str, cwd: &std::path::Path, 
     }))
 }
 
-/// `run` through `sandbox::shell_command`, within the timeout.
-async fn run_plain(ctx: &ToolContext, command: &str, cwd: &std::path::Path, timeout_secs: u64) -> Result<Value, String> {
-    let writable = crate::sandbox::writable(cwd, &ctx.guard.workspace);
-    let mut cmd = crate::sandbox::shell_command(command, writable, &ctx.data_dir, ctx.sandbox_enabled);
-
+/// `run` out of the Windows sandbox, within the timeout.
+async fn run_plain(ctx: &ToolContext, command: &str, cwd: &std::path::Path, timeout_secs: u64, bash: bool) -> Result<Value, String> {
+    let mut cmd = process(ctx, command, cwd, bash);
     cmd.current_dir(cwd)
         .env_remove("AGION_API_KEY")
         .envs(environment(ctx, None)?);
@@ -218,7 +245,13 @@ pub async fn status(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     match args["job_id"].as_u64() {
         None => Ok(json!({ "jobs": jobs::list() })),
         Some(id) if args["action"].as_str() == Some("stop") => jobs::stop(id as u32),
-        Some(id) => jobs::output(id as u32),
+        Some(id) => {
+            let until = Instant::now() + Duration::from_secs(u64_or(args, "wait_secs", 0).min(300));
+            while Instant::now() < until && jobs::is_running(id as u32) {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            jobs::output(id as u32)
+        }
     }
 }
 
@@ -233,6 +266,7 @@ pub mod jobs {
     use std::time::{Duration, Instant};
 
     use super::super::ToolContext;
+    use crate::sandbox::Tree;
 
     /// Output kept per job: the latest characters, enough for logs and errors.
     const KEEP: usize = 20_000;
@@ -241,7 +275,7 @@ pub mod jobs {
     const KEEP_FINISHED: usize = 20;
 
     enum Handle {
-        Plain(std::process::Child),
+        Plain(std::process::Child, Tree),
         #[cfg(windows)]
         Sandboxed(crate::appcontainer::Child),
     }
@@ -258,6 +292,12 @@ pub mod jobs {
         exit_code: Option<i32>,
         /// Batch file to delete once the job is over.
         script: Option<std::path::PathBuf>,
+        /// Conversation it was started for.
+        session: String,
+        /// The agent asked to be woken when it ends.
+        notify: bool,
+        /// The agent has read its end.
+        told: bool,
     }
 
     fn table() -> &'static Mutex<HashMap<u32, Job>> {
@@ -332,7 +372,7 @@ pub mod jobs {
             return false;
         }
         let status = match &mut job.handle {
-            Handle::Plain(child) => child.try_wait().ok().flatten(),
+            Handle::Plain(child, _) => child.try_wait().ok().flatten(),
             #[cfg(windows)]
             Handle::Sandboxed(child) => child.wait(Duration::ZERO).ok().flatten(),
         };
@@ -367,6 +407,7 @@ pub mod jobs {
             "seconds": job.started.elapsed().as_secs(),
         });
         if with_output {
+            job.told |= !is_running;
             let (text, cut) = tail(&job.output.lock().unwrap(), KEEP);
             value["output"] = json!(text);
             value["truncated"] = json!(cut);
@@ -379,6 +420,7 @@ pub mod jobs {
         command: &str,
         cwd: &std::path::Path,
         wait_secs: u64,
+        notify: bool,
     ) -> Result<Value, String> {
         {
             let mut jobs = table().lock().unwrap();
@@ -405,6 +447,9 @@ pub mod jobs {
                 sandboxed: ctx.sandbox_enabled && crate::sandbox::available(),
                 exit_code: None,
                 script,
+                session: ctx.session.clone(),
+                notify,
+                told: false,
             },
         );
         // Long enough for a server to print its address or fail at start-up.
@@ -412,7 +457,11 @@ pub mod jobs {
         let mut jobs = table().lock().unwrap();
         let job = jobs.get_mut(&id).ok_or("commande introuvable")?;
         let mut value = describe(id, job, true);
-        value["note"] = json!("La commande continue en arrière-plan. Lis sa sortie ou arrête-la avec command_status et ce job_id.");
+        value["note"] = json!(match (value["running"] == true, notify) {
+            (false, _) => "La commande est déjà terminée.",
+            (true, true) => "La commande continue en arrière-plan. Tu recevras sa sortie dès qu'elle se termine : fais autre chose, ou termine ta réponse. N'attends pas avec sleep.",
+            (true, false) => "La commande continue en arrière-plan. Lis sa sortie, attends-la (wait_secs) ou arrête-la avec command_status et ce job_id.",
+        });
         Ok(value)
     }
 
@@ -445,8 +494,7 @@ pub mod jobs {
             }
             return Ok((Handle::Sandboxed(child), Some(batch)));
         }
-        let writable = crate::sandbox::writable(cwd, &ctx.guard.workspace);
-        let mut cmd = crate::sandbox::shell_command(command, writable, &ctx.data_dir, ctx.sandbox_enabled);
+        let mut cmd = super::process(ctx, command, cwd, true);
         let std_cmd = cmd.as_std_mut();
         std_cmd
             .current_dir(cwd)
@@ -472,7 +520,15 @@ pub mod jobs {
         if let Some(err) = child.stderr.take() {
             pump(err, output.clone(), ports.clone());
         }
-        Ok((Handle::Plain(child), None))
+        Ok((plain(child), None))
+    }
+
+    fn plain(child: std::process::Child) -> Handle {
+        #[cfg(windows)]
+        let tree = Tree::of(child.id(), std::os::windows::io::AsRawHandle::as_raw_handle(&child));
+        #[cfg(not(windows))]
+        let tree = Tree::of(child.id());
+        Handle::Plain(child, tree)
     }
 
     pub fn output(id: u32) -> Result<Value, String> {
@@ -481,14 +537,46 @@ pub mod jobs {
         Ok(describe(id, job, true))
     }
 
+    pub fn is_running(id: u32) -> bool {
+        table().lock().unwrap().get_mut(&id).is_some_and(running)
+    }
+
+    /// What to tell the agent of the commands of a conversation that ended
+    /// since it last looked. Each one is told once.
+    pub fn take_ended(session: &str) -> Vec<String> {
+        let mut jobs = table().lock().unwrap();
+        let mut ended: Vec<(&u32, &mut Job)> =
+            jobs.iter_mut().filter(|(_, job)| !job.told && job.session == session).filter_map(|(id, job)| (!running(job)).then_some((id, job))).collect();
+        ended.sort_by_key(|(id, _)| **id);
+        ended
+            .into_iter()
+            .map(|(id, job)| {
+                job.told = true;
+                let (output, cut) = tail(&job.output.lock().unwrap(), 4_000);
+                format!(
+                    "(Agion) La commande en arrière-plan {id} est terminée, code {}.\n{}\n\n{}{}",
+                    job.exit_code.unwrap_or(-1),
+                    super::super::truncate_chars(&job.command, 300).0,
+                    if cut { "Fin de sa sortie :\n" } else { "" },
+                    if output.trim().is_empty() { "Elle n'a rien écrit." } else { output.trim() },
+                )
+            })
+            .collect()
+    }
+
+    /// Whether the agent waits for a command of this conversation.
+    pub fn awaited(session: &str) -> bool {
+        table().lock().unwrap().values().any(|job| job.notify && !job.told && job.session == session)
+    }
+
     fn kill(job: &mut Job) {
         match &mut job.handle {
-            Handle::Plain(child) => {
+            Handle::Plain(child, tree) => {
                 // cmd /C starts the real program as a child: stop the tree.
-                // Safe after the shell exited: on Windows the open handle keeps
-                // its PID from reuse (but taskkill /T no longer finds orphans);
-                // on Unix the group id stays reserved while a member lives.
-                crate::sandbox::kill_tree(child.id());
+                // Safe after the shell exited: on Windows the job still holds
+                // what it left; on Unix the group id stays reserved while a
+                // member lives.
+                tree.kill();
                 let _ = child.kill();
                 let _ = child.wait();
             }
@@ -551,10 +639,13 @@ pub mod jobs {
                 started: Instant::now(),
                 output: Default::default(),
                 ports: Default::default(),
-                handle: Handle::Plain(command.spawn().unwrap()),
+                handle: plain(command.spawn().unwrap()),
                 sandboxed: false,
                 exit_code,
                 script: None,
+                session: String::new(),
+                notify: false,
+                told: false,
             }
         };
         // A set exit code marks a finished job.
@@ -582,10 +673,13 @@ pub mod jobs {
                 started: Instant::now(),
                 output: Default::default(),
                 ports: Arc::new(Mutex::new(HashSet::from([port]))),
-                handle: Handle::Plain(child),
+                handle: plain(child),
                 sandboxed: true,
                 exit_code: None,
                 script: None,
+                session: String::new(),
+                notify: false,
+                told: false,
             },
         );
         let flagged = local_ports().get(&port).copied();
@@ -623,7 +717,7 @@ mod tests {
     #[tokio::test]
     async fn background_command_keeps_running_until_stopped() {
         let (_dir, c) = ctx();
-        let long = if cfg!(windows) { r"%SystemRoot%\System32\PING.EXE -n 30 127.0.0.1" } else { "echo debut; sleep 30" };
+        let long = if !speaks_bash(false) { r"%SystemRoot%\System32\PING.EXE -n 30 127.0.0.1" } else { "echo debut; sleep 30" };
         let started = run(&c, &json!({"command": long, "background": true, "wait_secs": 1}))
             .await
             .unwrap();
@@ -660,7 +754,7 @@ mod tests {
 
         // The output announces the address, as a dev server does; the command
         // text does not (^ and %s), so the port can only come from the output.
-        let command = if cfg!(windows) {
+        let command = if !speaks_bash(false) {
             format!(r"echo Serveur pret sur http://127.0.0.1:^{port} && %SystemRoot%\System32\PING.EXE -n 30 127.0.0.1 >NUL")
         } else {
             format!("printf 'Serveur pret sur http://127.0.0.1:%s\\n' {port} && sleep 30")
@@ -680,13 +774,20 @@ mod tests {
         assert!(crate::tools::web::fetch(&c, &json!({"url": url})).await.is_err());
     }
 
-    // shortcut: Unix only; on Windows taskkill /T does not reach the orphans of
-    // an exited cmd, so `start /b` servers still survive stop there.
-    #[cfg(unix)]
+    /// Writes the marker after 3 seconds, from a process below the shell.
+    fn late_marker() -> &'static str {
+        if speaks_bash(false) {
+            "(sleep 3; touch marker) & wait"
+        } else {
+            r#"cmd /C "%SystemRoot%\System32\PING.EXE -n 4 127.0.0.1 >NUL & echo x > marker""#
+        }
+    }
+
     #[tokio::test]
     async fn stop_kills_what_outlives_the_shell() {
         let (dir, c) = ctx();
-        let started = run(&c, &json!({"command": "(sleep 3; touch marker) &", "background": true, "wait_secs": 1}))
+        let command = if !speaks_bash(false) { format!("start /b {}", late_marker()) } else { "(sleep 3; touch marker) &".into() };
+        let started = run(&c, &json!({"command": command, "background": true, "wait_secs": 1}))
             .await
             .unwrap();
         assert_eq!(started["running"], false, "{started}");
@@ -724,6 +825,40 @@ mod tests {
         assert!(started["output"].as_str().unwrap().contains("fini"));
     }
 
+    /// Quotes, `;`, pipes and accents reach bash as written, on Windows too.
+    #[tokio::test]
+    async fn bash_gets_the_command_as_written() {
+        if !speaks_bash(false) {
+            return;
+        }
+        let (dir, c) = ctx();
+        let command = "for i in 1 2; do echo \"é $i\"; done | tail -1; printf '%s\\n' 'a \"b\" c'\nfalse";
+        let out = run(&c, &json!({"command": command})).await.unwrap();
+        assert_eq!(out["stdout"].as_str().unwrap().replace('\r', ""), "é 2\na \"b\" c\n", "{out}");
+        assert_eq!(out["exit_code"], 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_background_command_is_told_once() {
+        let (dir, mut c) = ctx();
+        c.session = uuid::Uuid::new_v4().to_string();
+        let started = run(&c, &json!({"command": "echo fini", "background": true, "notify": true, "wait_secs": 0})).await.unwrap();
+        // Read while it ran, its end is still to tell; read after, it is known.
+        let known = started["running"] == false;
+        let until = Instant::now() + Duration::from_secs(10);
+        while jobs::is_running(started["job_id"].as_u64().unwrap() as u32) && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(jobs::awaited(&c.session), !known);
+        assert!(jobs::take_ended("une autre").is_empty());
+        let told = jobs::take_ended(&c.session);
+        assert_eq!(told.len(), usize::from(!known), "{told:?}");
+        assert!(told.iter().all(|text| text.contains("terminée, code 0")), "{told:?}");
+        assert!(jobs::take_ended(&c.session).is_empty() && !jobs::awaited(&c.session));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn runs_echo() {
         let (dir, c) = ctx();
@@ -736,7 +871,11 @@ mod tests {
     #[tokio::test]
     async fn runs_in_the_workspace() {
         let (dir, c) = ctx();
-        let pwd = if cfg!(windows) { "cd" } else { "pwd -P" };
+        let pwd = match cfg!(windows) {
+            true if speaks_bash(false) => "cmd //C cd",
+            true => "cd",
+            false => "pwd -P",
+        };
         let out = run(&c, &json!({"command": pwd})).await.unwrap();
         let expected = crate::security::canonicalize(&dir).unwrap();
         assert_eq!(out["stdout"].as_str().unwrap().trim(), expected.to_string_lossy());
@@ -746,13 +885,7 @@ mod tests {
     #[tokio::test]
     async fn timeout_kills_what_the_command_started() {
         let (dir, c) = ctx();
-        // A grandchild that would write the marker once the shell is gone.
-        let command = if cfg!(windows) {
-            r#"cmd /C "%SystemRoot%\System32\PING.EXE -n 4 127.0.0.1 >NUL & echo x > marker""#
-        } else {
-            "(sleep 3; touch marker) & wait"
-        };
-        let error = run(&c, &json!({"command": command, "timeout_secs": 1}))
+        let error = run(&c, &json!({"command": late_marker(), "timeout_secs": 1}))
             .await
             .unwrap_err();
         assert!(error.contains("interrompue"), "{error}");
@@ -762,9 +895,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stopping_the_run_kills_what_the_command_started() {
+        let (dir, c) = ctx();
+        // The run is dropped, as the Stop button does.
+        let args = json!({"command": late_marker()});
+        assert!(tokio::time::timeout(Duration::from_secs(1), run(&c, &args)).await.is_err());
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(!dir.join("marker").exists(), "un processus a survécu à l'arrêt");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Git Bash takes the Windows programs it runs out of the group that ends them, when it may.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn stopping_the_run_kills_what_git_bash_started() {
+        if !std::path::Path::new(r"C:\Program Files\Git\bin\bash.exe").exists() {
+            return;
+        }
+        let (dir, c) = ctx();
+        let script = "echo x > started\ncmd //C '%SystemRoot%\\System32\\PING.EXE -n 5 127.0.0.1 >NUL & echo x > marker'\n";
+        std::fs::write(dir.join("late.sh"), script).unwrap();
+        let args = json!({"command": "bash late.sh"});
+        let ended = tokio::time::timeout(Duration::from_secs(3), run(&c, &args)).await;
+        assert!(ended.is_err(), "{ended:?}");
+        assert!(dir.join("started").exists(), "bash n'a pas eu le temps de démarrer");
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(!dir.join("marker").exists(), "un processus de bash a survécu à l'arrêt");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_timeout_keeps_what_the_command_wrote() {
         let (dir, c) = ctx();
-        let command = if cfg!(windows) {
+        let command = if !speaks_bash(false) {
             r"echo avance& %SystemRoot%\System32\PING.EXE -n 6 127.0.0.1 >NUL"
         } else {
             "echo avance; sleep 5"
@@ -797,7 +960,7 @@ mod tests {
         assert_eq!(run(&c, &json!({"command": "  "})).await.unwrap_err(), "commande vide");
         let error = run(&c, &json!({"command": "echo x", "cwd": "absent"})).await.unwrap_err();
         assert_eq!(error, "le dossier d'exécution n'existe pas");
-        let long = if cfg!(windows) { "for /L %i in (1,1,3000) do @echo 0123456789" } else { "seq 1 6000" };
+        let long = if !speaks_bash(false) { "for /L %i in (1,1,3000) do @echo 0123456789" } else { "seq 1 6000" };
         let out = run(&c, &json!({"command": long})).await.unwrap();
         assert_eq!((out["truncated"].as_bool(), out["success"].as_bool()), (Some(true), Some(true)));
         assert!(out["stdout"].as_str().unwrap().chars().count() < 20_100);

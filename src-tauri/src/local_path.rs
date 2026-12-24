@@ -26,9 +26,9 @@ const DANGEROUS_EXTENSIONS: &[&str] = &[
 pub struct FilePreview {
     pub name: String,
     pub path: String,
-    /// text, markdown, image or other.
+    /// text, markdown, image, audio, video or other.
     pub kind: &'static str,
-    /// The text, or the image as a data URL. Empty for other.
+    /// The text, or the image or sound as a data URL. Empty for other.
     pub content: String,
     pub size: u64,
     pub truncated: bool,
@@ -36,7 +36,7 @@ pub struct FilePreview {
 
 /// Text shown at most; past it the file is better read in its own app.
 const PREVIEW_CHARS: usize = 200_000;
-const PREVIEW_IMAGE_BYTES: u64 = 12 * 1024 * 1024;
+const PREVIEW_MEDIA_BYTES: u64 = 60 * 1024 * 1024;
 
 /// Reads `path` for the preview panel. The caller checks it may be read.
 pub fn preview(path: &Path) -> Result<FilePreview, String> {
@@ -69,13 +69,24 @@ pub fn preview(path: &Path) -> Result<FilePreview, String> {
         "bmp" => Some("image/bmp"),
         // Shown through <img>, where an SVG cannot run its scripts.
         "svg" => Some("image/svg+xml"),
+        "avif" => Some("image/avif"),
+        "ico" => Some("image/x-icon"),
+        "mp3" => Some("audio/mpeg"),
+        "wav" => Some("audio/wav"),
+        "ogg" | "oga" | "opus" => Some("audio/ogg"),
+        "m4a" => Some("audio/mp4"),
+        "aac" => Some("audio/aac"),
+        "flac" => Some("audio/flac"),
+        "mp4" | "m4v" | "mov" => Some("video/mp4"),
+        "webm" => Some("video/webm"),
         _ => None,
     };
     if let Some(mime) = mime {
-        if meta.len() <= PREVIEW_IMAGE_BYTES {
+        // shortcut: sent whole; stream it through a local address for longer films.
+        if meta.len() <= PREVIEW_MEDIA_BYTES {
             use base64::Engine as _;
             let bytes = std::fs::read(path).map_err(|e| format!("Lecture impossible : {e}"))?;
-            out.kind = "image";
+            out.kind = mime.split('/').next().unwrap_or("other");
             out.content = format!(
                 "data:{mime};base64,{}",
                 base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -253,6 +264,11 @@ mod tests {
         let image = tmp.path().join("a.png");
         std::fs::write(&image, b"\x89PNG").unwrap();
         assert!(preview(&image).unwrap().content.starts_with("data:image/png;base64,"));
+
+        let sound = tmp.path().join("a.MP3");
+        std::fs::write(&sound, b"ID3").unwrap();
+        let sound = preview(&sound).unwrap();
+        assert_eq!((sound.kind, sound.content.as_str()), ("audio", "data:audio/mpeg;base64,SUQz"));
 
         let binary = tmp.path().join("a.docx");
         std::fs::write(&binary, b"PK\x03\x04\0\0\xff").unwrap();

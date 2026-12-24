@@ -230,6 +230,8 @@ async fn run_task(
 
     let mut cfg = Config::default();
     cfg.agent.workspace = workspace.to_string_lossy().to_string();
+    // Everything is approved here: the trial stays in its throwaway folder.
+    cfg.agent.restrict_to_workspace = true;
     cfg.agent.approval_mode = ApprovalMode::AutoAll;
     cfg.agent.max_steps = 18;
     cfg.server.max_steps = 18;
@@ -380,6 +382,7 @@ async fn run_once(client: &ChatClient, workspace: &str, prompt_file: &str, resou
     let mut cfg = Config::default();
     apply_env_options(&mut cfg, &data_dir, resource_dir);
     cfg.agent.workspace = workspace.to_string();
+    cfg.agent.restrict_to_workspace = true;
     cfg.agent.approval_mode = ApprovalMode::AutoAll;
     cfg.agent.shell_enabled = true;
     let mut session = Session::new(Some("eval".into()));

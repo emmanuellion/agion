@@ -9,7 +9,7 @@ export interface SettingEntry {
   expert?: boolean;
   /** Other words people look for it with. */
   keywords?: string;
-  /** The setting sits inside a connection of Modèles: the search opens it first. */
+  /** The setting sits inside a connection: the search opens it first. */
   connection?: "local" | "api";
   /** Label shown instead when that connection does not exist. */
   anchor?: string;
@@ -23,14 +23,30 @@ const LOCAL_EXPERT = { ...LOCAL, expert: true } as const;
  * them: a label renamed in a tab and not here fails it.
  */
 export const SETTINGS: SettingEntry[] = [
-  { tab: "general", label: "Thème", keywords: "apparence sombre clair couleurs dark mode" },
-  { tab: "general", label: "Largeur de la conversation", keywords: "affichage colonne taille" },
+  { tab: "appearance", label: "Thème", keywords: "apparence sombre clair couleurs dark mode" },
+  {
+    tab: "appearance",
+    label: "Ambiance",
+    keywords:
+      "apparence palette couleurs sable ardoise mousse encre lagon lavande pivoine miel contraste noir",
+  },
+  { tab: "appearance", label: "Couleur principale", keywords: "apparence accent personnaliser" },
   {
     tab: "general",
+    label: "Jouer un son à la fin d'une réponse",
+    keywords: "bruit audio alerte notification validation",
+  },
+  { tab: "appearance", label: "Largeur de la conversation", keywords: "affichage colonne taille" },
+  {
+    tab: "appearance",
     label: "Suggestions d'accueil",
     keywords: "demandes proposées boutons exemples démarrage",
   },
-  { tab: "general", label: "Espace de travail", keywords: "dossier répertoire workspace" },
+  {
+    tab: "permissions",
+    label: "Workspace",
+    keywords: "espace de travail dossier répertoire workspace",
+  },
   {
     tab: "general",
     label: "Lancer Agion à l'ouverture de session",
@@ -40,6 +56,11 @@ export const SETTINGS: SettingEntry[] = [
     tab: "general",
     label: "Garder Agion actif quand je ferme la fenêtre",
     keywords: "arrière-plan fond quitter fermer tâches planifiées",
+  },
+  {
+    tab: "general",
+    label: "Suivre l'agent depuis mon téléphone",
+    keywords: "mobile smartphone distance qr code réseau wifi",
   },
   {
     tab: "general",
@@ -57,7 +78,13 @@ export const SETTINGS: SettingEntry[] = [
     tab: "models",
     label: "Connexions",
     keywords:
-      "api clé service fournisseur openrouter deepseek openai mistral anthropic claude azure xai grok fireworks modèle en ligne adresse",
+      "api clé service deepseek openai mistral anthropic claude azure xai grok ollama modèle en ligne adresse",
+  },
+  {
+    tab: "providers",
+    label: "Comptes",
+    keywords:
+      "fournisseurs provider revendeur claude code abonnement openrouter commandcode fireworks hugging face cloudflare clé api modèles",
   },
   {
     ...LOCAL,
@@ -72,20 +99,20 @@ export const SETTINGS: SettingEntry[] = [
     expert: true,
     keywords: "header entête session organisation azure commandcode",
   },
-  { ...LOCAL, label: "Modèle local", keywords: "gguf fichier llama hors ligne" },
+  { ...LOCAL, label: "Model local", keywords: "modèle gguf fichier llama hors ligne" },
   { ...LOCAL, label: "Serveur local", keywords: "llama-server programme" },
   { ...LOCAL, label: "Démarrer le serveur à l'ouverture d'Agion", keywords: "lancement auto" },
   {
     ...LOCAL,
-    label: "Décharger le modèle quand il ne sert pas",
-    keywords: "mémoire ram inactivité libérer",
+    label: "Décharger le model quand il ne sert pas",
+    keywords: "modèle mémoire ram inactivité libérer",
   },
   { ...LOCAL_EXPERT, label: "Lecture d'images (facultatif)", keywords: "vision mmproj photo" },
   {
     ...LOCAL_EXPERT,
     expert: false,
-    label: "Taille du contexte",
-    keywords: "fenêtre tokens ctx longueur limites étapes",
+    label: "Context window",
+    keywords: "contexte fenêtre fenêtre tokens ctx longueur limites étapes",
   },
   { ...LOCAL_EXPERT, label: "Couches sur le GPU", keywords: "carte graphique accélération" },
   { ...LOCAL_EXPERT, label: "Port", keywords: "réseau adresse" },
@@ -103,11 +130,20 @@ export const SETTINGS: SettingEntry[] = [
   { ...LOCAL_EXPERT, label: "Mode faible mémoire", keywords: "ram" },
 
   {
-    tab: "agent",
-    label: "Consignes personnelles",
-    keywords: "instructions prompt système ton style préférences",
+    tab: "instructions",
+    label: "Custom instructions",
+    keywords: "consignes personnelles instructions prompt système ton style préférences",
   },
-  { tab: "agent", label: "Réflexion", keywords: "raisonnement effort penser avant de répondre" },
+  {
+    tab: "agent",
+    label: "Effort",
+    keywords: "réflexion raisonnement effort penser avant de répondre",
+  },
+  {
+    tab: "agent",
+    label: "Passer à un model de secours",
+    keywords: "modèle remplacement fallback limite usage quota abonnement épuisé crédit",
+  },
   {
     tab: "agent",
     label: "Étapes par message",
@@ -115,22 +151,57 @@ export const SETTINGS: SettingEntry[] = [
     keywords: "limite maximum tours interrompu arrêt",
   },
   { tab: "agent", label: "Longueur d'une réponse", expert: true, keywords: "tokens maximum" },
-  { tab: "agent", label: "Taille d'un résultat d'outil", expert: true, keywords: "caractères" },
-  { tab: "agent", label: "Température", expert: true, keywords: "créativité hasard génération" },
-  { tab: "agent", label: "Top-p", expert: true, keywords: "génération échantillonnage" },
-  { tab: "agent", label: "Renvoyer la réflexion au modèle", expert: true },
   {
     tab: "agent",
-    label: "Appels d'outils contraints par grammaire",
+    label: "Auto-compact",
+    keywords:
+      "taille d'une conversation contexte tokens résumé compacter usage abonnement crédit cache",
+  },
+  {
+    tab: "agent",
+    label: "Taille d'un tool result",
     expert: true,
-    keywords: "json structuré",
+    keywords: "résultat d'outil caractères",
+  },
+  {
+    tab: "agent",
+    label: "Temperature",
+    expert: true,
+    keywords: "température créativité hasard génération",
+  },
+  { tab: "agent", label: "Top-p", expert: true, keywords: "génération échantillonnage" },
+  {
+    tab: "agent",
+    label: "Renvoyer le thinking au model",
+    keywords: "réflexion modèle",
+    expert: true,
+  },
+  {
+    tab: "agent",
+    label: "Tool calls contraints par grammaire",
+    expert: true,
+    keywords: "appels d'outils json structuré",
   },
 
-  { tab: "skills", label: "Activer des compétences", keywords: "skills savoir-faire méthodes" },
+  {
+    tab: "skills",
+    label: "Activer des skills",
+    keywords: "compétences skills savoir-faire méthodes",
+  },
   {
     tab: "plugins",
     label: "Installer un plugin",
     keywords: "extensions compétences serveurs mcp github ajouter paquet",
+  },
+  {
+    tab: "plugins",
+    label: "Compteur de tokens",
+    keywords: "entrée sortie cache coût consommation intégré",
+  },
+  {
+    tab: "plugins",
+    label: "Minuteur du cache",
+    keywords: "expire expiration décompte compte à rebours temps restant intégré",
   },
   { tab: "memory", label: "Ce que l'agent retient", keywords: "mémoire souvenirs notes oublier" },
   {
@@ -139,19 +210,56 @@ export const SETTINGS: SettingEntry[] = [
     keywords: "tâches planifiées programmer horaire chaque jour récurrent automatique heure",
   },
 
+  {
+    tab: "voice",
+    label: "Dicter à la voix",
+    keywords: "micro dictée voix whisper transcription parler enregistrer audio",
+  },
+  {
+    tab: "voice",
+    label: "Langue",
+    keywords: "dictée voix français english langue parler",
+  },
   { tab: "tools", label: "Python", keywords: "scripts word excel powerpoint pdf" },
   { tab: "tools", label: "Commandes shell", keywords: "terminal bash ligne de commande" },
-  { tab: "tools", label: "Sous-agents", keywords: "déléguer second agent" },
   {
     tab: "tools",
+    label: "Souris et clavier",
+    keywords: "contrôle ordinateur computer use écran cliquer taper",
+  },
+  { tab: "subagents", label: "Subagents", keywords: "sous-agents déléguer second agent" },
+  {
+    tab: "subagents",
+    label: "Models des subagents",
+    keywords: "modèles des sous-agents exclure bannir interdire bloquer autoriser déléguer",
+  },
+  {
+    tab: "subagents",
+    label: "Subagents personnalisés",
+    keywords: "sous-agents rôle créer nom consignes prompt relecteur testeur",
+    anchor: "Subagents",
+  },
+  {
+    tab: "mcp",
     label: "Serveurs MCP",
     keywords: "connecteurs extensions outils externes prompts ressources google github",
   },
   {
+    tab: "review",
+    label: "Faire relire le travail par un autre model",
+    keywords: "modèle relecture reviewer review vérification second avis bugs",
+  },
+  {
+    tab: "hooks",
+    label: "Hooks",
+    keywords:
+      "crochets automatique après modification formatage format tests lint commande avant bloquer interdire",
+  },
+  {
     tab: "tools",
-    label: "Outils proposés au modèle",
+    label: "Tools proposés au model",
     expert: true,
-    keywords: "désactiver retirer un outil liste",
+    keywords: "outils proposés au modèle désactiver retirer un outil liste",
   },
 
   { tab: "web", label: "Recherche sur le web", keywords: "internet" },
@@ -176,20 +284,14 @@ export const SETTINGS: SettingEntry[] = [
   },
   {
     tab: "permissions",
-    label: "Bac à sable pour Python et le shell",
-    keywords: "sandbox isolation sécurité",
+    label: "Sandbox pour Python et le shell",
+    keywords: "bac à sable sandbox isolation sécurité",
   },
   {
     tab: "permissions",
-    label: "Autres dossiers accessibles",
-    expert: true,
-    keywords: "chemins hors de l'espace de travail",
-  },
-  {
-    tab: "permissions",
-    label: "Autoriser tout l'ordinateur",
-    expert: true,
-    keywords: "accès complet disque hors de l'espace de travail",
+    label: "Mode restreint",
+    keywords:
+      "sécurité accès complet disque images fichiers hors de l'espace de travail dossiers accessibles",
   },
   { tab: "permissions", label: "Journal d'audit", expert: true, keywords: "historique actions" },
 ];

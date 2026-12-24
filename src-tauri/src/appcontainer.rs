@@ -16,7 +16,7 @@ use std::os::windows::process::ExitStatusExt;
 use std::path::Path;
 use std::process::ExitStatus;
 use std::ptr::{null, null_mut};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0};
 use windows_sys::Win32::Security::Authorization::{
@@ -33,15 +33,16 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::JobObjects::{
-    CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
+    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOB_OBJECT_LIMIT_PROCESS_MEMORY,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList,
+    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, OpenProcess,
     UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
-    EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
@@ -291,8 +292,52 @@ impl Child {
     }
 }
 
-/// Closes with everything in it; limits what one run may take.
-fn job() -> io::Result<OwnedHandle> {
+/// A process started outside the sandbox and all it starts from then on, to end
+/// in one go: taskkill ends them one by one, and cmd has the time to go on with
+/// the next part of `a & b`. What it leaves behind at a normal end lives on.
+pub struct Group(OwnedHandle);
+
+impl Group {
+    /// `process` is an open handle to a process that has just started.
+    pub fn of(process: HANDLE) -> io::Result<Group> {
+        // Nothing may leave it: Git Bash takes the Windows programs it runs out
+        // of a job that lets it, and they would outlive the Stop button.
+        let job = job(0, 0, 0)?;
+        // SAFETY: both handles are open during the call.
+        match unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) } {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(Group(job)),
+        }
+    }
+
+    /// Returns once they are gone, or after a second: until then Windows keeps
+    /// their files and their folder locked.
+    pub fn kill(&self) {
+        let job = self.0.as_raw_handle();
+        // The process ids, after a header of two u32 that fill one usize.
+        let mut list = [0usize; 257];
+        // SAFETY: the job is open as long as self; `list` is passed with its
+        // size; each process handle is owned at once and open while waited for.
+        unsafe {
+            let size = std::mem::size_of_val(&list) as u32;
+            QueryInformationJobObject(job, JobObjectBasicProcessIdList, list.as_mut_ptr().cast(), size, null_mut());
+            let open = |id: &usize| {
+                let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, *id as u32);
+                (!process.is_null()).then(|| OwnedHandle::from_raw_handle(process))
+            };
+            let processes: Vec<OwnedHandle> = list[1..].iter().take_while(|id| **id != 0).filter_map(open).collect();
+            TerminateJobObject(job, 1);
+            let end = Instant::now() + Duration::from_secs(1);
+            for process in processes {
+                let left = end.saturating_duration_since(Instant::now());
+                WaitForSingleObject(process.as_raw_handle(), left.as_millis() as u32);
+            }
+        }
+    }
+}
+
+/// `processes` and `memory` count only with their flag.
+fn job(flags: u32, processes: u32, memory: usize) -> io::Result<OwnedHandle> {
     // SAFETY: the handle is owned at once; `limits` is a plain structure passed
     // with its size.
     unsafe {
@@ -302,10 +347,9 @@ fn job() -> io::Result<OwnedHandle> {
         }
         let job = OwnedHandle::from_raw_handle(job);
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        limits.BasicLimitInformation.LimitFlags =
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
-        limits.BasicLimitInformation.ActiveProcessLimit = MAX_PROCESSES;
-        limits.ProcessMemoryLimit = MAX_MEMORY;
+        limits.BasicLimitInformation.LimitFlags = flags;
+        limits.BasicLimitInformation.ActiveProcessLimit = processes;
+        limits.ProcessMemoryLimit = memory;
         let size = std::mem::size_of_val(&limits) as u32;
         if SetInformationJobObject(job.as_raw_handle(), JobObjectExtendedLimitInformation, std::ptr::addr_of!(limits).cast(), size) == 0 {
             return Err(io::Error::last_os_error());
@@ -375,7 +419,12 @@ fn environment(changes: &[(String, String)]) -> Vec<u16> {
 /// Starts `program` in the sandbox, with the rights given to `capabilities`.
 pub fn spawn(program: &Path, args: &[String], cwd: &Path, envs: &[(String, String)], capabilities: &[Sid]) -> io::Result<Child> {
     let package = package()?;
-    let job = job()?;
+    // Closes with everything in it; limits what one run may take.
+    let job = job(
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+        MAX_PROCESSES,
+        MAX_MEMORY,
+    )?;
     let (stdout, child_out) = pipe()?;
     let (stderr, child_err) = pipe()?;
     let nothing = File::open("NUL")?;

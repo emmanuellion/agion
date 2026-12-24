@@ -211,7 +211,7 @@ export function McpServers({ draft, update, expert }: TabProps) {
   return (
     <Section
       title="Serveurs MCP"
-      description="Branche des services externes (GitHub, Gmail, Drive, Agenda…) ou tes propres serveurs MCP. Chaque outil alourdit chaque requête : avec un petit modèle, garde-en peu d'actifs."
+      description="Branche des services externes (GitHub, Gmail, Drive, Agenda…) ou tes propres serveurs MCP. Chaque tool alourdit chaque requête : avec un petit model, garde-en peu d'actifs."
     >
       <McpServerList
         servers={servers}

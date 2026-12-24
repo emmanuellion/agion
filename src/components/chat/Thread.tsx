@@ -1,22 +1,72 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, Check, Copy, FileText, Image as ImageIcon, RotateCw } from "lucide-react";
+import {
+  ArrowDown,
+  Check,
+  Copy,
+  FileText,
+  GitBranch,
+  History,
+  Image as ImageIcon,
+  RotateCw,
+} from "lucide-react";
 import type { Message } from "../../lib/types";
 import type { LiveTurn } from "../../hooks/useAgentRun";
 import { cn, formatTime } from "../../lib/format";
 import { Markdown } from "./Markdown";
+import { ImageThumb } from "./Media";
+import { workOf, type Undo, type Work } from "../../lib/work";
+import { agentOf, inBackground, isAgentCall, toldByAgion, type SubAgent } from "../../lib/agents";
+import { AgentFleet } from "./AgentFleet";
 import { ToolGroup } from "./ToolRow";
+import { WorkCard } from "./WorkCard";
 
 type Block =
   | { kind: "user" | "assistant"; key: string; message: Message }
-  | { kind: "tools"; key: string; messages: Message[] };
+  | { kind: "tools"; key: string; messages: Message[]; told?: boolean }
+  | { kind: "told"; key: string; text: string }
+  | { kind: "agents"; key: string; agents: SubAgent[] }
+  | { kind: "work"; key: string; work: Work; from: number; to: number };
 
-/** Consecutive tool results are shown as one group under the turn that called them. */
-function toBlocks(messages: Message[]): Block[] {
+/**
+ * Consecutive tool results are shown as one group under the turn that called them.
+ * What a request gave is told after its answer, once it is over.
+ */
+function toBlocks(messages: Message[], running: boolean): Block[] {
   const blocks: Block[] = [];
-  for (const message of messages) {
+  let first = 0;
+  let begins = 0;
+  const endWork = (at: number) => {
+    const work = workOf(messages.slice(first, at));
+    if (work) {
+      if (work.pictures.length > 0) {
+        for (const block of blocks.slice(begins)) if (block.kind === "tools") block.told = true;
+      }
+      blocks.push({
+        kind: "work",
+        key: `work-${messages[first].id}`,
+        work,
+        from: messages[first].created_at,
+        to: messages[at]?.created_at ?? Infinity,
+      });
+    }
+    first = at;
+    begins = blocks.length;
+  };
+  for (const [index, message] of messages.entries()) {
+    if (toldByAgion(message)) {
+      // The same request goes on.
+      blocks.push({ kind: "told", key: message.id, text: message.content ?? "" });
+      continue;
+    }
+    if (message.role === "user" && index > 0) endWork(index);
     if (message.role === "tool") {
       const last = blocks[blocks.length - 1];
-      if (last?.kind === "tools") last.messages.push(message);
+      if (isAgentCall(message.meta?.tool ?? message.name)) {
+        const agent = agentOf(message);
+        if (last?.kind === "agents") last.agents.push(agent);
+        else
+          blocks.push({ kind: "agents", key: fleetKey(messages[first], agent), agents: [agent] });
+      } else if (last?.kind === "tools") last.messages.push(message);
       else blocks.push({ kind: "tools", key: message.id, messages: [message] });
     } else if (message.role === "user") {
       blocks.push({ kind: "user", key: message.id, message });
@@ -24,18 +74,48 @@ function toBlocks(messages: Message[]): Block[] {
       blocks.push({ kind: "assistant", key: message.id, message });
     }
   }
+  if (!running && messages.length > 0) endWork(messages.length);
   return blocks;
 }
+
+/** The same for a live sub-agent and its result. Local models reuse the ids of calls. */
+const fleetKey = (request: Message | undefined, agent: SubAgent) =>
+  `agents-${request?.id}-${agent.id}`;
+
+/** Adds the sub-agents at work, next to those of the same step that are over. */
+function withLive(blocks: Block[], messages: Message[], agents: SubAgent[]): Block[] {
+  if (agents.length === 0) return blocks;
+  const last = blocks[blocks.length - 1];
+  if (last?.kind === "agents") {
+    return [...blocks.slice(0, -1), { ...last, agents: [...last.agents, ...agents] }];
+  }
+  const request = [...messages].reverse().find((message) => message.role === "user");
+  return [...blocks, { kind: "agents", key: fleetKey(request ?? messages[0], agents[0]), agents }];
+}
+
+const NO_AGENTS: SubAgent[] = [];
 
 interface Props {
   sessionId: string | null;
   messages: Message[];
   live: LiveTurn | null;
+  /** Sub-agents at work. */
+  agents?: SubAgent[];
   running: boolean;
+  /** The run waits for the user's approval. */
+  waiting?: boolean;
   activity: string | null;
   error: string | null;
   empty: React.ReactNode;
+  /** Changes when files may have changed. */
+  revision?: number;
   onOpenPath: (path: string) => void;
+  onShowPage?: (page: string) => void;
+  onUndo?: (undo: Undo) => void;
+  /** Goes back to just before this message of the user. */
+  onRewind?: (message: Message) => void;
+  /** Opens a copy of what came before this message, with its text to change. */
+  onBranch?: (message: Message) => void;
   onRegenerate: () => void;
   onDismissError: () => void;
 }
@@ -44,17 +124,39 @@ export function Thread({
   sessionId,
   messages,
   live,
+  agents = NO_AGENTS,
   running,
+  waiting = false,
   activity,
   error,
   empty,
+  revision = 0,
   onOpenPath,
+  onShowPage = () => {},
+  onUndo = () => {},
+  onRewind,
+  onBranch,
   onRegenerate,
   onDismissError,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
-  const blocks = useMemo(() => toBlocks(messages), [messages]);
+  // Those in the background have their result only once the run ends.
+  const apart = agents.map((agent) => agent.id).join("\n");
+  const stored = useMemo(() => {
+    const live = apart.split("\n");
+    const kept = messages.filter(
+      (message) => !live.includes(message.tool_call_id ?? "") || !inBackground(message),
+    );
+    return toBlocks(kept, running);
+  }, [messages, running, apart]);
+  const blocks = withLive(stored, messages, agents);
+  // The conversation seen at work: only its card comes in with a movement.
+  const watched = useRef<string | null>(null);
+  useEffect(() => {
+    if (running) watched.current = sessionId;
+    else if (watched.current !== sessionId) watched.current = null;
+  }, [running, sessionId]);
   const lastAssistant = [...blocks].reverse().find((block) => block.kind === "assistant")?.key;
 
   const toBottom = () => {
@@ -96,7 +198,7 @@ export function Thread({
 
   useLayoutEffect(() => {
     if (pinned) toBottom();
-  }, [pinned, messages, live, activity, error]);
+  }, [pinned, messages, live, agents, activity, error]);
 
   // A resized window or an opened side panel reflows the text: stay at the end.
   const pinnedRef = useRef(pinned);
@@ -108,11 +210,10 @@ export function Thread({
       if (pinnedRef.current) toBottom();
     });
     observer.observe(el);
+    // A picture read after its answer makes the messages longer.
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
     return () => observer.disconnect();
   }, []);
-
-  const waiting =
-    activity ?? (live?.content ? null : live?.reasoning ? "Réfléchit" : "Attend le modèle");
 
   return (
     <div
@@ -130,12 +231,49 @@ export function Thread({
         {blocks.length === 0 && !running && !error && empty}
 
         {blocks.map((block, index) => {
+          if (block.kind === "work") {
+            const latest = index === blocks.length - 1;
+            return (
+              <WorkCard
+                key={block.key}
+                work={block.work}
+                sessionId={sessionId}
+                from={block.from}
+                to={block.to}
+                fresh={latest && watched.current === sessionId}
+                revision={revision}
+                onOpenPath={onOpenPath}
+                onShowPage={onShowPage}
+                onUndo={onUndo}
+              />
+            );
+          }
+          if (block.kind === "told") {
+            const [title, ...rest] = block.text.replace("(Agion) ", "").split("\n");
+            return (
+              <details className="reasoning" key={block.key}>
+                <summary>{title}</summary>
+                <div className="reasoning__text">{rest.join("\n").trim()}</div>
+              </details>
+            );
+          }
+          if (block.kind === "agents") {
+            return (
+              <AgentFleet
+                key={block.key}
+                agents={block.agents}
+                waiting={waiting}
+                onOpenPath={onOpenPath}
+              />
+            );
+          }
           if (block.kind === "tools") {
             return (
               <ToolGroup
                 key={block.key}
                 messages={block.messages}
                 live={running && index === blocks.length - 1}
+                told={block.told}
                 onOpenPath={onOpenPath}
               />
             );
@@ -155,7 +293,12 @@ export function Thread({
                           title={`Ouvrir ${file.name}`}
                         >
                           {file.image ? (
-                            <ImageIcon size={14} aria-hidden />
+                            <ImageThumb
+                              path={file.path}
+                              sessionId={sessionId}
+                              className="attachment__thumb"
+                              fallback={<ImageIcon size={14} aria-hidden />}
+                            />
                           ) : (
                             <FileText size={14} aria-hidden />
                           )}
@@ -168,6 +311,30 @@ export function Thread({
                 {block.message.content && (
                   <div className="bubble" title={formatTime(block.message.created_at)}>
                     {block.message.content}
+                  </div>
+                )}
+                {onRewind && !running && (
+                  <div className="turn__actions">
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => onRewind(block.message)}
+                      title="Remettre la conversation et les fichiers comme avant ce message"
+                    >
+                      <History size={13} aria-hidden />
+                      Revenir ici
+                    </button>
+                    {onBranch && (
+                      <button
+                        type="button"
+                        className="ghost"
+                        onClick={() => onBranch(block.message)}
+                        title="Reprendre d'ici dans une copie : cette conversation et les fichiers ne changent pas"
+                      >
+                        <GitBranch size={13} aria-hidden />
+                        Dupliquer d'ici
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -186,13 +353,14 @@ export function Thread({
         {running && (
           <div className="turn turn--assistant" aria-live="polite">
             {live?.reasoning && (
-              <Reasoning text={live.reasoning} open={!live.content} label="Réflexion en cours" />
+              <Reasoning text={live.reasoning} open={!live.content} label="Thinking en cours" />
             )}
             {live?.content && <Markdown onOpenPath={onOpenPath}>{live.content}</Markdown>}
-            {waiting && (
+            {/* The sub-agents say what they do themselves. */}
+            {agents.length === 0 && (activity || !live?.content) && (
               <div className="activity">
-                <span className="spinner" aria-hidden />
-                <span className="activity__text">{waiting}</span>
+                <span className="spinner" role="img" aria-label="L'agent travaille" />
+                {activity ? <span className="activity__text">{activity}</span> : <WaitingWords />}
               </div>
             )}
           </div>
@@ -228,11 +396,67 @@ export function Thread({
   );
 }
 
+const WAITING_WORDS = [
+  "Ça cogite…",
+  "Ça mijote…",
+  "Ça gamberge…",
+  "Ça turbine…",
+  "Ça carbure…",
+  "Ça mouline…",
+  "Ça phosphore…",
+  "Ça bouillonne…",
+  "Ça farfouille…",
+  "Ça bricole…",
+  "Ça tricote…",
+  "Les neurones chauffent…",
+  "Les idées s'assemblent…",
+  "Le café coule…",
+];
+
+/** What shows while the model has written no answer yet: another word every few seconds. */
+function WaitingWords() {
+  const [index, setIndex] = useState(() => Math.floor(Math.random() * WAITING_WORDS.length));
+  useEffect(() => {
+    const timer = window.setInterval(
+      // Any word but the one on screen.
+      () =>
+        setIndex(
+          (current) =>
+            (current + 1 + Math.floor(Math.random() * (WAITING_WORDS.length - 1))) %
+            WAITING_WORDS.length,
+        ),
+      4000,
+    );
+    return () => window.clearInterval(timer);
+  }, []);
+  // Hidden from screen readers, which would read each of them out: the spinner has a name.
+  return (
+    <span key={index} className="activity__text activity__text--word" aria-hidden>
+      {WAITING_WORDS[index]}
+    </span>
+  );
+}
+
+/** `open` is given while the text is being written: it then follows its end. */
 function Reasoning({ text, open, label }: { text: string; open?: boolean; label: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  // Scrolling up to read stops it, going back to the end resumes it.
+  const follows = useRef(true);
+  useLayoutEffect(() => {
+    if (open && follows.current && box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [open, text]);
   return (
     <details className="reasoning" open={open}>
       <summary>{label}</summary>
-      <div className="reasoning__text">{text}</div>
+      <div
+        className="reasoning__text"
+        ref={box}
+        onScroll={({ currentTarget: el }) => {
+          follows.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+        }}
+      >
+        {text}
+      </div>
     </details>
   );
 }
@@ -262,9 +486,7 @@ const AssistantTurn = memo(function AssistantTurn({
 
   return (
     <div className="turn turn--assistant">
-      {message.reasoning_content && (
-        <Reasoning text={message.reasoning_content} label="Réflexion" />
-      )}
+      {message.reasoning_content && <Reasoning text={message.reasoning_content} label="Thinking" />}
       {content && <Markdown onOpenPath={onOpenPath}>{content}</Markdown>}
       {content && (
         <div className={cn("turn__actions", onRegenerate && "is-pinned")}>

@@ -1,8 +1,12 @@
+import { useState, type ReactNode } from "react";
 import {
   ArrowUp,
   FileText,
+  Folder,
+  FoldVertical,
+  GitBranch,
+  Hexagon,
   Image as ImageIcon,
-  ListChecks,
   ShieldCheck,
   Square,
   X,
@@ -12,6 +16,7 @@ import type {
   ApprovalMode,
   Attachment,
   Config,
+  ModelCandidate,
   ReasoningEffort,
   SettingsTab,
 } from "../../lib/types";
@@ -21,33 +26,20 @@ import {
   cn,
   formatBytes,
   formatNumber,
-  modelDisplayName,
+  plural,
 } from "../../lib/format";
+import { EFFORTS } from "../../lib/efforts";
+import { LOCAL, choiceLabel, modelGroups, modelsTab, type ModelChoice } from "../../lib/models";
+import { api } from "../../lib/api";
+import { formatTokens } from "../../lib/usage";
+import { useEvery } from "../../hooks/useEvery";
 import { Menu, type MenuItem } from "../ui/Menu";
-
-const EFFORTS: Array<MenuItem<ReasoningEffort>> = [
-  {
-    id: "none",
-    label: "Aucune",
-    description: "Réponse directe, la plus rapide.",
-  },
-  { id: "low", label: "Légère", description: "Un court temps de réflexion." },
-  {
-    id: "medium",
-    label: "Moyenne",
-    description: "Adaptée aux tâches qui enchaînent des outils.",
-  },
-  {
-    id: "high",
-    label: "Poussée",
-    description: "Pour les problèmes difficiles. Plus lent.",
-  },
-];
+import { ImageThumb } from "./Media";
 
 const APPROVALS: Array<MenuItem<ApprovalMode> & { short: string }> = [
   {
     id: "auto_safe",
-    short: "Valider les modifications",
+    short: "Valider les modifs",
     label: "Valider les modifications",
     description:
       "Lectures et recherches libres. Écritures, suppressions et commandes attendent ton accord.",
@@ -56,7 +48,7 @@ const APPROVALS: Array<MenuItem<ApprovalMode> & { short: string }> = [
     id: "always_ask",
     short: "Tout valider",
     label: "Tout valider",
-    description: "Chaque appel d'outil attend ton accord, même une lecture.",
+    description: "Chaque tool call attend ton accord, même une lecture.",
   },
   {
     id: "auto_all",
@@ -68,32 +60,37 @@ const APPROVALS: Array<MenuItem<ApprovalMode> & { short: string }> = [
 
 const approvalOf = (mode: ApprovalMode) =>
   APPROVALS.find((item) => item.id === mode) ?? APPROVALS[0];
-const effortOf = (effort: ReasoningEffort) =>
-  EFFORTS.find((item) => item.id === effort) ?? EFFORTS[2];
-
-export interface ModelChoice {
-  profile: string;
-  model: string;
-  contextWindow?: number;
-}
-
-/** Longest list shown for one service. Aggregators publish hundreds of models. */
-const MAX_MODELS_PER_PROFILE = 30;
 
 /** What stands above the box: a setup problem, the messages that wait, a run elsewhere. */
 export function ComposerNotes({
   notice,
   queued,
   elsewhere,
+  goal,
+  onClearGoal,
   onOpenSession,
 }: {
   notice: { text: string; action: string; run: () => void } | null;
   queued: string[];
   elsewhere: { id: string; title: string } | null;
+  /** What the conversation aims at, set with `/goal`. */
+  goal?: string | null;
+  onClearGoal?: () => void;
   onOpenSession: (id: string) => void;
 }) {
   return (
     <>
+      {goal && (
+        <p className="composer__goal" role="status">
+          <span className="composer__goal-label">Objectif</span>
+          <span className="composer__goal-text">{goal}</span>
+          {onClearGoal && (
+            <button type="button" className="link" onClick={onClearGoal}>
+              Effacer
+            </button>
+          )}
+        </p>
+      )}
       {notice && (
         <div className="notice notice--bar" role="status">
           <span>{notice.text}</span>
@@ -127,9 +124,12 @@ export function ComposerNotes({
 /** Files joined to the next message. */
 export function Attachments({
   files,
+  sessionId,
   onRemove,
 }: {
   files: Attachment[];
+  /** Conversation whose folder the files belong to, to read their picture. */
+  sessionId?: string | null;
   onRemove: (path: string) => void;
 }) {
   if (files.length === 0) return null;
@@ -137,7 +137,16 @@ export function Attachments({
     <ul className="attachments" aria-label="Pièces jointes">
       {files.map((file) => (
         <li key={file.path} className="attachment" title={file.path}>
-          {file.image ? <ImageIcon size={14} aria-hidden /> : <FileText size={14} aria-hidden />}
+          {file.image ? (
+            <ImageThumb
+              path={file.path}
+              sessionId={sessionId ?? null}
+              className="attachment__thumb"
+              fallback={<ImageIcon size={14} aria-hidden />}
+            />
+          ) : (
+            <FileText size={14} aria-hidden />
+          )}
           <span className="attachment__name">{file.name}</span>
           <span className="attachment__size">{formatBytes(file.size)}</span>
           <button
@@ -155,8 +164,36 @@ export function Attachments({
   );
 }
 
-/** How the agent works on the next message: reasoning, approvals, plan mode. */
-export function AgentOptions({
+/** How much the model thinks. */
+export function EffortMenu({
+  agent,
+  efforts,
+  onChange,
+  disabled,
+}: {
+  agent: Config["agent"];
+  /** Levels the model in use takes. */
+  efforts: ReasoningEffort[];
+  onChange: (patch: Partial<Config["agent"]>) => void;
+  /** A run keeps the settings it started with. */
+  disabled: boolean;
+}) {
+  if (efforts.length === 0) return null;
+  return (
+    <Menu
+      label="Effort"
+      value={agent.reasoning_effort}
+      items={EFFORTS.filter((item) => efforts.includes(item.id))}
+      onSelect={(reasoning_effort) => onChange({ reasoning_effort })}
+      disabled={disabled}
+    >
+      {EFFORTS.find((item) => item.id === agent.reasoning_effort)?.label}
+    </Menu>
+  );
+}
+
+/** What the agent may do without asking. */
+export function ApprovalMenu({
   agent,
   onChange,
   disabled,
@@ -167,39 +204,17 @@ export function AgentOptions({
   disabled: boolean;
 }) {
   return (
-    <>
-      <Menu
-        label="Réflexion"
-        value={agent.reasoning_effort}
-        items={EFFORTS}
-        onSelect={(reasoning_effort) => onChange({ reasoning_effort })}
-        disabled={disabled}
-      >
-        {effortOf(agent.reasoning_effort).label}
-      </Menu>
-      <Menu
-        label="Validation des actions"
-        value={agent.approval_mode}
-        items={APPROVALS}
-        onSelect={(approval_mode) => onChange({ approval_mode })}
-        tone={agent.approval_mode === "auto_all" ? "warning" : "default"}
-        disabled={disabled}
-      >
-        <ShieldCheck size={13} aria-hidden />
-        {approvalOf(agent.approval_mode).short}
-      </Menu>
-      <button
-        type="button"
-        className={cn("menu__trigger", agent.plan_mode && "is-on")}
-        aria-pressed={agent.plan_mode}
-        onClick={() => onChange({ plan_mode: !agent.plan_mode })}
-        disabled={disabled}
-        title="Mode plan : l'agent lit et propose, sans rien modifier"
-      >
-        <ListChecks size={13} aria-hidden />
-        Plan
-      </button>
-    </>
+    <Menu
+      label="Validation des actions"
+      value={agent.approval_mode}
+      items={APPROVALS}
+      onSelect={(approval_mode) => onChange({ approval_mode })}
+      tone={agent.approval_mode === "auto_all" ? "warning" : "default"}
+      disabled={disabled}
+    >
+      <ShieldCheck size={13} aria-hidden />
+      {approvalOf(agent.approval_mode).short}
+    </Menu>
   );
 }
 
@@ -207,38 +222,75 @@ export function AgentOptions({
 export function ModelMenu({
   config,
   apiModels,
+  localModels,
   onModelChange,
   onOpenSettings,
   disabled,
 }: {
   config: Config;
   apiModels: Record<string, ApiProbe>;
-  onModelChange: (choice: ModelChoice | null) => void;
+  localModels: ModelCandidate[];
+  onModelChange: (choice: ModelChoice) => void;
   onOpenSettings: (tab: SettingsTab) => void;
   disabled: boolean;
 }) {
-  const { choices, models, selection } = modelMenu(config, apiModels);
+  const { choices, items, selection } = modelMenu(config, apiModels, localModels);
   return (
     <Menu
-      label="Modèle"
+      label="Model"
       value={selection}
-      items={models}
-      onSelect={(id) => onModelChange(id === "local" ? null : choices[Number(id)])}
+      items={items}
+      onSelect={(id) => onModelChange(choices.get(id)!)}
       disabled={disabled}
+      empty="Aucun model pour l'instant."
+      search="Rechercher un model"
       footer={(close) => (
         <button
           type="button"
           className="link"
           onClick={() => {
             close();
-            onOpenSettings("models");
+            onOpenSettings(modelsTab(config));
           }}
         >
-          Connecter une API ou gérer les modèles
+          Connecter une API ou gérer les models
         </button>
       )}
     >
+      <Hexagon size={13} aria-hidden />
       <span className="composer__model">{activeModelName(config)}</span>
+    </Menu>
+  );
+}
+
+/** Summarises the conversation, then goes on with the model picked, on any connection. */
+export function CompactMenu({
+  config,
+  apiModels,
+  localModels,
+  onCompact,
+  disabled,
+}: {
+  config: Config;
+  apiModels: Record<string, ApiProbe>;
+  localModels: ModelCandidate[];
+  onCompact: (choice: ModelChoice) => void;
+  disabled: boolean;
+}) {
+  const { choices, items, selection } = modelMenu(config, apiModels, localModels);
+  return (
+    <Menu
+      label="Compact vers"
+      items={items.map((item) => (item.id === selection ? { ...item, badge: "Actuel" } : item))}
+      onSelect={(id) => onCompact(choices.get(id)!)}
+      disabled={disabled}
+      empty="Aucun model pour l'instant."
+      search="Rechercher un model"
+      footer={() =>
+        "Le model choisi résume la conversation, puis la continue sans la relire en entier. Les messages affichés restent."
+      }
+    >
+      <FoldVertical size={13} aria-label="Compact" />
     </Menu>
   );
 }
@@ -287,64 +339,112 @@ export function SendButtons({
   );
 }
 
-/** Entries of the model menu, and the one in use. */
-function modelMenu(config: Config, apiModels: Record<string, ApiProbe>) {
-  // One entry per model the account can use. The model set in the profile
-  // is always listed, even when the service could not be reached.
-  const choices: ModelChoice[] = config.model.profiles.flatMap((profile) => {
-    const probe = apiModels[profile.id];
-    const names = new Set([
-      ...(profile.model ? [profile.model] : []),
-      ...(probe?.models.slice(0, MAX_MODELS_PER_PROFILE) ?? []),
-    ]);
-    return [...names].map((model) => ({
-      profile: profile.id,
-      model,
-      contextWindow: probe?.context_windows[model],
-    }));
-  });
-  const models: Array<MenuItem<string>> = [
-    // A removed local model leaves the list as soon as an API can answer.
-    ...(config.model_path || choices.length === 0
-      ? [
-          {
-            id: "local",
-            label: config.model_path ? modelDisplayName(config.model_path) : "Aucun modèle local",
-            description: "Sur cet ordinateur, avec llama.cpp",
-          },
-        ]
-      : []),
-    ...choices.map((choice, index) => ({
-      id: String(index),
-      label: choice.model,
-      description: config.model.profiles.find((profile) => profile.id === choice.profile)?.name,
-    })),
-  ];
-  const current = choices.findIndex(
-    (choice) =>
-      choice.profile === config.model.active_profile &&
-      choice.model === activeProfile(config)?.model,
-  );
-  const selection = config.model.provider === "api" && current >= 0 ? String(current) : "local";
-  return { choices, models, selection };
+/** Entries of the model menus: the same list in both, by connection. */
+function modelMenu(
+  config: Config,
+  apiModels: Record<string, ApiProbe>,
+  localModels: ModelCandidate[],
+) {
+  const id = (choice: { profile: string; model: string }) => `${choice.profile} ${choice.model}`;
+  const choices = new Map<string, ModelChoice>();
+  const items: Array<MenuItem<string>> = [];
+  for (const group of modelGroups(config, apiModels, localModels)) {
+    for (const choice of group.models) {
+      choices.set(id(choice), choice);
+      items.push({ id: id(choice), label: choiceLabel(choice), group: group.name });
+    }
+  }
+  const selection =
+    config.model.provider === "api"
+      ? id({ profile: config.model.active_profile, model: activeProfile(config)?.model ?? "" })
+      : id({ profile: LOCAL, model: config.model_path ?? "" });
+  return { choices, items, selection };
 }
 
 /** How full the model's context is; past 85 % the oldest exchanges get summarised. */
-export function ContextRing({ context }: { context: { tokens: number; budget: number } }) {
+function ContextUse({ context }: { context: { tokens: number; budget: number } }) {
   const used = Math.min(1, context.tokens / context.budget);
-  const label = `Contexte : ${formatNumber(context.tokens)} tokens sur ${formatNumber(context.budget)}. À partir de 85 % environ, les anciens échanges sont résumés.`;
+  const label = `Context : ${formatNumber(context.tokens)} tokens sur ${formatNumber(context.budget)}. À partir de 85 % environ, les anciens échanges sont résumés.`;
   return (
     <span
-      className={cn("ring", used > 0.85 && "is-high")}
+      className={cn("status__text", used > 0.85 && "is-high")}
       title={label}
       aria-label={label}
       role="img"
     >
-      <svg viewBox="0 0 16 16" aria-hidden>
-        <circle cx="8" cy="8" r="6" pathLength="100" />
-        <circle cx="8" cy="8" r="6" pathLength="100" strokeDasharray={`${used * 100} 100`} />
-      </svg>
-      {Math.round(used * 100)} %
+      {Math.round(used * 100)} % / {formatTokens(context.budget)}
     </span>
+  );
+}
+
+/** The state of the conversation, set in the top border of the box. */
+export function StatusLine({
+  model,
+  sessionId,
+  workspace,
+  revision,
+  context,
+  compact,
+  title,
+}: {
+  /** Menus of the model and of its effort. */
+  model: ReactNode;
+  sessionId: string | null;
+  /** Null for a free talk, which has no folder. */
+  workspace: string | null;
+  /** The branch is read again when it changes. */
+  revision: unknown;
+  context: { tokens: number; budget: number } | null;
+  /** Menu that summarises the conversation. */
+  compact: ReactNode;
+  /** Null while the conversation has none of its own. */
+  title: string | null;
+}) {
+  const [git, setGit] = useState<{ branch: string; changed: number | null } | null>(null);
+  useEvery(
+    async (current) => {
+      const next = sessionId && workspace ? await api.gitState(sessionId).catch(() => null) : null;
+      if (current()) setGit(next);
+    },
+    5000,
+    [sessionId, workspace, revision],
+  );
+  return (
+    <div className="status">
+      <div className="status__part status__model">{model}</div>
+      {workspace && (
+        <div className="status__part status__folder" title={workspace}>
+          <Folder size={13} aria-hidden />
+          <span className="status__name">
+            {workspace.split(/[\\/]/).filter(Boolean).pop() ?? workspace}
+          </span>
+        </div>
+      )}
+      {workspace && git && (
+        <div
+          className="status__part status__branch"
+          title={
+            git.changed
+              ? `Branche ${git.branch}, ${plural(git.changed, "fichier")} à commiter`
+              : `Branche ${git.branch}`
+          }
+        >
+          <GitBranch size={13} aria-hidden />
+          <span className="status__name">{git.branch}</span>
+          {Boolean(git.changed) && <span className="status__changed">+{git.changed}</span>}
+        </div>
+      )}
+      {(context || compact) && (
+        <div className="status__part status__context">
+          {context && <ContextUse context={context} />}
+          {compact}
+        </div>
+      )}
+      {title && (
+        <div className="status__title">
+          <span title={title}>{title}</span>
+        </div>
+      )}
+    </div>
   );
 }

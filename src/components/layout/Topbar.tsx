@@ -1,25 +1,55 @@
-import { useEffect, useState } from "react";
-import { ChevronRight, Folder, FolderTree, History, PanelLeft, Undo2 } from "lucide-react";
-import { cn } from "../../lib/format";
+import { useEffect, useState, type ReactNode } from "react";
+import {
+  AppWindow,
+  ChevronRight,
+  Folder,
+  FolderTree,
+  GitBranch,
+  GitPullRequest,
+  History,
+  MessageCircle,
+  PanelLeft,
+  SquareTerminal,
+  Undo2,
+  X,
+} from "lucide-react";
+import { cn, shortcut } from "../../lib/format";
 import { Menu } from "../ui/Menu";
 
-export type SidePanelKind = "files" | "activity" | "history";
+export type SidePanelKind = "files" | "activity" | "history" | "pulls" | "page";
 
 interface Props {
   title: string;
   /** Renaming waits for the run: the run saves its own copy of the session. */
   renameDisabled: boolean;
   onRename: (title: string) => void;
-  onToggleSidebar: () => void;
+  /** Given to the first of the conversations side by side. */
+  onToggleSidebar?: () => void;
   panel: SidePanelKind | null;
-  onPanel: (panel: SidePanelKind | null) => void;
+  /** Given to the last of them: the panel opens on the right. */
+  onPanel?: (panel: SidePanelKind | null) => void;
+  /** The conversation has a page to show live. */
+  hasPage?: boolean;
+  /** Shows or hides the terminal of the conversation. */
+  onTerminal?: () => void;
+  terminal?: boolean;
+  /** Given when conversations are side by side. */
+  onSeparate?: () => void;
   progress: { step: number; maxSteps: number } | null;
+  /** A free talk has no folder to choose. */
+  chat?: boolean;
   /** Folder the agent works in for this conversation. */
   workspace: string;
   /** Folders offered in the menu, the settings' default first. */
   workspaces: string[];
   onWorkspaceChange: (path: string) => void;
   onPickWorkspace: () => void;
+  /** Branch of its own copy of the repository, when it has one. */
+  branch?: string | null;
+  /** Gives the conversation such a copy, or takes it back to the folder. */
+  onWorktree?: () => void;
+  /** Built-in plugins that show here. */
+  children?: ReactNode;
 }
 
 export function Topbar({
@@ -29,11 +59,19 @@ export function Topbar({
   onToggleSidebar,
   panel,
   onPanel,
+  hasPage = false,
+  onTerminal,
+  terminal = false,
+  onSeparate,
   progress,
+  chat = false,
   workspace,
   workspaces,
   onWorkspaceChange,
   onPickWorkspace,
+  branch = null,
+  onWorktree,
+  children,
 }: Props) {
   const [draft, setDraft] = useState<string | null>(null);
   useEffect(() => setDraft(null), [title]);
@@ -43,48 +81,88 @@ export function Topbar({
     setDraft(null);
     if (next && next !== title) onRename(next);
   };
-  const toggle = (kind: SidePanelKind) => onPanel(panel === kind ? null : kind);
+  const panels = [
+    ...(hasPage || panel === "page" ? ([["page", "Aperçu en direct", AppWindow]] as const) : []),
+    ["files", "Fichiers du workspace", FolderTree],
+    ["activity", "Activité de la conversation", History],
+    ["history", "Historique des modifications de fichiers", Undo2],
+    ...(chat ? [] : ([["pulls", "Pull requests", GitPullRequest]] as const)),
+  ] as const;
 
   return (
     <header className="topbar">
-      <button
-        type="button"
-        className="icon-button"
-        onClick={onToggleSidebar}
-        title="Afficher ou masquer les conversations"
-        aria-label="Afficher ou masquer les conversations"
-      >
-        <PanelLeft size={16} aria-hidden />
-      </button>
+      {onToggleSidebar && (
+        <button
+          type="button"
+          className="icon-button"
+          onClick={onToggleSidebar}
+          title="Afficher ou masquer les conversations"
+          aria-label="Afficher ou masquer les conversations"
+        >
+          <PanelLeft size={16} aria-hidden />
+        </button>
+      )}
 
       {/* The folder belongs to the conversation, so it leads its title. */}
-      <Menu
-        label="Dossier de travail"
-        value={workspace}
-        items={workspaces.map((path, index) => ({
-          id: path,
-          label: index === 0 ? "Espace de travail" : folderName(path),
-          badge: index === 0 ? "Par défaut" : undefined,
-          description: path,
-        }))}
-        onSelect={onWorkspaceChange}
-        disabled={renameDisabled}
-        footer={(close) => (
-          <button
-            type="button"
-            className="link"
-            onClick={() => {
-              close();
-              onPickWorkspace();
-            }}
-          >
-            Choisir un autre dossier
-          </button>
-        )}
-      >
-        <Folder size={14} aria-hidden />
-        <span className="topbar__folder">{folderName(workspace)}</span>
-      </Menu>
+      {chat ? (
+        <span className="topbar__chat">
+          <MessageCircle size={14} aria-hidden />
+          Discussion
+        </span>
+      ) : (
+        <Menu
+          label="Dossier de travail"
+          value={workspace}
+          items={workspaces.map((path, index) => ({
+            id: path,
+            label: index === 0 ? "Workspace" : folderName(path),
+            badge: index === 0 ? "Par défaut" : undefined,
+            description: path,
+          }))}
+          onSelect={onWorkspaceChange}
+          disabled={renameDisabled}
+          footer={(close) => (
+            <>
+              <button
+                type="button"
+                className="link"
+                onClick={() => {
+                  close();
+                  onPickWorkspace();
+                }}
+              >
+                Choisir un autre dossier
+              </button>
+              {onWorktree && (
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    close();
+                    onWorktree();
+                  }}
+                  title={
+                    branch
+                      ? `Les commits restent sur la branche ${branch}`
+                      : "Un dossier et une branche à part (git worktree) : plusieurs conversations travaillent sur le projet sans se gêner"
+                  }
+                >
+                  {branch ? "Quitter la copie git" : "Travailler dans une copie git"}
+                </button>
+              )}
+            </>
+          )}
+        >
+          <Folder size={14} aria-hidden />
+          <span className="topbar__folder">{folderName(workspace)}</span>
+          {branch && (
+            <span className="topbar__branch" title="Cette conversation a sa propre copie du projet">
+              <GitBranch size={12} aria-hidden />
+              {branch}
+            </span>
+          )}
+        </Menu>
+      )}
       <ChevronRight size={14} className="topbar__crumb" aria-hidden />
 
       {draft === null ? (
@@ -121,36 +199,44 @@ export function Topbar({
           Étape {progress.step} sur {progress.maxSteps}
         </span>
       )}
-      <button
-        type="button"
-        className={cn("icon-button", panel === "files" && "is-on")}
-        onClick={() => toggle("files")}
-        aria-pressed={panel === "files"}
-        title="Fichiers de l'espace de travail"
-        aria-label="Fichiers de l'espace de travail"
-      >
-        <FolderTree size={16} aria-hidden />
-      </button>
-      <button
-        type="button"
-        className={cn("icon-button", panel === "activity" && "is-on")}
-        onClick={() => toggle("activity")}
-        aria-pressed={panel === "activity"}
-        title="Activité de la conversation"
-        aria-label="Activité de la conversation"
-      >
-        <History size={16} aria-hidden />
-      </button>
-      <button
-        type="button"
-        className={cn("icon-button", panel === "history" && "is-on")}
-        onClick={() => toggle("history")}
-        aria-pressed={panel === "history"}
-        title="Historique des modifications de fichiers"
-        aria-label="Historique des modifications de fichiers"
-      >
-        <Undo2 size={16} aria-hidden />
-      </button>
+      {children}
+      {onTerminal && (
+        <button
+          type="button"
+          className={cn("icon-button", terminal && "is-on")}
+          onClick={onTerminal}
+          aria-pressed={terminal}
+          title={`Terminal dans le dossier de la conversation (${shortcut("J")})`}
+          aria-label="Terminal"
+        >
+          <SquareTerminal size={16} aria-hidden />
+        </button>
+      )}
+      {onPanel &&
+        panels.map(([kind, label, Icon]) => (
+          <button
+            key={kind}
+            type="button"
+            className={cn("icon-button", panel === kind && "is-on")}
+            onClick={() => onPanel(panel === kind ? null : kind)}
+            aria-pressed={panel === kind}
+            title={label}
+            aria-label={label}
+          >
+            <Icon size={16} aria-hidden />
+          </button>
+        ))}
+      {onSeparate && (
+        <button
+          type="button"
+          className="icon-button"
+          onClick={onSeparate}
+          title="Séparer : fermer celle-ci et garder les autres"
+          aria-label={`Séparer et fermer « ${title} »`}
+        >
+          <X size={16} aria-hidden />
+        </button>
+      )}
     </header>
   );
 }

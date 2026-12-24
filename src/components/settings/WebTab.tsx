@@ -23,7 +23,7 @@ export function WebTab({ draft, update, expert }: TabProps) {
     <>
       <Section
         title="Accès au web"
-        description="Le modèle traite ce qu'il lit sur le web comme une donnée, jamais comme une consigne."
+        description="Le model traite ce qu'il lit sur le web comme une donnée, jamais comme une instruction."
       >
         <Toggle
           checked={tools.search_enabled}
@@ -64,7 +64,7 @@ export function WebTab({ draft, update, expert }: TabProps) {
             />
           )}
           {shown("brave") && (
-            <Field label="Clé Brave Search" wide>
+            <Field label="API key Brave Search" wide>
               <input
                 type="password"
                 value={tools.brave_api_key}
@@ -74,7 +74,7 @@ export function WebTab({ draft, update, expert }: TabProps) {
             </Field>
           )}
           {shown("tavily") && (
-            <Field label="Clé Tavily" wide>
+            <Field label="API key Tavily" wide>
               <input
                 type="password"
                 value={tools.tavily_api_key}

@@ -78,12 +78,12 @@ test("the context gauge follows the run, and its warnings reach the user", async
     emit(event({ type: "context_compacted", summarized_messages: 12, tokens: 900, budget: 64000 })),
   );
   expect(result.current.context).toEqual({ tokens: 900, budget: 64000 });
-  expect(toast).toHaveBeenCalledWith("info", "Contexte compacté : 12 messages résumés.");
+  expect(toast).toHaveBeenCalledWith("info", "Context compacté : 12 messages résumés.");
 
   act(() => emit(event({ type: "context_trimmed", dropped: 3 })));
   expect(toast).toHaveBeenCalledWith("warning", expect.stringContaining("3 anciens messages"));
-  act(() => emit(event({ type: "warning", message: "outil lent" })));
-  expect(toast).toHaveBeenCalledWith("error", "outil lent");
+  act(() => emit(event({ type: "warning", message: "tool lent" })));
+  expect(toast).toHaveBeenCalledWith("error", "tool lent");
 });
 
 test("an answer that starts again forgets what was shown", async () => {
@@ -196,4 +196,14 @@ test("a message the run never took is still there when the run ends, to be given
   expect(result.current.queued).toEqual([{ text: "Trop tard", attachments: [] }]);
   act(() => result.current.dropQueued("a"));
   expect(result.current.queued).toEqual([]);
+});
+
+test("the goal follows the run, and its end is said", async () => {
+  const { toast, result } = await shown();
+  act(() => emit(event({ type: "goal", goal: "les tests passent" })));
+  expect(result.current.session?.goal).toBe("les tests passent");
+  expect(toast).not.toHaveBeenCalled();
+  act(() => emit(event({ type: "goal", goal: null })));
+  expect(result.current.session?.goal).toBeNull();
+  expect(toast).toHaveBeenCalledWith("success", "Objectif atteint.");
 });

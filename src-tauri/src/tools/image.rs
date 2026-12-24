@@ -104,15 +104,20 @@ fn remove_older_than(dir: &Path, age: std::time::Duration) {
     }
 }
 
-/// The image a view_image result points to: (id, path shown to the model).
+/// Tools whose result comes with its image, for the model.
+pub fn shows(name: &str) -> bool {
+    matches!(name, "view_image" | "computer")
+}
+
+/// The image a result points to: (id, path shown to the model).
 fn image_ref(message: &Value) -> Option<(String, String)> {
     let content = message["content"].as_str()?;
     let envelope: Value = match message["role"].as_str()? {
-        "tool" if message["name"] == "view_image" => serde_json::from_str(content).ok()?,
+        "tool" if message["name"].as_str().is_some_and(shows) => serde_json::from_str(content).ok()?,
         // Structured protocol: the result travels in a user message.
         "user" => {
             let wrapped: Value = serde_json::from_str(content).ok()?;
-            if wrapped["tool_result"]["tool"] != "view_image" {
+            if !wrapped["tool_result"]["tool"].as_str().is_some_and(shows) {
                 return None;
             }
             serde_json::from_str(wrapped["tool_result"]["content"].as_str()?).ok()?

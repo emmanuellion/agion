@@ -114,8 +114,7 @@ fn places(ctx: &ToolContext, answer: &Value) -> Vec<Value> {
             let line = range["start"]["line"].as_u64()? as usize;
             let path = url::Url::parse(uri).ok()?.to_file_path().ok()?;
             let mut found = json!({"path": ctx.guard.pretty(&path), "line": line + 1});
-            // The text of a file outside the workspace (a library) is not read.
-            if ctx.guard.resolve(&path.to_string_lossy()).is_ok_and(|resolved| !resolved.outside) {
+            if ctx.guard.resolve(&path.to_string_lossy()).is_ok() {
                 let lines = texts.entry(path.clone()).or_insert_with(|| {
                     std::fs::read_to_string(&path).unwrap_or_default().lines().map(str::to_string).collect()
                 });
@@ -137,9 +136,6 @@ fn rename(ctx: &ToolContext, edit: &Value) -> Result<Vec<String>, String> {
             .and_then(|url| url.to_file_path().ok())
             .ok_or("fichier inattendu dans la réponse du serveur")?;
         let resolved = ctx.guard.resolve(&path.to_string_lossy())?;
-        if resolved.outside {
-            return Err(format!("le renommage toucherait « {} », hors de l'espace de travail", path.display()));
-        }
         edits.entry(resolved.path).or_default().extend(list.as_array().into_iter().flatten().cloned());
         Ok(())
     };
@@ -276,25 +272,27 @@ fn declares(line: &str, symbol: &str) -> bool {
 /// What `after_edit` tells the model, at most.
 const MAX_PROBLEMS: usize = 10;
 
-/// Errors left in the files a call just changed. A language server that is not
-/// running is started only when `start` is set: it runs code of the project.
-pub async fn after_edit(ctx: &ToolContext, name: &str, args: &Value, result: &Value, start: bool) -> Vec<Value> {
-    let files: Vec<String> = match (name, result["files"].as_array()) {
-        ("edit_file" | "write_file", _) => args["path"].as_str().map(str::to_string).into_iter().collect(),
-        (_, Some(files)) => files.iter().filter_map(|file| file.as_str().map(str::to_string)).collect(),
+/// The files a call just changed, as they are now.
+pub fn changed_files(ctx: &ToolContext, name: &str, args: &Value, result: &Value) -> Vec<PathBuf> {
+    let files: Vec<&str> = match (name, result["files"].as_array()) {
+        ("edit_file" | "write_file", _) => args["path"].as_str().into_iter().collect(),
+        (_, Some(files)) => files.iter().filter_map(Value::as_str).collect(),
         _ => Vec::new(),
     };
+    let paths = files.into_iter().filter_map(|file| ctx.guard.resolve(file).ok());
+    paths.map(|resolved| resolved.path).filter(|path| path.is_file()).collect()
+}
+
+/// Errors left in the files a call just changed. A language server that is not
+/// running is started only when `start` is set: it runs code of the project.
+pub async fn after_edit(ctx: &ToolContext, files: &[PathBuf], start: bool) -> Vec<Value> {
     let mut problems = Vec::new();
-    for file in files.iter().take(5) {
-        let Ok(path) = ctx.guard.resolve(file).map(|resolved| resolved.path) else { continue };
-        if !path.is_file() {
-            continue;
-        }
-        for (line, message) in file_errors(ctx, &path, start).await {
+    for path in files.iter().take(5) {
+        for (line, message) in file_errors(ctx, path, start).await {
             if problems.len() == MAX_PROBLEMS {
                 return problems;
             }
-            problems.push(json!({"path": ctx.guard.pretty(&path), "line": line, "message": super::truncate_chars(&message, 300).0}));
+            problems.push(json!({"path": ctx.guard.pretty(path), "line": line, "message": super::truncate_chars(&message, 300).0}));
         }
     }
     problems
@@ -370,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rename_never_leaves_the_workspace() {
+    fn a_rename_stays_in_the_workspace_in_restricted_mode() {
         let dir = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
         let ctx = context(dir.path());
@@ -415,7 +413,7 @@ mod tests {
         let check = |file: &str, text: &str| {
             std::fs::write(ctx.workspace.join(file), text).unwrap();
             let (ctx, args) = (ctx.clone(), json!({"path": file}));
-            async move { after_edit(&ctx, "edit_file", &args, &json!({}), false).await }
+            async move { after_edit(&ctx, &changed_files(&ctx, "edit_file", &args, &json!({})), false).await }
         };
         let broken = check("a.json", "{\n  \"a\": 1,\n}").await;
         assert_eq!(broken[0]["line"], 3, "{broken:?}");
@@ -451,7 +449,7 @@ mod tests {
         assert_eq!(read("b.ts"), "import { somme } from './a';\nsomme();\n");
         // The running server now checks each change by itself.
         std::fs::write(ctx.workspace.join("b.ts"), "import { total } from './a';\n").unwrap();
-        let problems = after_edit(&ctx, "edit_file", &json!({"path": "b.ts"}), &json!({}), false).await;
+        let problems = after_edit(&ctx, &changed_files(&ctx, "edit_file", &json!({"path": "b.ts"}), &json!({})), false).await;
         assert!(problems[0]["message"].as_str().unwrap().contains("total"), "{problems:?}");
     }
 }

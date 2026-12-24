@@ -12,6 +12,8 @@ const entry = (patch: Partial<BackupInfo>): BackupInfo => ({
   label: "modifier notes.txt",
   created_at: new Date(2026, 11, 7, 9, 5).getTime(),
   restored: false,
+  session: "a",
+  command: false,
   undoable: true,
   paths: ["/w/notes.txt"],
   later: [],

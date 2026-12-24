@@ -1,7 +1,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::sessions::{Message, Usage};
+use crate::sessions::{Message, SessionModel, Usage};
 use crate::tools::Risk;
 
 /// Events sent to the webview over `agion://agent`.
@@ -12,6 +12,8 @@ pub enum AgentEvent {
     RunStarted {
         session_id: String,
         messages: Vec<Message>,
+        /// The model it runs on, kept by the conversation from its first message.
+        choice: Option<SessionModel>,
     },
     Step {
         session_id: String,
@@ -92,6 +94,26 @@ pub enum AgentEvent {
         session_id: String,
         text: String,
     },
+    /// Something a sub-agent does. `call_id` is the call that started it.
+    SubAgent {
+        session_id: String,
+        call_id: String,
+        event: Box<AgentEvent>,
+    },
+    /// A sub-agent is over, told before its result joins the conversation: the
+    /// ones started with it may still be working.
+    SubAgentEnded {
+        session_id: String,
+        call_id: String,
+        ok: bool,
+        /// Its conclusion, or why it failed.
+        answer: String,
+        /// The model it ran on, and its effort.
+        model: Option<String>,
+        effort: Option<String>,
+        /// What it added to the conversation: prompt, completion, cache.
+        usage: Option<Value>,
+    },
     RunFinished {
         session_id: String,
         usage: Usage,
@@ -101,7 +123,7 @@ pub enum AgentEvent {
         tokens_per_second: Option<f64>,
         /// Prompt tokens read per second, cache excluded.
         prefill_tokens_per_second: Option<f64>,
-        /// Why the run ended: answer | length | step_limit | loop | text_call.
+        /// Why the run ended: answer | length | step_limit | loop | text_call | empty.
         stop: &'static str,
         /// The prefill rate was measured from the first token's wait, network
         /// included, because the service sends no timings.
@@ -112,6 +134,11 @@ pub enum AgentEvent {
         message: String,
         /// The user stopped the run: not a failure to report.
         cancelled: bool,
+    },
+    /// The goal of the conversation changed during the run; None once reached.
+    Goal {
+        session_id: String,
+        goal: Option<String>,
     },
     /// A problem worth showing that does not end the run (a failed save).
     Warning {

@@ -1,0 +1,11 @@
+{
+  "name": "agion-compare-agents",
+  "private": true,
+  "description": "Agents comparés à Agion, versions figées. Node 24 est celui de DeepSeek Harness.",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.356",
+    "@deepseek-ai/dsh": "0.3.0-rc.4",
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "node": "^24.22.3"
+  }
+}

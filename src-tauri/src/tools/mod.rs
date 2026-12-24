@@ -9,14 +9,16 @@ use crate::security::PathGuard;
 pub mod artifact;
 pub mod browser;
 pub mod browser_session;
+pub mod computer;
 mod catalog;
 pub mod data;
 pub mod diagnostics;
 pub mod document;
 pub mod files;
-pub mod git;
+pub mod hooks;
 pub mod image;
 pub mod lean;
+pub mod mcp_manage;
 pub mod navigation;
 pub mod office;
 pub mod outline;
@@ -26,7 +28,6 @@ pub mod python;
 pub mod schema;
 pub mod screen;
 pub mod shell;
-pub mod test_runner;
 pub mod web;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -83,6 +84,8 @@ pub enum Requires {
     Vision,
     /// Chrome, Edge or Chromium on this computer.
     Browser,
+    /// The user lets the agent use the mouse and the keyboard.
+    Computer,
     /// An enabled skill too long to be in the prompt.
     Skills,
     /// Someone to answer: not in a sub-agent.
@@ -129,6 +132,7 @@ pub struct ToolContext {
     pub tools: crate::config::ToolsConfig,
     pub shell_enabled: bool,
     pub python_enabled: bool,
+    pub computer_enabled: bool,
     pub sandbox_enabled: bool,
     pub subagents: bool,
     /// The model reads images (view_image).
@@ -139,6 +143,10 @@ pub struct ToolContext {
     pub skills: Vec<String>,
     /// Someone can answer a question (ask_user).
     pub user: bool,
+    /// Conversation the changes are made for. Empty outside of one.
+    pub session: String,
+    /// The user's commands to run after a change.
+    pub hooks: Vec<crate::config::Hook>,
     /// Tools of the MCP servers, discovered at the start of a run.
     pub mcp: crate::mcp::Tools,
 }
@@ -150,7 +158,7 @@ impl ToolContext {
         resource_dir: &std::path::Path,
     ) -> Self {
         let workspace = crate::config::expand_tilde(&cfg.agent.workspace);
-        let guard = PathGuard::new(&workspace, cfg.agent.allow_outside_workspace).allow_paths(
+        let guard = PathGuard::new(&workspace, !cfg.agent.restrict_to_workspace).allow_paths(
             cfg.agent
                 .extra_allowed_paths
                 .iter()
@@ -164,12 +172,15 @@ impl ToolContext {
             tools: cfg.tools.clone(),
             shell_enabled: cfg.agent.shell_enabled,
             python_enabled: cfg.agent.python_enabled,
+            computer_enabled: cfg.agent.computer_enabled,
             sandbox_enabled: cfg.agent.sandbox_enabled,
+            hooks: cfg.agent.hooks.clone(),
             subagents: cfg.agent.subagents_enabled,
             vision: cfg.vision(),
             output_cap: cfg.agent.max_tool_output_chars,
             skills: cfg.agent.enabled_skills.clone(),
             user: true,
+            session: String::new(),
             mcp: Default::default(),
         }
     }
@@ -177,7 +188,7 @@ impl ToolContext {
     /// Best-effort snapshot used by the undo feature. A failed snapshot never
     /// blocks the actual tool operation.
     pub fn backup(&self, paths: &[&std::path::Path], label: &str) {
-        if let Err(error) = crate::backup::snapshot(&self.data_dir, paths, label) {
+        if let Err(error) = crate::backup::snapshot(&self.data_dir, &self.session, paths, label) {
             eprintln!("agion: sauvegarde impossible ({label}) : {error}");
         }
     }
@@ -192,6 +203,8 @@ impl ToolContext {
             Requires::Subagents => self.subagents,
             Requires::Vision => self.vision,
             Requires::Browser => browser::available(),
+            // One mouse: only the main agent holds it.
+            Requires::Computer => cfg!(windows) && self.computer_enabled && self.vision && self.user,
             Requires::Skills => crate::skills::has_long(&self.data_dir, &self.skills),
             Requires::User => self.user,
         }
@@ -233,7 +246,6 @@ impl ToolResult {
 pub struct Assessment {
     pub risk: Risk,
     pub summary: String,
-    pub outside: bool,
     pub invalid: Option<String>,
 }
 
@@ -291,7 +303,17 @@ impl ToolRegistry {
                 }
             })
         });
-        builtin.chain(mcp).collect()
+        let mut definitions: Vec<Value> = builtin.chain(mcp).collect();
+        if cfg!(windows) {
+            if let Some(tool) = definitions.iter_mut().find(|tool| tool["function"]["name"] == "run_command") {
+                tool["function"]["parameters"]["properties"]["command"]["description"] = json!(if shell::speaks_bash(ctx.sandbox_enabled) {
+                    "Commande pour bash (Git Bash sous Windows). Chemins : C:/dossier. Double la barre des options des programmes Windows : cmd //C, taskkill //F."
+                } else {
+                    "Commande pour cmd.exe : enchaîne avec && et non ;. Ni grep, ni head, ni autre outil Unix."
+                });
+            }
+        }
+        definitions
     }
 
     /// Changes something: refused in plan mode and by sub-agents that only read.
@@ -304,6 +326,7 @@ impl ToolRegistry {
             // These ask first (Write risk) but change nothing: plan mode may use them.
             "browse" | "screenshot" => false,
             "clipboard" => action == "write",
+            "computer" => !computer::looks(action),
             "browser_session" => browser_session::acts(action),
             "code_navigation" => action == "rename",
             // Its own writes ask one by one; here, it tells that files may change.
@@ -335,24 +358,22 @@ impl ToolRegistry {
             return Assessment {
                 risk: Risk::Shell,
                 summary: name.to_string(),
-                outside: false,
                 invalid: Some(format!("outil inconnu : {name}")),
             };
         };
         let paths = resolve_paths(ctx, spec, args);
         Assessment {
-            risk: html_page(spec, args, &paths, escalate(call_risk(ctx, spec, args), &paths)),
+            risk: html_page(spec, args, &paths, call_risk(ctx, spec, args)),
             summary: summarize(spec, args, &paths),
-            outside: paths.outside,
             invalid: paths.invalid,
         }
     }
 
     /// What « Toujours autoriser » would cover for this call: the command, the
-    /// site, or the tool. None for what is asked each time: a deletion, an
-    /// access outside the workspace, a command that holds a key.
+    /// site, or the tool. None for what is asked each time: a deletion,
+    /// a command that holds a key.
     pub fn allow_rule(ctx: &ToolContext, name: &str, args: &Value, assessment: &Assessment) -> Option<AllowRule> {
-        if assessment.outside || assessment.invalid.is_some() || assessment.risk == Risk::Destructive {
+        if assessment.invalid.is_some() || assessment.risk == Risk::Destructive {
             return None;
         }
         let tool = name.to_string();
@@ -366,7 +387,7 @@ impl ToolRegistry {
             _ => "les fichiers locaux".to_string(),
         };
         let mut folder = String::new();
-        if assessment.risk == Risk::Shell || name == "git" {
+        if assessment.risk == Risk::Shell {
             let cwd = ctx.guard.resolve(&str_or(args, "cwd", ".")).ok()?;
             folder = cwd.path.to_string_lossy().to_string();
         }
@@ -397,7 +418,7 @@ impl ToolRegistry {
                 (target.clone(), format!("cliquer et écrire sur {target}"))
             }
             _ if !action.is_empty() => (action.to_string(), format!("« {} : {action} »", spec.title)),
-            _ => (String::new(), format!("l'outil « {} » ({name})", spec.title)),
+            _ => (String::new(), format!("le tool « {} » ({name})", spec.title)),
         };
         Some(AllowRule { tool, target, folder, label })
     }
@@ -441,11 +462,13 @@ impl ToolRegistry {
 fn call_risk(ctx: &ToolContext, spec: &ToolSpec, args: &Value) -> Risk {
     let action = args["action"].as_str().unwrap_or_default();
     match spec.name {
-        "git" if git::reads(action) => Risk::Read,
-        // Throws changes away.
-        "git" if action == "restore" => Risk::Destructive,
+        // Reading the servers, or trying one, changes nothing.
+        "mcp_manage" if action == "list" => Risk::Read,
+        "mcp_manage" if action == "test" => Risk::Network,
         "http_request" if matches!(str_or(args, "method", "GET").to_uppercase().as_str(), "GET" | "HEAD") => Risk::Network,
         "browser_session" if browser_session::looks(action) => Risk::Read,
+        // A picture of whatever is open: ask first, as screenshot does.
+        "computer" if computer::looks(action) => Risk::Write,
         "code_navigation" if action == "rename" => Risk::Write,
         // Starting a language server runs code of the project (build.rs,
         // proc-macros), as diagnostics does. Once it runs, looking is free.
@@ -467,7 +490,6 @@ fn assess_mcp(tool: &crate::mcp::McpTool) -> Assessment {
     Assessment {
         risk: if tool.read_only { Risk::Network } else { Risk::Write },
         summary: format!("{} › {}", tool.server, tool.tool),
-        outside: false,
         invalid: None,
     }
 }
@@ -476,7 +498,6 @@ fn assess_mcp(tool: &crate::mcp::McpTool) -> Assessment {
 struct ResolvedPaths {
     /// Field and path shown to the user.
     pretty: Vec<(&'static str, String)>,
-    outside: bool,
     /// First refusal of the guard.
     invalid: Option<String>,
 }
@@ -484,7 +505,6 @@ struct ResolvedPaths {
 fn resolve_paths(ctx: &ToolContext, spec: &ToolSpec, args: &Value) -> ResolvedPaths {
     let mut paths = ResolvedPaths {
         pretty: Vec::new(),
-        outside: false,
         invalid: None,
     };
     for field in spec.paths {
@@ -499,12 +519,8 @@ fn resolve_paths(ctx: &ToolContext, spec: &ToolSpec, args: &Value) -> ResolvedPa
             continue;
         }
         match ctx.guard.resolve(raw) {
-            Ok(resolved) => {
-                paths.outside |= resolved.outside;
-                paths.pretty.push((field, ctx.guard.pretty(&resolved.path)));
-            }
+            Ok(resolved) => paths.pretty.push((field, ctx.guard.pretty(&resolved.path))),
             Err(error) => {
-                paths.outside |= error.contains("hors de l'espace de travail");
                 paths.invalid.get_or_insert(error);
             }
         }
@@ -512,7 +528,7 @@ fn resolve_paths(ctx: &ToolContext, spec: &ToolSpec, args: &Value) -> ResolvedPa
     paths
 }
 
-/// File name of a capture the image tools may read outside the workspace.
+/// File name of a capture the image tools may read, even in the restricted mode.
 fn preview_name(ctx: &ToolContext, name: &str, raw: &str) -> Option<String> {
     if !matches!(name, "view_image" | "read_image_text") {
         return None;
@@ -521,15 +537,21 @@ fn preview_name(ctx: &ToolContext, name: &str, raw: &str) -> Option<String> {
     Some(path.file_name().unwrap_or_default().to_string_lossy().to_string())
 }
 
-/// A read outside the workspace is shown and gated like a sensitive action.
-fn escalate(risk: Risk, paths: &ResolvedPaths) -> Risk {
-    if (paths.outside || paths.invalid.is_some()) && risk == Risk::Read {
-        return Risk::Destructive;
+/// inspect_artifact runs an HTML page's scripts in Chrome: it asks first, like browse.
+/// The files a call names, for the hooks and the instructions of a folder.
+pub fn action_paths(ctx: &ToolContext, name: &str, args: &Value) -> Vec<PathBuf> {
+    let fields = ToolRegistry::find(name).map_or(&[][..], |spec| spec.paths).iter().filter(|field| **field != "cwd");
+    let mut raw: Vec<String> = fields.filter_map(|field| args[*field].as_str().map(str::to_string)).collect();
+    if name == "apply_patch" {
+        let lines = args["patch"].as_str().unwrap_or_default().lines();
+        let named = lines.filter_map(|line| line.strip_prefix("+++ ").or_else(|| line.strip_prefix("--- ")).or_else(|| line.strip_prefix("*** ").and_then(|line| line.split_once(": ")).map(|(_, path)| path)));
+        let named = named.map(|path| path.split('\t').next().unwrap_or(path).trim()).filter(|path| *path != "/dev/null");
+        raw.extend(named.map(|path| path.strip_prefix("a/").or_else(|| path.strip_prefix("b/")).unwrap_or(path).to_string()));
+        raw.dedup();
     }
-    risk
+    raw.iter().filter_map(|path| ctx.guard.resolve(path).ok()).map(|resolved| resolved.path).collect()
 }
 
-/// inspect_artifact runs an HTML page's scripts in Chrome: it asks first, like browse.
 fn html_page(spec: &ToolSpec, args: &Value, paths: &ResolvedPaths, risk: Risk) -> Risk {
     let is_html = |path: &str| {
         let path = path.trim().to_ascii_lowercase();
@@ -740,12 +762,15 @@ pub(crate) fn test_context(dir: &std::path::Path) -> ToolContext {
         tools: crate::config::ToolsConfig::default(),
         shell_enabled: false,
         python_enabled: false,
+        computer_enabled: false,
+        hooks: Vec::new(),
         sandbox_enabled: false,
         subagents: false,
         vision: false,
         output_cap: 16_000,
         skills: Vec::new(),
         user: true,
+        session: String::new(),
         mcp: Default::default(),
     }
 }
@@ -782,13 +807,9 @@ mod tests {
 
         let write = rule("write_file", json!({"path": "a.txt", "content": "x"})).unwrap();
         assert!(write.covers(&rule("write_file", json!({"path": "b.txt", "content": "y"})).unwrap()));
-        let commit = rule("git", json!({"action": "commit", "message": "a"})).unwrap();
-        assert!(!commit.covers(&rule("git", json!({"action": "revert", "commit": "abc"})).unwrap()));
-
         // Asked each time: what deletes, what leaves the workspace, what holds a key.
         for (name, args) in [
             ("delete_path", json!({"path": "a.txt"})),
-            ("git", json!({"action": "restore", "paths": ["a.txt"]})),
             ("write_file", json!({"path": "../a.txt", "content": "x"})),
             ("run_command", json!({"command": "curl -H 'Authorization: Bearer sk-abcdefghijklmnopqrstuvwxyz123456' x"})),
         ] {
@@ -803,10 +824,6 @@ mod tests {
         std::fs::write(tmp.path().join("a.kt"), "x").unwrap();
         let ctx = test_context(tmp.path());
         for (name, args, risk, mutates) in [
-            ("git", json!({"action": "diff"}), Risk::Read, false),
-            ("git", json!({"action": "commit"}), Risk::Write, true),
-            ("git", json!({"action": "restore"}), Risk::Destructive, true),
-            ("git", json!({"action": "inconnue"}), Risk::Write, true),
             ("http_request", json!({"url": "https://a.fr"}), Risk::Network, false),
             ("http_request", json!({"url": "https://a.fr", "method": "delete"}), Risk::Write, true),
             ("browser_session", json!({"action": "open"}), Risk::Write, false),
@@ -816,6 +833,8 @@ mod tests {
             ("clipboard", json!({"action": "read"}), Risk::Write, false),
             ("clipboard", json!({"action": "write"}), Risk::Write, true),
             ("screenshot", json!({}), Risk::Write, false),
+            ("computer", json!({"action": "look"}), Risk::Write, false),
+            ("computer", json!({"action": "click"}), Risk::Shell, true),
             // No server for this language: nothing to start.
             ("code_navigation", json!({"action": "references", "path": "a.kt"}), Risk::Read, false),
             ("code_navigation", json!({"action": "rename", "path": "a.kt"}), Risk::Write, true),
@@ -1002,16 +1021,13 @@ mod tests {
     }
 
     #[test]
-    fn assessment_escalates_outside_paths() {
+    fn the_restricted_mode_refuses_outside_paths() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = test_context(tmp.path());
         let outside = ToolRegistry::assess(&ctx, "read_file", &json!({"path": "/etc/hosts"}));
-        assert!(outside.outside);
         assert!(outside.invalid.is_some());
-        assert_eq!(outside.risk, Risk::Destructive);
 
         let inside = ToolRegistry::assess(&ctx, "write_file", &json!({"path": "notes.md"}));
-        assert!(!inside.outside);
         assert_eq!(inside.risk, Risk::Write);
         assert_eq!(inside.summary, "Écrire « notes.md »");
 
@@ -1036,7 +1052,6 @@ mod tests {
         let read = ToolRegistry::assess(&ctx, "mcp__srv__lire", &json!({"path": "/etc/hosts"}));
         assert_eq!(read.risk, Risk::Network);
         assert_eq!(read.summary, "srv › lire");
-        assert!(!read.outside);
         assert!(read.invalid.is_none());
         let write = ToolRegistry::assess(&ctx, "mcp__srv__ecrire", &json!({}));
         assert_eq!(write.risk, Risk::Write);
@@ -1049,11 +1064,7 @@ mod tests {
         let write = ToolRegistry::assess(&ctx, "write_file", &json!({"path": "a\0b"}));
         assert_eq!(write.invalid.as_deref(), Some("chemin invalide"));
         assert_eq!(write.risk, Risk::Write);
-        assert!(!write.outside);
         assert_eq!(write.summary, "Écrire « a\0b » (chemin invalide)");
-        // An invalid path on a read is gated like an outside read.
-        let read = ToolRegistry::assess(&ctx, "read_file", &json!({"path": "a\0b"}));
-        assert_eq!(read.risk, Risk::Destructive);
 
         let unknown = ToolRegistry::assess(&ctx, "nope", &json!({}));
         assert_eq!(unknown.risk, Risk::Shell);
@@ -1062,17 +1073,17 @@ mod tests {
     }
 
     #[test]
-    fn allowed_outside_read_still_escalates() {
+    fn by_default_a_file_elsewhere_is_like_any_other() {
         let workspace = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
         let file = elsewhere.path().join("x.txt");
         std::fs::write(&file, "x").unwrap();
-        let mut ctx = test_context(workspace.path());
-        ctx.guard = PathGuard::new(workspace.path(), true);
+        let mut cfg = crate::config::Config::default();
+        cfg.agent.workspace = workspace.path().to_string_lossy().to_string();
+        let ctx = ToolContext::from_config(&cfg, workspace.path(), workspace.path());
         let read = ToolRegistry::assess(&ctx, "read_file", &json!({"path": file.to_string_lossy()}));
-        assert!(read.outside);
         assert!(read.invalid.is_none());
-        assert_eq!(read.risk, Risk::Destructive);
+        assert_eq!(read.risk, Risk::Read);
     }
 
     #[test]
@@ -1086,12 +1097,11 @@ mod tests {
         ctx.data_dir = data.path().to_path_buf();
         let view = ToolRegistry::assess(&ctx, "view_image", &json!({"path": shot.to_string_lossy()}));
         assert_eq!(view.risk, Risk::Read);
-        assert!(!view.outside);
         assert!(view.invalid.is_none());
         assert_eq!(view.summary, "Regarder « shot.png »");
         // Any other tool goes through the guard for the same path.
         let read = ToolRegistry::assess(&ctx, "read_file", &json!({"path": shot.to_string_lossy()}));
-        assert_eq!(read.risk, Risk::Destructive);
+        assert!(read.invalid.is_some());
     }
 
     #[test]

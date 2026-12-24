@@ -8,24 +8,29 @@ import {
 } from "@tauri-apps/plugin-notification";
 import type { SessionSummary } from "../lib/types";
 import { api } from "../lib/api";
+import { chime } from "../lib/chime";
 import type { RunMark } from "./useAgentRun";
 
 /**
  * Sends a system notification when a run waits for a decision or ends while
  * the window is in the background: an unanswered approval stops its run after
  * 5 minutes. A click on it shows its conversation.
- * `shownFailed` tells how the run on screen ended, since its mark is dropped.
+ * With `sounds`, each of them is heard too, window in front or not.
+ * `shownFailed` tells how a run on screen ended, since its mark is dropped.
  */
 export function useRunNotifications(
   runs: Record<string, RunMark>,
   sessions: SessionSummary[],
-  shownFailed: boolean,
+  shownFailed: (id: string) => boolean,
   onOpen: (id: string) => void,
+  sounds = false,
 ) {
   const previous = useRef(runs);
   const allowed = useRef<Promise<boolean> | null>(null);
   const openRef = useRef(onOpen);
   openRef.current = onOpen;
+  const soundsRef = useRef(sounds);
+  soundsRef.current = sounds;
 
   useEffect(() => {
     const before = previous.current;
@@ -35,7 +40,7 @@ export function useRunNotifications(
     const ended = (failed: boolean) => (failed ? "Terminée sur une erreur." : "Réponse prête.");
     const notes: [string, string][] = [];
     for (const [id, old] of Object.entries(before)) {
-      if (old.state === "running" && !runs[id]) notes.push([id, ended(shownFailed)]);
+      if (old.state === "running" && !runs[id]) notes.push([id, ended(shownFailed(id))]);
     }
     for (const [id, mark] of Object.entries(runs)) {
       const old = before[id];
@@ -46,6 +51,12 @@ export function useRunNotifications(
       }
     }
     if (notes.length === 0) return;
+    if (soundsRef.current) {
+      const asks = Object.entries(runs).some(
+        ([id, mark]) => mark.approval && mark.approval.call_id !== before[id]?.approval?.call_id,
+      );
+      chime(asks ? "ask" : "done");
+    }
 
     const ask = () =>
       (allowed.current ??= isPermissionGranted().then(

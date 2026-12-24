@@ -22,7 +22,7 @@ Le modèle et le web sont traités comme **non fiables**. Toutes les actions pas
 - expansion de `~`, résolution relative dans l'espace de travail ;
 - canonicalisation de l'ancêtre existant, puis ré-attachement du suffixe ;
 - refus des liens symboliques cassés ;
-- refus des chemins hors espace de travail, sauf option explicite ;
+- en « Mode restreint » seulement, désactivé par défaut : refus des chemins hors espace de travail ;
 - comparaison insensible à la casse sous Windows ;
 - refus de supprimer la racine de l'espace de travail, la racine système ou le dossier personnel ;
 - suppression d'un lien symbolique = suppression du lien, pas de sa cible.
@@ -38,7 +38,6 @@ Trois modes (`auto_safe` par défaut) :
 | Écriture, déplacement, création | demande | **demande** | auto |
 | Suppression | demande | **demande** | auto |
 | Commande shell | demande | **demande** | auto |
-| Chemin hors espace de travail | demande | **demande** | auto |
 
 Une approbation vaut pour **un seul appel**, sauf « Toujours autoriser », qui enregistre une règle dans `config.json` :
 
@@ -46,7 +45,7 @@ Une approbation vaut pour **un seul appel**, sauf « Toujours autoriser », qui 
 - une requête ou une page : la méthode ou l'action, et l'origine exacte (schéma, domaine, port) ;
 - un autre outil : toutes ses actions du même genre.
 
-Une suppression, un chemin hors de l'espace de travail et une commande qui contient une clé demandent un accord à chaque fois. Les règles ne servent qu'en mode sûr, tâches planifiées et sous-agents compris. Toujours autoriser Python revient à laisser l'agent exécuter tout code dans ce dossier, dans les limites du bac à sable s'il est actif.
+Un chemin hors de l'espace de travail suit les mêmes règles que les autres : en mode sûr, le lire ne demande rien. Une suppression et une commande qui contient une clé demandent un accord à chaque fois. Les règles ne servent qu'en mode sûr, tâches planifiées et sous-agents compris. Toujours autoriser Python revient à laisser l'agent exécuter tout code dans ce dossier, dans les limites du bac à sable s'il est actif.
 
 Une approbation expire après 300 s et est annulée si l'utilisateur arrête la génération.
 
@@ -102,6 +101,29 @@ Les arguments complets ne sont pas journalisés (seulement le résumé et une so
 - Aucun secret n'est transmis à la WebView au-delà du formulaire de réglages.
 - Aucune télémétrie. Hors des outils web, des serveurs MCP et du modèle en ligne que tu as configurés, le seul appel réseau est la recherche d'une nouvelle version sur GitHub (Réglages, Général pour la couper). Il n'envoie aucune donnée de l'utilisateur.
 
+### Hooks
+
+- Seules les commandes saisies dans les réglages sont lancées, jamais celles d'un plugin ou d'un fichier du projet.
+- Elles tournent sans accord, même si le shell de l'agent est désactivé, et dans le bac à sable quand il est actif. Un hook qui lance les tests ou les scripts du projet exécute donc du code que l'agent a pu écrire.
+- Un hook « Avant une action » passe avant la demande d'accord. S'il échoue, l'action n'a pas lieu, même en mode `auto_all`.
+
+### Téléphone
+
+- Désactivé par défaut. Une fois activé, Agion écoute sur le port 18790 de toutes les interfaces du réseau.
+- Tout demande un secret, donné par le QR code. Qui a le lien lit les conversations, écrit à l'agent et valide ses actions. « Changer le lien » coupe les anciens accès.
+- Limite : la page est en HTTP, sans chiffrement. À réserver à un réseau de confiance, jamais un Wi-Fi public.
+
+### Souris et clavier
+
+- Désactivé par défaut. L'agent agit alors avec les droits de l'utilisateur dans tous ses programmes ; ni le bac à sable ni le « Mode restreint » ne l'arrêtent.
+- L'image de l'écran part au provider du model en ligne, avec tout ce qui y est affiché.
+
+### Terminal
+
+- C'est celui de l'utilisateur : il a ses droits, sans accord ni bac à sable. L'agent n'a aucun tool pour y lire ou y écrire.
+- La clé d'API passée à Agion par l'environnement (`AGION_API_KEY`) en est retirée.
+- La branche git affichée vient de commandes en lecture seule. Avec le bac à sable actif, les fichiers à commiter ne sont pas comptés : `git status` peut lancer des programmes choisis par le dépôt.
+
 ### Plugins
 
 - Un plugin s'installe **désactivé**. L'écran montre les commandes et adresses de ses serveurs MCP ; ses hooks, agents et serveurs de langage ne sont jamais lancés.
@@ -119,7 +141,7 @@ Les arguments complets ne sont pas journalisés (seulement le résumé et une so
 
 ## Limites connues
 
-- **Shell = privilèges utilisateur.** Si `run_command` est activé et approuvé, la commande peut tout faire (lire hors workspace, accéder au réseau, lancer un processus). Le confinement ne s'applique qu'aux outils de fichiers.
+- **Shell = privilèges utilisateur.** Si `run_command` est activé et approuvé, la commande peut tout faire (lire hors workspace, accéder au réseau, lancer un processus). Le « Mode restreint » ne s'applique qu'aux outils de fichiers.
 - **Prompt injection.** Une page web peut demander au modèle d'exécuter une action. Les approbations restent la dernière barrière ; en mode `auto_all`, il n'y en a plus.
 - **TOCTOU.** Un attaquant local pouvant modifier l'arborescence entre la validation et l'opération peut contourner le confinement. Ce n'est pas le modèle de menace principal (utilisateur unique).
 - **DNS rebinding.** La résolution est vérifiée avant la requête, mais une attaque DNS sophistiquée reste possible ; le résolveur du système n'est pas épinglé.
@@ -132,8 +154,8 @@ Les arguments complets ne sont pas journalisés (seulement le résumé et une so
 
 ## Recommandations
 
-1. Garde le mode **Sûr** et un espace de travail dédié.
-2. N'active **Tout autoriser** que dans un dossier jetable, sans secret.
+1. Garde le mode **Sûr**, et active le **Mode restreint** si l'ordinateur contient des fichiers que le modèle ne doit pas lire.
+2. N'active **Tout autoriser** qu'avec le **Mode restreint** ou sur un ordinateur sans secret.
 3. N'active `run_command` que si tu as besoin de commandes, et relis chaque commande.
 4. Ne mets pas de clés API dans un dossier accessible à l'agent.
 5. Signe et notarise l'application avant de la distribuer.

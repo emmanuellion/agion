@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Labels of the operations that save the whole workspace.
+pub const SHELL: &str = "exécution shell";
+pub const PYTHON: &str = "exécution Python";
+
 const MAX_BACKUP_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_BACKUPS_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -19,6 +23,9 @@ struct Manifest {
     created_at: i64,
     #[serde(default)]
     restored: bool,
+    /// Conversation it was made for. Empty in the older ones.
+    #[serde(default)]
+    session: String,
     entries: Vec<Entry>,
 }
 
@@ -82,10 +89,15 @@ fn prune(data_dir: &Path, limit: u64) {
     let Ok(read) = std::fs::read_dir(backups_dir(data_dir)) else {
         return;
     };
+    // Without its manifest yet, a recent one is being written by another agent.
+    let in_progress = |path: &Path| {
+        let age = std::fs::metadata(path).and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok());
+        !path.join("manifest.json").exists() && age.map_or(true, |age| age.as_secs() < 600)
+    };
     let mut backups: Vec<(bool, i64, u64, PathBuf)> = read
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
+        .filter(|path| path.is_dir() && !in_progress(path))
         .map(|path| {
             let manifest = read_manifest(&path);
             let restored = manifest.as_ref().map_or(true, |manifest| manifest.restored);
@@ -113,7 +125,7 @@ fn read_manifest(dir: &Path) -> Option<Manifest> {
 /// them all back. Paths too large or impossible to copy are recorded without
 /// content: undo then reports the operation as not undoable instead of
 /// skipping it and reverting an older one.
-pub fn snapshot(data_dir: &Path, paths: &[&Path], label: &str) -> std::io::Result<()> {
+pub fn snapshot(data_dir: &Path, session: &str, paths: &[&Path], label: &str) -> std::io::Result<()> {
     let too_large = paths.iter().fold(0u64, |total, path| {
         total.saturating_add(dir_size(path, MAX_BACKUP_BYTES.saturating_sub(total)))
     }) > MAX_BACKUP_BYTES;
@@ -147,6 +159,7 @@ pub fn snapshot(data_dir: &Path, paths: &[&Path], label: &str) -> std::io::Resul
         label: label.to_string(),
         created_at: next_stamp(),
         restored: false,
+        session: session.to_string(),
         entries,
     };
     std::fs::write(
@@ -196,6 +209,9 @@ pub struct BackupInfo {
     pub created_at: i64,
     /// Already undone.
     pub restored: bool,
+    pub session: String,
+    /// A command: the whole workspace was saved, not only what it changed.
+    pub command: bool,
     /// False when its files were too large to save: nothing to go back to.
     pub undoable: bool,
     pub paths: Vec<String>,
@@ -228,6 +244,8 @@ pub fn list(data_dir: &Path) -> Vec<BackupInfo> {
             label: manifest.label.clone(),
             created_at: manifest.created_at,
             restored: manifest.restored,
+            session: manifest.session.clone(),
+            command: matches!(manifest.label.as_str(), SHELL | PYTHON),
             undoable: !manifest
                 .entries
                 .iter()
@@ -249,6 +267,53 @@ pub fn list(data_dir: &Path) -> Vec<BackupInfo> {
                 .collect(),
         })
         .collect()
+}
+
+/// Files changed for a conversation since `since`, the last changed first.
+/// The commands are left out: what they changed is not known.
+pub fn changed_since(data_dir: &Path, session: &str, since: i64) -> Vec<(i64, PathBuf)> {
+    let Ok(read) = std::fs::read_dir(backups_dir(data_dir)) else { return Vec::new() };
+    let mut manifests: Vec<Manifest> = read
+        .flatten()
+        .filter_map(|entry| read_manifest(&entry.path()))
+        .filter(|manifest| manifest.session == session && manifest.created_at >= since && !manifest.restored)
+        .filter(|manifest| !matches!(manifest.label.as_str(), SHELL | PYTHON))
+        .collect();
+    manifests.sort_by_key(|manifest| std::cmp::Reverse(manifest.created_at));
+    manifests
+        .into_iter()
+        .flat_map(|manifest| manifest.entries.into_iter().map(move |entry| (manifest.created_at, entry.original)))
+        .collect()
+}
+
+/// How `path` was before a conversation first touched it.
+#[derive(Debug, PartialEq)]
+pub enum Before {
+    Missing,
+    /// Where its content was saved.
+    Saved(PathBuf),
+}
+
+/// The oldest state of `path` saved for a conversation since `since`, None when it kept
+/// none. A command saved the whole folder: the file is looked for inside.
+pub fn before(data_dir: &Path, session: &str, path: &Path, since: i64) -> Option<Before> {
+    let mut manifests: Vec<Manifest> = std::fs::read_dir(backups_dir(data_dir))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| read_manifest(&entry.path()))
+        .filter(|manifest| manifest.session == session && manifest.created_at >= since)
+        .collect();
+    manifests.sort_by_key(|manifest| manifest.created_at);
+    manifests.iter().flat_map(|manifest| &manifest.entries).find_map(|entry| {
+        let inside = path.strip_prefix(&entry.original).ok()?;
+        if !entry.existed {
+            return Some(Before::Missing);
+        }
+        let saved = entry.backup.as_ref()?;
+        // Joining an empty path would add a separator, which no file accepts.
+        let saved = if inside.as_os_str().is_empty() { saved.clone() } else { saved.join(inside) };
+        Some(if saved.is_file() { Before::Saved(saved) } else { Before::Missing })
+    })
 }
 
 /// Puts back what `manifest` saved, then marks it as undone.
@@ -329,6 +394,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_file_is_compared_with_its_state_before_the_conversation() {
+        let data = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let (a, b) = (ws.path().join("a.txt"), ws.path().join("b.txt"));
+        std::fs::write(&a, "un").unwrap();
+        // Another conversation came first: its state is not the one to compare with.
+        super::snapshot(data.path(), "autre", &[&a], "écriture de fichier").unwrap();
+        std::fs::write(&a, "deux").unwrap();
+        super::snapshot(data.path(), "s", &[ws.path()], SHELL).unwrap();
+        std::fs::write(&a, "trois").unwrap();
+        super::snapshot(data.path(), "s", &[&a], "écriture de fichier").unwrap();
+        super::snapshot(data.path(), "s", &[&b], "écriture de fichier").unwrap();
+
+        let Some(Before::Saved(saved)) = before(data.path(), "s", &a, 0) else { panic!("a.txt") };
+        assert_eq!(std::fs::read_to_string(saved).unwrap(), "deux");
+        assert_eq!(before(data.path(), "s", &b, 0), Some(Before::Missing));
+        assert_eq!(before(data.path(), "rien", &a, 0), None);
+        let changed: Vec<_> = changed_since(data.path(), "s", 0).into_iter().map(|(_, path)| path).collect();
+        assert_eq!(changed, [b, a]);
+    }
+
+    fn snapshot(data_dir: &Path, paths: &[&Path], label: &str) -> std::io::Result<()> {
+        super::snapshot(data_dir, "conversation", paths, label)
+    }
+
+    #[test]
     fn restores_a_modified_file() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
@@ -339,6 +430,16 @@ mod tests {
         std::fs::write(&file, "après").unwrap();
         undo_last(&data).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "avant");
+    }
+
+    #[test]
+    fn an_operation_knows_its_conversation_and_whether_it_is_a_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        snapshot(&data, &[&dir.path().join("a.txt")], "écriture de fichier").unwrap();
+        snapshot(&data, &[&dir.path().join("work")], SHELL).unwrap();
+        let listed: Vec<_> = list(&data).into_iter().map(|entry| (entry.session, entry.command)).collect();
+        assert_eq!(listed, [("conversation".to_string(), true), ("conversation".to_string(), false)]);
     }
 
     #[test]

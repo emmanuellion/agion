@@ -21,9 +21,23 @@ pub struct Config {
     pub scheduled_tasks: Vec<ScheduledTask>,
     /// What the user decided about the installed plugins.
     pub plugins: Vec<crate::plugins::PluginSettings>,
+    /// Agion on the phone, over the home network.
+    pub phone: PhoneConfig,
     /// Project of the conversation being run, set for one run and never saved.
     #[serde(skip)]
     pub run_project: Option<ProjectConfig>,
+    /// The conversation being run is a free talk. Never saved either.
+    #[serde(skip)]
+    pub run_chat: bool,
+}
+
+/// Agion followed from a phone.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhoneConfig {
+    pub enabled: bool,
+    /// Secret of the address given to the phone. Emptied, it is made anew.
+    pub token: String,
 }
 
 /// A request the agent runs by itself, in a new conversation, at set times.
@@ -101,6 +115,23 @@ pub enum ModelProvider {
     Api,
 }
 
+/// What the user set for one model of a provider, over what its list says.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProviderModel {
+    pub name: String,
+    pub context_window: u32,
+}
+
+/// Providers a connection could be made to before they had a place of their own.
+const PROVIDER_HOSTS: [&str; 5] = [
+    "openrouter.ai",
+    "api.commandcode.ai",
+    "api.fireworks.ai",
+    "router.huggingface.co",
+    "api.cloudflare.com",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ApiProfile {
@@ -115,8 +146,9 @@ pub struct ApiProfile {
     /// Sends earlier reasoning back with the history. Some APIs (DeepSeek)
     /// reject a tool conversation without it.
     pub keep_reasoning: bool,
-    /// The model reads images: enables view_image.
-    pub vision: bool,
+    /// The service publishes that the model in use reads no images. Else they are
+    /// sent, and left out if it refuses them.
+    pub text_only: bool,
     /// Steps per message for this profile; 0 follows the agent setting.
     pub max_steps: u32,
     /// Answer length for this profile; 0 follows the agent setting.
@@ -124,7 +156,16 @@ pub struct ApiProfile {
     /// Extra headers the service asks for. `{conversation}` and `{key}` are
     /// replaced when sent; an empty value is not sent.
     pub headers: std::collections::BTreeMap<String, String>,
+    /// The model in use is served on `/messages`, the format of Anthropic, and
+    /// not on `/chat/completions`.
+    pub messages_api: bool,
+    /// A provider, and the models the user changed something of there. The
+    /// fields above are those of the one in use. None: an API.
+    pub models: Option<Vec<ProviderModel>>,
 }
+
+/// Stands for an address in the connection of Claude Code, which is a program.
+pub const CLAUDE_CODE: &str = "claude-code:";
 
 /// Whether a URL points at this computer.
 pub fn is_loopback(url: &str) -> bool {
@@ -147,6 +188,35 @@ impl ApiProfile {
     pub fn is_local(&self) -> bool {
         is_loopback(&self.base_url)
     }
+
+    /// Its conversations are held by the Claude Code of this computer.
+    pub fn is_claude_code(&self) -> bool {
+        self.base_url == CLAUDE_CODE
+    }
+
+    /// Cleans the models set at a provider, and takes on the one in use.
+    fn normalize_models(&mut self) {
+        let known = PROVIDER_HOSTS.iter().any(|host| self.base_url.contains(&format!("//{host}/")));
+        if self.models.is_none() && known {
+            self.models = Some(vec![ProviderModel {
+                name: self.model.clone(),
+                context_window: self.context_window,
+            }]);
+        }
+        let Some(models) = &mut self.models else { return };
+        let mut names = std::collections::HashSet::new();
+        models.retain_mut(|model| {
+            model.name = model.name.trim().to_string();
+            if model.context_window == 0 {
+                model.context_window = ApiProfile::default().context_window;
+            }
+            model.context_window = model.context_window.clamp(2_048, 2_000_000);
+            !model.name.is_empty() && names.insert(model.name.clone())
+        });
+        if let Some(used) = models.iter().find(|model| model.name == self.model) {
+            self.context_window = used.context_window;
+        }
+    }
 }
 
 impl Default for ApiProfile {
@@ -159,10 +229,12 @@ impl Default for ApiProfile {
             model: String::new(),
             context_window: 128_000,
             keep_reasoning: false,
-            vision: false,
+            text_only: false,
             max_steps: 0,
             max_tokens: 0,
             headers: Default::default(),
+            messages_api: false,
+            models: None,
         }
     }
 }
@@ -275,10 +347,68 @@ impl AllowRule {
     }
 }
 
+/// Every level of `reasoning_effort`, from the least. A model takes some of them.
+pub const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// Connection the local model goes by in `SubagentModel` and `SessionModel`.
+pub const LOCAL_CONNECTION: &str = "local";
+
+/// The user's word on a model for the sub-agents, where it is not the default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubagentModel {
+    /// Id of its connection, or LOCAL_CONNECTION.
+    pub profile: String,
+    /// Its name there; the path of the file for a local one.
+    pub model: String,
+    pub allowed: bool,
+}
+
+/// When a hook runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookWhen {
+    /// After each change of a file.
+    #[default]
+    Edit,
+    /// Before the final answer, when files changed.
+    End,
+    /// Before each action that changes something: a failure blocks it.
+    Before,
+}
+
+/// A sub-agent the user prepared: the model picks it by its name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomAgent {
+    pub name: String,
+    /// When to use it, read by the model.
+    pub description: String,
+    /// Its role, given before each mission.
+    pub prompt: String,
+    /// Connection and name of its model, as in SubagentModel. Empty: free.
+    pub profile: String,
+    pub model: String,
+    pub effort: String,
+    pub write: bool,
+}
+
+/// A command of the user, run by Agion around what the agent does.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hook {
+    /// `{file}` stands for the file changed. Before an action, `{tool}` is the
+    /// name of the tool and `{args}` a JSON file with its arguments.
+    pub command: String,
+    /// Glob filters. Empty: every file.
+    pub files: Vec<String>,
+    pub when: HookWhen,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentConfig {
-    /// Root directory the agent is allowed to touch. Empty paths are relative to it.
+    /// Folder where the agent starts. Relative paths are relative to it.
     pub workspace: String,
     pub approval_mode: ApprovalMode,
     /// Answers « Toujours autoriser », read in the auto_safe mode only.
@@ -287,7 +417,8 @@ pub struct AgentConfig {
     pub temperature: f32,
     pub top_p: f32,
     pub max_tokens: u32,
-    /// `reasoning_effort` sent to the model: none, low, medium, high.
+    /// `reasoning_effort` sent to the model, one of EFFORTS. That of the new
+    /// conversations: each one then keeps its own.
     pub reasoning_effort: String,
     /// Enables the `run_command` tool.
     pub shell_enabled: bool,
@@ -299,18 +430,32 @@ pub struct AgentConfig {
     pub plan_mode: bool,
     /// Enables the `run_python` and `python_setup` tools.
     pub python_enabled: bool,
-    /// Allows tools to access paths outside the workspace (still approval-gated).
-    pub allow_outside_workspace: bool,
-    /// Additional roots explicitly allowed outside the workspace.
+    /// The agent may use the mouse and the keyboard.
+    pub computer_enabled: bool,
+    /// Keeps the file tools in the workspace. Off, it is only where the work starts.
+    pub restrict_to_workspace: bool,
+    /// Other folders open to them in that mode.
     pub extra_allowed_paths: Vec<String>,
     /// Lets the model hand read-only research to a sub-agent (`delegate`).
     pub subagents_enabled: bool,
+    /// Models allowed to them, or not, against the default.
+    pub subagent_models: Vec<SubagentModel>,
+    pub custom_agents: Vec<CustomAgent>,
+    pub hooks: Vec<Hook>,
     /// Skill ids injected into the system prompt.
     pub enabled_skills: Vec<String>,
     /// Sends the assistant's previous reasoning traces back to the model.
     pub preserve_reasoning: bool,
     /// Hard cap on a single tool output returned to the model.
     pub max_tool_output_chars: usize,
+    /// Tokens a conversation may hold before its start is summarised, however
+    /// large the window of the model: each step reads all of it again. 0: the
+    /// whole window.
+    pub context_limit: u32,
+    /// Takes over a conversation whose model reached its usage limit. None: it waits.
+    pub fallback: Option<crate::sessions::SessionModel>,
+    /// Reads the changes of a request before the agent ends. None: nobody does.
+    pub reviewer: Option<crate::sessions::SessionModel>,
     /// What the user wants every conversation to know: who they are, how to answer.
     pub custom_instructions: String,
 }
@@ -321,7 +466,7 @@ impl Default for AgentConfig {
             workspace: default_workspace().to_string_lossy().to_string(),
             approval_mode: ApprovalMode::AutoSafe,
             always_allow: Vec::new(),
-            max_steps: 40,
+            max_steps: 200,
             // Tool calls need precision more than variety.
             temperature: 0.3,
             top_p: 0.95,
@@ -336,12 +481,19 @@ impl Default for AgentConfig {
             structured_tools: false,
             plan_mode: false,
             python_enabled: true,
-            allow_outside_workspace: false,
+            computer_enabled: false,
+            restrict_to_workspace: false,
             extra_allowed_paths: Vec::new(),
             subagents_enabled: true,
+            subagent_models: Vec::new(),
+            custom_agents: Vec::new(),
+            hooks: Vec::new(),
             enabled_skills: Vec::new(),
             preserve_reasoning: false,
             max_tool_output_chars: 16_000,
+            context_limit: 200_000,
+            fallback: None,
+            reviewer: None,
             custom_instructions: String::new(),
         }
     }
@@ -441,6 +593,21 @@ pub struct UiConfig {
     pub keep_running: bool,
     /// Looks for new versions and downloads them. Installing stays a click.
     pub auto_update: bool,
+    /// Built-in plugin: the tokens of the conversation, in its top bar.
+    pub token_counter: bool,
+    /// Built-in plugin: what the provider keeps in cache, and for how long.
+    pub cache_meter: bool,
+    /// Shades of the interface: sable | ardoise | mousse | encre | lagon | lavande |
+    /// pivoine | miel.
+    pub palette: String,
+    /// Main colour, "#rrggbb". Empty: the one of the palette.
+    pub accent: String,
+    /// A short sound when an answer ends or waits for a decision.
+    pub sounds: bool,
+    /// Dictation: the microphone's voice becomes text with Whisper, kept loaded.
+    pub voice: bool,
+    /// Language Whisper listens for: "fr", "en" or "auto".
+    pub voice_language: String,
 }
 
 impl Default for UiConfig {
@@ -452,6 +619,13 @@ impl Default for UiConfig {
             chat_width: "medium".to_string(),
             keep_running: false,
             auto_update: true,
+            token_counter: true,
+            cache_meter: true,
+            palette: "sable".to_string(),
+            accent: String::new(),
+            sounds: false,
+            voice: true,
+            voice_language: "fr".to_string(),
             starters: vec![
                 starter(
                     "Ranger mes fichiers",
@@ -532,7 +706,15 @@ impl Config {
         }
     }
 
-    /// Whether the active model reads images.
+    /// The same, held to what the user lets a conversation grow to.
+    pub fn context_room(&self) -> usize {
+        match self.agent.context_limit {
+            0 => self.context_window(),
+            limit => self.context_window().min(limit as usize),
+        }
+    }
+
+    /// Whether images may be sent to the active model.
     pub fn vision(&self) -> bool {
         match self.model.provider {
             ModelProvider::Local => {
@@ -543,7 +725,7 @@ impl Config {
                         .iter()
                         .any(|arg| matches!(arg.trim(), "--mmproj" | "-mm" | "--mmproj-url" | "-mmu"))
             }
-            ModelProvider::Api => self.model.active().is_some_and(|profile| profile.vision),
+            ModelProvider::Api => self.model.active().is_some_and(|profile| !profile.text_only),
         }
     }
 
@@ -556,6 +738,31 @@ impl Config {
             Some(profile) => self.agent.preserve_reasoning || profile.keep_reasoning,
             None => self.agent.preserve_reasoning,
         }
+    }
+
+    /// How long the service keeps a conversation in its cache once nothing reads
+    /// it, in milliseconds. None for a model of this computer: reading costs nothing.
+    // shortcut: documented durations, by family of models; a setting per provider if one differs.
+    pub fn cache_life(&self) -> Option<i64> {
+        const MINUTE: i64 = 60_000;
+        let profile = self.active_api_profile().filter(|profile| !profile.is_local())?;
+        let model = profile.model.to_lowercase();
+        Some(if profile.messages_api || model.contains("claude") {
+            // What `cache_control: ephemeral` asks for.
+            5 * MINUTE
+        } else if model.contains("deepseek") {
+            // "A few hours to a few days".
+            24 * 60 * MINUTE
+        } else {
+            // The longest usual one; OpenRouter also changes server after that.
+            60 * MINUTE
+        })
+    }
+
+    /// The model that takes over at a usage limit, unless it is the one in use.
+    pub fn takes_over(&self) -> Option<&crate::sessions::SessionModel> {
+        let current = crate::sessions::SessionModel::of(self);
+        self.agent.fallback.as_ref().filter(|other| (&other.profile, &other.model) != (&current.profile, &current.model))
     }
 
     /// Steps per message. A local model has its own (0 = LOCAL_STEPS);
@@ -635,6 +842,7 @@ impl Config {
             if profile.max_tokens != 0 {
                 profile.max_tokens = profile.max_tokens.clamp(64, 128_000);
             }
+            profile.normalize_models();
         }
         if model.active().is_none() {
             model.active_profile = model
@@ -674,6 +882,10 @@ impl Config {
         self.normalize_tasks();
         self.normalize_tools();
         self.normalize_ui();
+        if self.phone.enabled && self.phone.token.len() < 32 {
+            let part = || uuid::Uuid::new_v4().simple().to_string();
+            self.phone.token = part() + &part();
+        }
     }
 
     fn normalize_server(&mut self) {
@@ -698,6 +910,11 @@ impl Config {
 
     fn normalize_agent(&mut self) {
         let agent = &mut self.agent;
+        let profiles = &self.model.profiles;
+        agent.subagent_models.retain(|rule| {
+            rule.profile == LOCAL_CONNECTION || profiles.iter().any(|profile| profile.id == rule.profile)
+        });
+        agent.hooks.retain(|hook| !hook.command.trim().is_empty());
         agent.always_allow.retain(|rule| !rule.tool.trim().is_empty());
         agent.custom_instructions =
             crate::tools::truncate_chars(agent.custom_instructions.trim(), INSTRUCTIONS_CHARS).0;
@@ -709,10 +926,11 @@ impl Config {
             agent.max_tokens = agent.max_tokens.clamp(64, 128_000);
         }
         agent.max_tool_output_chars = agent.max_tool_output_chars.clamp(1_000, 200_000);
-        if !matches!(
-            agent.reasoning_effort.as_str(),
-            "none" | "low" | "medium" | "high"
-        ) {
+        // Claude Code takes no less.
+        if agent.context_limit != 0 {
+            agent.context_limit = agent.context_limit.clamp(100_000, 2_000_000);
+        }
+        if !EFFORTS.contains(&agent.reasoning_effort.as_str()) {
             agent.reasoning_effort = "medium".to_string();
         }
     }
@@ -814,6 +1032,16 @@ impl Config {
         }
         if !matches!(ui.chat_width.as_str(), "narrow" | "medium" | "large") {
             ui.chat_width = "medium".to_string();
+        }
+        if !matches!(
+            ui.palette.as_str(),
+            "sable" | "ardoise" | "mousse" | "encre" | "lagon" | "lavande" | "pivoine" | "miel"
+        ) {
+            ui.palette = "sable".to_string();
+        }
+        let accent = ui.accent.strip_prefix('#').unwrap_or_default();
+        if accent.len() != 6 || !accent.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            ui.accent.clear();
         }
     }
 }
@@ -964,6 +1192,10 @@ fn scan_models_in(
         let Ok(meta) = entry.metadata() else {
             continue;
         };
+        // The image part of a multimodal model does not run alone.
+        if entry.file_name().to_string_lossy().to_lowercase().contains("mmproj") {
+            continue;
+        }
         // Ignore tokenizer/vocab test files shipped by llama.cpp.
         if meta.len() < 100 * 1024 * 1024 {
             continue;
@@ -1040,12 +1272,12 @@ pub fn import_model(
     models_dir: &std::path::Path,
     source: &std::path::Path,
 ) -> Result<PathBuf, String> {
-    let source = std::fs::canonicalize(source).map_err(|e| format!("modèle introuvable : {e}"))?;
-    let metadata = std::fs::metadata(&source).map_err(|e| format!("modèle illisible : {e}"))?;
+    let source = std::fs::canonicalize(source).map_err(|e| format!("model introuvable : {e}"))?;
+    let metadata = std::fs::metadata(&source).map_err(|e| format!("model illisible : {e}"))?;
     if !metadata.is_file() {
-        return Err("le chemin du modèle n'est pas un fichier".into());
+        return Err("le chemin du model n'est pas un fichier".into());
     }
-    std::fs::create_dir_all(models_dir).map_err(|e| format!("dossier modèles : {e}"))?;
+    std::fs::create_dir_all(models_dir).map_err(|e| format!("dossier models : {e}"))?;
     let canonical_dir =
         std::fs::canonicalize(models_dir).unwrap_or_else(|_| models_dir.to_path_buf());
     if source.starts_with(&canonical_dir) {
@@ -1055,7 +1287,7 @@ pub fn import_model(
     let file_name = source
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
-        .ok_or_else(|| "nom de modèle invalide".to_string())?;
+        .ok_or_else(|| "nom de model invalide".to_string())?;
     let mut destination = canonical_dir.join(&file_name);
     if destination.exists() {
         if let Ok(existing) = std::fs::metadata(&destination) {
@@ -1075,7 +1307,7 @@ pub fn import_model(
         Err(_) => {
             // Different volume (USB drive, network share...): copy instead.
             std::fs::copy(&source, &destination)
-                .map_err(|e| format!("copie du modèle impossible : {e}"))?;
+                .map_err(|e| format!("copie du model impossible : {e}"))?;
             Ok(destination)
         }
     }
@@ -1292,11 +1524,25 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_look_goes_back_to_the_default_one() {
+        let mut config = Config::default();
+        config.ui.palette = "fluo".into();
+        config.ui.accent = "red;}".into();
+        config.normalize();
+        assert_eq!((config.ui.palette.as_str(), config.ui.accent.as_str()), ("sable", ""));
+        config.ui.palette = "miel".into();
+        config.ui.accent = "#3B82c4".into();
+        config.normalize();
+        assert_eq!((config.ui.palette.as_str(), config.ui.accent.as_str()), ("miel", "#3B82c4"));
+    }
+
+    #[test]
     fn normalizes_out_of_range_values() {
         let mut cfg = Config::default();
         cfg.server.ctx = 10;
         cfg.server.parallel = 100;
         cfg.agent.max_steps = 0;
+        cfg.agent.context_limit = 10;
         cfg.agent.temperature = 5.0;
         cfg.agent.reasoning_effort = "extreme".into();
         cfg.tools.max_results = 99;
@@ -1306,6 +1552,15 @@ mod tests {
         assert_eq!(cfg.agent.max_steps, 1);
         assert_eq!(cfg.agent.temperature, 2.0);
         assert_eq!(cfg.agent.reasoning_effort, "medium");
+        assert_eq!(cfg.agent.context_limit, 100_000);
+        // A conversation never grows past the limit, nor past the window.
+        cfg.server.ctx = 400_000;
+        assert_eq!(cfg.context_room(), 100_000);
+        cfg.agent.context_limit = 0;
+        assert_eq!(cfg.context_room(), 400_000);
+        cfg.server.ctx = 8_192;
+        cfg.agent.context_limit = 200_000;
+        assert_eq!(cfg.context_room(), 8_192);
         assert_eq!(cfg.tools.max_results, 10);
     }
 
@@ -1349,6 +1604,34 @@ mod tests {
         cfg.model.active_profile = "gone".into();
         cfg.normalize();
         assert_eq!(cfg.model.active_profile, "openai");
+    }
+
+    #[test]
+    fn a_provider_keeps_what_was_set_for_its_models() {
+        // Connected as an API before providers existed.
+        let raw = r#"{"model":{"provider":"api","active_profile":"c","profiles":[
+            {"id":"c","base_url":"https://api.commandcode.ai/provider/v1","model":"petit","context_window":64000,"vision":true},
+            {"id":"d","base_url":"https://api.deepseek.com","model":"flash"}]}}"#;
+        let mut cfg: Config = serde_json::from_str(raw).unwrap();
+        cfg.normalize();
+        let petit = ProviderModel { name: "petit".into(), context_window: 64_000 };
+        assert_eq!(cfg.model.profiles[0].models, Some(vec![petit.clone()]));
+        assert_eq!(cfg.model.profiles[1].models, None);
+
+        let grand = ProviderModel { name: " grand ".into(), ..Default::default() };
+        cfg.model.profiles[0].models = Some(vec![grand.clone(), grand]);
+        cfg.normalize();
+        let used = &cfg.model.profiles[0];
+        assert_eq!(used.models.as_ref().unwrap().len(), 1);
+        // Nothing is set for the one in use: it stays as it is.
+        assert_eq!((used.model.as_str(), used.context_window), ("petit", 64_000));
+        cfg.model.profiles[0].model = "grand".into();
+        cfg.normalize();
+        let used = &cfg.model.profiles[0];
+        assert_eq!(used.context_window, 128_000);
+        // Images were off unless asked for: they are now on everywhere.
+        cfg.model.active_profile = "d".into();
+        assert!(cfg.vision());
     }
 
     #[test]
@@ -1549,4 +1832,15 @@ mod tests {
         assert_eq!((cfg.max_steps(), cfg.max_tokens()), (30, 2048));
     }
 
+    #[test]
+    fn a_fallback_is_off_by_default_and_never_the_model_in_use() {
+        use crate::sessions::SessionModel;
+        let mut cfg = Config::default();
+        assert!(cfg.takes_over().is_none() && cfg.agent.reviewer.is_none());
+        let current = SessionModel::of(&cfg);
+        cfg.agent.fallback = Some(current.clone());
+        assert!(cfg.takes_over().is_none());
+        cfg.agent.fallback = Some(SessionModel { profile: "autre".into(), ..current });
+        assert!(cfg.takes_over().is_some());
+    }
 }

@@ -61,6 +61,57 @@ pub fn kill_tree(pid: u32) {
     }
 }
 
+/// A command and everything it started. On Unix it must lead its own process
+/// group, as for `kill_tree`.
+pub struct Tree {
+    pid: u32,
+    #[cfg(windows)]
+    group: Option<crate::appcontainer::Group>,
+}
+
+impl Tree {
+    /// To call right after the start: what the command started before is missed.
+    #[cfg(windows)]
+    pub fn of(pid: u32, process: std::os::windows::io::RawHandle) -> Tree {
+        Tree { pid, group: crate::appcontainer::Group::of(process).ok() }
+    }
+
+    #[cfg(not(windows))]
+    pub fn of(pid: u32) -> Tree {
+        Tree { pid }
+    }
+
+    pub fn kill(&self) {
+        #[cfg(windows)]
+        if let Some(group) = &self.group {
+            return group.kill();
+        }
+        kill_tree(self.pid);
+    }
+}
+
+/// Kills its tree when dropped before the end: at the timeout, or when the
+/// user stops the run, which drops the future.
+pub(crate) struct Unfinished(Option<Tree>);
+
+impl Unfinished {
+    /// To declare after the child, so that it drops first: taskkill /T needs the parent alive.
+    pub(crate) fn of(child: &tokio::process::Child) -> Unfinished {
+        #[cfg(windows)]
+        return Unfinished(child.id().zip(child.raw_handle()).map(|(pid, process)| Tree::of(pid, process)));
+        #[cfg(not(windows))]
+        Unfinished(child.id().map(Tree::of))
+    }
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if let Some(tree) = &self.0 {
+            tree.kill();
+        }
+    }
+}
+
 /// What a command wrote, and how it ended.
 pub struct Captured {
     /// None: killed at the timeout, with everything it started.
@@ -93,7 +144,7 @@ pub async fn output_within(
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command.spawn()?;
-    let pid = child.id();
+    let mut unfinished = Unfinished::of(&child);
     let (out, err) = (child.stdout.take(), child.stderr.take());
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let ended = tokio::time::timeout(timeout, async {
@@ -101,14 +152,12 @@ pub async fn output_within(
     })
     .await;
     let status = match ended {
-        Ok(ended) => Some(ended?.0),
-        // Before the child is dropped: taskkill /T needs the parent alive.
-        Err(_) => {
-            if let Some(pid) = pid {
-                kill_tree(pid);
-            }
-            None
+        Ok(ended) => {
+            let status = ended?.0;
+            unfinished.0 = None;
+            Some(status)
         }
+        Err(_) => None,
     };
     Ok(Captured { status, stdout, stderr })
 }
@@ -245,7 +294,9 @@ pub fn shell_command(
     {
         let mut cmd = tokio::process::Command::new("cmd");
         // Raw: Rust's quoting turns `"` into `\"`, which cmd.exe keeps as is.
-        cmd.arg("/C").raw_arg(command);
+        // /S with quotes around it all: else cmd drops the first and last of
+        // the command, and `"C:\Program Files\x.exe" "a b"` is not found.
+        cmd.args(["/S", "/C"]).raw_arg(format!("\"{command}\""));
         cmd
     }
     #[cfg(not(windows))]
@@ -254,6 +305,39 @@ pub fn shell_command(
         cmd.arg("-c").arg(command);
         cmd
     }
+}
+
+/// The bash of Git for Windows, for the commands of the agent. Not the bash.exe
+/// of System32: that one is WSL, another system with other paths.
+#[cfg(windows)]
+pub fn git_bash() -> Option<&'static Path> {
+    static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            // Git\cmd\git.exe or Git\bin\git.exe: Git is two levels up.
+            let beside = std::env::split_paths(&path)
+                .filter(|dir| dir.join("git.exe").is_file())
+                .filter_map(|dir| dir.parent().map(Path::to_path_buf));
+            let usual = [("ProgramFiles", "Git"), ("LOCALAPPDATA", "Programs/Git")]
+                .into_iter()
+                .filter_map(|(root, git)| Some(PathBuf::from(std::env::var_os(root)?).join(git)));
+            beside.chain(usual).map(|git| git.join("bin").join("bash.exe")).find(|bash| bash.is_file())
+        })
+        .as_deref()
+}
+
+/// Bash gets the command through the environment: on a Windows command line,
+/// its quotes and its length would not survive.
+#[cfg(windows)]
+pub fn bash_command(bash: &Path, command: &str) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(bash);
+    cmd.args(["-c", "agion_run=$AGION_COMMAND; unset AGION_COMMAND; eval \"$agion_run\""]).env("AGION_COMMAND", command);
+    // Accents: without a locale, bash and its tools read bytes.
+    if std::env::var_os("LANG").is_none() && std::env::var_os("LC_ALL").is_none() {
+        cmd.env("LANG", "C.UTF-8");
+    }
+    cmd
 }
 
 /// Runs a program in the AppContainer, to the end or until `timeout`. Fails
@@ -404,6 +488,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), r#""a b""#);
+        // Starting with a quote too, as the path of a program does.
+        let quoted = r#""%SystemRoot%\System32\cmd.exe" /C echo "c d""#;
+        let output = shell_command(quoted, &dir, &dir, false).output().await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), r#""c d""#);
     }
 
     // The real AppContainer runs live in tests/windows_sandbox.rs.

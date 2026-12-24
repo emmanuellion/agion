@@ -4,17 +4,21 @@ pub mod appcontainer;
 pub mod attachments;
 pub mod audit;
 pub mod backup;
+pub mod calls;
 pub mod commands;
 pub mod config;
 pub mod context;
 pub mod events;
 pub mod grammar;
 pub mod llm;
+pub mod live_page;
 pub mod local_path;
 pub mod lsp;
 pub mod mcp;
 pub mod mcp_oauth;
 pub mod memory;
+pub mod mentions;
+pub mod phone;
 pub mod plugins;
 pub mod redact;
 pub mod sandbox;
@@ -24,9 +28,12 @@ pub mod server;
 pub mod sessions;
 pub mod skills;
 pub mod state;
+mod terminal;
 pub mod tools;
+pub mod ui;
 pub mod update;
 pub mod usage;
+pub mod voice;
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -119,6 +126,8 @@ pub(crate) async fn stop_processes(state: &AppState) {
     crate::tools::shell::jobs::stop_all();
     crate::mcp::stop_all();
     crate::lsp::stop_all();
+    crate::terminal::stop_all();
+    crate::voice::stop();
     crate::tools::browser_session::stop();
     state.shutdown().await;
 }
@@ -151,6 +160,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::Builder::new().arg(BACKGROUND_ARG).build())
+        // The microphone is Agion's own dictation; nothing else is granted.
+        .on_permission_request(|_, kind| match kind {
+            tauri::webview::PermissionKind::Microphone => tauri::webview::PermissionResponse::Allow,
+            _ => tauri::webview::PermissionResponse::Default,
+        })
         .setup(|app| {
             let handle = app.handle().clone();
             let state = AppState::new(&handle);
@@ -158,8 +172,25 @@ pub fn run() {
             if std::env::args().any(|arg| arg == BACKGROUND_ARG) && stays_alive(&state) {
                 go_to_background(&handle);
             }
+            let phone = state.config.blocking_read().phone.enabled;
             app.manage(state);
+            phone::start(&handle, phone);
             app.manage(update::Ready::default());
+
+            // Whisper is loaded in the background so the first dictation is
+            // answered at once. It stays loaded until Agion closes.
+            let voice_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = voice_handle.state::<AppState>();
+                let on = state.config.read().await.ui.voice;
+                if on {
+                    let dir = state.paths.data_dir.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        crate::voice::start(&dir);
+                    })
+                    .await;
+                }
+            });
 
             // Graceful shutdown for SIGTERM / Ctrl+C (force-quit is handled by
             // the stale-server cleanup on the next launch).
@@ -219,6 +250,12 @@ pub fn run() {
                 let state = update_handle.state::<AppState>().inner().clone();
                 update::watch(update_handle, state).await;
             });
+
+            let watch_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = watch_handle.state::<AppState>().inner().clone();
+                ui::watch(watch_handle, state).await;
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -241,7 +278,18 @@ pub fn run() {
             update::update_ready,
             update::install_update,
             commands::get_config,
+            commands::pick_folder,
+            commands::pick_file,
             commands::save_config,
+            commands::duplicate_session,
+            commands::start_worktree,
+            commands::leave_worktree,
+            commands::find_files,
+            commands::list_pulls,
+            commands::read_pull,
+            commands::create_pull,
+            commands::review_pull,
+            phone::phone_status,
             commands::get_app_info,
             commands::list_models,
             commands::import_model,
@@ -255,12 +303,19 @@ pub fn run() {
             commands::get_session,
             commands::delete_session,
             commands::rename_session,
+            commands::rewind_session,
             commands::set_session_workspace,
+            commands::set_session_model,
+            commands::set_session_goal,
+            commands::ui_seen,
+            commands::running_sessions,
             commands::set_session_collection,
             commands::set_session_pinned,
+            commands::set_session_color,
             commands::rename_collection,
             commands::send_message,
             commands::regenerate,
+            commands::compact_session,
             commands::list_tools,
             commands::cancel_run,
             commands::resolve_approval,
@@ -274,7 +329,20 @@ pub fn run() {
             commands::get_task_runs,
             commands::run_task_now,
             commands::workspace_tree,
+            commands::file_stamp,
+            commands::file_before,
+            commands::changed_files,
+            commands::git_state,
+            commands::terminal_open,
+            commands::terminal_write,
+            commands::terminal_resize,
+            commands::terminal_close,
+            commands::voice_status,
+            commands::voice_start,
+            commands::voice_transcribe,
+            commands::voice_cancel,
             commands::test_api_connection,
+            commands::claude_code_status,
             commands::mcp_list_tools,
             commands::mcp_list_prompts,
             commands::mcp_get_prompt,
@@ -302,6 +370,7 @@ pub fn run() {
             commands::save_memory,
             commands::delete_memory,
             commands::preview_file,
+            commands::live_page,
             commands::add_attachments,
             commands::add_attachment_data
         ])

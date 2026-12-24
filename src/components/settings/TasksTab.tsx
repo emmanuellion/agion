@@ -11,7 +11,7 @@ const REPEATS: Array<{ id: ScheduledTask["repeat"]; label: string }> = [
   { id: "hours", label: "À intervalle" },
 ];
 const DAYS = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
-// The names the modes have in Réglages, Autorisations.
+// The names the modes have in Réglages, Dossiers et autorisations.
 const APPROVALS: Array<{ id: NonNullable<ScheduledTask["approval"]>; label: string }> = [
   { id: "auto_safe", label: "Valider les modifications" },
   { id: "always_ask", label: "Tout valider" },
@@ -217,7 +217,7 @@ function TaskEditor({
             <select
               value={task.project}
               aria-label={`Projet de la tâche ${position}`}
-              title="La conversation démarre dans ce projet : son dossier et ses consignes s'appliquent"
+              title="La conversation démarre dans ce projet : son dossier et ses instructions s'appliquent"
               onChange={(event) => onChange({ project: event.target.value })}
             >
               <option value="">Aucun</option>

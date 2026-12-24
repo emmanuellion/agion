@@ -111,6 +111,12 @@ pub struct AppState {
     /// What the user wrote to a conversation while it generates, handed to
     /// its run between two steps.
     pub pending: Arc<std::sync::Mutex<HashMap<String, Vec<Message>>>>,
+    /// Conversations waiting for the end of a usage limit: the id of the
+    /// resume planned for each. A run started before cancels it.
+    pub resumes: Arc<Mutex<HashMap<String, u64>>>,
+    /// When the interface last said it was alive (ms). The watch reloads the
+    /// window when it stops answering.
+    pub seen: Arc<std::sync::atomic::AtomicU64>,
     pub paths: AppPaths,
     pub http: reqwest::Client,
 }
@@ -147,7 +153,14 @@ impl AppState {
 
         let loaded = sessions::load_all_sync(&paths.sessions_dir);
         let mut map = HashMap::new();
-        for session in loaded {
+        for mut session in loaded {
+            // Written before each conversation kept its own model.
+            if session.choice.is_none() && !session.messages.is_empty() {
+                session.settle_model(&cfg);
+                if let Err(error) = tauri::async_runtime::block_on(sessions::save(&paths.sessions_dir, &session)) {
+                    eprintln!("agion: conversation {} non enregistrée : {error}", session.id);
+                }
+            }
             map.insert(session.id.clone(), session);
         }
 
@@ -168,12 +181,15 @@ impl AppState {
             cancels: Arc::new(Mutex::new(HashMap::new())),
             running: Arc::new(Mutex::new(HashSet::new())),
             pending: Arc::default(),
+            resumes: Arc::default(),
+            seen: Arc::new(std::sync::atomic::AtomicU64::new(sessions::now_ms() as u64)),
             paths,
             http,
         }
     }
 
     pub async fn update_config(&self, mut cfg: Config) -> Result<Config, String> {
+        let voice_was = self.config.read().await.ui.voice;
         cfg.normalize();
         crate::schedule::rebase(
             &self.config.read().await.scheduled_tasks,
@@ -187,11 +203,22 @@ impl AppState {
         config::save(&self.paths.settings_file, &cfg)
             .map_err(|e| format!("impossible d'enregistrer la configuration : {e}"))?;
         *self.config.write().await = cfg.clone();
+        crate::phone::sync(cfg.phone.enabled);
+        // The dictation engine lives only while the setting is on.
+        if cfg.ui.voice && !voice_was {
+            let dir = self.paths.data_dir.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::voice::start(&dir);
+            });
+        } else if !cfg.ui.voice && voice_was {
+            crate::voice::stop();
+        }
         Ok(cfg)
     }
 
     pub async fn shutdown(&self) {
         self.server.lock().await.stop();
+        crate::voice::stop();
     }
 }
 

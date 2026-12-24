@@ -38,6 +38,10 @@
   gap: var(--s2);
 }
 
+.turn--user .turn__actions {
+  margin: 0;
+}
+
 .bubble {
   max-width: 80%;
   padding: 10px var(--s4);
@@ -106,6 +110,10 @@
   white-space: nowrap;
 }
 
+.activity__text--word {
+  animation: fade var(--dur-base) var(--ease-out);
+}
+
 .thread__error {
   padding: var(--s3) var(--s4);
   border-radius: var(--radius);
@@ -168,24 +176,405 @@
   display: none;
 }
 
+/* Seasonal scene over an empty conversation: snow, petals, fireflies or leaves in 3D. */
+.main.is-empty {
+  position: relative;
+}
+
+.season {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.season__canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.main.is-empty > :not(.season) {
+  position: relative;
+  z-index: 1;
+}
+
+/* The colours of each season, read by the canvas. */
+.season--winter {
+  --season-a: #6fa8dc;
+  --season-b: #a9cdec;
+  --season-c: #4f8fcc;
+  --season-glow: #bcdcf7;
+}
+
+.season--spring {
+  --season-a: #f472b6;
+  --season-b: #fbcfe8;
+  --season-c: #db2777;
+  --season-glow: #fbcfe8;
+}
+
+.season--summer {
+  --season-a: #f59e0b;
+  --season-b: #fff1b8;
+  --season-c: #fbbf24;
+  --season-glow: #fcd34d;
+}
+
+.season--autumn {
+  --season-a: #ea580c;
+  --season-b: #dc2626;
+  --season-c: #b45309;
+  --season-glow: #f59e0b;
+}
+
+[data-theme="dark"] .season--winter {
+  --season-a: #ffffff;
+  --season-b: #dbeafe;
+  --season-c: #93c5fd;
+  --season-glow: #7dd3fc;
+}
+
+[data-theme="dark"] .season--spring {
+  --season-a: #ffc2dd;
+  --season-b: #ffe4f1;
+  --season-c: #f472b6;
+  --season-glow: #f9a8d4;
+}
+
+[data-theme="dark"] .season--summer {
+  --season-a: #ffe08a;
+  --season-b: #fff7cc;
+  --season-c: #ffd166;
+  --season-glow: #ffd166;
+}
+
+[data-theme="dark"] .season--autumn {
+  --season-a: #f59e0b;
+  --season-b: #ef4444;
+  --season-c: #d97706;
+  --season-glow: #fbbf24;
+}
+
 .empty {
   text-align: center;
 }
 
 .empty h2 {
-  font-family: var(--serif);
   font-size: var(--text-3xl);
-  font-weight: 400;
+  font-weight: 500;
   line-height: 1.2;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.035em;
 }
 
-.starters {
-  flex: 1 1 0;
+/* Below the composer of an empty conversation. It has more to show than what is above. */
+.home {
+  display: flex;
+  flex: 2 1 0;
+  flex-direction: column;
+  gap: var(--s6);
+  min-height: 0;
+  padding: var(--s1) 0 var(--s5);
+  overflow-y: auto;
+  /* Its scrollbar must not push it out of line with the composer. */
+  scrollbar-gutter: stable both-edges;
+}
+
+.home > * {
+  flex: none;
   width: 100%;
   max-width: var(--column);
   margin: 0 auto;
-  padding: var(--s1) var(--s4) var(--s4);
+  padding: 0 var(--s4);
+}
+
+.home__section h3 {
+  margin-bottom: var(--s2);
+  color: var(--text-2);
+  font-size: var(--text-s);
+  font-weight: 500;
+}
+
+.home__active button {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  min-height: 36px;
+  padding: 0 var(--s2);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  text-align: left;
+}
+
+.home__active button:hover {
+  background: var(--surface);
+}
+
+.home__title {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home__state {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home__active svg {
+  flex: none;
+  color: var(--text-3);
+}
+
+.home__recent {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--s3);
+}
+
+.home__recent li {
+  display: grid;
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  min-width: 0;
+  padding: var(--s3);
+  border: 0;
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  text-align: left;
+  transition: background var(--dur-fast);
+}
+
+.tile:hover {
+  background: var(--surface-strong);
+}
+
+/* The colour given to the conversation in the list. */
+.tile.has-color {
+  background: color-mix(in srgb, var(--session) 20%, var(--bg));
+}
+
+.tile.has-color:hover {
+  background: color-mix(in srgb, var(--session) 30%, var(--bg));
+}
+
+.tile .thumb {
+  width: 100%;
+  height: 96px;
+  margin-bottom: var(--s1);
+  border-radius: var(--radius);
+}
+
+.tile__title {
+  overflow: hidden;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tile__text {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--text-s);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.tile .thumb ~ .tile__text {
+  -webkit-line-clamp: 2;
+}
+
+.tile__time {
+  margin-top: auto;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+/* A picture read from the disk: its place is kept while it loads. */
+.thumb {
+  display: block;
+  flex: none;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: var(--surface-strong);
+}
+
+.thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+  animation: fade var(--dur-base) var(--ease-out);
+}
+
+/* ----- What a request gave */
+
+.work {
+  margin: var(--s4) 0 var(--s5);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--bg-raised);
+}
+
+/* It ended under the user's eyes: the card comes in, then its tick. */
+.work.is-fresh {
+  animation: pop var(--dur-slow) var(--ease-out);
+}
+
+.work.is-fresh .work__tick,
+.plan.is-running .is-done svg {
+  animation: tick 320ms var(--ease-out) backwards;
+}
+
+.work.is-fresh .work__tick {
+  animation-delay: var(--dur-base);
+}
+
+@keyframes tick {
+  from {
+    opacity: 0;
+    transform: scale(calc(1 - 0.7 * var(--motion)));
+  }
+
+  60% {
+    opacity: 1;
+    transform: scale(calc(1 + 0.25 * var(--motion)));
+  }
+}
+
+.work__head {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s3) var(--s4);
+}
+
+.work__head h3 {
+  font-size: var(--text-m);
+  font-weight: 550;
+}
+
+.work__tick {
+  flex: none;
+  color: var(--ok);
+}
+
+.work__steps {
+  margin-left: auto;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.work__pictures {
+  display: flex;
+  gap: var(--s2);
+  padding: 0 var(--s4) var(--s3);
+  overflow-x: auto;
+}
+
+.work__pictures .thumb {
+  flex: 1 0 180px;
+  max-width: 340px;
+  height: 180px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.work__pictures .thumb:only-child {
+  max-width: none;
+  height: 260px;
+}
+
+.work__pictures .thumb:hover {
+  border-color: var(--line-strong);
+}
+
+.work__files {
+  padding: 0 var(--s2);
+}
+
+.work__file {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  min-height: 32px;
+  padding: 0 var(--s2);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  text-align: left;
+}
+
+button.work__file:hover {
+  background: var(--surface);
+}
+
+.work__file svg {
+  flex: none;
+  color: var(--text-3);
+}
+
+.work__name {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work__folder {
+  flex: 0 10 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work__change {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.work__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2) var(--s4) var(--s3);
+}
+
+.work__actions:empty {
+  padding: 0 0 var(--s2);
+}
+
+.work__undone {
+  color: var(--text-2);
+  font-size: var(--text-xs);
 }
 
 .starters ul {
@@ -220,19 +609,10 @@
   overflow-wrap: anywhere;
 }
 
-/* Answers read as prose; headings, tables and code stay sans or mono. */
+/* Answers read as prose, a little larger than the interface. */
 .turn--assistant .markdown {
-  font-family: var(--serif);
   font-size: var(--text-prose);
   line-height: 1.7;
-}
-
-.turn--assistant .markdown table,
-.turn--assistant .markdown h1,
-.turn--assistant .markdown h2,
-.turn--assistant .markdown h3,
-.turn--assistant .markdown h4 {
-  font-family: var(--font);
 }
 
 .markdown > * + * {
@@ -300,6 +680,33 @@
 
 .md-image {
   color: var(--text-2);
+}
+
+.media {
+  display: block;
+  max-width: 100%;
+  margin: var(--s2) auto;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+button.media {
+  cursor: zoom-in;
+}
+
+.media img,
+.media video {
+  display: block;
+  max-width: 100%;
+  max-height: 460px;
+  border-radius: var(--radius);
+}
+
+.media audio,
+.preview audio {
+  display: block;
+  width: 100%;
 }
 
 .markdown :not(pre) > code {
@@ -687,6 +1094,60 @@
   padding-bottom: var(--s4);
 }
 
+/* Skills offered when a message starts with `/`. */
+.slash {
+  max-height: min(320px, 40vh);
+  margin-bottom: var(--s2);
+  padding: var(--s1);
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow);
+}
+
+.slash__heading {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  padding: var(--s2) var(--s2) var(--s1);
+  color: var(--text-3);
+  font-size: var(--text-xs);
+}
+
+.slash__hint {
+  margin-left: auto;
+}
+
+.slash .menu__item.is-active {
+  background: var(--surface);
+}
+
+/* What the conversation aims at, set with `/goal`. */
+.composer__goal {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  margin-bottom: var(--s2);
+  padding: 0 var(--s2);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.composer__goal-label {
+  flex: none;
+  color: var(--text-3);
+  font-weight: 550;
+}
+
+.composer__goal-text {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .composer__elsewhere {
   display: flex;
   flex-wrap: wrap;
@@ -721,44 +1182,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* Context gauge, left of the model it belongs to. */
-.ring {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--s1);
-  padding: 0 var(--s1);
-  color: var(--text-3);
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-}
-
-.ring svg {
-  width: 14px;
-  height: 14px;
-  transform: rotate(-90deg);
-}
-
-.ring circle {
-  fill: none;
-  stroke: var(--surface-strong);
-  stroke-width: 2.5;
-}
-
-.ring circle + circle {
-  stroke: var(--text-2);
-  stroke-linecap: round;
-  transition: stroke-dasharray var(--dur-slow) var(--ease-out);
-}
-
-.ring.is-high {
-  color: var(--warn);
-}
-
-.ring.is-high circle + circle {
-  stroke: var(--warn);
 }
 
 /* ----- Attachments: under the draft, and above a sent message */
@@ -797,6 +1220,20 @@
 .attachments--sent .attachment:hover {
   border-color: var(--line-strong);
   color: var(--text);
+}
+
+/* A small picture of an image joined to the message. */
+.attachment__thumb {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+
+.attachment:has(.attachment__thumb) {
+  height: 44px;
+  padding-left: 5px;
 }
 
 .attachment__name {
@@ -842,10 +1279,10 @@
 }
 
 .composer__box {
+  container: composer / inline-size;
   border: 1px solid var(--line);
   border-radius: var(--radius-xl);
-  background: var(--bg-raised);
-  box-shadow: var(--shadow-soft);
+  background: var(--bg);
   transition: border-color var(--dur-fast);
 }
 
@@ -856,7 +1293,7 @@
 .composer__box textarea {
   display: block;
   min-height: 56px;
-  max-height: 240px;
+  max-height: min(240px, 30vh);
   padding: var(--s4) 18px var(--s1);
   border: 0;
   background: none;
@@ -866,11 +1303,153 @@
   resize: none;
 }
 
+/* Dictation: the microphone's levels and the text heard so far, over the box. */
+.dictation {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  margin: var(--s2) var(--s3) 0;
+  padding: 5px 8px 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--bg-side);
+  font-size: var(--text-xs);
+  color: var(--text-2);
+}
+
+.dictation__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: dictation-pulse 1.4s ease-out infinite;
+}
+
+.dictation.is-busy .dictation__dot {
+  background: var(--text-3);
+  animation: none;
+}
+
+@keyframes dictation-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.dictation__wave {
+  flex: none;
+  width: 220px;
+  height: 34px;
+}
+
+.dictation__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dictation__hint {
+  color: var(--text-3);
+  font-style: italic;
+}
+
+.dictation__time {
+  flex: none;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.dictation__button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.dictation__button:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.dictation__stop {
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 550;
+}
+
+.dictation__stop:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-text);
+  filter: brightness(1.06);
+}
+
+.dictation__stop:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.dictation__stop kbd {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent-text) 24%, transparent);
+  font: inherit;
+  font-size: var(--text-2xs);
+}
+
+.composer__mic.is-live {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.composer__mic.is-live svg {
+  animation: dictation-breathe 1.2s ease-in-out infinite;
+}
+
+@keyframes dictation-breathe {
+  50% {
+    transform: scale(1.2);
+  }
+}
+
+@media (max-width: 720px) {
+  .dictation__wave {
+    width: 110px;
+  }
+
+  .dictation__text {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dictation__dot,
+  .composer__mic.is-live svg {
+    animation: none;
+  }
+}
+
 .composer__box.is-blocked textarea::placeholder {
   color: var(--text-2);
 }
 
-/* In a narrow column, model and send drop under the options as one block instead of each option taking a row. */
 .composer__bar {
   display: flex;
   flex-wrap: wrap;
@@ -896,21 +1475,156 @@
   gap: 6px;
 }
 
-.composer__right .menu__trigger {
-  height: 30px;
-  font-size: var(--text-s);
+/* ----- State of the conversation, inside the top of the box */
+
+.status {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  /* Inside the box, on its own background: the border stays whole above it. */
+  margin: 6px 14px -8px;
+  font-family: var(--mono);
+  font-size: var(--text-xs);
 }
 
-.composer__right .menu__popover {
-  right: 0;
-  left: auto;
-  transform-origin: bottom right;
+.status__part,
+.status__title span {
+  background: var(--bg);
 }
 
-.composer__model {
-  max-width: 180px;
+.status__part {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 6px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+/* The arrow between two parts. */
+.status__part + .status__part::before {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin: 0 6px 0 -3px;
+  border: solid var(--text-3);
+  border-width: 1px 1px 0 0;
+  content: "";
+  transform: rotate(45deg);
+}
+
+.status__part svg {
+  flex: none;
+}
+
+.status__name,
+.composer__model,
+.status__title span {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The model keeps its place: the names after it shorten first. */
+.status__model {
+  flex-shrink: 0;
+  max-width: 60%;
+  gap: 0;
+}
+
+.status__folder,
+.status__branch {
+  max-width: 240px;
+}
+
+.status__context {
+  flex-shrink: 0;
+  color: var(--text-2);
+}
+
+.status__context .is-high {
+  color: var(--warn);
+}
+
+.status__branch {
+  flex-shrink: 6;
+  color: var(--accent);
+}
+
+.status__changed {
+  flex: none;
+  color: var(--ok);
+}
+
+/* Takes what the others leave, at the end of the line. */
+.status__title {
+  display: flex;
+  flex: 1 1 0;
+  justify-content: flex-end;
+  min-width: 0;
+  height: 100%;
+  color: var(--ok);
+}
+
+.status__title span {
+  max-width: 320px;
+  height: 100%;
+  padding: 0 6px;
+  line-height: 24px;
+}
+
+.status .menu__trigger {
+  height: 22px;
+  padding: 0 5px;
+  font: inherit;
+}
+
+/* A run locks these menus, but what they say still counts. */
+.status .menu__trigger:disabled {
+  opacity: 1;
+}
+
+.status__model .menu,
+.status__model .menu__trigger {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.status__model .menu:last-child:not(:first-child) {
+  flex: none;
+}
+
+.status__model .menu__trigger {
+  color: var(--blue);
+}
+
+.status__context .menu__trigger {
+  color: var(--ok);
+}
+
+.status .menu__chevron {
+  display: none;
+}
+
+.status .menu__popover {
+  font-family: var(--font);
+}
+
+/* The bar at the top of the conversation says these too. */
+@container composer (max-width: 700px) {
+  .status__title {
+    display: none;
+  }
+}
+
+@container composer (max-width: 480px) {
+  .status__folder,
+  .status__branch {
+    display: none;
+  }
 }
 
 .composer__send {
@@ -1006,10 +1720,11 @@
   bottom: calc(100% + 6px);
   left: 0;
   z-index: 20;
+  display: flex;
+  flex-direction: column;
   width: 300px;
-  max-height: min(420px, 60vh);
+  max-height: min(420px, 60vh, var(--menu-room, 100vh));
   padding: var(--s1);
-  overflow-y: auto;
   border: 1px solid var(--line);
   border-radius: var(--radius-l);
   background: var(--bg-raised);
@@ -1025,8 +1740,50 @@
   }
 }
 
+/* A menu as wide as the box, instead of one that runs over the sidebar. */
+@container composer (max-width: 540px) {
+  .composer__bar,
+  .status {
+    position: relative;
+  }
+
+  .composer__bar .menu,
+  .status .menu {
+    position: static;
+  }
+
+  .composer__bar .menu__popover,
+  .status .menu__popover {
+    right: 10px;
+    left: 10px;
+    width: auto;
+  }
+}
+
 .menu__heading {
   padding: var(--s2) var(--s2) var(--s1);
+  color: var(--text-3);
+  font-size: var(--text-xs);
+}
+
+/* The list scrolls; its search and its footer stay in sight. */
+.menu__items {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.menu__search {
+  flex: none;
+  height: 32px;
+  margin-bottom: var(--s1);
+}
+
+.menu__group {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: var(--s2) var(--s2) var(--s1);
+  background: var(--bg-raised);
   color: var(--text-3);
   font-size: var(--text-xs);
 }
@@ -1102,4 +1859,426 @@
 
 .menu__errors {
   color: var(--danger);
+}
+
+/* ----- Sub-agents: a lane each, on a common time scale */
+
+.fleet {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--bg-raised);
+}
+
+.fleet.is-live {
+  animation: pop var(--dur-slow) var(--ease-out);
+}
+
+.fleet__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s3);
+  padding: var(--s3) var(--s4) var(--s2);
+}
+
+.fleet__head h3 {
+  font-size: var(--text-l);
+  font-weight: 550;
+  letter-spacing: -0.01em;
+}
+
+.fleet__over,
+.fleet__figures {
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.fleet__figures {
+  margin-left: auto;
+}
+
+.fleet__scale {
+  display: flex;
+  justify-content: space-between;
+  padding: var(--s1) var(--s4) var(--s3) calc(var(--s4) + 28px);
+  color: var(--text-2);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.lane {
+  animation: pop var(--dur-slow) var(--ease-out) backwards;
+}
+
+/* Those started together come in one after the other. */
+.lane:nth-child(2) {
+  animation-delay: 60ms;
+}
+
+.lane:nth-child(3) {
+  animation-delay: 120ms;
+}
+
+.lane:nth-child(n + 4) {
+  animation-delay: 180ms;
+}
+
+/* Over, or read again later: nothing comes in. */
+.fleet:not(.is-live) .lane {
+  animation: none;
+}
+
+.lane__head {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto auto 14px;
+  gap: 2px var(--s3);
+  align-items: center;
+  width: 100%;
+  padding: var(--s2) var(--s4);
+  border: 0;
+  background: none;
+  text-align: left;
+  transition: background var(--dur-fast);
+}
+
+.lane__head:hover {
+  background: var(--surface);
+}
+
+.lane__head:focus-visible {
+  outline-offset: -2px;
+}
+
+.lane__task {
+  overflow: hidden;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lane__model {
+  grid-column: 3;
+  max-width: 160px;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lane__effort {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-strong);
+  color: var(--text-2);
+  font-size: var(--text-2xs);
+}
+
+.lane__time {
+  grid-column: 4;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.lane__head .tool__chevron {
+  grid-column: 5;
+}
+
+.lane__doing {
+  grid-column: 2 / -1;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--text-s);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  animation: reveal var(--dur-base) var(--ease-out);
+}
+
+.is-waiting .lane__doing {
+  color: var(--warn);
+}
+
+.is-failed .lane__doing {
+  color: var(--danger);
+}
+
+.lane__track {
+  position: relative;
+  grid-column: 2 / -1;
+  height: 14px;
+  margin-top: var(--s1);
+}
+
+/* Time spent, thinking included: the actions lie on it. */
+.lane__life,
+.lane__step,
+.lane__now {
+  position: absolute;
+  top: 50%;
+}
+
+.lane__life {
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 1px;
+  background: var(--line-strong);
+}
+
+.lane__step {
+  height: 12px;
+  min-width: 4px;
+  margin-top: -6px;
+  border-radius: 3px;
+  background: currentColor;
+  box-shadow: 0 0 0 1px var(--bg-raised);
+}
+
+.lane__step.is-failed {
+  background: var(--danger);
+}
+
+.is-live .lane__step {
+  transform-origin: left;
+  animation: step-in var(--dur-slow) var(--ease-out);
+}
+
+.is-live .lane__step.is-open {
+  animation:
+    step-in var(--dur-slow) var(--ease-out),
+    breathe-light 0.9s var(--ease-in-out) infinite alternate;
+}
+
+@keyframes breathe-light {
+  to {
+    opacity: 0.65;
+  }
+}
+
+/* Moves from one tick of the clock to the next, and when the scale makes room. */
+.is-live .lane__life,
+.is-live .lane__step,
+.is-live .lane__now {
+  transition:
+    left 250ms linear,
+    width 250ms linear;
+}
+
+@keyframes step-in {
+  from {
+    opacity: 0;
+    transform: scaleY(calc(1 - 0.8 * var(--motion)));
+  }
+}
+
+.lane__now {
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  background: var(--text);
+}
+
+.lane__now::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: inherit;
+  content: "";
+  animation: ping 1.6s var(--ease-out) infinite;
+}
+
+@keyframes ping {
+  from {
+    opacity: 0.5;
+  }
+
+  to {
+    opacity: 0;
+    transform: scale(3);
+  }
+}
+
+.lane__end {
+  color: var(--ok);
+  animation: tick 320ms var(--ease-out) backwards;
+}
+
+.is-failed .lane__end {
+  color: var(--danger);
+}
+
+.fleet:not(.is-live) .lane__end {
+  animation: none;
+}
+
+/* Thinking goes through the dots slantwise, acting sweeps them, writing fills them in. */
+.glyph {
+  display: grid;
+  grid-template-columns: repeat(3, 4px);
+  gap: 2px;
+  color: var(--text-2);
+}
+
+.glyph.risk-read,
+.glyph.risk-network {
+  color: var(--blue);
+}
+
+.glyph.risk-write {
+  color: var(--warn);
+}
+
+.glyph.risk-destructive {
+  color: var(--danger);
+}
+
+.glyph.risk-shell {
+  color: var(--violet);
+}
+
+.glyph i {
+  --x: 0;
+  --y: 0;
+  height: 4px;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0.2;
+}
+
+.glyph i:nth-child(3n + 2) {
+  --x: 1;
+}
+
+.glyph i:nth-child(3n) {
+  --x: 2;
+}
+
+.glyph i:nth-child(n + 4) {
+  --y: 1;
+}
+
+.glyph i:nth-child(n + 7) {
+  --y: 2;
+}
+
+.is-thinking .glyph i {
+  animation: dot 1.4s var(--ease-in-out) calc((var(--x) + var(--y)) * 140ms) infinite;
+}
+
+.is-acting .glyph i {
+  animation: dot 0.8s linear calc(var(--x) * 160ms) infinite;
+}
+
+.is-writing .glyph i {
+  animation: dot 1.35s linear calc((var(--x) + 3 * var(--y)) * 110ms) infinite;
+}
+
+.is-waiting .glyph {
+  color: var(--warn);
+}
+
+.is-waiting .glyph i {
+  opacity: 1;
+  animation: breathe 0.8s var(--ease-in-out) infinite alternate;
+}
+
+@keyframes dot {
+  35% {
+    opacity: 1;
+  }
+
+  80% {
+    opacity: 0.2;
+  }
+}
+
+.lane__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+  padding: var(--s1) var(--s4) var(--s4) calc(var(--s4) + 28px);
+  font-size: var(--text-s);
+  animation: reveal var(--dur-base) var(--ease-out);
+}
+
+.lane__mission {
+  max-height: 120px;
+  overflow-y: auto;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.lane__steps {
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.lane__steps li {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 24px;
+}
+
+.lane__mark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.lane__summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lane__writing {
+  max-height: 140px;
+  overflow-y: auto;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.lane__answer {
+  max-height: 420px;
+  padding-top: var(--s3);
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+}
+
+.turn--assistant .lane__answer .markdown,
+.lane__answer .markdown {
+  font-size: var(--text-s);
+  line-height: 1.6;
+}
+
+.lane__error {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.lane__tokens {
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lane__now::after,
+  .is-live .lane__step.is-open,
+  .lane .glyph i {
+    animation: none;
+  }
+
+  .lane .glyph i {
+    opacity: 0.7;
+  }
 }

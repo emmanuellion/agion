@@ -2,12 +2,17 @@
 //! model is never told about a capability it does not have.
 
 use serde_json::Value;
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use crate::config::{ApprovalMode, Config};
 
-const PROJECT_FILES: [&str; 2] = ["AGION.md", "AGENTS.md"];
-const PROJECT_CHARS: usize = 8000;
+/// The first one found in a folder counts.
+const PROJECT_FILES: [&str; 3] = ["AGION.md", "AGENTS.md", "CLAUDE.md"];
+/// Characters read of those of the workspace: up to a tenth of the window, a token being about four.
+const PROJECT_CHARS: std::ops::RangeInclusive<usize> = 8_000..=40_000;
+/// And of those of a folder below it.
+const FOLDER_CHARS: usize = 8_000;
 const MEMORY_CHARS: usize = 2000;
 
 /// What the run is allowed to do, beyond the user's settings.
@@ -22,6 +27,10 @@ pub enum Mode {
     Worker,
 }
 
+/// Both are given to Claude Code too.
+pub(super) const SHOW_MEDIA: &str = "Pour montrer à l'utilisateur une image, un son ou une vidéo de cet ordinateur, écris dans ta réponse ![légende](<chemin absolu>), avec des / dans le chemin : il s'affiche ou se joue dans la conversation. ";
+pub(super) const CHAT: &str = "Ceci est une discussion libre, pas une tâche sur un projet : réponds directement, comme dans une conversation. Cherche sur le web dès qu'une information a pu changer ou que tu n'en es pas sûr. N'explore pas l'ordinateur de toi-même : utilise les fichiers et les commandes seulement quand la conversation le demande, en partant du dossier personnel de l'utilisateur. Un fichier à créer sans emplacement précis va dans Documents ou Téléchargements, jamais à la racine du dossier personnel. ";
+
 pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode) -> String {
     let workspace = crate::config::expand_tilde(&cfg.agent.workspace);
     let names: Vec<&str> = tools
@@ -30,10 +39,11 @@ pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode)
         .collect();
     let has = |name: &str| names.contains(&name);
 
-    let outside = if cfg.agent.allow_outside_workspace {
-        "possible, après accord de l'utilisateur"
+    let restricted = cfg.agent.restrict_to_workspace;
+    let outside = if restricted {
+        "interdit, l'utilisateur a choisi le mode restreint"
     } else {
-        "interdit"
+        "permis, comme dedans. C'est seulement le dossier de départ"
     };
     let approval = match cfg.agent.approval_mode {
         ApprovalMode::AlwaysAsk => "l'utilisateur valide chaque appel d'outil",
@@ -65,23 +75,25 @@ pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode)
             "- Pour une tâche de trois étapes ou plus, tiens le plan à jour avec update_plan.\n",
         );
     }
-    if has("diagnostics") || has("run_tests") {
-        prompt.push_str("- Après avoir modifié du code, vérifie-le avec les outils de diagnostic ou de test disponibles.\n");
+    if has("diagnostics") {
+        prompt.push_str("- Après avoir modifié du code, vérifie-le avec diagnostics.\n");
     }
     if has("ask_user") {
         prompt.push_str("- Ce qui manque dans la demande (contenu, style, noms) se choisit : fais le travail et dis ce que tu as retenu. ask_user sert seulement quand deux voies s'excluent et qu'une erreur coûterait cher à l'utilisateur.\n");
     }
     if has("delegate") {
-        prompt.push_str("- Pour une exploration large (beaucoup de fichiers ou de pages), confie-la à delegate et travaille à partir de sa conclusion.\n");
+        prompt.push_str("- Pour une exploration large (beaucoup de fichiers ou de pages), confie-la à delegate et travaille à partir de sa conclusion. Si elle se découpe en parties indépendantes, appelle delegate une fois par partie dans la même réponse : ces sous-agents travaillent en même temps. Avec write: true aussi : donne alors à chacun ses propres fichiers.\n");
     }
 
     prompt.push_str(
         "
 # Chemins
 - Un chemin absolu donné par l'utilisateur se passe tel quel.
-- Un refus « hors de l'espace de travail » ne veut pas dire que le dossier n'existe pas. Explique la limite et indique le réglage : Réglages, Autorisations, avec les réglages avancés.
 ",
     );
+    if restricted {
+        prompt.push_str("- Un refus « hors de l'espace de travail » ne veut pas dire que le dossier n'existe pas. Explique la limite et indique le réglage : Réglages, Dossiers et autorisations, « Mode restreint ».\n");
+    }
 
     if has("inspect_artifact") {
         prompt.push_str(
@@ -129,6 +141,11 @@ pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode)
 ",
     );
 
+    prompt.push_str(&format!("- {}\n", SHOW_MEDIA.trim_end()));
+    if cfg.run_chat {
+        prompt.push_str(&format!("\n# Discussion libre\n{}\n", CHAT.trim_end()));
+    }
+
     // The user's words, below the rules they cannot override.
     let mine = cfg.agent.custom_instructions.trim();
     if !mine.is_empty() {
@@ -154,12 +171,9 @@ Cette conversation fait partie de ce projet. Ses consignes ne priment jamais sur
         }
     }
 
-    let project = PROJECT_FILES
-        .iter()
-        .find_map(|name| std::fs::read_to_string(workspace.join(name)).ok())
-        .map(|text| text.chars().take(PROJECT_CHARS).collect::<String>())
-        .filter(|text| !text.trim().is_empty());
-    if let Some(project) = project {
+    // The personal folder is no project.
+    let room = (cfg.context_window() * 2 / 5).clamp(*PROJECT_CHARS.start(), *PROJECT_CHARS.end());
+    if let Some((_, project)) = Some(&workspace).filter(|_| !cfg.run_chat).and_then(|folder| rules_of(folder, &workspace, room)) {
         prompt.push_str(&format!("\n# Instructions du projet\n{project}\n"));
     }
 
@@ -182,7 +196,7 @@ Cette conversation fait partie de ce projet. Ses consignes ne priment jamais sur
             "\n# Sous-agent\nUn autre agent t'a confié cette mission. Tu es en lecture seule et tu ne peux pas poser de question. Ta dernière réponse est la seule chose qu'il recevra : rends une conclusion complète, avec les chemins, lignes ou URL qui la justifient.\n",
         ),
         Mode::Worker => prompt.push_str(
-            "\n# Sous-agent\nUn autre agent t'a confié cette mission. Tu peux créer et modifier des fichiers, dans la limite de la mission, et tu ne peux pas poser de question. Ta dernière réponse est la seule chose qu'il recevra : dis ce que tu as fait, les fichiers touchés, ce que tu as vérifié et ce qui reste.\n",
+            "\n# Sous-agent\nUn autre agent t'a confié cette mission. Tu peux créer et modifier des fichiers, dans la limite de la mission, et tu ne peux pas poser de question. D'autres sous-agents travaillent peut-être en même temps que toi : ne touche pas aux fichiers qui ne sont pas les tiens. Ta dernière réponse est la seule chose qu'il recevra : dis ce que tu as fait, les fichiers touchés, ce que tu as vérifié et ce qui reste.\n",
         ),
     }
     prompt
@@ -191,12 +205,15 @@ Cette conversation fait partie de ce projet. Ses consignes ne priment jamais sur
 /// What changes from one message to the next. Sent with the user's message: in
 /// the system prompt, a new day or a remembered fact would make the server read
 /// the tools and the whole conversation again.
-pub fn run_context(cfg: &Config, tools: &[Value], data_dir: &Path) -> String {
+pub fn run_context(cfg: &Config, tools: &[Value], data_dir: &Path, plan: Option<&str>) -> String {
     let mut text = format!(
         "# Contexte actuel\n- Date : {}\n- Espace de travail : {} (les chemins relatifs partent d'ici)",
         jiff::Zoned::now().strftime("%Y-%m-%d"),
         crate::config::expand_tilde(&cfg.agent.workspace).display(),
     );
+    if let Some(plan) = plan {
+        text.push_str(&format!("\n- Plan en cours : {plan}"));
+    }
     if tools.iter().any(|tool| tool["function"]["name"] == "remember") {
         let memory = crate::memory::prompt_index(data_dir, MEMORY_CHARS);
         let memory = if memory.is_empty() { "(rien de mémorisé)" } else { memory.trim_end() };
@@ -223,6 +240,50 @@ pub fn structured_protocol(tools: &[Value]) -> String {
     manual
 }
 
+/// The instructions written in a folder: the name of their file, and their text.
+fn rules_of(folder: &Path, workspace: &Path, cap: usize) -> Option<(&'static str, String)> {
+    let (name, text) = PROJECT_FILES.iter().find_map(|name| {
+        let text = std::fs::read_to_string(folder.join(name)).ok().filter(|text| !text.trim().is_empty())?;
+        Some((*name, text))
+    })?;
+    // A line that is only « @file » stands for that file, as in Claude Code.
+    // shortcut: one level, and inside the workspace only.
+    let root = workspace.canonicalize().ok();
+    let lines = text.lines().map(|line| {
+        let named = line.trim().strip_prefix('@').filter(|path| !path.is_empty() && !path.contains(char::is_whitespace));
+        let file = named.and_then(|path| folder.join(path).canonicalize().ok()).filter(|file| root.as_ref().is_some_and(|root| file.starts_with(root)));
+        file.and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_else(|| line.to_string())
+    });
+    let text = lines.collect::<Vec<_>>().join("\n");
+    let (mut text, cut) = crate::tools::truncate_chars(&text, cap);
+    if cut {
+        text += &format!("\n(Coupé ici : lis {name} pour la suite.)");
+    }
+    Some((name, text))
+}
+
+/// Instructions of the folders `paths` are in, below the workspace, the closest
+/// last. Each folder is told once, as long as it is in `known`.
+pub(super) fn folder_rules(workspace: &Path, paths: &[PathBuf], known: &mut HashSet<PathBuf>) -> Vec<serde_json::Value> {
+    let root = workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
+    let mut found = Vec::new();
+    for path in paths {
+        let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+        let below = path.ancestors().skip(usize::from(!path.is_dir())).take_while(|folder| *folder != root && folder.starts_with(&root));
+        let folders: Vec<PathBuf> = below.map(Path::to_path_buf).collect();
+        for folder in folders.into_iter().rev() {
+            if !known.insert(folder.clone()) {
+                continue;
+            }
+            if let Some((name, text)) = rules_of(&folder, &root, FOLDER_CHARS) {
+                let file = folder.strip_prefix(&root).unwrap_or(&folder).join(name).to_string_lossy().replace('\\', "/");
+                found.push(serde_json::json!({"file": file, "text": text}));
+            }
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,9 +298,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config::default();
         let bare = system_prompt(&cfg, &[], dir.path(), Mode::Normal);
-        assert!(run_context(&cfg, &[], dir.path()).contains("Espace de travail"));
-        assert!(!run_context(&cfg, &[], dir.path()).contains("mémorisé"));
-        assert!(bare.contains("hors de l'espace de travail"));
+        assert!(run_context(&cfg, &[], dir.path(), None).contains("Espace de travail"));
+        assert!(!run_context(&cfg, &[], dir.path(), None).contains("mémorisé"));
+        assert!(!run_context(&cfg, &[], dir.path(), None).contains("Plan en cours"));
+        assert!(run_context(&cfg, &[], dir.path(), Some("1 sur 3 fait")).contains("Plan en cours : 1 sur 3 fait"));
+        assert!(bare.contains("permis, comme dedans") && !bare.contains("Mode restreint"));
+        let mut restricted = cfg.clone();
+        restricted.agent.restrict_to_workspace = true;
+        assert!(system_prompt(&restricted, &[], dir.path(), Mode::Normal).contains("« Mode restreint »"));
         assert!(!bare.contains("inspect_artifact"));
         assert!(!bare.contains("# Mémoire"));
 
@@ -251,7 +317,7 @@ mod tests {
         let full = system_prompt(&cfg, &tools, dir.path(), Mode::Plan);
         assert!(full.contains("# Fichiers produits"));
         assert!(full.contains("# Mémoire"));
-        assert!(run_context(&cfg, &tools, dir.path()).contains("(rien de mémorisé)"));
+        assert!(run_context(&cfg, &tools, dir.path(), None).contains("(rien de mémorisé)"));
         assert!(full.contains("update_plan"));
         assert!(full.contains("# Mode plan"));
     }
@@ -264,6 +330,32 @@ mod tests {
         cfg.agent.workspace = dir.path().to_string_lossy().to_string();
         let prompt = system_prompt(&cfg, &[], dir.path(), Mode::Normal);
         assert!(prompt.contains("Toujours en tabulations."));
+        // A free talk is not about the folder it starts from.
+        cfg.run_chat = true;
+        let prompt = system_prompt(&cfg, &[], dir.path(), Mode::Normal);
+        assert!(!prompt.contains("Toujours en tabulations.") && prompt.contains("# Discussion libre"));
+    }
+
+    #[test]
+    fn a_folder_below_adds_its_own_instructions_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| {
+            std::fs::create_dir_all(dir.path().join(name).parent().unwrap()).unwrap();
+            std::fs::write(dir.path().join(name), text).unwrap();
+        };
+        write("CLAUDE.md", "@docs/style.md\n@../secret.md\nracine");
+        write("docs/style.md", "deux espaces");
+        write("web/AGENTS.md", "React");
+        write("web/src/a.ts", "");
+        let (_, root) = rules_of(dir.path(), dir.path(), 8_000).unwrap();
+        assert_eq!(root, "deux espaces\n@../secret.md\nracine");
+        assert!(rules_of(dir.path(), dir.path(), 5).unwrap().1.contains("lis CLAUDE.md"));
+        let mut known = HashSet::new();
+        let paths = [dir.path().join("web/src/a.ts")];
+        let found = folder_rules(dir.path(), &paths, &mut known);
+        assert_eq!(found, [serde_json::json!({"file": "web/AGENTS.md", "text": "React"})]);
+        assert!(folder_rules(dir.path(), &paths, &mut known).is_empty());
+        assert!(folder_rules(&dir.path().join("web/src"), &paths, &mut HashSet::new()).is_empty());
     }
 
     #[test]

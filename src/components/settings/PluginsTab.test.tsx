@@ -9,7 +9,7 @@ import { PluginsTab } from "./PluginsTab";
 const PLUGIN: Plugin = {
   name: "ventes",
   version: "1.2.0",
-  description: "Outils de vente",
+  description: "Tools de vente",
   source: "acme/plugins#ventes",
   skills: [{ name: "devis", description: "Prépare un devis" }],
   servers: [{ name: "ventes-crm", runs: "node <plugin>/serveur.js" }],
@@ -36,7 +36,7 @@ test("a repository with several plugins asks which one, then installs it switche
   api.listPlugins.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValue([PLUGIN]);
   api.installPlugin
     .mockResolvedValueOnce({
-      choose: [{ name: "ventes", description: "Outils de vente", source: PLUGIN.source }],
+      choose: [{ name: "ventes", description: "Tools de vente", source: PLUGIN.source }],
     })
     .mockResolvedValueOnce({ plugin: PLUGIN });
   render(<Host />);
@@ -51,7 +51,7 @@ test("a repository with several plugins asks which one, then installs it switche
   expect(api.installPlugin.mock.calls).toEqual([["acme/plugins"], [PLUGIN.source]]);
   expect(latest.plugins).toEqual([]);
 
-  fireEvent.click(screen.getByRole("switch"));
+  fireEvent.click(screen.getByRole("switch", { name: /^ventes/ }));
   fireEvent.change(screen.getByLabelText("CRM_KEY"), { target: { value: "k" } });
   expect(latest.plugins).toEqual([{ name: "ventes", enabled: true, variables: { CRM_KEY: "k" } }]);
 
@@ -59,6 +59,15 @@ test("a repository with several plugins asks which one, then installs it switche
   fireEvent.click(screen.getByRole("button", { name: "Supprimer" }));
   await screen.findByText("Aucun plugin pour l'instant.");
   expect(latest.plugins).toEqual([]);
+});
+
+test("the built-in plugins are on, and can be switched off", () => {
+  api.listPlugins.mockResolvedValue([]);
+  render(<Host />);
+  fireEvent.click(screen.getByRole("switch", { name: /Compteur de tokens/ }));
+  expect(latest.ui.token_counter).toBe(false);
+  fireEvent.click(screen.getByRole("switch", { name: /Minuteur du cache/ }));
+  expect(latest.ui.cache_meter).toBe(false);
 });
 
 test("a refused installation says why", async () => {

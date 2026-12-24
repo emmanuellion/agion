@@ -202,7 +202,7 @@ function CallCard({
     >
       <div className="approval__box">
         <p className={cn("approval__kind", `risk-${request.risk}`)}>
-          {riskLabel(request.risk)}, outil {request.name}
+          {riskLabel(request.risk)}, tool {request.name}
         </p>
         <h2 id="approval-title">{request.summary}</h2>
         <Details request={request} />

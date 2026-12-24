@@ -529,9 +529,9 @@ pub fn skills(data_dir: &Path, ids: &[String]) -> Vec<Skill> {
 /// files, or one of these files.
 pub fn load(data_dir: &Path, id: &str, file: Option<&str>) -> Result<Value, String> {
     let name = id.split_once(':').map_or("", |(name, _)| name);
-    let found = skills_of(data_dir, name).into_iter().find(|found| found.skill.id == id).ok_or("compétence introuvable")?;
+    let found = skills_of(data_dir, name).into_iter().find(|found| found.skill.id == id).ok_or("skill introuvable")?;
     if let Some(file) = file {
-        let path = inside(&found.folder, file).ok_or_else(|| format!("fichier absent de la compétence : {file}"))?;
+        let path = inside(&found.folder, file).ok_or_else(|| format!("fichier absent du skill : {file}"))?;
         let text = read_text(&path).ok_or_else(|| format!("{file} n'est pas un texte lisible"))?;
         return Ok(serde_json::json!({"name": id, "file": file, "content": text}));
     }
@@ -806,7 +806,7 @@ async fn install_from(data_dir: &Path, source: &Source, text: &str, staging: &Pa
     copy(&folder, &ready)?;
     let plugin = describe(&ready, &name, text);
     if plugin.skills.is_empty() && plugin.servers.is_empty() {
-        return Err("rien d'utilisable ici : ni compétence, ni serveur MCP".into());
+        return Err("rien d'utilisable ici : ni skill, ni serveur MCP".into());
     }
     // The servers of the version being replaced hold its files open.
     stop_servers(data_dir, &name);
@@ -838,7 +838,7 @@ fn joined(text: &str, folder: &str, found: &str) -> String {
 
 fn choose(found: Vec<Found>) -> Result<Installed, String> {
     if found.is_empty() {
-        return Err("aucun plugin trouvé ici : ni plugin.json, ni compétence, ni serveur MCP".into());
+        return Err("aucun plugin trouvé ici : ni plugin.json, ni skill, ni serveur MCP".into());
     }
     Ok(Installed::Choose(found))
 }

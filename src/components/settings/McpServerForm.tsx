@@ -78,7 +78,7 @@ export function McpServerForm(props: FormProps) {
       <div className="grid">
         <Field
           label="Nom"
-          hint={duplicate ? "Ce nom est déjà pris." : "Court : il préfixe le nom des outils."}
+          hint={duplicate ? "Ce nom est déjà pris." : "Court : il préfixe le nom des tools."}
         >
           <input
             value={server.name}
@@ -126,7 +126,7 @@ export function McpServerForm(props: FormProps) {
       <Toggle
         checked={server.enabled}
         onChange={(enabled) => change({ enabled })}
-        label="Proposer ses outils au modèle"
+        label="Proposer ses tools au model"
       />
       <ProbeRow server={server} probe={props.probe} onTest={props.onTest} />
     </div>
@@ -397,7 +397,7 @@ function ProbeRow({
       )}
       {probe && probe !== "running" && "tools" in probe && (
         <span className="row__ok" role="status">
-          {probe.tools.length} outil{probe.tools.length > 1 ? "s" : ""} :{" "}
+          {probe.tools.length} tool{probe.tools.length > 1 ? "s" : ""} :{" "}
           {probe.tools.map((tool) => tool.tool).join(", ") || "aucun"}
         </span>
       )}

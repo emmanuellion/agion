@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage } from "../lib/api";
-import type { AgentEvent, ApprovalRequest, Attachment, Message, Session } from "../lib/types";
+import type {
+  AgentEvent,
+  ApprovalRequest,
+  Attachment,
+  Compacted,
+  Config,
+  Message,
+  Session,
+} from "../lib/types";
+import { follow, type SubAgent } from "../lib/agents";
 import type { PushToast } from "./useToasts";
 
 export interface LiveTurn {
@@ -31,8 +40,18 @@ export interface RunMark {
   state: "running" | "done" | "failed";
   /** A step waiting for the user's decision. */
   approval?: ApprovalRequest;
+  /** Asked meanwhile by other sub-agents: shown one after the other. */
+  later?: ApprovalRequest[];
   /** Why a run failed while its conversation was not shown. */
   message?: string;
+}
+
+/** `mark` without the request `callId`, answered or expired: the next one shows. */
+function answered(mark: RunMark, callId: string): RunMark {
+  const [approval, ...later] = [mark.approval, ...(mark.later ?? [])].filter(
+    (request) => request && request.call_id !== callId,
+  ) as ApprovalRequest[];
+  return approval ? { ...mark, approval, later } : { state: mark.state };
 }
 
 /** A message written while the conversation generates. */
@@ -41,39 +60,66 @@ export interface QueuedMessage {
   attachments: Attachment[];
 }
 
-// One array for "none", so that an effect depending on the list does not run at every render.
-const NOTHING_QUEUED: QueuedMessage[] = [];
+/** What the screen shows of one conversation. */
+interface View {
+  session: Session | null;
+  messages: Message[];
+  live: LiveTurn | null;
+  /** Sub-agents whose result is not in the messages yet. */
+  agents: SubAgent[];
+  progress: Progress | null;
+  context: ContextUsage | null;
+  /** Speeds of the last run, in tokens per second. */
+  speed: Speed | null;
+  activity: string | null;
+  error: string | null;
+}
+
+const NOTHING: View = {
+  session: null,
+  messages: [],
+  live: null,
+  agents: [],
+  progress: null,
+  context: null,
+  speed: null,
+  activity: null,
+  error: null,
+};
+const IDLE = { activity: null, progress: null };
 
 /**
- * State of the conversation on screen and of the run in progress on it.
- * Runs go on when another conversation is shown: `runs` tracks every one, and
- * their streamed text is kept so it is back when their conversation is.
+ * State of the conversations on screen, one or two side by side, and of their
+ * runs. Runs go on when another conversation is shown: `runs` tracks every one,
+ * and their streamed text is kept so it is back when their conversation is.
+ * The fields at the root are those of the conversation that has the focus.
  */
 export function useAgentRun(toast: PushToast, onSettled: () => void) {
-  const [session, setSession] = useState<Session | null>(null);
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [live, setLive] = useState<LiveTurn | null>(null);
+  const [views, setViews] = useState<Record<string, View>>({});
+  const viewsRef = useRef(views);
+  viewsRef.current = views;
+  const [focusId, setFocusId] = useState<string | null>(null);
   const [runs, setRuns] = useState<Record<string, RunMark>>({});
   const runsRef = useRef(runs);
   runsRef.current = runs;
-  const [progress, setProgress] = useState<Progress | null>(null);
-  const [context, setContext] = useState<ContextUsage | null>(null);
-  /** Speeds of the last run, in tokens per second. */
-  const [speed, setSpeed] = useState<Speed | null>(null);
-  const [activity, setActivity] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   /** Messages written while a conversation generates, until its run takes them. */
   const [queued, setQueued] = useState<Record<string, QueuedMessage[]>>({});
-
-  const sessionId = session?.id ?? null;
-  const idRef = useRef<string | null>(null);
-  idRef.current = sessionId;
+  /** Conversations on screen, known at once by the events that follow. */
+  const shownRef = useRef<string[]>([]);
   const settledRef = useRef(onSettled);
   settledRef.current = onSettled;
 
-  const mark = sessionId ? runs[sessionId] : undefined;
-  const running = mark?.state === "running";
-  const approval = mark?.approval ?? null;
+  /** Changes what is shown of a conversation; one that is not on screen has nothing to change. */
+  const patch = useCallback(
+    (id: string, change: Partial<View> | ((view: View) => Partial<View>)) =>
+      setViews((previous) => {
+        const view = previous[id];
+        if (!view) return previous;
+        const next = typeof change === "function" ? change(view) : change;
+        return { ...previous, [id]: { ...view, ...next } };
+      }),
+    [],
+  );
 
   const setMark = useCallback((id: string, next: RunMark | null) => {
     setRuns((previous) => {
@@ -84,61 +130,78 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
 
   // Text of the answer being written, per conversation.
   const buffers = useRef<Record<string, LiveTurn>>({});
+  // Its sub-agents at work, per conversation.
+  const fleets = useRef<Record<string, SubAgent[]>>({});
   // Tokens arrive faster than the screen refreshes: paint once per frame.
   const frame = useRef(0);
   const flush = useCallback(() => {
     frame.current = 0;
-    const buffer = idRef.current ? buffers.current[idRef.current] : undefined;
-    setLive(buffer ? { ...buffer } : null);
-  }, []);
-  const clearLive = useCallback((id: string) => {
-    delete buffers.current[id];
-    if (id !== idRef.current) return;
-    cancelAnimationFrame(frame.current);
-    frame.current = 0;
-    setLive(null);
-  }, []);
-
-  const idle = useCallback(() => {
-    setActivity(null);
-    setProgress(null);
-  }, []);
-
-  const show = useCallback(
-    (next: Session) => {
-      cancelAnimationFrame(frame.current);
-      frame.current = 0;
-      idRef.current = next.id;
-      setSession(next);
-      setMessages(next.messages);
-      const buffer = buffers.current[next.id];
-      setLive(buffer ? { ...buffer } : null);
-      setContext(null);
-      setSpeed(null);
-      const seen = runsRef.current[next.id];
-      setError(seen?.state === "failed" ? (seen.message ?? null) : null);
-      idle();
-      // Seen: a finished run no longer needs its dot.
-      setRuns((previous) => {
-        if (!previous[next.id] || previous[next.id].state === "running") return previous;
-        const { [next.id]: _seen, ...rest } = previous;
-        return rest;
-      });
+    for (const id of shownRef.current) {
+      const buffer = buffers.current[id];
+      if (buffer) patch(id, { live: { ...buffer } });
+      const agents = fleets.current[id];
+      if (agents) patch(id, (view) => (view.agents === agents ? {} : { agents }));
+    }
+  }, [patch]);
+  const clearLive = useCallback(
+    (id: string) => {
+      delete buffers.current[id];
+      patch(id, { live: null });
     },
-    [idle],
+    [patch],
   );
+
+  /** Puts a conversation on screen with the focus, and maybe others beside it. */
+  const show = useCallback((next: Session, beside: Session[] = []) => {
+    const opened = [next, ...beside];
+    const ids = opened.map((session) => session.id);
+    const marks = runsRef.current;
+    shownRef.current = ids;
+    setFocusId(next.id);
+    setViews((previous) =>
+      Object.fromEntries(
+        opened.map((session) => {
+          const { id, messages } = session;
+          const buffer = buffers.current[id];
+          const mark = marks[id];
+          // One that was already there stays as it is, its run included.
+          const view = previous[id] ?? {
+            ...NOTHING,
+            session,
+            messages,
+            live: buffer ? { ...buffer } : null,
+            agents: fleets.current[id] ?? [],
+            error: mark?.state === "failed" ? (mark.message ?? null) : null,
+          };
+          return [id, view];
+        }),
+      ),
+    );
+    // Seen: a finished run no longer needs its dot.
+    setRuns((previous) => {
+      const seen = ids.filter((id) => previous[id] && previous[id].state !== "running");
+      if (seen.length === 0) return previous;
+      return Object.fromEntries(Object.entries(previous).filter(([id]) => !seen.includes(id)));
+    });
+  }, []);
 
   useEffect(() => {
     /** Updates the dot of the event's conversation, shown or not. */
     const track = (event: AgentEvent) => {
       const id = event.session_id;
-      const shown = id === idRef.current;
+      const shown = shownRef.current.includes(id);
+      const before = fleets.current[id] ?? [];
+      const agents = follow(before, event);
+      if (agents !== before) {
+        fleets.current[id] = agents;
+        if (shown && !frame.current) frame.current = requestAnimationFrame(flush);
+      }
       switch (event.type) {
         case "run_started":
           setMark(id, { state: "running" });
           clearLive(id);
-          // Started elsewhere, by a scheduled task for one: the list must show it.
-          if (!shown) settledRef.current();
+          // Its first message, or a scheduled task: the list must show it.
+          settledRef.current();
           break;
         case "delta":
           if (event.kind === "tool_call") break;
@@ -160,13 +223,19 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
           }
           break;
         case "approval_request":
-          setRuns((previous) => ({ ...previous, [id]: { state: "running", approval: event } }));
+          setRuns((previous) => {
+            const { approval, later = [] } = previous[id] ?? {};
+            const mark: RunMark = approval
+              ? { state: "running", approval, later: [...later, event] }
+              : { state: "running", approval: event };
+            return { ...previous, [id]: mark };
+          });
           break;
         case "approval_resolved":
           setRuns((previous) => {
             const current = previous[id];
-            if (current?.approval?.call_id !== event.call_id) return previous;
-            return { ...previous, [id]: { state: current.state } };
+            if (!current?.approval) return previous;
+            return { ...previous, [id]: answered(current, event.call_id) };
           });
           break;
         case "run_finished":
@@ -193,67 +262,75 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
 
     const handle = (event: AgentEvent) => {
       track(event);
-      if (event.session_id !== idRef.current) return;
+      const id = event.session_id;
+      if (!shownRef.current.includes(id)) return;
       switch (event.type) {
         case "run_started":
-          setMessages(event.messages);
+          patch(id, ({ session }) => ({
+            messages: event.messages,
+            session: session && { ...session, choice: event.choice ?? session.choice },
+          }));
+          break;
+        case "goal":
+          patch(id, ({ session }) => ({ session: session && { ...session, goal: event.goal } }));
+          if (!event.goal) toast("success", "Objectif atteint.");
           break;
         case "step":
-          setProgress({ step: event.step, maxSteps: event.max_steps });
+          patch(id, { progress: { step: event.step, maxSteps: event.max_steps } });
           break;
         case "delta":
-          if (event.kind === "tool_call") setActivity(`Prépare l'appel ${event.text}`);
+          if (event.kind === "tool_call") patch(id, { activity: `Prépare l'appel ${event.text}` });
           break;
         case "message":
-          setMessages((previous) =>
-            previous.some((message) => message.id === event.message.id)
-              ? previous
-              : [...previous, event.message],
-          );
-          if (event.message.role === "tool") setActivity(null);
+          patch(id, ({ messages, activity }) => ({
+            messages: messages.some((message) => message.id === event.message.id)
+              ? messages
+              : [...messages, event.message],
+            // At once: a sub-agent leaves the live ones as its result comes in.
+            agents: fleets.current[id] ?? [],
+            activity: event.message.role === "tool" ? null : activity,
+          }));
           break;
         case "tool_started":
-          setActivity(event.summary);
+          patch(id, { activity: event.summary });
           break;
         case "activity":
-          setActivity(event.text);
+          patch(id, { activity: event.text });
           break;
         case "context":
-          setContext({ tokens: event.tokens, budget: event.budget });
+          patch(id, { context: { tokens: event.tokens, budget: event.budget } });
           break;
         case "context_compacted":
-          setContext({ tokens: event.tokens, budget: event.budget });
-          toast("info", `Contexte compacté : ${event.summarized_messages} messages résumés.`);
+          patch(id, { context: { tokens: event.tokens, budget: event.budget } });
+          toast("info", `Context compacté : ${event.summarized_messages} messages résumés.`);
           break;
         case "context_trimmed":
           toast(
             "warning",
-            `Contexte plein : ${event.dropped} anciens messages ou résultats ne sont plus envoyés au modèle.`,
+            `Context plein : ${event.dropped} anciens messages ou résultats ne sont plus envoyés au model.`,
           );
           break;
         case "run_finished":
-          idle();
-          setSpeed({
-            prefill: event.prefill_tokens_per_second,
-            decode: event.tokens_per_second,
-            estimated: event.prefill_estimated,
+          patch(id, {
+            ...IDLE,
+            speed: {
+              prefill: event.prefill_tokens_per_second,
+              decode: event.tokens_per_second,
+              estimated: event.prefill_estimated,
+            },
           });
           void api
-            .getSession(event.session_id)
-            .then((fresh) => {
-              if (idRef.current !== fresh.id) return;
-              setSession(fresh);
-              setMessages(fresh.messages);
-            })
+            .getSession(id)
+            .then((fresh) => patch(id, { session: fresh, messages: fresh.messages }))
             .catch(() => undefined);
           break;
         case "warning":
           toast("error", event.message);
           break;
         case "error":
-          idle();
+          patch(id, IDLE);
           if (event.cancelled) toast("info", event.message);
-          else setError(event.message);
+          else patch(id, { error: event.message });
           break;
       }
     };
@@ -263,52 +340,119 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
       void subscription.then((unlisten) => unlisten());
       cancelAnimationFrame(frame.current);
     };
-  }, [toast, flush, clearLive, idle, setMark]);
+  }, [toast, flush, clearLive, patch, setMark]);
 
   /** Starts a run. False when the backend refused it: nothing was sent. */
-  const start = useCallback(
-    async (request: (id: string) => Promise<void>): Promise<boolean> => {
-      if (!sessionId || running) return false;
-      setMark(sessionId, { state: "running" });
-      setError(null);
-      try {
-        await request(sessionId);
-        return true;
-      } catch (cause) {
-        setMark(sessionId, null);
-        // A toast, not the run error box: its "Relancer" would regenerate
-        // the previous answer, since this message never reached the history.
-        toast("error", errorMessage(cause));
-        return false;
-      }
-    },
-    [sessionId, running, toast, setMark],
-  );
+  const start = async (id: string, request: () => Promise<void>): Promise<boolean> => {
+    if (runs[id]?.state === "running") return false;
+    setMark(id, { state: "running" });
+    patch(id, { error: null });
+    try {
+      await request();
+      return true;
+    } catch (cause) {
+      setMark(id, null);
+      // A toast, not the run error box: its "Relancer" would regenerate
+      // the previous answer, since this message never reached the history.
+      toast("error", errorMessage(cause));
+      return false;
+    }
+  };
 
-  const send = useCallback(
-    async (text: string, attachments: Attachment[] = []): Promise<boolean> => {
-      if (!sessionId || !running) {
-        return start((id) => api.sendMessage(id, text, attachments).then(() => undefined));
-      }
-      // The conversation generates: its run takes the message at its next step.
-      try {
-        const waiting = await api.sendMessage(sessionId, text, attachments);
-        if (waiting) {
-          setQueued((previous) => ({
-            ...previous,
-            [sessionId]: [...(previous[sessionId] ?? []), { text, attachments }],
-          }));
-        } else {
-          // The run had just ended: this message started the next one.
-          setMark(sessionId, { state: "running" });
+  /** One conversation on screen and what can be done with it. */
+  const view = (id: string | null) => {
+    const mark = id ? runs[id] : undefined;
+    const running = mark?.state === "running";
+    const approval = mark?.approval ?? null;
+    return {
+      ...((id && views[id]) || NOTHING),
+      running,
+      approval,
+      queued: (id && queued[id]) || [],
+      setError: (error: string | null) => id && patch(id, { error }),
+
+      send: async (text: string, attachments: Attachment[] = []): Promise<boolean> => {
+        if (!id) return false;
+        if (!running) {
+          return start(id, () => api.sendMessage(id, text, attachments).then(() => undefined));
         }
-        return true;
-      } catch (cause) {
-        toast("error", errorMessage(cause));
-        return false;
-      }
-    },
-    [sessionId, running, start, setMark, toast],
+        // The conversation generates: its run takes the message at its next step.
+        try {
+          const waiting = await api.sendMessage(id, text, attachments);
+          if (waiting) {
+            setQueued((previous) => ({
+              ...previous,
+              [id]: [...(previous[id] ?? []), { text, attachments }],
+            }));
+          } else {
+            // The run had just ended: this message started the next one.
+            setMark(id, { state: "running" });
+          }
+          return true;
+        } catch (cause) {
+          toast("error", errorMessage(cause));
+          return false;
+        }
+      },
+
+      regenerate: () => void (id && start(id, () => api.regenerate(id))),
+
+      /**
+       * Has `model` summarise the conversation. Null when it failed. The error of
+       * the last run stays: its "Relancer" then goes on with the new model.
+       */
+      compact: async (model: Config["model"], focus?: string): Promise<Compacted | null> => {
+        if (!id || running) return null;
+        setMark(id, { state: "running" });
+        patch(id, { activity: "Résume la conversation" });
+        try {
+          const done = await api.compactSession(id, model, focus);
+          // Counted again at the next message.
+          patch(id, { context: null });
+          return done;
+        } catch (cause) {
+          toast("error", errorMessage(cause));
+          return null;
+        } finally {
+          setMark(id, null);
+          patch(id, IDLE);
+        }
+      },
+
+      stop: async () => {
+        if (!id) return;
+        try {
+          await api.cancelRun(id);
+        } catch (cause) {
+          toast("info", errorMessage(cause));
+        }
+      },
+
+      /** Allows or refuses, or answers with the value of a server's choice. */
+      decide: async (decision: boolean | string) => {
+        if (!id || !approval) return;
+        setRuns((previous) =>
+          previous[id] ? { ...previous, [id]: answered(previous[id], approval.call_id) } : previous,
+        );
+        try {
+          const choice = typeof decision === "string" ? decision : undefined;
+          await api.resolveApproval(approval.call_id, decision !== false, choice);
+        } catch (cause) {
+          toast("error", errorMessage(cause));
+        }
+      },
+    };
+  };
+
+  /** A conversation on screen, as it is now; undefined for another one. */
+  const loaded = useCallback((id: string) => viewsRef.current[id]?.session ?? undefined, []);
+  /** A conversation changed in the settings of the list: name, folder, colour. */
+  const setSession = useCallback((session: Session) => patch(session.id, { session }), [patch]);
+  /** Shows a conversation taken back to an earlier message. */
+  const rewound = useCallback(
+    (session: Session) =>
+      patch(session.id, { session, messages: session.messages, context: null, error: null }),
+    [patch],
   );
   /** Forgets the waiting messages of a conversation, once they are given back to the user. */
   const dropQueued = useCallback((id: string) => {
@@ -317,55 +461,27 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
       return id in previous ? rest : previous;
     });
   }, []);
-  const regenerate = useCallback(() => start(api.regenerate), [start]);
 
-  const stop = useCallback(async () => {
-    if (!sessionId) return;
-    try {
-      await api.cancelRun(sessionId);
-    } catch (cause) {
-      toast("info", errorMessage(cause));
-    }
-  }, [sessionId, toast]);
-
-  /** Allows or refuses, or answers with the value of a server's choice. */
-  const decide = useCallback(
-    async (decision: boolean | string) => {
-      if (!approval) return;
-      const id = approval.session_id;
-      setRuns((previous) =>
-        previous[id] ? { ...previous, [id]: { state: previous[id].state } } : previous,
-      );
-      try {
-        const choice = typeof decision === "string" ? decision : undefined;
-        await api.resolveApproval(approval.call_id, decision !== false, choice);
-      } catch (cause) {
-        toast("error", errorMessage(cause));
-      }
-    },
-    [approval, toast],
-  );
+  /** Conversations generating now, read again after the window was reloaded. */
+  const resume = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    setRuns((previous) => {
+      const next = { ...previous };
+      for (const id of ids) if (!next[id]) next[id] = { state: "running" };
+      return next;
+    });
+  }, []);
 
   return {
-    session,
-    setSession,
-    messages,
-    live,
-    running,
+    ...view(focusId),
     runs,
-    progress,
-    context,
-    speed,
-    activity,
-    approval,
-    error,
-    setError,
-    queued: (sessionId && queued[sessionId]) || NOTHING_QUEUED,
-    dropQueued,
+    view,
     show,
-    send,
-    regenerate,
-    stop,
-    decide,
+    loaded,
+    focus: setFocusId,
+    setSession,
+    rewound,
+    dropQueued,
+    resume,
   };
 }

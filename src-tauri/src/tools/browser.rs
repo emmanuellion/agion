@@ -68,11 +68,6 @@ pub(super) fn target_url(ctx: &ToolContext, raw: &str) -> Result<String, String>
         return Ok(raw.to_string());
     }
     let path = ctx.guard.resolve(raw)?;
-    // The catalog entry lists no path argument, so nothing asked before reading
-    // outside the workspace.
-    if path.outside {
-        return Err("browse n'ouvre que les fichiers du workspace".into());
-    }
     if !path.path.exists() {
         return Err("fichier local introuvable".into());
     }
@@ -129,6 +124,7 @@ fn command_for(
     let mut command = tokio::process::Command::new(chrome);
     command
         .arg("--headless")
+        .arg("--mute-audio")
         .arg("--disable-gpu")
         .arg("--hide-scrollbars")
         .arg("--disable-extensions")
@@ -216,7 +212,7 @@ mod tests {
             }
         });
         // A background job announcing the port opens it, as for a dev server.
-        let command = if cfg!(windows) {
+        let command = if !crate::tools::shell::speaks_bash(false) {
             format!(r"echo http://127.0.0.1:^{port} && %SystemRoot%\System32\PING.EXE -n 30 127.0.0.1 >NUL")
         } else {
             format!("printf 'http://127.0.0.1:%s\\n' {port} && sleep 30")
@@ -240,14 +236,14 @@ mod tests {
     }
 
     #[test]
-    fn refuses_local_files_outside_the_workspace() {
+    fn only_the_restricted_mode_refuses_local_files_elsewhere() {
         let workspace = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
         let page = elsewhere.path().join("page.html");
         std::fs::write(&page, "<h1>x</h1>").unwrap();
         let mut ctx = crate::tools::test_context(workspace.path());
+        assert!(target_url(&ctx, &page.to_string_lossy()).is_err());
         ctx.guard = crate::security::PathGuard::new(workspace.path(), true);
-        let error = target_url(&ctx, &page.to_string_lossy()).unwrap_err();
-        assert!(error.contains("workspace"), "{error}");
+        assert!(target_url(&ctx, &page.to_string_lossy()).is_ok());
     }
 }
