@@ -299,7 +299,7 @@ pub struct Group(OwnedHandle);
 
 impl Group {
     /// `process` is an open handle to a process that has just started.
-    pub fn of(process: HANDLE) -> io::Result<Group> {
+    pub(crate) fn of(process: HANDLE) -> io::Result<Group> {
         // Nothing may leave it: Git Bash takes the Windows programs it runs out
         // of a job that lets it, and they would outlive the Stop button.
         let job = job(0, 0, 0)?;

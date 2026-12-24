@@ -10,7 +10,7 @@ const RECENT = 6;
 const ago = new Intl.RelativeTimeFormat("fr-FR", { numeric: "auto" });
 
 /** « il y a 5 minutes », « hier », « il y a 3 jours ». */
-export function since(time: number, now = Date.now()): string {
+function since(time: number, now = Date.now()): string {
   const minutes = Math.round((time - now) / 60_000);
   if (minutes > -1) return "à l'instant";
   if (minutes > -60) return ago.format(minutes, "minute");

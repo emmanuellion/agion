@@ -4,7 +4,7 @@ export type Split = string[];
 const STORAGE = "agion-splits";
 const SIZES = "agion-pane-sizes";
 /** Narrower, the composer's buttons no longer fit. `.is-split .main` in layout.css holds the same. */
-export const MIN_WIDTH = 340;
+const MIN_WIDTH = 340;
 
 export function storedSplits(): Split[] {
   try {

@@ -1,5 +1,5 @@
 /** A line of a pull request; `line` counts from 1, in the old file when removed. */
-export interface DiffLine {
+interface DiffLine {
   sign: "+" | "-" | " " | "@";
   line: number;
   text: string;

@@ -1,0 +1,331 @@
+/* ----- Tool calls */
+
+.tools {
+  display: grid;
+  /* minmax(0, …): a long unbroken summary must ellipsize, not widen the thread. */
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: calc(-1 * var(--s3));
+  border-left: 2px solid var(--line);
+}
+
+.tool__head {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  min-height: 30px;
+  padding: 0 var(--s2) 0 var(--s3);
+  border: 0;
+  border-radius: 0 var(--radius) var(--radius) 0;
+  background: none;
+  color: var(--text-3);
+  text-align: left;
+}
+
+.tool__head:hover {
+  background: var(--surface);
+}
+
+/* The one line a folded group keeps: how many actions, how many failed, how long. */
+.tools__head {
+  color: var(--text-2);
+}
+
+.tool__icon,
+.tool__chevron {
+  flex: none;
+}
+
+.tool__summary {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool__count,
+.tool__duration,
+.tool__failed {
+  flex: none;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.tool__duration {
+  margin-left: auto;
+  color: var(--text-3);
+}
+
+.tool__failed {
+  color: var(--danger);
+  font-weight: 550;
+}
+
+.tool__chevron {
+  margin-left: auto;
+  color: var(--text-3);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.tool__duration + .tool__chevron {
+  margin-left: 0;
+}
+
+.tool__chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.tool__error {
+  display: -webkit-box;
+  margin: 0 var(--s2) var(--s1) calc(var(--s3) + 22px);
+  overflow: hidden;
+  color: var(--danger);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.tool__body {
+  display: grid;
+  gap: var(--s1);
+  padding: var(--s1) var(--s2) var(--s3) calc(var(--s3) + 22px);
+  animation: reveal var(--dur-base) var(--ease-out);
+}
+
+@keyframes reveal {
+  from {
+    opacity: 0;
+    transform: translateY(calc(-4px * var(--motion)));
+  }
+}
+
+.tool__label {
+  margin-top: var(--s2);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.tool__body pre {
+  max-height: 280px;
+  padding: var(--s2) var(--s3);
+  overflow: auto;
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.artifact {
+  display: grid;
+  gap: var(--s3);
+  justify-items: start;
+  padding: var(--s2) var(--s2) var(--s3) calc(var(--s3) + 22px);
+}
+
+.artifact__checks {
+  display: grid;
+  gap: 2px;
+  font-size: var(--text-s);
+}
+
+.artifact__checks li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+}
+
+.artifact__checks svg {
+  flex: none;
+  align-self: center;
+}
+
+.artifact__checks .is-ok svg {
+  color: var(--ok);
+}
+
+.artifact__checks .is-failed {
+  color: var(--danger);
+}
+
+.artifact__detail {
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.artifact__previews {
+  display: flex;
+  gap: var(--s3);
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.artifact__previews figure {
+  flex: none;
+  width: 220px;
+}
+
+.artifact__previews button {
+  display: block;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: none;
+}
+
+.artifact__previews img {
+  display: block;
+  width: 100%;
+}
+
+.artifact__placeholder {
+  display: grid;
+  place-items: center;
+  height: 140px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.artifact figcaption {
+  margin-top: var(--s1);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+/* ----- Plan */
+
+.plan,
+.composer {
+  flex: none;
+  width: 100%;
+  max-width: var(--column);
+  margin: 0 auto;
+  padding: 0 var(--s4);
+}
+
+.plan {
+  margin-bottom: var(--s2);
+}
+
+.plan__box {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--bg-raised);
+}
+
+.plan__top {
+  display: flex;
+  align-items: center;
+}
+
+.plan__head {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 var(--s3);
+  border: 0;
+  border-radius: var(--radius-l);
+  background: none;
+  text-align: left;
+}
+
+.plan__head:hover {
+  background: var(--surface-strong);
+}
+
+.plan__title {
+  font-weight: 550;
+}
+
+.plan__count {
+  flex: none;
+  color: var(--text-2);
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.plan__current {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan__bar {
+  flex: none;
+  width: 64px;
+  height: 4px;
+  margin-left: auto;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--line-strong);
+}
+
+.plan__bar span {
+  display: block;
+  height: 100%;
+  background: var(--ok);
+  transform-origin: left;
+  transition: transform var(--dur-slow) var(--ease-out);
+}
+
+.plan__chevron {
+  flex: none;
+  color: var(--text-3);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.plan__chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.plan__close {
+  margin: 0 var(--s1);
+}
+
+.plan__items {
+  display: grid;
+  gap: 2px;
+  max-height: 180px;
+  padding: 0 var(--s3) var(--s3);
+  overflow-y: auto;
+  animation: reveal var(--dur-base) var(--ease-out);
+}
+
+.plan__items li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  color: var(--text-2);
+}
+
+.plan__items li > :first-child {
+  flex: none;
+  align-self: center;
+}
+
+.plan__items .is-in_progress,
+.plan__items .is-interrupted {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.plan__items .is-done svg {
+  color: var(--ok);
+}
+
+.plan__items .is-interrupted svg {
+  color: var(--warn);
+}

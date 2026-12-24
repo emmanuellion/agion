@@ -92,7 +92,7 @@ fn prune(data_dir: &Path, limit: u64) {
     // Without its manifest yet, a recent one is being written by another agent.
     let in_progress = |path: &Path| {
         let age = std::fs::metadata(path).and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok());
-        !path.join("manifest.json").exists() && age.map_or(true, |age| age.as_secs() < 600)
+        !path.join("manifest.json").exists() && age.is_none_or(|age| age.as_secs() < 600)
     };
     let mut backups: Vec<(bool, i64, u64, PathBuf)> = read
         .flatten()
@@ -100,7 +100,7 @@ fn prune(data_dir: &Path, limit: u64) {
         .filter(|path| path.is_dir() && !in_progress(path))
         .map(|path| {
             let manifest = read_manifest(&path);
-            let restored = manifest.as_ref().map_or(true, |manifest| manifest.restored);
+            let restored = manifest.as_ref().is_none_or(|manifest| manifest.restored);
             let created_at = manifest.map_or(0, |manifest| manifest.created_at);
             (!restored, created_at, dir_size(&path, u64::MAX), path)
         })

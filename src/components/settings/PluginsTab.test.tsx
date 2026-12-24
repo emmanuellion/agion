@@ -22,7 +22,6 @@ const api = vi.hoisted(() => ({
   deletePlugin: vi.fn(),
 }));
 vi.mock("../../lib/api", () => ({ api, errorMessage: String }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 let latest: Config;
 function Host() {

@@ -21,6 +21,27 @@ const session = (id: string, title: string, collection: string | null = null): S
   collection,
 });
 
+/** What the list needs around it, when a test does not look at it. */
+const NOTHING = {
+  splits: [] as Split[],
+  onNew: () => {},
+  onNewChat: () => {},
+  onSelect: () => {},
+  onDelete: () => {},
+  onDuplicate: () => {},
+  onRename: () => {},
+  onMove: () => {},
+  onPin: () => {},
+  onOpenProject: () => {},
+  onNewInProject: () => {},
+  onColor: () => {},
+  onDrag: () => {},
+  onBeside: () => {},
+  onSeparate: () => {},
+  onOpenSettings: () => {},
+  onOpenServer: () => {},
+};
+
 function setup(
   runs: Record<string, RunMark> = {},
   splits: Split[] = [],
@@ -42,6 +63,7 @@ function setup(
   };
   render(
     <Sidebar
+      {...NOTHING}
       sessions={sessions}
       currentId="a"
       runs={runs}
@@ -49,10 +71,6 @@ function setup(
       server={null}
       today={null}
       serviceName={null}
-      onNew={() => {}}
-      onNewChat={() => {}}
-      onOpenSettings={() => {}}
-      onOpenServer={() => {}}
       {...handlers}
     />,
   );
@@ -143,29 +161,14 @@ test("a pinned conversation is listed once, at the top, and the menu unpins it",
   const onPin = vi.fn();
   render(
     <Sidebar
+      {...NOTHING}
       sessions={[session("a", "Site perso", "Web"), { ...session("b", "Budget"), pinned: true }]}
       currentId="a"
       runs={{}}
       server={null}
       today={null}
       serviceName={null}
-      onNew={() => {}}
-      onNewChat={() => {}}
-      onSelect={() => {}}
-      onDelete={() => {}}
-      onDuplicate={() => {}}
-      onRename={() => {}}
-      onMove={() => {}}
       onPin={onPin}
-      onColor={() => {}}
-      splits={[]}
-      onDrag={() => {}}
-      onBeside={() => {}}
-      onSeparate={() => {}}
-      onOpenProject={() => {}}
-      onNewInProject={() => {}}
-      onOpenSettings={() => {}}
-      onOpenServer={() => {}}
     />,
   );
   const pinned = screen.getByRole("heading", { name: "Épinglées" }).parentElement as HTMLElement;
@@ -187,29 +190,13 @@ test("the letter P pins from the menu", () => {
 
 test("the credit of the service in use shows under the model, in red when it is low", () => {
   const props = {
+    ...NOTHING,
     sessions: [session("a", "Site perso")],
     currentId: "a",
     runs: {},
     server: null,
     today: { tokens: 1_200_000, requests: 12, cost: { amount: 3.4, currency: "USD" } },
     serviceName: "DeepSeek",
-    onNew: () => {},
-    onNewChat: () => {},
-    onSelect: () => {},
-    onDelete: () => {},
-    onDuplicate: () => {},
-    onRename: () => {},
-    onMove: () => {},
-    onPin: () => {},
-    onOpenProject: () => {},
-    onNewInProject: () => {},
-    onColor: () => {},
-    splits: [],
-    onDrag: () => {},
-    onBeside: () => {},
-    onSeparate: () => {},
-    onOpenSettings: () => {},
-    onOpenServer: () => {},
   };
   const { rerender } = render(
     <Sidebar {...props} credit={{ text: "8,43 $US", low: false, title: "Crédit restant." }} />,
@@ -229,28 +216,12 @@ test("the credit of the service in use shows under the model, in red when it is 
 
 test("without a price, the day shows its tokens; a day without use says so", () => {
   const props = {
+    ...NOTHING,
     sessions: [session("a", "Site perso")],
     currentId: "a",
     runs: {},
     server: null,
     serviceName: "DeepSeek",
-    onNew: () => {},
-    onNewChat: () => {},
-    onSelect: () => {},
-    onDelete: () => {},
-    onDuplicate: () => {},
-    onRename: () => {},
-    onMove: () => {},
-    onPin: () => {},
-    onOpenProject: () => {},
-    onNewInProject: () => {},
-    onColor: () => {},
-    splits: [],
-    onDrag: () => {},
-    onBeside: () => {},
-    onSeparate: () => {},
-    onOpenSettings: () => {},
-    onOpenServer: () => {},
   };
   const { rerender } = render(
     <Sidebar {...props} today={{ tokens: 48_000, requests: 3, cost: null }} />,
@@ -270,29 +241,13 @@ test("an unloaded local model says it comes back with the next message", () => {
   const server = { state: "stopped", unloaded: true } as unknown as ServerStatus;
   render(
     <Sidebar
+      {...NOTHING}
       sessions={[session("a", "Site perso")]}
       currentId="a"
       runs={{}}
       server={server}
       today={null}
       serviceName={null}
-      onNew={() => {}}
-      onNewChat={() => {}}
-      onSelect={() => {}}
-      onDelete={() => {}}
-      onDuplicate={() => {}}
-      onRename={() => {}}
-      onMove={() => {}}
-      onPin={() => {}}
-      onColor={() => {}}
-      splits={[]}
-      onDrag={() => {}}
-      onBeside={() => {}}
-      onSeparate={() => {}}
-      onOpenProject={() => {}}
-      onNewInProject={() => {}}
-      onOpenSettings={() => {}}
-      onOpenServer={() => {}}
     />,
   );
   expect(screen.getByText("Déchargé, rechargé au prochain message")).toBeTruthy();

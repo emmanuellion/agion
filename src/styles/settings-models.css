@@ -1,0 +1,173 @@
+/* ----- Model connections: open one to edit it, "Utiliser" to answer with it */
+
+.connections {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+}
+
+.connections > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.connection {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding-right: var(--s3);
+  transition: background var(--dur-fast);
+}
+
+.connection:hover {
+  background: var(--surface);
+}
+
+.connection__main {
+  display: grid;
+  flex: 1;
+  gap: var(--s1);
+  min-width: 0;
+  padding: 14px var(--s2) 14px var(--s4);
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.connection__name {
+  overflow: hidden;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connection__meta {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connection__meta.is-incomplete {
+  color: var(--warn);
+}
+
+/* The connection that answers. */
+.connection__used {
+  flex: none;
+  color: var(--ok);
+  font-size: var(--text-xs);
+}
+
+.connection__chevron {
+  flex: none;
+  color: var(--text-3);
+  pointer-events: none;
+}
+
+/* Same width on every row, so "Utiliser" lines up. */
+.connection__remove {
+  flex: none;
+  width: 28px;
+}
+
+.connection .icon-button.connection__remove {
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast),
+    background var(--dur-fast),
+    color var(--dur-fast);
+}
+
+.connection:hover .connection__remove,
+.connection .connection__remove:focus-visible {
+  opacity: 1;
+}
+
+.connection .icon-button.connection__remove:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.connection__add {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  min-height: 52px;
+  padding: 0 var(--s4);
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font-weight: 500;
+  text-align: left;
+  transition:
+    background var(--dur-fast),
+    color var(--dur-fast);
+}
+
+.connection__add:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.connections__undo {
+  color: var(--text-2);
+}
+
+.profiles {
+  display: grid;
+  gap: var(--s2);
+  justify-items: start;
+}
+
+.profiles .choices {
+  width: 100%;
+}
+
+.options {
+  display: grid;
+  gap: var(--s1);
+}
+
+.option {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s3);
+  padding: var(--s2) var(--s3);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  text-align: left;
+  transition: background var(--dur-fast);
+}
+
+.option:hover {
+  background: var(--surface);
+}
+
+.option.is-selected {
+  background: var(--accent-soft);
+}
+
+.option__radio {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 3px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 50%;
+  transition:
+    border-color var(--dur-fast),
+    border-width var(--dur-fast);
+}
+
+.option.is-selected .option__radio {
+  border-width: 4.5px;
+  border-color: var(--accent);
+}
+
+.option__title {
+  display: block;
+  font-weight: 500;
+}

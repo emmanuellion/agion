@@ -1,0 +1,734 @@
+/* ----- Side panel */
+
+.panel {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 300px;
+  border-left: 1px solid var(--line);
+  animation: panel-in var(--dur-slow) var(--ease-out);
+}
+
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(calc(16px * var(--motion)));
+  }
+}
+
+.panel__head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s1);
+  height: 48px;
+  padding: 0 var(--s3) 0 var(--s4);
+  border-bottom: 1px solid var(--line);
+}
+
+/* The file being read, then the tree: it stays whatever is open. */
+.panel.is-files {
+  flex-direction: row;
+}
+
+.files__tree,
+.files__view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.is-wide .files__tree {
+  flex: 0 0 clamp(170px, 30%, 260px);
+  border-left: 1px solid var(--line);
+}
+
+.files__count {
+  flex: none;
+  margin-right: var(--s1);
+  font: var(--text-xs) var(--mono);
+}
+
+.files__count b {
+  color: var(--ok);
+  font-weight: 500;
+}
+
+.files__count i {
+  color: var(--danger);
+  font-style: normal;
+}
+
+/* A page or a file needs its width, once the conversation has enough to be read. */
+.panel:is(.is-page, .is-wide) {
+  flex: 0 1 min(960px, 50vw);
+  width: min(960px, 50vw);
+  min-width: 320px;
+}
+
+.app:has(> :is(.is-page, .is-wide)) .panes {
+  min-width: 460px;
+}
+
+.app:has(> :is(.is-page, .is-wide)) .main {
+  container-type: inline-size;
+}
+
+/* The title of the conversation goes before the count of its steps and tokens. */
+@container (max-width: 520px) {
+  .topbar__meta,
+  .app:has(> :is(.is-page, .is-wide)) .tokens {
+    display: none;
+  }
+}
+
+.live__pages {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+}
+
+/* A page without a background of its own expects a white one. */
+.live__frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: #ffffff;
+}
+
+.preview {
+  padding: var(--s3) var(--s4);
+}
+
+.preview .markdown {
+  font-size: var(--text-s);
+}
+
+.preview__image {
+  display: block;
+  max-width: 100%;
+  margin: 0 auto;
+  border-radius: var(--radius);
+}
+
+.preview:has(> .code) {
+  padding: var(--s2) 0;
+}
+
+.code {
+  font: var(--text-xs) / 1.6 var(--mono);
+}
+
+.code:focus-visible {
+  outline: none;
+}
+
+.code__row {
+  display: grid;
+  grid-template-columns: 5ch minmax(0, 1fr);
+  padding-right: var(--s3);
+  border-left: 2px solid transparent;
+}
+
+.code__row code {
+  font: inherit;
+  tab-size: 4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Drawn by the style sheet, so that copying the code leaves the numbers. */
+.code__number {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.code__number:hover::before,
+.code__number:focus-visible::before {
+  background: var(--accent-soft);
+  color: var(--accent);
+  content: "+";
+}
+
+.remark {
+  display: flex;
+  gap: var(--s2);
+  align-items: flex-start;
+  margin: var(--s1) var(--s3) var(--s2) 5ch;
+  padding: var(--s2) var(--s3);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--text-s);
+}
+
+.remark p {
+  flex: 1;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.remark.is-draft {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.remark textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.remark.is-draft > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s2);
+}
+
+.remarks {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  border-top: 1px solid var(--line);
+  font-size: var(--text-s);
+}
+
+.remarks span {
+  margin-right: auto;
+  color: var(--text-2);
+}
+
+.code__number::before {
+  display: block;
+  padding-right: 1.2ch;
+  color: var(--text-3);
+  content: attr(data-number);
+  text-align: right;
+}
+
+.code__row.is-added {
+  border-color: var(--ok);
+  background: var(--added);
+}
+
+.code__row.is-removed {
+  border-color: var(--danger);
+  background: var(--removed);
+  opacity: 0.75;
+  user-select: none;
+}
+
+/* What the agent has just written. */
+.code__row.is-fresh {
+  animation: line-in 1.6s var(--ease-out);
+}
+
+@keyframes line-in {
+  from {
+    background: color-mix(in srgb, var(--ok) 45%, var(--bg));
+  }
+}
+
+.hljs-comment,
+.hljs-quote {
+  color: var(--text-3);
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-doctag,
+.hljs-section,
+.hljs-meta {
+  color: var(--violet);
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-template-tag,
+.hljs-addition {
+  color: var(--ok);
+}
+
+.hljs-title,
+.hljs-name,
+.hljs-link,
+.hljs-selector-id,
+.hljs-selector-class {
+  color: var(--blue);
+}
+
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-attr,
+.hljs-attribute,
+.hljs-property {
+  color: var(--warn);
+}
+
+.hljs-type,
+.hljs-built_in,
+.hljs-variable.language_,
+.hljs-template-variable,
+.hljs-deletion {
+  color: var(--accent);
+}
+
+.hljs-strong {
+  font-weight: 600;
+}
+
+.hljs-emphasis {
+  font-style: italic;
+}
+
+.panel__note .button {
+  margin-top: var(--s2);
+}
+
+.panel__head h2 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  font-size: var(--text-s);
+  font-weight: 550;
+}
+
+.panel__body {
+  flex: 1;
+  min-height: 0;
+  padding: var(--s2);
+  overflow-y: auto;
+}
+
+.panel__note {
+  padding: var(--s3) var(--s2);
+  color: var(--text-2);
+}
+
+.panel__note.is-error {
+  color: var(--danger);
+}
+
+.tree__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  padding-right: var(--s2);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-2);
+  text-align: left;
+}
+
+.tree__row:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.tree__row.is-selected {
+  background: var(--surface-strong);
+}
+
+.tree__mark {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.tree__row svg {
+  flex: none;
+}
+
+.tree__row span {
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree__chevron {
+  flex: none;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.tree__chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.tree__chevron.is-hidden {
+  visibility: hidden;
+}
+
+/* Figures of the conversation, above the actions: the shared .facts list, tightened. */
+/* History of the agent's file operations: what it did, when, and a way back. */
+.history {
+  display: grid;
+}
+
+.history__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  padding: var(--s2) 0;
+}
+
+.history__item + .history__item {
+  border-top: 1px solid var(--line);
+}
+
+.history__text {
+  display: grid;
+  min-width: 0;
+}
+
+.history__label {
+  overflow: hidden;
+  font-size: var(--text-s);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history__meta,
+.history__state {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history__state {
+  flex: none;
+}
+
+.panel__figures {
+  gap: var(--s1);
+  margin-bottom: var(--s2);
+  padding: var(--s2) var(--s2) var(--s3);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.log li {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: var(--s2);
+  align-items: baseline;
+  padding: 6px var(--s2);
+  font-size: var(--text-xs);
+}
+
+.log time,
+.log__meta {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.log__summary {
+  overflow-wrap: anywhere;
+}
+
+.log .is-failed .log__meta {
+  color: var(--danger);
+}
+
+@media (max-width: 900px) {
+  .panel {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 5;
+    background: var(--bg);
+    box-shadow: var(--shadow);
+  }
+}
+
+/* The list, the conversation and a page do not fit: the page goes over them. */
+@media (max-width: 1060px) {
+  .panel:is(.is-page, .is-wide) {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 5;
+    background: var(--bg);
+    box-shadow: var(--shadow);
+  }
+
+  .app:has(> :is(.is-page, .is-wide)) .panes {
+    min-width: 0;
+  }
+}
+
+@media (max-width: 720px) {
+  .sidebar {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 6;
+    box-shadow: var(--shadow);
+  }
+}
+
+/* Run state of a conversation, hidden under the actions button on hover. */
+.session.has-status .session__open {
+  padding-right: 28px;
+}
+
+.session__dot {
+  position: absolute;
+  top: 13px;
+  right: 13px;
+  pointer-events: none;
+  transition: opacity var(--dur-fast);
+}
+
+.session:hover .session__dot,
+.session.is-menu-open .session__dot,
+.session:has(.session__more:focus-visible) .session__dot {
+  opacity: 0;
+}
+
+.dot.is-working {
+  background: var(--accent);
+  animation: breathe 0.9s var(--ease-in-out) infinite alternate;
+}
+
+.dot.is-waiting {
+  background: var(--warn);
+  animation: breathe 0.9s var(--ease-in-out) infinite alternate;
+}
+
+.dot.is-done {
+  background: var(--ok);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot.is-working,
+  .dot.is-waiting {
+    animation: none;
+  }
+}
+
+/* ----- Terminal under a conversation */
+
+.terminal {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  height: 280px;
+  min-height: 120px;
+  max-height: 70%;
+  border-top: 1px solid var(--line);
+}
+
+/* Drag it to share the height another way. */
+.terminal__edge {
+  position: absolute;
+  inset: -4px 0 auto;
+  z-index: 2;
+  height: 8px;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.terminal__edge:hover,
+.terminal__edge:active {
+  border-top: 1px solid var(--accent);
+  transform: translateY(3px);
+}
+
+.terminal__head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s2);
+  height: 34px;
+  padding: 0 var(--s2) 0 var(--s4);
+  color: var(--text-2);
+}
+
+.terminal__head h2 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font: var(--text-xs) var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal__host {
+  flex: 1;
+  min-height: 0;
+  padding: 0 0 var(--s2) var(--s4);
+}
+
+.terminal__box {
+  height: 100%;
+}
+
+/* The branch of a conversation that has its own copy of the project. */
+.topbar__branch {
+  overflow: hidden;
+  max-width: 16ch;
+  color: var(--text-3);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar__branch svg {
+  margin-right: 3px;
+  vertical-align: -2px;
+}
+
+/* ----- Pull requests */
+
+.pull {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: var(--s2) var(--s3);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pull:hover,
+.pull:focus-visible {
+  background: var(--surface);
+}
+
+.pull__title {
+  overflow-wrap: anywhere;
+}
+
+.pull__meta {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--text-xs);
+}
+
+.pull-form {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s3);
+}
+
+.pull-form label {
+  display: grid;
+  gap: 2px;
+  color: var(--text-2);
+  font-size: var(--text-s);
+}
+
+.pull-form .pull-form__check {
+  display: flex;
+  gap: var(--s2);
+  align-items: center;
+}
+
+.pull-view {
+  display: grid;
+  gap: var(--s3);
+  align-content: start;
+  padding: var(--s4);
+}
+
+.pull-view > * {
+  min-width: 0;
+}
+
+.pull-view .markdown {
+  font-size: var(--text-s);
+}
+
+.pull-said {
+  padding: var(--s2) var(--s3);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: var(--text-s);
+}
+
+.pull-file {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.pull-file summary {
+  display: flex;
+  gap: var(--s2);
+  align-items: center;
+  padding: var(--s2) var(--s3);
+  font-size: var(--text-s);
+  list-style: none;
+  cursor: pointer;
+}
+
+.pull-file summary > span:first-of-type {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pull-file[open] summary svg {
+  rotate: 90deg;
+}
+
+.pull-hunk {
+  padding: 2px var(--s3) 2px 5ch;
+  background: var(--surface);
+  color: var(--text-3);
+}
+
+.pull-review {
+  display: grid;
+  flex: none;
+  gap: var(--s2);
+  padding: var(--s3);
+  border-top: 1px solid var(--line);
+}
+
+.pull-review textarea {
+  resize: vertical;
+}
+
+.pull-review > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  align-items: center;
+}
+
+.pull-review span {
+  margin-right: auto;
+  color: var(--text-2);
+  font-size: var(--text-s);
+}
+
+.pull-review select {
+  width: auto;
+}

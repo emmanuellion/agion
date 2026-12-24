@@ -5,7 +5,7 @@ export interface WorkFile {
   change: "created" | "changed" | "deleted";
 }
 
-export interface Picture {
+interface Picture {
   path: string;
   label?: string;
 }
