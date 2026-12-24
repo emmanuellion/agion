@@ -24,6 +24,7 @@ npm run app:build
 Tests :
 
 ```powershell
+npm test
 npm run build
 npm run test:rust   # inclut tests/windows_sandbox.rs (AppContainer réel)
 ```

@@ -1,5 +1,13 @@
 #!/usr/bin/env node
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,7 +36,11 @@ function fetchWindowsNative() {
   const script = readFileSync(fetchScript, "utf8");
   const tag = script.match(/^TAG="([^"]+)"/m)[1];
   const version = script.match(/^VERSION="([^"]+)"/m)[1];
-  const packages = script.match(/--only-binary=:all: \\\s*\n\s*(.+)/)[1].trim().split(/\s+/).map((p) => p.replace(/'/g, ""));
+  const packages = script
+    .match(/--only-binary=:all: \\\s*\n\s*(.+)/)[1]
+    .trim()
+    .split(/\s+/)
+    .map((p) => p.replace(/'/g, ""));
   const archive = `cpython-${version}+${tag}-x86_64-pc-windows-msvc-install_only.tar.gz`;
   const url = `https://github.com/astral-sh/python-build-standalone/releases/download/${tag}/${archive.replace("+", "%2B")}`;
   const tmp = mkdtempSync(join(tmpdir(), "agion-python-"));
@@ -38,10 +50,24 @@ function fetchWindowsNative() {
   try {
     mkdirSync(dest, { recursive: true });
     console.log(`==> Python ${version} Windows (${archive})`);
-    run(join(system32, "curl.exe"), ["-fL", "--retry", "3", "-o", join(tmp, "windows.tar.gz"), url]);
+    run(join(system32, "curl.exe"), [
+      "-fL",
+      "--retry",
+      "3",
+      "-o",
+      join(tmp, "windows.tar.gz"),
+      url,
+    ]);
     run(join(system32, "tar.exe"), ["-xzf", join(tmp, "windows.tar.gz"), "-C", dest]);
     console.log("==> Bibliothèques Windows");
-    run(join(source, "python.exe"), ["-m", "pip", "install", "--no-cache-dir", "--disable-pip-version-check", ...packages]);
+    run(join(source, "python.exe"), [
+      "-m",
+      "pip",
+      "install",
+      "--no-cache-dir",
+      "--disable-pip-version-check",
+      ...packages,
+    ]);
     writeFileSync(join(source, "AGION_PYTHON_READY"), "");
   } finally {
     rmSync(tmp, { recursive: true, force: true });

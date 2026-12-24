@@ -202,17 +202,17 @@ pub fn expand_command(data_dir: &Path, ids: &[String], text: &str) -> Option<Str
         .into_iter()
         .find(|skill| skill.id.to_lowercase() == wanted || skill.name.to_lowercase() == wanted)?;
     let ask = if tail.is_empty() {
-        "Applique cette compétence.".to_string()
+        "Applique ce skill.".to_string()
     } else {
         format!("Demande : {tail}")
     };
     Some(if is_long(&skill) {
         format!(
-            "(Commande /{}) Charge la compétence « {} » avec load_skill (name: \"{}\"), puis suis-la. {ask}",
+            "(Commande /{}) Charge le skill « {} » avec load_skill (name: \"{}\"), puis suis-le. {ask}",
             skill.id, skill.name, skill.id
         )
     } else {
-        format!("(Commande /{}) Suis la compétence « {} » de tes consignes. {ask}", skill.id, skill.name)
+        format!("(Commande /{}) Suis le skill « {} » de tes consignes. {ask}", skill.id, skill.name)
     })
 }
 
@@ -283,7 +283,7 @@ pub fn load(ctx: &crate::tools::ToolContext, args: &serde_json::Value) -> Result
         }
         Some(skill) => Ok(serde_json::json!({"name": skill.name, "instructions": skill.instructions})),
         None => Err(format!(
-            "compétence « {wanted} » absente ou désactivée. Disponibles : {}",
+            "skill « {wanted} » absent ou désactivé. Disponibles : {}",
             skills.iter().map(|skill| skill.id.as_str()).collect::<Vec<_>>().join(", ")
         )),
     }
@@ -322,7 +322,7 @@ mod tests {
         assert!(expanded.contains("load_skill") && expanded.contains("fais un cube"), "{expanded}");
         // By name too, whatever the case, and without a request after it.
         let alone = expand_command(dir.path(), &ids, "/Blender").unwrap();
-        assert!(alone.contains("Applique cette compétence"), "{alone}");
+        assert!(alone.contains("Applique ce skill"), "{alone}");
         // Not enabled, or not a skill: the message stays as typed.
         assert!(expand_command(dir.path(), &[], "/blender fais un cube").is_none());
         assert!(expand_command(dir.path(), &ids, "/etc/hosts").is_none());
@@ -338,7 +338,7 @@ mod tests {
         save(dir.path(), short).unwrap();
         let ids = ["court".to_string()];
         let expanded = expand_command(dir.path(), &ids, "/court résume").unwrap();
-        assert!(expanded.contains("Suis la compétence") && !expanded.contains("load_skill"), "{expanded}");
+        assert!(expanded.contains("Suis le skill") && !expanded.contains("load_skill"), "{expanded}");
     }
 
     #[test]

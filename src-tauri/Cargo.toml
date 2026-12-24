@@ -1,6 +1,6 @@
 [package]
 name = "agion"
-version = "0.2.0"
+version = "0.3.0"
 description = "Agion — assistant local Olala (llama.cpp)"
 authors = ["Agion"]
 edition = "2021"

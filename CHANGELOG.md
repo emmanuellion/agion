@@ -4,6 +4,8 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
 ### Ajouté
 
 - Objectif : `/goal <objectif>` garde l'agent au travail jusqu'à ce qu'il soit atteint,
@@ -13,6 +15,7 @@ Toutes les évolutions notables d'Agion sont documentées ici.
   résultat tout seul. Il est aussi prévenu quand une commande en arrière-plan se termine.
 - Subagents personnalisés (réglages, « Subagents ») : nom, rôle, consignes, model, effort
   et droit de modifier.
+- Sur Mac, `npm run app:build` prépare aussi `llama-server` : une seule commande suffit.
 - Copie git : une conversation peut travailler dans sa propre copie du dépôt, sur sa
   branche, sans gêner les autres.
 - Pull requests : panneau pour les lire, noter une ligne, envoyer les notes à l'agent ou
@@ -698,6 +701,7 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 - Installateur Windows cross-compilé, non exécuté dans l'environnement de build.
 - Modèle non inclus dans le dépôt ni dans la release.
 
-[Unreleased]: https://github.com/emmanuellion/agion/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/emmanuellion/agion/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/emmanuellion/agion/releases/tag/v0.3.0
 [0.2.0]: https://github.com/emmanuellion/agion/releases/tag/v0.2.0
 [0.1.0]: https://github.com/emmanuellion/agion/releases/tag/v0.1.0
