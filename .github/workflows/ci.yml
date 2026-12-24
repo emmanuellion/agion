@@ -64,5 +64,17 @@ jobs:
         run: npm run format:check
       - run: npm run build
       - run: npm test
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Rust tests
+        shell: bash
+        run: cargo test --no-fail-fast --manifest-path src-tauri/Cargo.toml 2>&1 | tee rust-tests.txt
+      # The full log needs a GitHub account; the failed tests show on the run's page.
+      - name: Failed Rust tests
+        if: failure() && hashFiles('rust-tests.txt') != ''
+        shell: bash
+        run: |
+          grep -aE -A4 "panicked at|^error" rust-tests.txt | cut -c1-600 | split -l 25 - part-
+          for part in part-*; do
+            text=$(sed 's/%/%25/g' "$part" | tr -d '\r' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=Rust tests::$text"
+          done
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
