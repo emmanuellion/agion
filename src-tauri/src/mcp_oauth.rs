@@ -40,6 +40,14 @@ pub struct Tokens {
     pub servers: Vec<String>,
 }
 
+impl Tokens {
+    /// What a token request also carries when the server gave it.
+    fn optional_fields(&self) -> impl Iterator<Item = (&'static str, String)> {
+        let secret = self.client_secret.clone().map(|secret| ("client_secret", secret));
+        secret.into_iter().chain(self.resource.clone().map(|resource| ("resource", resource)))
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
     pub connected: bool,
@@ -153,8 +161,7 @@ pub async fn access_token(server: &McpServer, http: &reqwest::Client) -> Result<
         ("refresh_token", refresh.clone()),
         ("client_id", tokens.client_id.clone()),
     ];
-    form.extend(tokens.client_secret.clone().map(|secret| ("client_secret", secret)));
-    form.extend(tokens.resource.clone().map(|resource| ("resource", resource)));
+    form.extend(tokens.optional_fields());
     let answer = post_form(http, &tokens.token_endpoint, &form)
         .await
         .map_err(|e| format!("renouvellement de la connexion à {} impossible ({e}) : reconnecte-toi", server.name))?;
@@ -487,8 +494,7 @@ async fn exchange_code(
         ("client_id", tokens.client_id.clone()),
         ("code_verifier", verifier),
     ];
-    form.extend(tokens.client_secret.clone().map(|secret| ("client_secret", secret)));
-    form.extend(tokens.resource.clone().map(|resource| ("resource", resource)));
+    form.extend(tokens.optional_fields());
     let answer = post_form(http, &tokens.token_endpoint, &form)
         .await
         .map_err(|e| format!("échange du code refusé : {e}"))?;
