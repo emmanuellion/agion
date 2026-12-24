@@ -201,17 +201,7 @@ pub(super) async fn search_brave(ctx: &ToolContext, query: &str, max: usize) -> 
         .json()
         .await
         .map_err(|e| format!("réponse Brave invalide : {e}"))?;
-    let mut out = Vec::new();
-    if let Some(items) = body["web"]["results"].as_array() {
-        for item in items.iter().take(max) {
-            out.push(json!({
-                "title": item["title"].as_str().unwrap_or_default(),
-                "url": item["url"].as_str().unwrap_or_default(),
-                "snippet": item["description"].as_str().unwrap_or_default()
-            }));
-        }
-    }
-    Ok(out)
+    Ok(listed(&body["web"]["results"], "description", max))
 }
 
 pub(super) async fn search_tavily(
@@ -242,18 +232,8 @@ pub(super) async fn search_tavily(
         .json()
         .await
         .map_err(|e| format!("réponse Tavily invalide : {e}"))?;
-    let mut out = Vec::new();
-    if let Some(items) = body["results"].as_array() {
-        for item in items.iter().take(max) {
-            out.push(json!({
-                "title": item["title"].as_str().unwrap_or_default(),
-                "url": item["url"].as_str().unwrap_or_default(),
-                "snippet": item["content"].as_str().unwrap_or_default()
-            }));
-        }
-    }
     let answer = body["answer"].as_str().map(|s| s.to_string());
-    Ok((out, answer))
+    Ok((listed(&body["results"], "content", max), answer))
 }
 
 pub(super) async fn search_searxng(ctx: &ToolContext, query: &str, max: usize) -> Result<Vec<Value>, String> {
@@ -275,15 +255,22 @@ pub(super) async fn search_searxng(ctx: &ToolContext, query: &str, max: usize) -
         .json()
         .await
         .map_err(|e| format!("réponse SearXNG invalide : {e}"))?;
-    let mut out = Vec::new();
-    if let Some(items) = body["results"].as_array() {
-        for item in items.iter().take(max) {
-            out.push(json!({
+    Ok(listed(&body["results"], "content", max))
+}
+
+/// The results of an engine's JSON answer, in the shape the model reads.
+fn listed(items: &Value, snippet: &str, max: usize) -> Vec<Value> {
+    items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(max)
+        .map(|item| {
+            json!({
                 "title": item["title"].as_str().unwrap_or_default(),
                 "url": item["url"].as_str().unwrap_or_default(),
-                "snippet": item["content"].as_str().unwrap_or_default()
-            }));
-        }
-    }
-    Ok(out)
+                "snippet": item[snippet].as_str().unwrap_or_default()
+            })
+        })
+        .collect()
 }
