@@ -22,7 +22,7 @@ jobs:
           - os: windows-latest
             label: Windows
           # Agion ships for macOS too: what only breaks there must show before a release.
-          - os: macos-14
+          - os: macos-15
             label: macOS
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
