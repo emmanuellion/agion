@@ -1,0 +1,428 @@
+use super::super::tests::TestHost;
+use super::*;
+
+fn talk<'a>(host: &'a TestHost, cfg: &'a Config, dir: &Path) -> Talk<'a, 'a> {
+    let mut tools = ToolContext::from_config(cfg, &dir.join("data"), dir);
+    tools.session = "s".into();
+    Talk { host, crew: None, unread: Vec::new(), from: 0, answered: false, limited: None, cfg, tools, turn: Turn::default(), started: Default::default(), agents: Default::default(), steps: 0, context: 0 }
+}
+
+/// Plays `lines` as Claude Code's output; gives the conversation and what Agion sent.
+async fn play(host: &TestHost, cfg: &Config, dir: &Path, lines: &[Value]) -> (Session, Result<Usage, AgentError>, Vec<Value>) {
+    let mut session = Session::new(None);
+    session.messages.push(Message::user("Fais une page"));
+    let output = std::iter::once(&read("r1")).chain(lines).map(|line| format!("{line}\n")).collect::<String>();
+    let mut sent = Vec::new();
+    let mut talk = talk(host, cfg, dir);
+    let outcome = talk.hold(&mut session, "r1", "Fais une page", &mut sent, output.as_bytes()).await;
+    talk.close(&mut session, outcome.is_err()).await;
+    let sent = String::from_utf8(sent).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    (session, outcome, sent)
+}
+
+fn settings(dir: &Path) -> Config {
+    let mut cfg = Config::default();
+    cfg.agent.workspace = dir.join("work").to_string_lossy().into();
+    std::fs::create_dir_all(dir.join("work")).unwrap();
+    cfg
+}
+
+fn call(id: &str, name: &str, input: Value) -> Value {
+    json!({"type": "assistant", "message": {"model": "claude", "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}, "parent_tool_use_id": null})
+}
+
+fn asked(id: &str, name: &str, input: Value) -> Value {
+    json!({"type": "control_request", "request_id": id, "request": {"subtype": "can_use_tool", "tool_name": name, "input": input}})
+}
+
+fn result(id: &str, text: &str, details: Value) -> Value {
+    json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": text}]}, "parent_tool_use_id": null, "tool_use_result": details})
+}
+
+/// Claude Code took the message `id`.
+fn read(id: &str) -> Value {
+    json!({"type": "user", "uuid": id, "isReplay": true, "message": {"content": []}, "parent_tool_use_id": null})
+}
+
+fn text(text: &str) -> Value {
+    json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}, "parent_tool_use_id": null})
+}
+
+/// As it does after a background task was cut: seen with version 2.1.357.
+#[tokio::test]
+async fn a_result_that_answers_something_else_does_not_end_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = settings(dir.path());
+    let host = TestHost::new(true);
+    let empty = json!({"type": "result", "subtype": "success", "is_error": false, "result": "", "origin": {"kind": "task-notification"}, "usage": {}});
+    let play = |lines: Vec<Value>| {
+        let (host, cfg, dir) = (&host, &cfg, dir.path());
+        async move {
+            let mut session = Session::new(None);
+            session.messages.push(Message::user("Combien ?"));
+            let output = lines.iter().map(|line| format!("{line}\n")).collect::<String>();
+            let mut talk = talk(host, cfg, dir);
+            let outcome = talk.hold(&mut session, "r1", "Combien ?", &mut Vec::new(), output.as_bytes()).await;
+            talk.close(&mut session, outcome.is_err()).await;
+            (session, outcome)
+        }
+    };
+    let init = json!({"type": "system", "subtype": "init", "session_id": "abc"});
+    let (session, outcome) = play(vec![init.clone(), empty.clone(), init.clone(), read("r1"), text("Deux."), end()]).await;
+    outcome.unwrap();
+    assert_eq!(session.messages.last().unwrap().content.as_deref(), Some("Deux."));
+    assert_eq!(session.claude.unwrap().seen, 2);
+
+    // Closed before it read the message: said, and the message goes again next time.
+    let (session, outcome) = play(vec![init.clone(), empty.clone()]).await;
+    assert!(outcome.is_err());
+    assert!(request_text(&session, true, "", Path::new(""), &[]).contains("Combien ?"));
+    // Read, and nothing answered: said too.
+    let (_, outcome) = play(vec![init, read("r1"), empty]).await;
+    assert!(outcome.unwrap_err().to_string().contains("sans rien répondre"));
+}
+
+#[tokio::test]
+async fn what_the_user_writes_meanwhile_is_read_at_the_next_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = settings(dir.path());
+    let host = TestHost::new(true);
+    host.inbox.lock().unwrap().push_back(vec![Message::user("Et en bleu")]);
+    let mut session = Session::new(None);
+    session.messages.push(Message::user("Fais une page"));
+    let (input, theirs) = tokio::io::duplex(64_000);
+    let (ours, mut output) = tokio::io::duplex(64_000);
+    let program = async move {
+        let mut lines = BufReader::new(theirs).lines();
+        let mut late = Value::Null;
+        for _ in 0..3 {
+            late = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        }
+        assert_eq!(late["message"]["content"][0]["text"], "Et en bleu");
+        // The first answer ends before it reads the second message.
+        for line in [read("r1"), text("Fait."), end(), read(late["uuid"].as_str().unwrap()), text("En bleu."), end()] {
+            output.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+        }
+    };
+    let mut talk = talk(&host, &cfg, dir.path());
+    let (outcome, ()) = tokio::join!(talk.hold(&mut session, "r1", "Fais une page", input, BufReader::new(ours)), program);
+    outcome.unwrap();
+    let said: Vec<_> = session.messages.iter().filter_map(|message| message.content.as_deref()).collect();
+    assert_eq!(said, ["Fais une page", "Fait.", "Et en bleu", "En bleu."]);
+}
+
+#[tokio::test]
+async fn its_sub_agents_run_only_on_the_models_the_user_allows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = settings(dir.path());
+    let profile = |id: &str, url: &str, model: &str| crate::config::ApiProfile {
+        id: id.into(), name: id.into(), base_url: url.into(), model: model.into(), context_window: 200_000, ..Default::default()
+    };
+    cfg.model.provider = crate::config::ModelProvider::Api;
+    cfg.model.active_profile = "claude".into();
+    // Nothing answers there: a mission that starts fails at once.
+    cfg.model.profiles = vec![profile("claude", crate::config::CLAUDE_CODE, "opus"), profile("p", "http://127.0.0.1:9/v1", "petit")];
+    cfg.model.profiles[1].base_url = "http://service.invalid/v1".into();
+    let host = TestHost::new(true);
+    let client = ChatClient::from_url(String::new(), reqwest::Client::new());
+    let crew = Crew::new(&host, &client, &cfg, "s", dir.path(), dir.path()).await.unwrap();
+    let args = run_args(&cfg, None, Some(&crew)).join(" ");
+    assert!(args.contains("--autocompact=200000"), "{args}");
+    assert!(args.contains("Agent,Task,Workflow") && args.contains("ces modèles : petit."), "{args}");
+    let schema = crew.answer(&json!({"id": 1, "method": "tools/list"}))["result"]["tools"][0]["inputSchema"].clone();
+    assert_eq!(schema["properties"]["model"]["enum"], json!(["petit"]));
+    for asked in [json!({"task": "x"}), json!({"task": "x", "model": "opus"})] {
+        let answer = crew.mission("s", &json!({"id": 2, "params": {"arguments": asked}})).await;
+        assert_eq!(answer["result"]["isError"], true);
+    }
+    assert!(host.events.lock().unwrap().is_empty(), "no mission started");
+
+    drop(crew);
+    cfg.agent.subagents_enabled = false;
+    assert!(Crew::new(&host, &client, &cfg, "s", dir.path(), dir.path()).await.is_none());
+}
+
+/// The service answers only once it has the requests of both.
+#[tokio::test]
+async fn missions_that_write_do_not_wait_for_each_other() {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut waiting = Vec::new();
+        while waiting.len() < 2 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = [0u8; 4];
+            socket.read_exact(&mut head).await.unwrap();
+            // The list of models is asked first: no answer, the one of the settings stands.
+            if &head == b"POST" {
+                waiting.push(socket);
+            }
+        }
+        for mut socket in waiting {
+            tokio::spawn(async move {
+                let body = "data: {\"choices\":[{\"delta\":{\"content\":\"Fait.\"}}]}\n\ndata: [DONE]\n\n";
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                socket.write_all(format!("{head}{body}").as_bytes()).await.unwrap();
+                socket.shutdown().await.unwrap();
+                let _ = socket.read_to_end(&mut Vec::new()).await;
+            });
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = settings(dir.path());
+    let profile = |id: &str, url: String, model: &str| crate::config::ApiProfile {
+        id: id.into(), name: id.into(), base_url: url, model: model.into(), context_window: 200_000, ..Default::default()
+    };
+    cfg.model.provider = crate::config::ModelProvider::Api;
+    cfg.model.active_profile = "claude".into();
+    let service = format!("http://service.test:{}/v1", address.port());
+    cfg.model.profiles = vec![profile("claude", crate::config::CLAUDE_CODE.into(), "opus"), profile("p", service, "petit")];
+    let host = TestHost::new(true);
+    let http = reqwest::Client::builder().no_proxy().resolve("service.test", address).build().unwrap();
+    let client = ChatClient::from_url(String::new(), http);
+    let crew = Crew::new(&host, &client, &cfg, "s", dir.path(), dir.path()).await.unwrap();
+    let ask = |id: u8| json!({"id": id, "params": {"arguments": {"task": format!("Icône {id}"), "model": "petit", "write": true}}});
+    let (first, second) = (ask(1), ask(2));
+    let both = async { tokio::join!(crew.mission("s", &first), crew.mission("s", &second)) };
+    let (first, second) = tokio::time::timeout(Duration::from_secs(20), both).await.expect("one waits for the other");
+    for answer in [first, second] {
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+    }
+}
+
+fn end() -> Value {
+    json!({"type": "result", "subtype": "success", "is_error": false, "result": "Fini.", "usage": {"input_tokens": 2, "cache_read_input_tokens": 10, "output_tokens": 5}})
+}
+
+#[tokio::test]
+async fn a_file_is_saved_before_it_changes_and_shown_as_agions_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = settings(dir.path());
+    cfg.agent.approval_mode = ApprovalMode::AutoAll;
+    let file = dir.path().join("work").join("index.html");
+    std::fs::write(&file, "avant").unwrap();
+    let input = json!({"file_path": file, "content": "après"});
+    let host = TestHost::new(false);
+    let (session, outcome, sent) = play(&host, &cfg, dir.path(), &[
+        json!({"type": "system", "subtype": "init", "session_id": "abc"}),
+        call("1", "Write", input.clone()),
+        // Read before the first one has its result, as it does with calls made together.
+        asked("r", "Write", input.clone()),
+        call("2", "Read", json!({"file_path": file})),
+        result("1", "ok", json!({"type": "update"})),
+        result("2", "avant", json!({})),
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Fini."}]}, "parent_tool_use_id": null}),
+        end(),
+    ]).await;
+    outcome.unwrap();
+    // The first two lines are the greeting and the request.
+    assert_eq!(sent[2]["response"]["response"], json!({"behavior": "allow", "updatedInput": input}));
+    let saved = crate::backup::list(&dir.path().join("data"));
+    assert_eq!((saved.len(), saved[0].session.as_str(), saved[0].command), (1, "s", false));
+
+    let shape: Vec<&str> = session.messages.iter().map(|message| message.role.as_str()).collect();
+    assert_eq!(shape, ["user", "assistant", "tool", "assistant", "tool", "assistant"]);
+    let write = &session.messages[2];
+    assert_eq!(write.name.as_deref(), Some("write_file"));
+    let content: Value = serde_json::from_str(write.content.as_deref().unwrap()).unwrap();
+    assert_eq!(content, json!({"ok": true, "result": {"path": "index.html", "created": false}}));
+    let claude = session.claude.unwrap();
+    assert_eq!((claude.id.as_str(), claude.seen), ("abc", 6));
+    assert_eq!(session.usage.prompt_tokens, 12);
+}
+
+#[tokio::test]
+async fn the_users_hooks_run_for_claude_code_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = settings(dir.path());
+    cfg.agent.approval_mode = ApprovalMode::AutoAll;
+    cfg.agent.sandbox_enabled = false;
+    let hook = |command: &str, when| Hook { command: command.into(), files: Vec::new(), when };
+    cfg.agent.hooks = vec![
+        hook("echo mauvais style && exit 2", HookWhen::Edit),
+        hook("echo test rouge && exit 1", HookWhen::End),
+        hook("echo interdit && exit 2", HookWhen::Before),
+    ];
+    let file = dir.path().join("work").join("a.rs");
+    let input = json!({"file_path": file, "content": "x"});
+    let callback = |id: &str, name: &str| {
+        json!({"type": "control_request", "request_id": id, "request": {"subtype": "hook_callback", "callback_id": name, "input": {"tool_name": "Write", "tool_input": input}}})
+    };
+    let host = TestHost::new(true);
+    let mut session = Session::new(None);
+    let (theirs, input_side) = tokio::io::duplex(64_000);
+    let (ours, mut output) = tokio::io::duplex(64_000);
+    let program = async {
+        let mut lines = BufReader::new(input_side).lines();
+        let mut next = async || serde_json::from_str::<Value>(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        let hello = next().await;
+        assert_eq!(hello["request"]["hooks"]["Stop"][0]["hookCallbackIds"], json!(["end"]));
+        assert_eq!(hello["request"]["hooks"]["PreToolUse"][0]["hookCallbackIds"], json!([ON_ACT]));
+        next().await;
+        let mut answers = Vec::new();
+        for line in [read("r1"), call("1", "Write", input.clone()), asked("p", "Write", input.clone()), callback("e", ON_EDIT), callback("s", ON_END), callback("b", ON_ACT)] {
+            output.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+            if line["type"] == "control_request" {
+                answers.push(next().await["response"]["response"].clone());
+            }
+        }
+        for line in [text("Corrigé."), end()] {
+            output.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+        }
+        answers
+    };
+    let mut talk = talk(&host, &cfg, dir.path());
+    let (outcome, answers) = tokio::join!(talk.hold(&mut session, "r1", "Écris", theirs, BufReader::new(ours)), program);
+    outcome.unwrap();
+    assert!(answers[1]["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("mauvais style"));
+    assert_eq!(answers[2]["decision"], "block");
+    let act = &answers[3]["hookSpecificOutput"];
+    assert_eq!(act["permissionDecision"], "deny");
+    assert!(act["permissionDecisionReason"].as_str().unwrap().contains("interdit"));
+    assert!(answers[2]["reason"].as_str().unwrap().contains("test rouge"));
+    assert!(session.messages.iter().any(|message| message.role == "user" && message.content.as_deref().unwrap().contains("test rouge")));
+    assert_eq!(session.messages.last().unwrap().content.as_deref(), Some("Corrigé."));
+}
+
+#[tokio::test]
+async fn the_users_rules_hold_for_claude_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = settings(dir.path());
+    let command = json!({"command": "npm run build"});
+    let decided = |cfg: Config, name: &'static str, input: Value, allow| {
+        let dir = dir.path().to_path_buf();
+        async move {
+            let host = TestHost::new(allow);
+            let (_, _, sent) = play(&host, &cfg, &dir, &[asked("r", name, input), end()]).await;
+            let shown = host.events.lock().unwrap().iter().filter(|event| matches!(event, AgentEvent::ApprovalRequest { .. })).count();
+            (sent[2]["response"]["response"]["behavior"].as_str().unwrap().to_string(), shown)
+        }
+    };
+    let set = |change: &dyn Fn(&mut Config)| {
+        let mut cfg = cfg.clone();
+        change(&mut cfg);
+        cfg
+    };
+    let is = |(behavior, shown): (String, usize), expected: (&str, usize)| assert_eq!((behavior.as_str(), shown), expected);
+    is(decided(cfg.clone(), "Bash", command.clone(), true).await, ("allow", 1));
+    is(decided(cfg.clone(), "Bash", command.clone(), false).await, ("deny", 1));
+    let auto = set(&|cfg| cfg.agent.approval_mode = ApprovalMode::AutoAll);
+    is(decided(auto.clone(), "Bash", command.clone(), false).await, ("allow", 0));
+    // The sandbox does not hold it: its commands are asked for.
+    let held = set(&|cfg| (cfg.agent.approval_mode, cfg.agent.sandbox_enabled) = (ApprovalMode::AutoAll, true));
+    is(decided(held, "Bash", command.clone(), false).await, ("deny", 1));
+    // Outside the folder, only the restricted mode refuses; in plan mode: no question.
+    let outside = json!({"file_path": dir.path().join("ailleurs.txt"), "content": ""});
+    is(decided(auto.clone(), "Write", outside.clone(), false).await, ("allow", 0));
+    let mut restricted = auto;
+    restricted.agent.restrict_to_workspace = true;
+    is(decided(restricted, "Write", outside, true).await, ("deny", 0));
+    let plan = set(&|cfg| cfg.agent.plan_mode = true);
+    is(decided(plan, "Bash", command, true).await, ("deny", 0));
+}
+
+#[tokio::test]
+async fn its_sub_agents_are_followed_and_what_they_did_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = settings(dir.path());
+    let host = TestHost::new(true);
+    let under = |mut line: Value| {
+        line["parent_tool_use_id"] = json!("1");
+        line
+    };
+    let (session, outcome, _) = play(&host, &cfg, dir.path(), &[
+        call("1", "Task", json!({"description": "Chercher", "prompt": "Cherche a"})),
+        under(call("2", "Grep", json!({"pattern": "a"}))),
+        under(result("2", "rien", json!({}))),
+        result("1", "Rien trouvé", json!({})),
+        end(),
+    ]).await;
+    outcome.unwrap();
+    let told = host.events.lock().unwrap().iter().filter(|event| matches!(event, AgentEvent::SubAgent { call_id, .. } if call_id == "1")).count();
+    assert_eq!(told, 2);
+    // Its own calls stay out of the conversation.
+    assert_eq!(session.messages.iter().filter(|message| message.role == "tool").count(), 1);
+    let meta = session.messages.iter().find(|message| message.role == "tool").unwrap().meta.as_ref().unwrap();
+    assert_eq!(meta["agent"]["steps"].as_array().unwrap().len(), 1);
+    assert_eq!(meta["agent"]["steps"][0]["risk"], "read");
+}
+
+#[tokio::test]
+async fn a_work_that_breaks_off_leaves_a_whole_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = settings(dir.path());
+    let host = TestHost::new(true);
+    let (session, outcome, _) = play(&host, &cfg, dir.path(), &[
+        call("1", "Bash", json!({"command": "echo a"})),
+        json!({"type": "result", "subtype": "success", "is_error": true, "result": "Limite atteinte"}),
+    ]).await;
+    assert_eq!(outcome.unwrap_err().to_string(), "Claude Code : Limite atteinte");
+    let last = session.messages.last().unwrap();
+    assert_eq!((last.role.as_str(), last.tool_call_id.as_deref()), ("tool", Some("1")));
+}
+
+#[tokio::test]
+async fn a_limit_of_the_account_says_when_to_try_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = settings(dir.path());
+    let host = TestHost::new(true);
+    let text = "You've hit your 5-hour limit · resets 7:30pm (Europe/Paris)";
+    let (session, outcome, _) = play(&host, &cfg, dir.path(), &[
+        json!({"type": "system", "subtype": "init", "session_id": "abc"}),
+        json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1_798_050_600}}),
+        json!({"type": "result", "subtype": "success", "is_error": true, "result": text}),
+    ]).await;
+    assert!(matches!(outcome, Err(AgentError::Llm(LlmError::Limit { until: Some(1_798_050_600), .. }))));
+    // Read already: the next try asks to go on, not the same thing twice.
+    assert!(request_text(&session, true, "", Path::new(""), &[]).starts_with("Reprends"));
+    assert!(!is_limit("You've hit your monthly spend limit") && !is_limit("context limit"));
+}
+
+#[test]
+fn it_reads_only_what_it_missed() {
+    let mut session = Session::new(None);
+    session.messages = vec![
+        Message::user("Bonjour"),
+        Message::assistant(Some("Salut".into()), None, Vec::new()),
+        Message::user("Continue"),
+    ];
+    let first = request_text(&session, false, "Sois bref", Path::new(""), &[]);
+    assert!(first.contains("Sois bref") && first.contains("Assistant : Salut") && first.ends_with("Continue"), "{first}");
+    session.claude = Some(ClaudeSession { id: "a".into(), seen: 2, folder: String::new(), tokens: 0 });
+    assert_eq!(request_text(&session, true, "Sois bref", Path::new(""), &[]), "Continue");
+    // Several messages in a row are all to answer.
+    session.messages.push(Message::user("Et vite"));
+    assert_eq!(request_text(&session, true, "", Path::new(""), &[]), "Continue\n\nEt vite");
+    session.claude.as_mut().unwrap().seen = 4;
+    assert!(request_text(&session, true, "", Path::new(""), &[]).starts_with("Reprends"));
+}
+
+#[test]
+fn the_account_is_told_without_its_owner() {
+    let status = read_status(&json!({"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "max", "email": "a@b.c"}));
+    assert_eq!((status.signed_in, status.account.as_str()), (true, "abonnement Max"));
+    assert!(!read_status(&json!({"loggedIn": false})).signed_in);
+}
+
+#[test]
+fn a_question_apart_gives_its_answer_or_why_it_failed() {
+    let read = |value: Value| read_apart(value.to_string().as_bytes(), b"");
+    assert_eq!(read(json!({"is_error": false, "result": " Résumé. "})).unwrap(), "Résumé.");
+    let refused = read(json!({"is_error": true, "result": "You've hit your limit"})).unwrap_err();
+    assert!(matches!(refused, LlmError::ClaudeCode(why) if why.contains("limit")));
+    // It answered nothing: the list of calls stands for the summary.
+    assert!(matches!(read(json!({"is_error": false})), Err(LlmError::Parse(_))));
+    assert!(matches!(read_apart(b"", b"unknown option"), Err(LlmError::ClaudeCode(why)) if why == "unknown option"));
+}
+
+#[test]
+fn the_accounts_own_model_comes_first() {
+    let list = json!([
+        {"value": "default", "resolvedModel": "claude-sonnet-5-6"},
+        {"value": "opus", "resolvedModel": "claude-opus-5-6"},
+        {"value": "sonnet", "resolvedModel": "claude-sonnet-5-6"},
+    ]);
+    assert_eq!(read_models(&list), ["sonnet", "opus"]);
+    assert!(read_models(&Value::Null).is_empty());
+}
