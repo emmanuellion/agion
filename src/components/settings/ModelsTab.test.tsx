@@ -7,7 +7,6 @@ import { api } from "../../lib/api";
 import { ModelsTab } from "./ModelsTab";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("../../lib/api", () => ({
   api: {
     testApiConnection: vi.fn(),

@@ -1,0 +1,604 @@
+/* ----- Thread */
+
+.thread {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
+}
+
+.thread__column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s6);
+  width: 100%;
+  max-width: var(--column);
+  min-height: 100%;
+  margin: 0 auto;
+  padding: var(--s5) var(--s4) var(--s6);
+}
+
+/* Children of the column never grow past it. */
+.thread__column > * {
+  min-width: 0;
+}
+
+.turn {
+  min-width: 0;
+  font-size: var(--text-m);
+  line-height: 1.6;
+}
+
+/* Joined files above the bubble, both against the right edge. */
+.turn--user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--s2);
+}
+
+.turn--user .turn__actions {
+  margin: 0;
+}
+
+.bubble {
+  max-width: 80%;
+  padding: 10px var(--s4);
+  border-radius: 18px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.turn__actions {
+  display: flex;
+  gap: var(--s1);
+  margin: var(--s2) 0 0 calc(-1 * var(--s2));
+  opacity: 0;
+  transition: opacity var(--dur-fast);
+}
+
+.turn:hover .turn__actions,
+.turn__actions:focus-within,
+.turn__actions.is-pinned {
+  opacity: 1;
+}
+
+.reasoning {
+  margin-bottom: var(--s2);
+  color: var(--text-2);
+  font-size: var(--text-s);
+}
+
+.reasoning summary {
+  display: inline-block;
+  padding: 2px 0;
+  cursor: pointer;
+  list-style: none;
+  text-decoration: underline dotted var(--line-strong);
+  text-underline-offset: 4px;
+}
+
+.reasoning summary::-webkit-details-marker {
+  display: none;
+}
+
+.reasoning__text {
+  max-height: 260px;
+  margin-top: var(--s2);
+  padding-left: var(--s3);
+  overflow-y: auto;
+  border-left: 2px solid var(--line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.activity {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 24px;
+  color: var(--text-2);
+  font-size: var(--text-s);
+}
+
+.activity__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity__text--word {
+  animation: fade var(--dur-base) var(--ease-out);
+}
+
+.thread__error {
+  padding: var(--s3) var(--s4);
+  border-radius: var(--radius);
+  background: var(--danger-soft);
+  overflow-wrap: anywhere;
+}
+
+.thread__error-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  margin-top: var(--s3);
+}
+
+.thread__jump {
+  position: sticky;
+  bottom: var(--s3);
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  margin-top: -30px;
+  padding: 0 var(--s3);
+  border: 1px solid var(--line-strong);
+  border-radius: 15px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  font-size: var(--text-xs);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, calc(8px * var(--motion)));
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out);
+}
+
+.thread__jump.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+}
+
+/* ----- Empty conversation: greeting, composer and starters centred together */
+
+.main.is-empty .thread {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.main.is-empty .thread__column {
+  min-height: 0;
+  padding-bottom: var(--s6);
+}
+
+/* Hidden but shifted down, it would still make the empty thread scroll. */
+.main.is-empty .thread__jump {
+  display: none;
+}
+
+/* Seasonal scene over an empty conversation: snow, petals, fireflies or leaves in 3D. */
+.main.is-empty {
+  position: relative;
+}
+
+.season {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.season__canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.main.is-empty > :not(.season) {
+  position: relative;
+  z-index: 1;
+}
+
+/* The colours of each season, read by the canvas. */
+.season--winter {
+  --season-a: #6fa8dc;
+  --season-b: #a9cdec;
+  --season-c: #4f8fcc;
+  --season-glow: #bcdcf7;
+}
+
+.season--spring {
+  --season-a: #f472b6;
+  --season-b: #fbcfe8;
+  --season-c: #db2777;
+  --season-glow: #fbcfe8;
+}
+
+.season--summer {
+  --season-a: #f59e0b;
+  --season-b: #fff1b8;
+  --season-c: #fbbf24;
+  --season-glow: #fcd34d;
+}
+
+.season--autumn {
+  --season-a: #ea580c;
+  --season-b: #dc2626;
+  --season-c: #b45309;
+  --season-glow: #f59e0b;
+}
+
+[data-theme="dark"] .season--winter {
+  --season-a: #ffffff;
+  --season-b: #dbeafe;
+  --season-c: #93c5fd;
+  --season-glow: #7dd3fc;
+}
+
+[data-theme="dark"] .season--spring {
+  --season-a: #ffc2dd;
+  --season-b: #ffe4f1;
+  --season-c: #f472b6;
+  --season-glow: #f9a8d4;
+}
+
+[data-theme="dark"] .season--summer {
+  --season-a: #ffe08a;
+  --season-b: #fff7cc;
+  --season-c: #ffd166;
+  --season-glow: #ffd166;
+}
+
+[data-theme="dark"] .season--autumn {
+  --season-a: #f59e0b;
+  --season-b: #ef4444;
+  --season-c: #d97706;
+  --season-glow: #fbbf24;
+}
+
+.empty {
+  text-align: center;
+}
+
+.empty h2 {
+  font-size: var(--text-3xl);
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -0.035em;
+}
+
+/* Below the composer of an empty conversation. It has more to show than what is above. */
+.home {
+  display: flex;
+  flex: 2 1 0;
+  flex-direction: column;
+  gap: var(--s6);
+  min-height: 0;
+  padding: var(--s1) 0 var(--s5);
+  overflow-y: auto;
+  /* Its scrollbar must not push it out of line with the composer. */
+  scrollbar-gutter: stable both-edges;
+}
+
+.home > * {
+  flex: none;
+  width: 100%;
+  max-width: var(--column);
+  margin: 0 auto;
+  padding: 0 var(--s4);
+}
+
+.home__section h3 {
+  margin-bottom: var(--s2);
+  color: var(--text-2);
+  font-size: var(--text-s);
+  font-weight: 500;
+}
+
+.home__active button {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  min-height: 36px;
+  padding: 0 var(--s2);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  text-align: left;
+}
+
+.home__active button:hover {
+  background: var(--surface);
+}
+
+.home__title {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home__state {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home__active svg {
+  flex: none;
+  color: var(--text-3);
+}
+
+.home__recent {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--s3);
+}
+
+.home__recent li {
+  display: grid;
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  min-width: 0;
+  padding: var(--s3);
+  border: 0;
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  text-align: left;
+  transition: background var(--dur-fast);
+}
+
+.tile:hover {
+  background: var(--surface-strong);
+}
+
+/* The colour given to the conversation in the list. */
+.tile.has-color {
+  background: color-mix(in srgb, var(--session) 20%, var(--bg));
+}
+
+.tile.has-color:hover {
+  background: color-mix(in srgb, var(--session) 30%, var(--bg));
+}
+
+.tile .thumb {
+  width: 100%;
+  height: 96px;
+  margin-bottom: var(--s1);
+  border-radius: var(--radius);
+}
+
+.tile__title {
+  overflow: hidden;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tile__text {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--text-s);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.tile .thumb ~ .tile__text {
+  -webkit-line-clamp: 2;
+}
+
+.tile__time {
+  margin-top: auto;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+/* A picture read from the disk: its place is kept while it loads. */
+.thumb {
+  display: block;
+  flex: none;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: var(--surface-strong);
+}
+
+.thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+  animation: fade var(--dur-base) var(--ease-out);
+}
+
+/* ----- What a request gave */
+
+.work {
+  margin: var(--s4) 0 var(--s5);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--bg-raised);
+}
+
+/* It ended under the user's eyes: the card comes in, then its tick. */
+.work.is-fresh {
+  animation: pop var(--dur-slow) var(--ease-out);
+}
+
+.work.is-fresh .work__tick,
+.plan.is-running .is-done svg {
+  animation: tick 320ms var(--ease-out) backwards;
+}
+
+.work.is-fresh .work__tick {
+  animation-delay: var(--dur-base);
+}
+
+@keyframes tick {
+  from {
+    opacity: 0;
+    transform: scale(calc(1 - 0.7 * var(--motion)));
+  }
+
+  60% {
+    opacity: 1;
+    transform: scale(calc(1 + 0.25 * var(--motion)));
+  }
+}
+
+.work__head {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s3) var(--s4);
+}
+
+.work__head h3 {
+  font-size: var(--text-m);
+  font-weight: 550;
+}
+
+.work__tick {
+  flex: none;
+  color: var(--ok);
+}
+
+.work__steps {
+  margin-left: auto;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.work__pictures {
+  display: flex;
+  gap: var(--s2);
+  padding: 0 var(--s4) var(--s3);
+  overflow-x: auto;
+}
+
+.work__pictures .thumb {
+  flex: 1 0 180px;
+  max-width: 340px;
+  height: 180px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.work__pictures .thumb:only-child {
+  max-width: none;
+  height: 260px;
+}
+
+.work__pictures .thumb:hover {
+  border-color: var(--line-strong);
+}
+
+.work__files {
+  padding: 0 var(--s2);
+}
+
+.work__file {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  min-height: 32px;
+  padding: 0 var(--s2);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  text-align: left;
+}
+
+button.work__file:hover {
+  background: var(--surface);
+}
+
+.work__file svg {
+  flex: none;
+  color: var(--text-3);
+}
+
+.work__name {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work__folder {
+  flex: 0 10 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work__change {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.work__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2) var(--s4) var(--s3);
+}
+
+.work__actions:empty {
+  padding: 0 0 var(--s2);
+}
+
+.work__undone {
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.starters ul {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--s2);
+}
+
+.starters button {
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  background: none;
+  color: var(--text-2);
+  transition:
+    background var(--dur-fast),
+    color var(--dur-fast),
+    border-color var(--dur-fast);
+}
+
+.starters button:hover {
+  border-color: var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+}

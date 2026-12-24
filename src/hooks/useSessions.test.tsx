@@ -7,7 +7,6 @@ import { useSessions } from "./useSessions";
 import { useShortcuts } from "./useShortcuts";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("../lib/api", () => ({
   api: {
     listSessions: vi.fn(),

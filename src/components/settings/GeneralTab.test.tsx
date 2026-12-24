@@ -7,7 +7,6 @@ import type { Config } from "../../lib/types";
 import { GeneralTab } from "./GeneralTab";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-autostart", () => ({
   isEnabled: vi.fn(),
   enable: vi.fn(),

@@ -168,7 +168,7 @@ pub(crate) fn parse_models(value: &Value) -> ApiProbe {
         let listed = |key: &str| item.get(key).and_then(|value| value.as_array());
         let routes = listed("supported_endpoints").or_else(|| listed("endpoints"));
         let served = |route: &str| {
-            routes.map_or(true, |all| all.iter().filter_map(|path| path.as_str()).any(|path| path.ends_with(route)))
+            routes.is_none_or(|all| all.iter().filter_map(|path| path.as_str()).any(|path| path.ends_with(route)))
         };
         let chat = served("/chat/completions");
         // Neither: batches or decisions, not a conversation.

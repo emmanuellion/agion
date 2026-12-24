@@ -173,7 +173,7 @@ Cette conversation fait partie de ce projet. Ses consignes ne priment jamais sur
 
     // The personal folder is no project.
     let room = (cfg.context_window() * 2 / 5).clamp(*PROJECT_CHARS.start(), *PROJECT_CHARS.end());
-    if let Some((_, project)) = Some(&workspace).filter(|_| !cfg.run_chat).and_then(|folder| rules_of(folder, &workspace, room)) {
+    if let Some((_, project)) = (!cfg.run_chat).then_some(&workspace).and_then(|folder| rules_of(folder, &workspace, room)) {
         prompt.push_str(&format!("\n# Instructions du projet\n{project}\n"));
     }
 

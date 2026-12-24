@@ -1,37 +1,24 @@
 import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import type {
-  Message,
-  AppInfo,
-  BackupInfo,
-  Config,
-  Attachment,
-  ModelCandidate,
-  ProjectConfig,
-  ServerStatus,
-  Session,
-  SettingsTab,
-} from "./lib/types";
+import type { Message, Config, Attachment, ProjectConfig, Session, SettingsTab } from "./lib/types";
 import { api, errorMessage } from "./lib/api";
-import { activeModelName, activeProfile, cn, formatNumber, shortcut } from "./lib/format";
-import { EFFORTS, effortsOf, fitEffort } from "./lib/efforts";
+import { activeProfile, cn, formatNumber } from "./lib/format";
+import { effortsOf, fitEffort } from "./lib/efforts";
 import {
   LOCAL,
   choiceLabel,
   configOf,
   isClaudeCode,
-  modelGroups,
   modelsTab,
   sessionModel,
   withModel,
   type ModelChoice,
 } from "./lib/models";
-import { sessionCostFigure, sessionTokens } from "./lib/usage";
 import { blockingRun, cacheLife, coldTokens, lastRead } from "./lib/runs";
 import { enumeration } from "./lib/schedule";
-import { serverActionAfterSave } from "./lib/serverAction";
+import { isModelMissing, readiness } from "./lib/readiness";
 import { languageOf } from "./lib/lines";
-import { changesIn, isMedia, isPage, pagesOf, undoOf, type Undo } from "./lib/work";
+import { changesIn, isMedia, isPage, pagesOf } from "./lib/work";
 import { useApiModels } from "./hooks/useApiModels";
 import { useFileDrop } from "./hooks/useFileDrop";
 import { useRunNotifications } from "./hooks/useRunNotifications";
@@ -42,6 +29,9 @@ import { useShortcuts } from "./hooks/useShortcuts";
 import { useTheme } from "./hooks/useTheme";
 import { useCredit } from "./hooks/useCredit";
 import { useTodayUsage } from "./hooks/useTodayUsage";
+import { useBackend } from "./hooks/useBackend";
+import { useCommands } from "./hooks/useCommands";
+import { useUndo } from "./hooks/useUndo";
 import { useToasts } from "./hooks/useToasts";
 import { Composer } from "./components/chat/Composer";
 import { MediaSession } from "./components/chat/Media";
@@ -57,7 +47,8 @@ import { SidePanel, type ConversationStats } from "./components/layout/SidePanel
 import { CacheMeter } from "./components/layout/CacheMeter";
 import { TokenCounter } from "./components/layout/TokenCounter";
 import { Topbar, type SidePanelKind } from "./components/layout/Topbar";
-import { CommandPalette, type PaletteAction } from "./components/overlays/CommandPalette";
+import { CommandPalette } from "./components/overlays/CommandPalette";
+import { paletteActions } from "./components/overlays/paletteActions";
 import { Onboarding } from "./components/overlays/Onboarding";
 import { ServerPanel } from "./components/overlays/ServerPanel";
 import { ToastStack } from "./components/overlays/Toast";
@@ -99,23 +90,10 @@ function conversationStats(run: ReturnType<AgentRun["view"]>): ConversationStats
     : null;
 }
 
-/** True when the chosen provider has no usable model to talk to. */
-function isModelMissing(config: Config | null, appInfo: AppInfo | null): boolean {
-  const usesApi = config?.model.provider === "api";
-  const profile = config ? activeProfile(config) : undefined;
-  return usesApi
-    ? !(profile?.base_url && profile.model)
-    : !config?.model_path || appInfo?.model?.exists === false;
-}
-
 /** Loaded at the first terminal: most conversations never open one. */
 const TerminalPanel = lazy(() => import("./components/chat/TerminalPanel"));
 
 export default function App() {
-  const [config, setConfig] = useState<Config | null>(null);
-  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
-  const [server, setServer] = useState<ServerStatus | null>(null);
-  const [models, setModels] = useState<ModelCandidate[]>([]);
   const [fatal, setFatal] = useState<string | null>(null);
 
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -123,8 +101,6 @@ export default function App() {
   const [pending, setPending] = useState<Record<string, Attachment[]>>({});
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [serverOpen, setServerOpen] = useState(false);
-  /** New version of Agion, downloaded and waiting for a restart. */
-  const [update, setUpdate] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [onboardingSkipped, setOnboardingSkipped] = useState(false);
@@ -148,6 +124,21 @@ export default function App() {
   const [projectOpen, setProjectOpen] = useState<string | null>(null);
 
   const { toasts, push: toast, dismiss: dismissToast } = useToasts();
+  const {
+    config,
+    setConfig,
+    appInfo,
+    server,
+    models,
+    update,
+    load,
+    reloadConfig,
+    applyConfig,
+    saveSettings,
+    loadLocal,
+    setModels,
+    setAppInfo,
+  } = useBackend(toast);
   const {
     run,
     sessions,
@@ -249,29 +240,13 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const [cfg, info, status, detected, list] = await Promise.all([
-          api.getConfig(),
-          api.getAppInfo(),
-          api.serverStatus(),
-          api.listModels(),
-          api.listSessions(),
-        ]);
-        if (cancelled) return;
-        setConfig(cfg);
-        setAppInfo(info);
-        setServer(status);
-        setModels(detected);
-        await start(list);
-      } catch (cause) {
-        if (!cancelled) setFatal(errorMessage(cause));
-      }
-    })();
+    load()
+      .then((list) => (cancelled ? undefined : start(list)))
+      .catch((cause) => !cancelled && setFatal(errorMessage(cause)));
     return () => {
       cancelled = true;
     };
-  }, [start]);
+  }, [load, start]);
 
   // A scheduled task that could not start has no conversation to say it in.
   useEffect(() => {
@@ -284,89 +259,7 @@ export default function App() {
     return () => void subscription.then((unlisten) => unlisten());
   }, [toast]);
 
-  useEffect(() => {
-    const subscription = listen<string>("agion://update", (event) => setUpdate(event.payload));
-    // Announced while the window was away or loading.
-    void api
-      .updateReady()
-      .then((version) => version && setUpdate(version))
-      .catch(() => undefined);
-    return () => void subscription.then((unlisten) => unlisten());
-  }, []);
-
-  // Server events are the fast path, the poll catches a missed one.
-  useEffect(() => {
-    const subscription = listen<ServerStatus>("agion://server", (event) =>
-      setServer(event.payload),
-    );
-    const poll = window.setInterval(() => {
-      void api
-        .serverStatus()
-        .then(setServer)
-        .catch(() => undefined);
-    }, 4000);
-    return () => {
-      void subscription.then((unlisten) => unlisten());
-      window.clearInterval(poll);
-    };
-  }, []);
-
-  /** Saves a change made outside the settings dialog, and undoes it on failure. */
-  const applyConfig = useCallback(
-    async (change: (current: Config) => Config) => {
-      if (!config) return;
-      const next = change(config);
-      setConfig(next);
-      try {
-        setConfig(await api.saveConfig(next));
-      } catch (cause) {
-        setConfig(config);
-        toast("error", errorMessage(cause));
-      }
-    },
-    [config, toast],
-  );
-
-  const saveSettings = useCallback(
-    async (next: Config) => {
-      const saved = await api.saveConfig(next);
-      const action = serverActionAfterSave(config, saved, server?.state);
-      setConfig(saved);
-      void api.getAppInfo().then(setAppInfo);
-      void api.listModels().then(setModels);
-      if (action === "stop") {
-        // Its model is gone: a restart could only fail, and it would keep the memory.
-        void api
-          .serverStop()
-          .then((status) => {
-            setServer(status);
-            toast("info", "Serveur local arrêté : son model a été retiré.");
-          })
-          .catch((cause) => toast("error", errorMessage(cause)));
-      }
-      // The settings dialog stays open and shows both messages itself.
-      return { config: saved, restart: action === "restart" };
-    },
-    [config, server?.state, toast],
-  );
-
-  /** Starts the local server on another file. False when it could not, which is said. */
-  const loadLocal = async (next: Config): Promise<boolean> => {
-    // The server holds one model: changing it would cut the answers being written.
-    if (Object.values(run.runs).some((mark) => mark.state === "running")) {
-      toast("error", "Une conversation génère encore. Attends sa fin pour changer de model local.");
-      return false;
-    }
-    try {
-      setConfig(await api.saveConfig(next));
-      void api.getAppInfo().then(setAppInfo);
-      setServer(await api.serverRestart());
-      return true;
-    } catch (cause) {
-      toast("error", errorMessage(cause));
-      return false;
-    }
-  };
+  const busy = Object.values(run.runs).some((mark) => mark.state === "running");
 
   /** Gives a conversation the model and the effort of these settings, and to it alone. */
   const keepModel = (id: string, next: Config) =>
@@ -375,7 +268,7 @@ export default function App() {
   const selectModel = async (id: string, choice: ModelChoice): Promise<boolean> => {
     if (!config) return false;
     if (choice.profile === LOCAL && choice.model !== config.model_path) {
-      if (!(await loadLocal({ ...config, model_path: choice.model }))) return false;
+      if (!(await loadLocal({ ...config, model_path: choice.model }, busy))) return false;
     }
     return keepModel(id, settingsOf(config, run.view(id).session?.choice, choice));
   };
@@ -388,7 +281,7 @@ export default function App() {
       (server?.state === "running" || server?.state === "starting" || server?.unloaded);
     if (choice.profile === LOCAL && !ready) {
       // The model in use stays until the summary is written.
-      if (!(await loadLocal({ ...config, model_path: choice.model }))) return;
+      if (!(await loadLocal({ ...config, model_path: choice.model }, busy))) return;
     }
     const next = settingsOf(config, run.view(id).session?.choice, choice);
     const done = await run.view(id).compact(next.model);
@@ -456,14 +349,6 @@ export default function App() {
     [shown, showPath],
   );
 
-  // The backend renames a project's settings along with its conversations.
-  const reloadConfig = useCallback(async () => setConfig(await api.getConfig()), []);
-  // The agent changed the settings itself, the MCP servers for one: read them again.
-  useEffect(() => {
-    const subscription = listen("agion://config", () => void reloadConfig().catch(() => undefined));
-    return () => void subscription.then((unlisten) => unlisten());
-  }, [reloadConfig]);
-
   /** Saves a project under its new name; renaming moves its conversations first. */
   const saveProject = (from: string) => async (next: ProjectConfig) => {
     if (next.name !== from) {
@@ -475,83 +360,21 @@ export default function App() {
     setConfig(await api.saveConfig({ ...current, projects }));
   };
 
-  const undo = useCallback(async () => {
-    try {
-      toast("success", await api.undoLast());
-      setRevision((value) => value + 1);
-    } catch (cause) {
-      toast("error", errorMessage(cause));
-    }
-  }, [toast]);
+  const changed = useCallback(() => setRevision((value) => value + 1), [setRevision]);
+  const { undo, undoBackup, undoWork, rewind } = useUndo(toast, setConfirmation, changed);
 
-  /** Undoes one operation of the history, asking first when later ones touched the same files. */
-  const undoBackup = useCallback(
-    (entry: BackupInfo) => {
-      const run = () =>
-        api
-          .undoBackup(entry.id)
-          .then((message) => {
-            toast("success", message);
-            setRevision((value) => value + 1);
-          })
-          .catch((cause) => toast("error", errorMessage(cause)));
-      if (entry.later.length === 0) return void run();
-      setConfirmation({
-        title: "Annuler cette modification ?",
-        body: `Des modifications plus récentes touchent les mêmes fichiers : ${entry.later.join(", ")}. Annuler « ${entry.label} » écrasera ce qu'elles ont fait.`,
-        confirmLabel: "Annuler quand même",
-        danger: true,
-        onConfirm: () => void run(),
-      });
-    },
-    [toast, setRevision],
-  );
-
-  /** Checkpoint: the conversation and its files as they were before a message, given back to edit. */
-  const rewind = async (id: string, message: Message) => {
-    let undo: Undo;
-    try {
-      undo = undoOf(await api.listBackups(), id, message.created_at, Infinity);
-    } catch (cause) {
-      return toast("error", errorMessage(cause));
-    }
-    const { entries, partial, overwrites } = undo;
-    const goBack = async () => {
-      try {
-        // The files first: if one fails, the conversation still tells what was done.
-        for (const entry of entries) await api.undoBackup(entry.id);
-        run.rewound(await api.rewindSession(id, message.id));
-        const files = message.meta?.attachments ?? [];
-        setDrafts((previous) => ({
-          ...previous,
-          [id]: [message.content, previous[id]].filter(Boolean).join("\n"),
-        }));
-        setPending((previous) => ({ ...previous, [id]: [...files, ...(previous[id] ?? [])] }));
-        await editSessions();
-        toast("success", "Retour effectué. Ton message est dans la zone de saisie.");
-      } catch (cause) {
-        toast("error", errorMessage(cause));
-      }
-      setRevision((value) => value + 1);
-    };
-    setConfirmation({
-      title: "Revenir à ce message ?",
-      body: [
-        "Ce message et tout ce qui suit quittent la conversation, sans retour possible. Le texte revient dans la zone de saisie.",
-        entries.length > 0 &&
-          "Les fichiers modifiés depuis reviennent à leur état d'avant. Ce que tu y as changé toi-même depuis est perdu aussi.",
-        overwrites &&
-          "Une autre conversation a modifié les mêmes fichiers depuis : ses changements partent avec.",
-        partial &&
-          "Ce qu'une commande a changé, ou un fichier trop gros pour être sauvegardé, reste en place.",
-      ]
-        .filter(Boolean)
-        .join(" "),
-      confirmLabel: "Revenir ici",
-      danger: true,
-      onConfirm: () => void goBack(),
+  /** Back to before a message, which returns to the composer with its files. */
+  const rewindTo = (id: string, message: Message) =>
+    rewind(id, message, async (session) => {
+      run.rewound(session);
+      const files = message.meta?.attachments ?? [];
+      setDrafts((previous) => ({
+        ...previous,
+        [id]: [message.content, previous[id]].filter(Boolean).join("\n"),
+      }));
+      setPending((previous) => ({ ...previous, [id]: [...files, ...(previous[id] ?? [])] }));
+      await editSessions();
     });
-  };
 
   /** The same start in a copy, with the message to write again; nothing changes here. */
   const branch = async (id: string, message: Message) => {
@@ -590,41 +413,6 @@ export default function App() {
     });
   };
 
-  /** Undoes what a request did to the files, the latest operation first. */
-  const undoWork = useCallback(
-    ({ entries, partial, overwrites }: Undo) => {
-      const undoAll = async () => {
-        try {
-          for (const entry of entries) await api.undoBackup(entry.id);
-          toast(
-            "success",
-            partial
-              ? "Fichiers remis comme avant. Ce qu'une commande a changé reste en place."
-              : "Fichiers remis comme avant.",
-          );
-        } catch (cause) {
-          toast("error", errorMessage(cause));
-        }
-        setRevision((value) => value + 1);
-      };
-      setConfirmation({
-        title: "Annuler ces modifications ?",
-        body: [
-          "Les fichiers reviennent à leur état d'avant ta demande. Ce que tu y as changé toi-même depuis est perdu aussi.",
-          overwrites &&
-            "Une autre demande a modifié les mêmes fichiers depuis : ses changements partent avec.",
-          partial &&
-            "Ce qu'une commande a changé, ou un fichier trop gros pour être sauvegardé, reste en place.",
-        ]
-          .filter(Boolean)
-          .join(" "),
-        confirmLabel: "Annuler les modifications",
-        danger: true,
-        onConfirm: () => void undoAll(),
-      });
-    },
-    [toast, setRevision],
-  );
   const showPage = useCallback((next: string) => {
     setPage(next);
     setPanel("page");
@@ -637,132 +425,17 @@ export default function App() {
     });
   }, [toast]);
 
-  /** Shows what the conversation consumed: tokens, cache, cost. */
-  const showStats = async (id: string) => {
-    const { session } = run.view(id);
-    if (!session) return;
-    const cost = await api.getSessionCost(id).catch(() => null);
-    const tokens = sessionTokens(cost, session.usage);
-    const sent = tokens.input + tokens.cached;
-    const share = sent > 0 ? Math.round((tokens.cached / sent) * 100) : 0;
-    const spent = sessionCostFigure(cost);
-    const turns = session.messages.filter((message) => message.role === "user").length;
-    const parts = [
-      `${turns} ${turns > 1 ? "messages" : "message"}`,
-      `${formatNumber(sent)} entrée (dont ${formatNumber(tokens.cached)} en cache, ${share} %)`,
-      `${formatNumber(tokens.output)} sortie`,
-    ];
-    if (spent) parts.push(spent.value);
-    toast("info", `Conversation : ${parts.join(" · ")}`);
-  };
-
-  /** Summarises the conversation now, with the model it uses. */
-  const compactNow = async (id: string, focus: string) => {
-    if (!config) return;
-    const { session, running } = run.view(id);
-    if (running) {
-      toast("error", "Une réponse est en cours : attends la fin pour compacter.");
-      return;
-    }
-    const own = settingsOf(config, session?.choice);
-    const done = await run.view(id).compact(own.model, focus || undefined);
-    if (!done) return;
-    toast(
-      "success",
-      done.summarized_messages > 0
-        ? `Conversation résumée : environ ${formatNumber(done.before)} tokens ramenés à ${formatNumber(done.after)}.`
-        : "Conversation déjà courte, gardée telle quelle.",
-    );
-  };
-
-  /** Changes the model of one conversation, by name. */
-  const switchModel = async (id: string, query: string) => {
-    if (!config) return;
-    const own = settingsOf(config, run.view(id).session?.choice);
-    const needle = query.trim().toLowerCase();
-    if (!needle) {
-      toast("info", `Model de cette conversation : ${activeModelName(own)}.`);
-      return;
-    }
-    const all = modelGroups(config, apiModels, models).flatMap((group) => group.models);
-    const named = (choice: ModelChoice) => `${choiceLabel(choice)} ${choice.model}`.toLowerCase();
-    const choice =
-      all.find(
-        (item) => choiceLabel(item).toLowerCase() === needle || item.model.toLowerCase() === needle,
-      ) ?? all.find((item) => named(item).includes(needle));
-    if (!choice) {
-      toast("error", `Aucun model ne correspond à « ${query} ».`);
-      return;
-    }
-    if (await selectModel(id, choice)) {
-      toast("success", `Model de cette conversation : ${choiceLabel(choice)}.`);
-    }
-  };
-
-  /** Changes the effort of one conversation, by name or by its first letters. */
-  const switchEffort = async (id: string, query: string) => {
-    if (!config) return;
-    const own = settingsOf(config, run.view(id).session?.choice);
-    const levels = effortsOf(own, apiModels);
-    const current = own.agent.reasoning_effort;
-    const label = (level: string) => EFFORTS.find((item) => item.id === level)?.label ?? level;
-    const needle = query.trim().toLowerCase();
-    if (!needle) {
-      toast("info", `Effort : ${label(current)}. Niveaux : ${levels.join(", ")}.`);
-      return;
-    }
-    const found =
-      EFFORTS.find((item) => item.id === needle || item.label.toLowerCase() === needle)?.id ??
-      levels.find((level) => level.startsWith(needle));
-    if (!found || !levels.includes(found)) {
-      toast(
-        "error",
-        `Niveau inconnu pour ce model : « ${query} ». Disponibles : ${levels.join(", ")}.`,
-      );
-      return;
-    }
-    if (await keepModel(id, { ...own, agent: { ...own.agent, reasoning_effort: found } })) {
-      toast("success", `Effort : ${label(found)}.`);
-    }
-  };
-
-  /** A slash command that acts on the conversation without sending a message. True when it did. */
-  const runCommand = (id: string, text: string): boolean => {
-    const [word, ...rest] = text.split(/\s+/);
-    const command = word.toLowerCase();
-    const arg = rest.join(" ").trim();
-    if (command === "/help") {
-      setHelpOpen(true);
-      return true;
-    }
-    if (command === "/stats") {
-      void showStats(id);
-      return true;
-    }
-    if (command === "/compact") {
-      void compactNow(id, arg);
-      return true;
-    }
-    if (command === "/model") {
-      void switchModel(id, arg);
-      return true;
-    }
-    if (command === "/effort") {
-      void switchEffort(id, arg);
-      return true;
-    }
-    if (command === "/goal" && !arg) {
-      const goal = run.view(id).session?.goal;
-      toast(
-        "info",
-        goal
-          ? `Objectif : ${goal}`
-          : "Aucun objectif défini. Écris /goal <objectif> pour en fixer un.",
-      );
-      return true;
-    }
-    return false;
-  };
+  const runCommand = useCommands({
+    config,
+    run,
+    toast,
+    models,
+    apiModels,
+    settingsOf,
+    selectModel,
+    keepModel,
+    showHelp: () => setHelpOpen(true),
+  });
 
   const send = (id: string) => {
     const text = (drafts[id] ?? "").trim();
@@ -851,219 +524,33 @@ export default function App() {
 
   const usesApi = mine.model.provider === "api";
 
-  /** Why a conversation with these settings cannot send, null when it can, and how to fix it. */
-  const readiness = (own: Config) => {
-    const usesApi = own.model.provider === "api";
-    const settings = { action: "Ouvrir les réglages", run: () => setSettingsTab("models") };
-    if (usesApi && !activeProfile(own)) {
-      return {
-        blocked: "Choisis un autre model pour écrire",
-        notice: { text: "La connexion de cette conversation n'existe plus.", ...settings },
-      };
-    }
-    if (!usesApi && own.model_path && own.model_path !== config.model_path) {
-      const model = own.model_path;
-      return {
-        blocked: "Charge son model, ou choisis-en un autre, pour écrire",
-        notice: {
-          text: `Cette conversation utilise ${activeModelName(own)}, qui n'est pas chargé.`,
-          action: "Charger ce model",
-          run: () => void loadLocal({ ...config, model_path: model }),
-        },
-      };
-    }
-    if (isModelMissing(own, appInfo)) {
-      return usesApi
-        ? {
-            blocked: "Complète le profil API dans les réglages pour écrire",
-            notice: {
-              text: "Le profil API est incomplet : il manque l'adresse ou le model.",
-              ...settings,
-            },
-          }
-        : {
-            blocked: "Choisis un model dans les réglages pour écrire",
-            notice: { text: "Aucun model local n'est sélectionné.", ...settings },
-          };
-    }
-    // An unloaded model comes back with the message itself.
-    if (usesApi || server?.state === "running") return { blocked: null, notice: null };
-    if (server?.state === "starting")
-      return { blocked: "Le model charge, encore un instant", notice: null };
-    const blocked = server?.unloaded ? null : "Démarre le serveur local pour écrire";
-    if (server?.state === "error") {
-      const text = "Le serveur local s'est arrêté sur une erreur.";
-      return {
-        blocked,
-        notice: { text, action: "Voir le détail", run: () => setServerOpen(true) },
-      };
-    }
-    if (server?.state === "stopped") {
-      const text = "Le serveur local est arrêté.";
-      return { blocked, notice: { text, action: "Démarrer le serveur", run: startServer } };
-    }
-    return { blocked, notice: null };
-  };
-
   /** The conversation's own folder, else its project's, else the settings'. */
   const workspaceOf = (session: Session | null) => {
     const project = config.projects.find((item) => item.name === session?.collection);
     return session?.workspace ?? (project?.workspace || config.agent.workspace);
   };
-  // Grouped in the order they show; conversations appear only once something is typed.
-  const actions: PaletteAction[] = [
-    {
-      id: "new",
-      group: "Conversation",
-      label: "Travailler dans un dossier",
-      hint: shortcut("N"),
-      run: () => void newChat(),
-    },
-    {
-      id: "new-chat",
-      group: "Conversation",
-      label: "Discuter librement, sans dossier",
-      run: () => void newChat(undefined, true),
-    },
-    // A run keeps the settings it started with: switching plan mode mid-run would only look applied.
-    ...(running
-      ? []
-      : [
-          {
-            id: "plan",
-            group: "Conversation",
-            label: config.agent.plan_mode ? "Quitter le plan mode" : "Passer en plan mode",
-            run: () =>
-              void applyConfig((current) => ({
-                ...current,
-                agent: { ...current.agent, plan_mode: !current.agent.plan_mode },
-              })),
-          },
-        ]),
-    ...(currentId && !running && run.messages.length > 0
-      ? [
-          {
-            id: "duplicate",
-            group: "Conversation",
-            label: "Dupliquer la conversation",
-            run: () => void duplicate(currentId),
-          },
-        ]
-      : []),
-    ...(currentId && session && !session.chat && !running
-      ? [
-          {
-            id: "worktree",
-            group: "Conversation",
-            label: session.worktree ? "Quitter la copie git" : "Travailler dans une copie git",
-            run: () => toggleWorktree(currentId, session.worktree),
-          },
-        ]
-      : []),
-    {
-      id: "undo",
-      group: "Conversation",
-      label: "Annuler la dernière modification de fichier",
-      run: () => void undo(),
-    },
-    ...(session?.chat
-      ? []
-      : [
-          {
-            id: "workspace",
-            group: "Conversation",
-            label: "Ouvrir le dossier de travail",
-            run: () => void openPath(workspaceOf(session), currentId),
-          },
-        ]),
-    ...(currentId
-      ? [
-          {
-            id: "terminal",
-            group: "Affichage",
-            label: terminals.includes(currentId) ? "Masquer le terminal" : "Ouvrir un terminal",
-            hint: shortcut("J"),
-            run: () => toggleTerminal(currentId),
-          },
-        ]
-      : []),
-    {
-      id: "files",
-      group: "Affichage",
-      label: "Afficher les fichiers du dossier",
-      run: () => setPanel("files"),
-    },
-    {
-      id: "activity",
-      group: "Affichage",
-      label: "Afficher l'activité de la conversation",
-      run: () => setPanel("activity"),
-    },
-    {
-      id: "page",
-      group: "Affichage",
-      label: "Afficher l'aperçu en direct",
-      run: () => setPanel("page"),
-    },
-    {
-      id: "history",
-      group: "Affichage",
-      label: "Afficher l'historique des modifications de fichiers",
-      run: () => setPanel("history"),
-    },
-    ...(session?.chat
-      ? []
-      : [
-          {
-            id: "pulls",
-            group: "Affichage",
-            label: "Afficher les pull requests",
-            run: () => setPanel("pulls"),
-          },
-        ]),
-    {
-      id: "sidebar",
-      group: "Affichage",
-      label: sidebarHidden ? "Afficher les conversations" : "Masquer les conversations",
-      hint: shortcut("B"),
-      run: () => setSidebarHidden((value) => !value),
-    },
-    ...(["system", "light", "dark"] as const).map((theme) => ({
-      id: `theme-${theme}`,
-      group: "Affichage",
-      label: `Thème ${theme === "system" ? "du système" : theme === "light" ? "clair" : "sombre"}`,
-      hint: config.ui.theme === theme ? "Actuel" : undefined,
-      run: () => void applyConfig((current) => ({ ...current, ui: { ...current.ui, theme } })),
-    })),
-    {
-      id: "settings",
-      group: "Réglages",
-      label: "Ouvrir les réglages",
-      hint: shortcut(","),
-      run: () => setSettingsTab("models"),
-    },
-    {
-      id: "tools",
-      group: "Réglages",
-      label: "Choisir les tools de l'agent",
-      run: () => setSettingsTab("tools"),
-    },
-    {
-      id: "server",
-      group: "Réglages",
-      label: "Ouvrir le serveur local",
-      run: () => setServerOpen(true),
-    },
-    ...sessions
-      .filter((item) => item.id !== currentId)
-      .map((item) => ({
-        id: `session-${item.id}`,
-        group: "Conversations",
-        label: item.title,
-        searchOnly: true,
-        run: () => selectSession(item.id),
-      })),
-  ];
+  const actions = paletteActions({
+    config,
+    session,
+    sessions,
+    currentId,
+    running,
+    hasMessages: run.messages.length > 0,
+    terminal: currentId !== null && terminals.includes(currentId),
+    sidebarHidden,
+    newChat: (free) => void newChat(undefined, free || undefined),
+    applyConfig,
+    duplicate: () => currentId && void duplicate(currentId),
+    toggleWorktree: () => currentId && toggleWorktree(currentId, session?.worktree),
+    undo: () => void undo(),
+    openWorkspace: () => void openPath(workspaceOf(session), currentId),
+    toggleTerminal: () => currentId && toggleTerminal(currentId),
+    toggleSidebar: () => setSidebarHidden((value) => !value),
+    setPanel,
+    setSettingsTab,
+    openServer: () => setServerOpen(true),
+    selectSession: (id) => void selectSession(id),
+  });
 
   /** One conversation on screen: its bar, its messages, where to write. */
   const { runs } = run;
@@ -1072,7 +559,16 @@ export default function App() {
     const run = viewOf(id);
     const { session, running } = run;
     const own = settingsOf(config, session?.choice);
-    const { blocked, notice: problem } = readiness(own);
+    const { blocked, notice: problem } = readiness(
+      own,
+      { config, server, appInfo },
+      {
+        openModels: () => setSettingsTab("models"),
+        loadModel: (path) => void loadLocal({ ...config, model_path: path }, busy),
+        openServer: () => setServerOpen(true),
+        startServer,
+      },
+    );
     const claude = own.model.provider === "api" && isClaudeCode(own, own.model.active_profile);
     const cold = !running && claude ? coldTokens(session, Date.now()) : 0;
     const model = activeProfile(own)?.model;
@@ -1153,7 +649,7 @@ export default function App() {
             onOpenPath={openPathIn[id ?? ""]}
             onShowPage={showPage}
             onUndo={undoWork}
-            onRewind={id ? (message) => void rewind(id, message) : undefined}
+            onRewind={id ? (message) => void rewindTo(id, message) : undefined}
             onBranch={id ? (message) => void branch(id, message) : undefined}
             onRegenerate={run.regenerate}
             onDismissError={() => run.setError(null)}

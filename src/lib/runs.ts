@@ -3,7 +3,7 @@ import { activeProfile } from "./format";
 import { isClaudeCode, isLocalUrl, LOCAL } from "./models";
 
 /** Conversations an API answers at once; the backend holds the same limit. */
-export const MAX_API_RUNS = 4;
+const MAX_API_RUNS = 4;
 
 /** Claude keeps what it read for an hour, then reads it all again at full price. */
 const COLD_AFTER = 60 * 60_000;

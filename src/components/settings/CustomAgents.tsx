@@ -1,10 +1,9 @@
 import { Plus, Trash2 } from "lucide-react";
 import type { ApiProbe, CustomAgent } from "../../lib/types";
 import { EFFORTS } from "../../lib/efforts";
-import { choiceLabel, isClaudeCode, modelGroups, subagentAllowed } from "../../lib/models";
+import { isClaudeCode, modelGroups, subagentAllowed } from "../../lib/models";
+import { ModelSelect } from "./ModelSelect";
 import { Field, Section, Toggle, patchAgent, type TabProps } from "./fields";
-
-const keyOf = (item: { profile: string; model: string }) => `${item.profile} ${item.model}`;
 
 /** Sub-agents with a role of their own, which the agent picks by name. */
 export function CustomAgents({
@@ -21,7 +20,6 @@ export function CustomAgents({
       models: group.models.filter((item) => subagentAllowed(draft, group, item.model)),
     }))
     .filter((group) => group.models.length > 0);
-  const choices = groups.flatMap((group) => group.models);
 
   return (
     <Section
@@ -31,7 +29,6 @@ export function CustomAgents({
       {agents.map((agent, index) => {
         const change = (patch: Partial<CustomAgent>) =>
           set(agents.map((item, at) => (at === index ? { ...item, ...patch } : item)));
-        const known = !agent.model || choices.some((item) => keyOf(item) === keyOf(agent));
         return (
           <div
             className="editor"
@@ -69,25 +66,14 @@ export function CustomAgents({
             </Field>
             <div className="grid">
               <Field label="Model">
-                <select
-                  value={agent.model ? keyOf(agent) : ""}
-                  onChange={(event) => {
-                    const pick = choices.find((item) => keyOf(item) === event.target.value);
-                    change({ profile: pick?.profile ?? "", model: pick?.model ?? "" });
-                  }}
-                >
-                  <option value="">Au choix de l'agent</option>
-                  {!known && <option value={keyOf(agent)}>{agent.model} (indisponible)</option>}
-                  {groups.map((group) => (
-                    <optgroup key={group.id} label={group.name}>
-                      {group.models.map((item) => (
-                        <option key={keyOf(item)} value={keyOf(item)}>
-                          {choiceLabel(item)}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
+                <ModelSelect
+                  value={agent.model ? agent : null}
+                  groups={groups}
+                  empty="Au choix de l'agent"
+                  onChange={(pick) =>
+                    change({ profile: pick?.profile ?? "", model: pick?.model ?? "" })
+                  }
+                />
               </Field>
               <Field label="Effort">
                 <select

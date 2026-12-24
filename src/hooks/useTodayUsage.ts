@@ -33,7 +33,7 @@ export function useTodayUsage(profileId: string | null, tick: number): TodayUsag
 }
 
 /** The day's counters of a connection, as the sidebar shows them. */
-export function todayOf(summary: UsageSummary): TodayUsage {
+function todayOf(summary: UsageSummary): TodayUsage {
   const { counters, cost } = periodTotals(summary, "today");
   return {
     tokens: counters.input + counters.cached + counters.output,

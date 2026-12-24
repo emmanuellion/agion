@@ -5,7 +5,7 @@ description = "Agion — assistant local Olala (llama.cpp)"
 authors = ["Agion"]
 edition = "2021"
 default-run = "agion"
-rust-version = "1.77"
+rust-version = "1.83"
 license = "MIT"
 
 [lib]
@@ -85,3 +85,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 # Also in the tree through tauri: the text recognition built into Windows.
 windows = { version = "0.62", features = ["Foundation", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }
+
+# Backtraces keep their lines; the tests link with a quarter of the memory.
+[profile.dev]
+debug = "line-tables-only"

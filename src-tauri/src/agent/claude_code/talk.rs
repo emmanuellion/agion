@@ -1,0 +1,514 @@
+//! Follows one running conversation with the claude program.
+
+use super::*;
+
+pub(super) struct Talk<'a, 'c> {
+    pub(super) host: &'a dyn AgentHost,
+    pub(super) crew: Option<&'a Crew<'c>>,
+    /// What was sent and not read yet. The request is in the conversation
+    /// already; what the user wrote since joins it once read.
+    pub(super) unread: Vec<(String, Option<Message>)>,
+    /// Where the request starts, for one that is never read.
+    pub(super) from: usize,
+    /// The last thing it did was to answer.
+    pub(super) answered: bool,
+    /// When the limit of the account ends, once reached.
+    pub(super) limited: Option<i64>,
+    pub(super) cfg: &'a Config,
+    pub(super) tools: ToolContext,
+    pub(super) turn: Turn,
+    /// When each call started.
+    pub(super) started: std::collections::HashMap<String, Instant>,
+    /// What its sub-agents do, by the call that started each.
+    pub(super) agents: std::collections::HashMap<String, Vec<Value>>,
+    pub(super) steps: u32,
+    /// Tokens in the context at the last answer.
+    pub(super) context: usize,
+}
+
+impl Talk<'_, '_> {
+    /// Sends the request and follows the work until its result.
+    pub(super) async fn hold(
+        &mut self,
+        session: &mut Session,
+        request: &str,
+        text: &str,
+        mut input: impl AsyncWrite + Unpin,
+        output: impl AsyncBufRead + Unpin,
+    ) -> Result<Usage, AgentError> {
+        let gone = |error: std::io::Error| AgentError::Llm(LlmError::Stream(error.to_string()));
+        let reviewer = super::super::reviewer::Reviewer::new(self.cfg, session);
+        // A closed input is told better by the output, or by its absence.
+        let _ = send(&mut input, hello(self.crew.is_some(), &self.tools.hooks, reviewer.is_some())).await;
+        let _ = send(&mut input, user_line(request, text)).await;
+        self.unread.push((request.into(), None));
+        let crew = self.crew;
+        let session_id = session.id.clone();
+        let ctx = Arc::new(self.tools.clone());
+        let end_hooks = Arc::new(tokio::sync::Mutex::new(AtEnd::new(reviewer)));
+        // What takes time, each with the answer it ends on, and a failed hook.
+        let mut missions: FuturesUnordered<BoxFuture<'_, (Value, Value, Option<Failure>)>> = FuturesUnordered::new();
+        let mut usage = Usage::default();
+        let mut lost: Option<Instant> = None;
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
+        let mut lines = output.lines();
+        loop {
+            let line = tokio::select! {
+                line = lines.next_line() => line.map_err(gone)?,
+                Some((id, answer, failure)) = missions.next(), if !missions.is_empty() => {
+                    if let Some(failure) = failure {
+                        self.flush(session).await;
+                        tell_hook(self.host, session, &failure, failure.again).await;
+                    }
+                    let _ = send(&mut input, answer_line(&id, answer)).await;
+                    continue;
+                }
+                _ = tick.tick() => {
+                    // Written while it works: it reads them at its next step.
+                    for message in self.host.take_messages() {
+                        let id = uuid::Uuid::new_v4().to_string();
+                        let said = said(&message, &self.tools.data_dir, &self.cfg.agent.enabled_skills);
+                        let _ = send(&mut input, user_line(&id, &said)).await;
+                        self.unread.push((id, Some(message)));
+                    }
+                    if lost.is_some_and(|since| since.elapsed() > LOST) {
+                        return Err(failed("il n'a pas lu ton message. Relance-le."));
+                    }
+                    continue;
+                }
+            };
+            let Some(line) = line else { break };
+            let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
+            lost = None;
+            let main = event["parent_tool_use_id"].is_null();
+            match event["type"].as_str().unwrap_or_default() {
+                "system" => self.system(session, &event),
+                "stream_event" if main => self.stream(session, &event["event"]).await,
+                "assistant" if main => self.blocks(&event["message"]),
+                "user" if event["isReplay"] == true => self.read(session, &event["uuid"]).await,
+                "user" if main => {
+                    self.flush(session).await;
+                    self.results(session, &event).await;
+                }
+                "control_request" if event["request"]["subtype"] == "can_use_tool" => {
+                    self.flush(session).await;
+                    let answer = self.permission(session, &event["request"]).await?;
+                    let _ = send(&mut input, answer_line(&event["request_id"], answer)).await;
+                }
+                "control_request" if event["request"]["subtype"] == "mcp_message" => {
+                    let Some(crew) = crew else { continue };
+                    let (id, message) = (event["request_id"].clone(), event["request"]["message"].clone());
+                    if message["method"] == "tools/call" {
+                        self.flush(session).await;
+                        let session_id = session_id.clone();
+                        missions.push(Box::pin(async move {
+                            let answer = crew.mission(&session_id, &message).await;
+                            (id, json!({"mcp_response": answer}), None)
+                        }));
+                    } else {
+                        let _ = send(&mut input, answer_line(&id, json!({"mcp_response": crew.answer(&message)}))).await;
+                    }
+                }
+                "control_request" if event["request"]["subtype"] == "hook_callback" => {
+                    let (id, request) = (event["request_id"].clone(), &event["request"]);
+                    let ctx = ctx.clone();
+                    if request["callback_id"] == ON_END {
+                        let end_hooks = end_hooks.clone();
+                        missions.push(Box::pin(async move {
+                            let failure = end_hooks.lock().await.run(&ctx).await;
+                            let answer = match &failure {
+                                Some(failure) if failure.again => json!({"decision": "block", "reason": failure.message}),
+                                _ => json!({}),
+                            };
+                            (id, answer, failure)
+                        }));
+                    } else if request["callback_id"] == ON_ACT {
+                        let (name, args) = translated(request["input"]["tool_name"].as_str().unwrap_or_default(), &request["input"]["tool_input"]);
+                        missions.push(Box::pin(async move {
+                            // One Agion does not know may change something, those of a server first.
+                            let known = ToolRegistry::find(&name).is_some();
+                            let acts = name != DELEGATE && if known { ToolRegistry::mutates(&ctx, &name, &args) } else { name.starts_with("mcp__") };
+                            let blocked = if acts { hooks::before_action(&ctx, &name, &args).await } else { None };
+                            let answer = blocked.map_or(json!({}), |reason| {
+                                json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}})
+                            });
+                            (id, answer, None)
+                        }));
+                    } else {
+                        let input = &request["input"]["tool_input"];
+                        let path = input["file_path"].as_str().or(input["notebook_path"].as_str());
+                        let files: Vec<PathBuf> = path.map(PathBuf::from).into_iter().collect();
+                        missions.push(Box::pin(async move {
+                            let told = hooks::after_change(&ctx, &files).await;
+                            let answer = match told.is_empty() {
+                                true => json!({}),
+                                false => json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": told.join("\n\n")}}),
+                            };
+                            (id, answer, None)
+                        }));
+                    }
+                }
+                "assistant" | "user" if !main => self.sub_agent(session, &event),
+                "rate_limit_event" if event["rate_limit_info"]["status"] == "rejected" => {
+                    self.limited = event["rate_limit_info"]["resetsAt"].as_i64();
+                }
+                "result" => {
+                    self.flush(session).await;
+                    usage.add(self.ended(session, &event)?);
+                    // It first ends what a cut background task left, or a message
+                    // came too late for this answer: the user's own is next.
+                    if !self.unread.is_empty() {
+                        lost = Some(Instant::now());
+                        continue;
+                    }
+                    if !self.answered {
+                        let text = event["result"].as_str().unwrap_or_default().trim();
+                        if text.is_empty() {
+                            return Err(failed("il a fini sans rien répondre. Relance ta demande."));
+                        }
+                        self.turn.text = text.into();
+                        self.flush(session).await;
+                    }
+                    return Ok(usage);
+                }
+                _ => {}
+            }
+        }
+        Err(AgentError::Llm(LlmError::Stream("fin inattendue".into())))
+    }
+
+    /// It read a message: one the user wrote meanwhile takes its place here.
+    pub(super) async fn read(&mut self, session: &mut Session, id: &Value) {
+        let Some(at) = self.unread.iter().position(|(sent, _)| id == sent.as_str()) else { return };
+        let (_, message) = self.unread.remove(at);
+        self.flush(session).await;
+        self.answered = false;
+        if let Some(message) = message {
+            session.messages.push(message.clone());
+            self.host.emit(AgentEvent::Message { session_id: session.id.clone(), message });
+        }
+        self.save(session).await;
+    }
+
+    /// How much of the conversation it knows.
+    pub(super) fn seen(&self, session: &Session) -> usize {
+        let unread = self.unread.iter().any(|(_, message)| message.is_none());
+        if unread { self.from } else { session.messages.len() }
+    }
+
+    pub(super) fn system(&self, session: &mut Session, event: &Value) {
+        let activity = match event["subtype"].as_str().unwrap_or_default() {
+            "init" => {
+                if let Some(id) = event["session_id"].as_str() {
+                    let seen = self.seen(session);
+                    let tokens = session.claude.as_ref().map_or(0, |claude| claude.tokens);
+                    session.claude = Some(ClaudeSession { id: id.into(), seen, folder: self.cfg.agent.workspace.clone(), tokens });
+                }
+                return;
+            }
+            "status" if event["status"] == "compacting" => "Claude Code résume la conversation",
+            "api_retry" => "Le service ne répond pas, Claude Code réessaie",
+            _ => return,
+        };
+        self.host.emit(AgentEvent::Activity { session_id: session.id.clone(), text: activity.into() });
+    }
+
+    pub(super) async fn stream(&mut self, session: &mut Session, event: &Value) {
+        match event["type"].as_str().unwrap_or_default() {
+            "message_start" => self.steps += 1,
+            "message_stop" => self.flush(session).await,
+            "content_block_delta" => {
+                let delta = &event["delta"];
+                let (kind, text) = match delta["type"].as_str() {
+                    Some("text_delta") => ("content", &delta["text"]),
+                    Some("thinking_delta") => ("reasoning", &delta["thinking"]),
+                    _ => return,
+                };
+                let Some(text) = text.as_str().filter(|text| !text.is_empty()) else { return };
+                if kind == "content" {
+                    self.turn.partial.push_str(text);
+                }
+                self.host.emit(AgentEvent::Delta { session_id: session.id.clone(), kind: kind.into(), text: text.into() });
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes the finished blocks of an answer: they come one by one.
+    pub(super) fn blocks(&mut self, message: &Value) {
+        // What it says of an error in place of the model: the result has it too.
+        if message["model"] == "<synthetic>" {
+            return;
+        }
+        let used = &message["usage"];
+        let fields = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"];
+        self.context = fields.iter().filter_map(|field| used[*field].as_u64()).sum::<u64>() as usize;
+        for block in message["content"].as_array().into_iter().flatten() {
+            match block["type"].as_str() {
+                Some("text") => self.turn.text.push_str(block["text"].as_str().unwrap_or_default()),
+                Some("tool_use") => {
+                    let (name, args) = translated(block["name"].as_str().unwrap_or_default(), &block["input"]);
+                    let id = block["id"].as_str().unwrap_or_default();
+                    self.turn.calls.push(ToolCall::new(id.into(), name, args.to_string()));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Tells what a sub-agent of Claude Code does, as for one of Agion's.
+    pub(super) fn sub_agent(&mut self, session: &Session, event: &Value) {
+        let Some(parent) = event["parent_tool_use_id"].as_str() else { return };
+        let session_id = session.id.clone();
+        for block in event["message"]["content"].as_array().into_iter().flatten() {
+            let steps = self.agents.entry(parent.into()).or_default();
+            let told = match block["type"].as_str() {
+                Some("text") if event["type"] == "assistant" => AgentEvent::Delta {
+                    session_id: session_id.clone(),
+                    kind: "content".into(),
+                    text: block["text"].as_str().unwrap_or_default().into(),
+                },
+                Some("tool_use") => {
+                    let (name, args) = translated(block["name"].as_str().unwrap_or_default(), &block["input"]);
+                    let assessment = assess(&self.tools, &name, &args);
+                    steps.push(json!({
+                        "id": block["id"], "summary": assessment.summary, "risk": assessment.risk,
+                        "at": crate::sessions::now_ms(), "duration_ms": 0, "is_error": false,
+                    }));
+                    AgentEvent::ToolStarted {
+                        session_id: session_id.clone(),
+                        call_id: block["id"].as_str().unwrap_or_default().into(),
+                        name,
+                        args,
+                        risk: assessment.risk,
+                        summary: assessment.summary,
+                        needs_approval: false,
+                    }
+                }
+                Some("tool_result") => {
+                    let Some(step) = steps.iter_mut().find(|step| step["id"] == block["tool_use_id"]) else { continue };
+                    let failed = block["is_error"] == true;
+                    let duration = (crate::sessions::now_ms() - step["at"].as_i64().unwrap_or(0)).max(0);
+                    step["duration_ms"] = json!(duration);
+                    step["is_error"] = json!(failed);
+                    AgentEvent::ToolFinished {
+                        session_id: session_id.clone(),
+                        call_id: block["tool_use_id"].as_str().unwrap_or_default().into(),
+                        name: String::new(),
+                        ok: !failed,
+                        duration_ms: duration as u64,
+                        output: String::new(),
+                        summary: step["summary"].as_str().unwrap_or_default().into(),
+                    }
+                }
+                _ => continue,
+            };
+            self.host.emit(AgentEvent::SubAgent { session_id: session_id.clone(), call_id: parent.into(), event: Box::new(told) });
+        }
+    }
+
+    /// Files what was written as a message, and shows the calls it makes.
+    pub(super) async fn flush(&mut self, session: &mut Session) {
+        let turn = std::mem::take(&mut self.turn);
+        if turn.text.is_empty() && turn.calls.is_empty() {
+            self.turn.partial = turn.partial;
+            return;
+        }
+        let text = Some(turn.text).filter(|text| !text.is_empty());
+        self.answered = text.is_some() && turn.calls.is_empty();
+        let message = Message::assistant(text, None, turn.calls.clone());
+        session.messages.push(message.clone());
+        self.host.emit(AgentEvent::Message { session_id: session.id.clone(), message });
+        for call in turn.calls {
+            let args = parse_tool_args(&call.function.arguments).unwrap_or_default();
+            let assessment = assess(&self.tools, &call.function.name, &args);
+            self.started.insert(call.id.clone(), Instant::now());
+            self.host.emit(AgentEvent::ToolStarted {
+                session_id: session.id.clone(),
+                call_id: call.id,
+                name: call.function.name,
+                args,
+                risk: assessment.risk,
+                summary: assessment.summary,
+                needs_approval: false,
+            });
+        }
+        self.save(session).await;
+    }
+
+    pub(super) async fn save(&self, session: &mut Session) {
+        let seen = self.seen(session);
+        if let Some(claude) = &mut session.claude {
+            claude.seen = seen;
+            if self.context > 0 {
+                claude.tokens = self.context;
+            }
+        }
+        self.host.persist(session).await;
+    }
+
+    pub(super) async fn results(&mut self, session: &mut Session, event: &Value) {
+        for block in event["message"]["content"].as_array().into_iter().flatten() {
+            let Some(call) = block["tool_use_id"].as_str().and_then(|id| open_call(session, id)) else { continue };
+            let args = parse_tool_args(&call.function.arguments).unwrap_or_default();
+            let result = result_of(&self.tools, &call.function.name, &args, block, &event["tool_use_result"]);
+            self.done(session, call, args, result).await;
+        }
+    }
+
+    pub(super) async fn done(&mut self, session: &mut Session, call: ToolCall, args: Value, result: ToolResult) {
+        let assessment = assess(&self.tools, &call.function.name, &args);
+        let started = self.started.remove(&call.id);
+        let id = call.id.clone();
+        let mission = self.crew.and_then(|crew| crew.run.missions.lock().unwrap_or_else(|e| e.into_inner()).remove(&id));
+        if let Some(mission) = &mission {
+            session.usage.add(mission.usage);
+        }
+        let done = Done {
+            call_id: call.id,
+            name: call.function.name,
+            args,
+            result,
+            risk: assessment.risk,
+            summary: assessment.summary,
+            duration_ms: started.map_or(0, |started| started.elapsed().as_millis() as u64),
+            agent: mission.map(|mission| mission.told).or_else(|| {
+                let steps = self.agents.remove(&id)?;
+                Some(json!({"started_at": steps.first().map(|step| step["at"].clone()), "steps": steps}))
+            }),
+        };
+        finish(self.host, session, done).await;
+        // Next to its call, which another model wants there: this one may have
+        // written more in the meantime.
+        let holds = |message: &Message| message.tool_calls.iter().flatten().any(|call| call.id == id);
+        if let (Some(at), Some(last)) = (session.messages.iter().rposition(holds), session.messages.pop()) {
+            let results = session.messages[at + 1..].iter().take_while(|message| message.role == "tool").count();
+            session.messages.insert(at + 1 + results, last);
+        }
+    }
+
+    /// Whether Claude Code may make a call, by Agion's rules, then by the user.
+    pub(super) async fn permission(&mut self, session: &Session, request: &Value) -> Result<Value, AgentError> {
+        let refused = |message: &str| json!({"behavior": "deny", "message": message});
+        let (name, args) = translated(request["tool_name"].as_str().unwrap_or_default(), &request["input"]);
+        let known = ToolRegistry::find(&name).is_some();
+        let assessment = assess(&self.tools, &name, &args);
+        if let Some(reason) = &assessment.invalid {
+            return Ok(refused(reason));
+        }
+        // It asks for what it does not know to be harmless.
+        let mutates = if known { ToolRegistry::mutates(&self.tools, &name, &args) } else { true };
+        if self.cfg.agent.plan_mode && mutates {
+            return Ok(refused("Mode plan actif : décris cette action dans le plan au lieu de l'exécuter."));
+        }
+        let agent = &self.cfg.agent;
+        let risk = if known { assessment.risk } else { Risk::Write };
+        // The sandbox stood for the user's approval, and it does not hold Claude Code.
+        let uncontained = agent.sandbox_enabled && risk == Risk::Shell;
+        let mut asks = should_ask(agent.approval_mode, risk) || uncontained;
+        let rule = (asks && agent.approval_mode != ApprovalMode::AlwaysAsk)
+            .then(|| ToolRegistry::allow_rule(&self.tools, &name, &args, &assessment))
+            .flatten();
+        if let Some(rule) = &rule {
+            asks = !self.host.always_allowed(rule).await;
+        }
+        if asks {
+            let approval = ApprovalRequest {
+                session_id: session.id.clone(),
+                call_id: uuid::Uuid::new_v4().to_string(),
+                name: name.clone(),
+                args: args.clone(),
+                risk,
+                summary: assessment.summary.clone(),
+                reason: "Claude Code attend ton accord.".into(),
+                always: rule,
+            };
+            let allowed = ask(self.host, approval, Vec::new()).await.is_some();
+            if self.host.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            if self.host.unanswered() {
+                return Err(AgentError::Unanswered(assessment.summary));
+            }
+            if !allowed {
+                return Ok(refused("L'utilisateur a refusé cette action. N'insiste pas : explique ce que tu voulais faire ou propose autre chose."));
+            }
+        }
+        self.keep_copy(&name, &args);
+        Ok(json!({"behavior": "allow", "updatedInput": request["input"]}))
+    }
+
+    /// Saves what the call is about to change, as Agion's own tools do.
+    pub(super) fn keep_copy(&self, name: &str, args: &Value) {
+        match name {
+            "write_file" | "edit_file" => {
+                if let Some(path) = args["path"].as_str() {
+                    self.tools.backup(&[Path::new(path)], "modification par Claude Code");
+                }
+            }
+            "run_command" if !self.tools.data_dir.starts_with(&self.tools.workspace) => {
+                self.tools.backup(&[&self.tools.workspace], crate::backup::SHELL);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn ended(&self, session: &mut Session, event: &Value) -> Result<Usage, AgentError> {
+        let used = |field: &str| event["usage"][field].as_u64().unwrap_or(0);
+        let (cached, written) = (used("cache_read_input_tokens"), used("cache_creation_input_tokens"));
+        let prompt = used("input_tokens") + cached + written;
+        let usage = Usage {
+            prompt_tokens: prompt,
+            completion_tokens: used("output_tokens"),
+            total_tokens: prompt + used("output_tokens"),
+            cached_tokens: cached,
+            cache_write_tokens: written,
+        };
+        session.usage.add(usage);
+        if event["is_error"] == true || event["subtype"] != "success" {
+            let errors = event["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n");
+            let why = event["result"].as_str().filter(|text| !text.is_empty()).unwrap_or(&errors);
+            if is_limit(why) {
+                return Err(AgentError::Llm(LlmError::Limit { message: why.into(), until: self.limited }));
+            }
+            return Err(failed(if why.is_empty() { "le travail s'est arrêté sur une erreur." } else { why }));
+        }
+        let window = event["modelUsage"].as_object().into_iter().flatten().filter_map(|(_, model)| model["contextWindow"].as_u64()).max();
+        if let Some(window) = window.filter(|_| self.context > 0) {
+            let limit = Some(self.cfg.agent.context_limit as usize).filter(|limit| *limit > 0).unwrap_or(usize::MAX);
+            self.host.emit(AgentEvent::Context { session_id: session.id.clone(), tokens: self.context, budget: limit.min(window as usize) });
+        }
+        Ok(usage)
+    }
+
+    /// Leaves a conversation any model can take over: what was shown is kept,
+    /// and each call has its result.
+    pub(super) async fn close(&mut self, session: &mut Session, broken: bool) {
+        self.flush(session).await;
+        let partial = std::mem::take(&mut self.turn.partial);
+        if broken && !partial.trim().is_empty() {
+            session.messages.push(Message::assistant(Some(partial), None, Vec::new()));
+        }
+        let open: Vec<ToolCall> = session.messages.iter().flat_map(|message| message.tool_calls.iter().flatten()).cloned().collect();
+        for call in open {
+            if open_call(session, &call.id).is_some() {
+                let args = parse_tool_args(&call.function.arguments).unwrap_or_default();
+                self.done(session, call, args, ToolResult::error("appel interrompu")).await;
+            }
+        }
+        session.touch();
+        self.save(session).await;
+    }
+}
+
+pub(super) fn answer_line(id: &Value, response: Value) -> Value {
+    json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": response}})
+}
+
+/// The call `id`, as long as it has no result.
+pub(super) fn open_call(session: &Session, id: &str) -> Option<ToolCall> {
+    if session.messages.iter().any(|message| message.tool_call_id.as_deref() == Some(id)) {
+        return None;
+    }
+    session.messages.iter().rev().flat_map(|message| message.tool_calls.iter().flatten()).find(|call| call.id == id).cloned()
+}
