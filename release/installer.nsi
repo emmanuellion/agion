@@ -3,7 +3,7 @@ Unicode true
 !include "LogicLib.nsh"
 
 !define APPNAME "Agion"
-!define APPVERSION "0.1.0"
+!define APPVERSION "0.3.0"
 !define PUBLISHER "Agion"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Agion"
 

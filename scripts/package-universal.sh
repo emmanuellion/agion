@@ -55,7 +55,7 @@ AGION — Distribution macOS + Windows
 Les outils Word/Excel/PowerPoint sont prêts sans installation : le runtime
 Python 3.12 et les bibliothèques Office sont inclus dans l'application.
 
-Si le modèle n'est pas détecté : Réglages > Modèle & serveur > Parcourir.
+Si le modèle n'est pas détecté : Réglages > Models > Parcourir.
 
 Configuration incluse : Olala 7A1B q5_k_m, CPU, ~5,6 Gio.
 - macOS 14+ Apple Silicon, 8 Go minimum (mode faible RAM auto).

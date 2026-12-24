@@ -624,3 +624,43 @@ test("a pair comes back at the next start, and a drag outside changes nothing", 
   expect(screen.getAllByRole("main")).toHaveLength(2);
   localStorage.clear();
 });
+
+test("going back to a message returns its text, once confirmed", async () => {
+  backend.get_session = withPage;
+  backend.list_backups = () => [];
+  backend.rewind_session = () => SESSION;
+  const field = await opened();
+  const text = withPage().messages[0].content;
+  fireEvent.click(await screen.findByRole("button", { name: "Revenir ici" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(called("rewind_session")).toHaveLength(0);
+  backend.get_session = () => SESSION;
+  fireEvent.click(within(dialog).getByRole("button", { name: "Revenir ici" }));
+  await waitFor(() => expect(field.value).toBe(text));
+  expect(called("rewind_session")[0][1]).toEqual({
+    id: "a",
+    messageId: withPage().messages[0].id,
+  });
+});
+
+test("a conversation is duplicated from a message, and the copy opens", async () => {
+  backend.get_session = ({ id }) => ({ ...withPage(), id: id as string });
+  backend.list_backups = () => [];
+  backend.duplicate_session = () => ({ ...withPage(), id: "copie" });
+  await opened();
+  fireEvent.click(await screen.findByRole("button", { name: "Dupliquer d'ici" }));
+  await waitFor(() => expect(called("get_session").at(-1)![1]).toEqual({ id: "copie" }));
+  expect(called("duplicate_session")[0][1]).toEqual({ id: "a", before: withPage().messages[0].id });
+});
+
+test("a conversation moves to its own git copy once confirmed", async () => {
+  backend.start_worktree = () => ({ ...SESSION, worktree: "/copies/a", branch: "agion/a" });
+  await opened();
+  fireEvent.click(screen.getByTitle("Dossier de travail"));
+  fireEvent.click(screen.getByRole("button", { name: "Travailler dans une copie git" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(called("start_worktree")).toHaveLength(0);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Créer la copie" }));
+  await screen.findByText("La conversation travaille dans sa copie.");
+  expect(called("start_worktree")[0][1]).toEqual({ id: "a" });
+});

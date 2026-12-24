@@ -131,7 +131,7 @@ Les arguments complets ne sont pas journalisés (seulement le résumé et une so
 - Une variable attendue par un serveur vient seulement de ce que tu saisis pour ce plugin, jamais de l'environnement de l'ordinateur.
 - L'agent lit les fichiers d'un plugin, sans pouvoir les modifier avec ses outils de fichiers ni depuis le bac à sable.
 - Un plugin du même nom venant d'ailleurs est refusé tant que le premier n'est pas supprimé.
-- Limite : le texte d'une compétence est une consigne pour le modèle, et une mise à jour garde le plugin activé. N'installe que ce qui vient de quelqu'un de confiance.
+- Limite : le texte d'un skill est une consigne pour le modèle, et une mise à jour garde le plugin activé. N'installe que ce qui vient de quelqu'un de confiance.
 
 ### Mises à jour
 

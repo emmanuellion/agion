@@ -1009,7 +1009,7 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         group: Agent,
         risk: Read,
         requires: Skills,
-        title: "Charger la compétence",
+        title: "Charger le skill",
         subject: Some("name"),
         also: None,
         paths: &[],

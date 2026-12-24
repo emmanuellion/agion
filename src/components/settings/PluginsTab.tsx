@@ -4,7 +4,7 @@ import type { FoundPlugin, Plugin, PluginSettings } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
 import { Field, Section, Toggle, type TabProps } from "./fields";
 
-/** "3 compétences, 1 serveur MCP" */
+/** "3 skills, 1 serveur MCP" */
 function contents(plugin: Plugin): string {
   const count = (n: number, one: string, many: string) => (n ? [`${n} ${n > 1 ? many : one}`] : []);
   return [

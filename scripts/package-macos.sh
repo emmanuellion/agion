@@ -58,7 +58,7 @@ AGION — Distribution macOS (Apple Silicon)
 5. Une fois le modèle importé, tu peux supprimer ce dossier : Agion garde
    une copie (lien physique) dans ses données.
 
-Si le modèle n'est pas détecté : Réglages > Modèle & serveur > Parcourir,
+Si le modèle n'est pas détecté : Réglages > Models > Parcourir,
 puis sélectionne le fichier .gguf.
 
 Configuration incluse : Olala 7A1B q5_k_m, CPU, ~5,6 Gio.

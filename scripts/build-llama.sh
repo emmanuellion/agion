@@ -7,7 +7,8 @@
 #   JOBS=8 ./scripts/build-llama.sh
 #
 # Env:
-#   LLAMA_REPO        path to the Olala llama.cpp checkout (required)
+#   LLAMA_REPO        path to the Olala llama.cpp checkout (default: found
+#                     beside Agion, else cloned there)
 #   BUILD_DIR         build directory (default: <repo>/build-agion)
 #   TARGET            Rust target triple (default: rustc host)
 #   JOBS              parallel build jobs
@@ -30,7 +31,13 @@ if [[ -z "${LLAMA_REPO:-}" ]]; then
   done
 fi
 
-if [[ -z "${LLAMA_REPO:-}" || ! -f "$LLAMA_REPO/CMakeLists.txt" ]]; then
+if [[ -z "${LLAMA_REPO:-}" ]]; then
+  LLAMA_REPO="$ROOT/../llama.cpp-olala"
+  echo "==> Téléchargement de llama.cpp (Olala) dans $LLAMA_REPO"
+  git clone --depth 1 https://github.com/OVHai-LLM/llama.cpp "$LLAMA_REPO"
+fi
+
+if [[ ! -f "$LLAMA_REPO/CMakeLists.txt" ]]; then
   echo "Erreur : LLAMA_REPO ne pointe pas vers un checkout de llama.cpp (Olala)." >&2
   echo "Exemple : LLAMA_REPO=$HOME/Documents/git/brl/llama.cpp-olala $0" >&2
   exit 1

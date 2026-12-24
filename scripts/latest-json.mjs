@@ -21,7 +21,9 @@ export function latest(signatures, tag, repo) {
     const file = name.replace(/\.sig$/, "");
     // Agion would install it, find itself in the old version, and start again.
     if (!file.includes(`_${version}_`))
-      throw new Error(`${file} n'est pas la version ${version} : corrige tauri.conf.json ou le tag`);
+      throw new Error(
+        `${file} n'est pas la version ${version} : corrige tauri.conf.json ou le tag`,
+      );
     const targets = PLATFORMS.find(([end]) => file.endsWith(end))?.[1] ?? [];
     for (const target of targets)
       platforms[target] = {

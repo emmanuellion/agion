@@ -91,16 +91,25 @@ Run::drive
 | `state.rs` | `AppState`, chemins, chargement config/sessions |
 | `config.rs` | schéma des préférences, normalisation, découverte GGUF |
 | `terminal.rs` | terminal de l'utilisateur, un pseudo-terminal par conversation, fermé avec elle ou avec l'app |
-| `commands.rs`, `commands/` | commandes IPC, un module par domaine : `runs` (exécutions, `TauriHost`, tâches planifiées), `sessions`, `models`, `mcp`, `files`, `terminal`, `settings` |
+| `commands.rs`, `commands/` | commandes IPC, un module par domaine : `runs` (exécutions, `TauriHost`, tâches planifiées), `sessions`, `models`, `mcp`, `files`, `terminal`, `settings`, `dialog`, `pulls`, `voice`, `worktree` |
+| `commands/runs/` | `host` (pont entre la boucle et la fenêtre), `start` (préparation et lancement d'une exécution) |
+| `config/` | `models` (découverte et caractéristiques des modèles), `normalize` (valeurs corrigées à la lecture) |
 | `agent/mod.rs` | boucle agent, garde-fous, sous-agents, hôte abstrait |
+| `agent/answer.rs`, `calls.rs`, `plan.rs`, `questions.rs` | fin de réponse, exécution des appels d'outils, plan, questions à l'utilisateur |
+| `agent/delegate.rs`, `reviewer.rs` | subagents attendus ; relecteur optionnel avant la fin |
 | `agent/models.rs` | modèles proposés aux sous-agents : ceux de chaque connexion (`/models` ; au-delà de 30, celui de la connexion seulement ) et le modèle local, moins ceux que l'utilisateur exclut (`agent.subagent_models`) |
 | `agent/background.rs` | sous-agents en arrière-plan : ils vivent dans l'exécution qui les a lancés et s'arrêtent avec elle |
 | `agent/goal.rs` | objectif de la conversation (`/goal`), relancé jusqu'à ce que l'agent le dise atteint ou bloqué |
 | `agent/on_demand.rs` | outils courants envoyés en entier, les autres en une ligne avec `use_tool` ; la liste ne change pas pendant une exécution, pour garder le cache du modèle |
-| `plugins.rs` | plugins : lecture des formats, installation, ajout de leurs compétences et serveurs MCP à la configuration d'une exécution |
+| `plugins.rs` | plugins : lecture des formats, installation, ajout de leurs skills et serveurs MCP à la configuration d'une exécution |
 | `agent/prompt.rs` | prompt système, assemblé selon les outils offerts |
 | `context.rs` | comptage de tokens, compaction, écartement des vieux tours |
 | `agent/claude_code.rs` | conversations tenues par le programme Claude Code de l'utilisateur, lancé tel quel : échange en JSON par lignes, validations et copies de fichiers d'Agion, messages lus en cours de travail, `delegate` d'Agion à la place de ses propres agents, reprise |
+| `agent/claude_code/` | `program` (trouver et lancer le programme), `talk` (échange avec lui) |
+| `llm/stream.rs` | lecture du flux de réponse |
+| `mcp/transport.rs` | échange avec un serveur MCP, stdio ou HTTP |
+| `sessions/request.rs` | messages envoyés au modèle |
+| `tools/web/`, `tools/shell/jobs.rs` | moteurs de recherche, réseau et HTML ; commandes en arrière-plan |
 | `llm.rs` | client HTTP SSE, repli sur les paramètres refusés par une API |
 | `llm/messages.rs` | même client au format Messages d'Anthropic, pour les modèles servis seulement ainsi (`ApiProfile.messages_api`) |
 | `sessions.rs` | messages, budget de contexte, persistance atomique |
