@@ -74,6 +74,8 @@ if [[ -n "${LLAMA_CMAKE_ARGS:-}" ]]; then
   CMAKE_ARGS+=(${LLAMA_CMAKE_ARGS})
 fi
 
+# Same minimum as tauri.conf.json, whatever macOS builds it.
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 echo "==> Configuration de llama.cpp ($LLAMA_REPO)"
 cmake -S "$LLAMA_REPO" -B "$BUILD_DIR" "${CMAKE_ARGS[@]}"
 
