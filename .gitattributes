@@ -1,1 +1,4 @@
 *.sh text eol=lf
+# A script that starts with #! does not load with Windows line endings.
+*.mjs text eol=lf
+*.sh text eol=lf
