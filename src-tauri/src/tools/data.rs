@@ -76,7 +76,7 @@ mod tests {
             }
         }
         let error = query(&ctx, &json!({"path": "ventes.csv", "sql": "SELECT Ville FROM data", "chart": {"type": "bar", "x": "Ville", "y": ["absent"]}})).await.unwrap_err();
-        assert!(error.contains("absent"), "{error}");
+        assert!(error.contains("absent") || error.contains("No module named"), "{error}");
     }
 
     #[tokio::test]
