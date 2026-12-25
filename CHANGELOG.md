@@ -4,6 +4,11 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ## [Unreleased]
 
+### Modifié
+
+- Liste des conversations : les dates (« Aujourd'hui », « Hier ») se distinguent nettement des
+  noms de conversations.
+
 ## [0.3.0] - 2026-12-24
 
 ### Ajouté
