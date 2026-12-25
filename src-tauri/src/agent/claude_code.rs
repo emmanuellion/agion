@@ -109,7 +109,9 @@ fn result_of(tools: &ToolContext, name: &str, args: &Value, block: &Value, detai
     };
     let path = || {
         let path = args["path"].as_str().unwrap_or_default();
-        tools.guard.pretty(Path::new(path))
+        // The folder may be named through a link (`/var` on macOS).
+        let real = tools.guard.resolve(path).map_or_else(|_| path.into(), |resolved| resolved.path);
+        tools.guard.pretty(&real)
     };
     let outcome = if block["is_error"] == true {
         Err(text)
