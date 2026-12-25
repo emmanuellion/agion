@@ -16,7 +16,7 @@
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\"",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
     "prepare:python": "node scripts/stage-python.mjs",
-    "test": "vitest run"
+    "test": "vitest run --exclude \"llama.cpp-olala/**\""
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",
