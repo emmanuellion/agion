@@ -169,10 +169,8 @@ impl AtEnd {
         }
         // The copies made before each change, by the sub-agents and Claude Code too.
         let changed = crate::backup::changed_since(&ctx.data_dir, &ctx.session, self.since);
-        if changed.is_empty() {
-            return None;
-        }
-        self.since = crate::sessions::now_ms();
+        // Each copy has its own time, the last one first: the clock could give that time again.
+        self.since = changed.first()?.0 + 1;
         self.changed.extend(changed.into_iter().map(|(_, path)| path));
         let mut failed = Vec::new();
         for hook in hooks {

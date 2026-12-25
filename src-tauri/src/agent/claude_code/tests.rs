@@ -307,7 +307,7 @@ async fn the_users_rules_hold_for_claude_code() {
     let is = |(behavior, shown): (String, usize), expected: (&str, usize)| assert_eq!((behavior.as_str(), shown), expected);
     is(decided(cfg.clone(), "Bash", command.clone(), true).await, ("allow", 1));
     is(decided(cfg.clone(), "Bash", command.clone(), false).await, ("deny", 1));
-    let auto = set(&|cfg| cfg.agent.approval_mode = ApprovalMode::AutoAll);
+    let auto = set(&|cfg| (cfg.agent.approval_mode, cfg.agent.sandbox_enabled) = (ApprovalMode::AutoAll, false));
     is(decided(auto.clone(), "Bash", command.clone(), false).await, ("allow", 0));
     // The sandbox does not hold it: its commands are asked for.
     let held = set(&|cfg| (cfg.agent.approval_mode, cfg.agent.sandbox_enabled) = (ApprovalMode::AutoAll, true));
