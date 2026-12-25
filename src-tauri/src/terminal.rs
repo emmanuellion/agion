@@ -157,7 +157,11 @@ mod tests {
             }
         }
         assert!(left, "{}", String::from_utf8_lossy(&seen));
-        assert!(!terminals().contains_key("essai"));
+        // A Mac ends the output a moment before the shell itself is gone.
+        while terminals().contains_key("essai") {
+            assert!(Instant::now() < limit, "the ended terminal is still listed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(open("essai", &folder.path().join("absent"), 80, 24, |_| ()).is_err());
     }
 }
