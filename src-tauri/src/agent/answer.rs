@@ -297,7 +297,7 @@ pub(super) fn output_limit(setting: u32, window: usize, local: bool) -> u32 {
 /// Below a few milliseconds of writing, the rate says nothing.
 pub(super) fn tokens_per_second(tokens: u64, writing: Duration) -> Option<f64> {
     let seconds = writing.as_secs_f64();
-    (tokens > 0 && seconds >= 0.05).then(|| tokens as f64 / seconds)
+    (tokens > 0 && seconds >= 0.05).then_some(tokens as f64 / seconds)
 }
 
 /// The answer's text with its spacing normalised, None when empty.
