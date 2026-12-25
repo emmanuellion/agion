@@ -9,6 +9,10 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 - Liste des conversations : les dates (« Aujourd'hui », « Hier ») se distinguent nettement des
   noms de conversations.
 
+### Corrigé
+
+- Menu des efforts : la description de « Max » passe à la ligne, sans barre de défilement.
+
 ## [0.3.0] - 2026-12-24
 
 ### Ajouté
