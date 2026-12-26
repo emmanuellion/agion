@@ -95,6 +95,9 @@ function withLive(blocks: Block[], messages: Message[], agents: SubAgent[]): Blo
 
 const NO_AGENTS: SubAgent[] = [];
 
+/** Blocks shown at first, and added by each "Messages précédents": thousands make the window lag. */
+const PAGE = 80;
+
 interface Props {
   sessionId: string | null;
   messages: Message[];
@@ -151,6 +154,26 @@ export function Thread({
     return toBlocks(kept, running);
   }, [messages, running, apart]);
   const blocks = withLive(stored, messages, agents);
+  // Only the end is drawn. The start holds still while the user reads higher up,
+  // and catches up once they are back at the end.
+  const latest = Math.max(0, blocks.length - PAGE);
+  const [from, setFrom] = useState({ sessionId, at: latest });
+  if (from.sessionId !== sessionId || from.at > latest || (pinned && latest - from.at > PAGE)) {
+    setFrom({ sessionId, at: latest });
+  }
+  /** Distance to the end before earlier messages come in above: what is read stays in place. */
+  const fromEnd = useRef<number | null>(null);
+  const showEarlier = () => {
+    const el = scroller.current;
+    if (el) fromEnd.current = el.scrollHeight - el.scrollTop;
+    setPinned(false);
+    setFrom({ sessionId, at: Math.max(0, from.at - PAGE) });
+  };
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && fromEnd.current !== null) el.scrollTop = el.scrollHeight - fromEnd.current;
+    fromEnd.current = null;
+  }, [from]);
   // The conversation seen at work: only its card comes in with a movement.
   const watched = useRef<string | null>(null);
   useEffect(() => {
@@ -230,7 +253,18 @@ export function Thread({
       <div className="thread__column">
         {blocks.length === 0 && !running && !error && empty}
 
-        {blocks.map((block, index) => {
+        {from.at > 0 && (
+          <button
+            type="button"
+            className="button button--small thread__earlier"
+            onClick={showEarlier}
+          >
+            Messages précédents
+          </button>
+        )}
+
+        {blocks.slice(from.at).map((block, position) => {
+          const index = from.at + position;
           if (block.kind === "work") {
             const latest = index === blocks.length - 1;
             return (
