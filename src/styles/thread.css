@@ -24,6 +24,10 @@
   min-width: 0;
 }
 
+.thread__earlier {
+  align-self: center;
+}
+
 .turn {
   min-width: 0;
   font-size: var(--text-m);

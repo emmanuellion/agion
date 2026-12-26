@@ -89,3 +89,32 @@ test("a message of the user can be gone back to, once the agent has stopped", ()
   fireEvent.click(screen.getByRole("button", { name: "Revenir ici" }));
   expect(onRewind).toHaveBeenCalledWith(message);
 });
+
+test("a long conversation shows its end, and the messages before it when asked", () => {
+  const messages = Array.from({ length: 200 }, (_, index) => ({
+    id: `m${index}`,
+    role: "user" as const,
+    content: `message ${index}`,
+    created_at: 0,
+  }));
+  const at = (sessionId: string, count: number) => (
+    <Thread {...thread("").props} sessionId={sessionId} messages={messages.slice(0, count)} />
+  );
+  const { rerender } = render(at("a", 200));
+  expect(screen.getByText("message 199")).toBeTruthy();
+  expect(screen.queryByText("message 119")).toBeNull();
+
+  const earlier = () => fireEvent.click(screen.getByText("Messages précédents"));
+  earlier();
+  expect(screen.getByText("message 40")).toBeTruthy();
+  expect(screen.queryByText("message 39")).toBeNull();
+  earlier();
+  expect(screen.getByText("message 0")).toBeTruthy();
+  expect(screen.queryByText("Messages précédents")).toBeNull();
+
+  // Another conversation starts at its own end; a short one shows whole.
+  rerender(at("b", 200));
+  expect(screen.queryByText("message 119")).toBeNull();
+  rerender(at("b", 10));
+  expect(screen.getByText("message 0")).toBeTruthy();
+});
