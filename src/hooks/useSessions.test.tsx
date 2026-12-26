@@ -128,3 +128,17 @@ test("a slow conversation opened before a fast one does not replace it", async (
   await act(async () => slow(session("a")));
   expect(result.current.currentId).toBe("b");
 });
+
+test("the list is read again while a run lasts, so its conversation changes day", async () => {
+  vi.useFakeTimers();
+  try {
+    mocked.listSessions.mockResolvedValue([{ ...summary("a"), updated_at: 1 }]);
+    const { result } = renderHook(() => useSessions(vi.fn(), undefined));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    mocked.listSessions.mockResolvedValue([{ ...summary("a"), updated_at: 2 }]);
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(result.current.sessions[0].updated_at).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});

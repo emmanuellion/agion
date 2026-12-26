@@ -10,6 +10,7 @@ import {
   type Split,
 } from "../lib/splits";
 import { useAgentRun } from "./useAgentRun";
+import { useEvery } from "./useEvery";
 import type { PushToast } from "./useToasts";
 
 /**
@@ -27,6 +28,8 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
       .then(setSessions)
       .catch(() => undefined);
   }, []);
+  // A long run dates its conversation as it goes, and midnight moves the others to "Hier".
+  useEvery(() => api.listSessions().then(setSessions, () => undefined), 60_000, []);
   const run = useAgentRun(toast, refreshSessions);
   const { session, show, loaded, focus } = run;
   const currentId = session?.id ?? null;
