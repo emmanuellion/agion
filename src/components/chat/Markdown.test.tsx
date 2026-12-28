@@ -95,10 +95,20 @@ test("a diagram is drawn once complete, and says when it cannot be", async () =>
   expect(container.querySelector("pre")?.textContent).toContain("A-->B");
   drawn.mockResolvedValueOnce({ svg: "<svg><text>A</text></svg>" });
   rerender(<Markdown>{text}</Markdown>);
-  await waitFor(() => expect(container.querySelector("svg")).toBeTruthy());
+  await waitFor(() => expect(container.querySelector(".diagram__drawing svg")).toBeTruthy());
 
   drawn.mockRejectedValueOnce(new Error("Parse error"));
   rerender(<Markdown>{"```mermaid\ngraph ???\n```"}</Markdown>);
   await waitFor(() => expect(container.textContent).toContain("contient une erreur"));
   expect(container.querySelector("pre")?.textContent).toContain("graph ???");
+});
+
+test("one click copies a whole block, not the inline code", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  render(<Markdown>{"Avec `npm test` :\n\n```\n  ligne 1\n\nligne 2\n```"}</Markdown>);
+  fireEvent.click(screen.getByRole("button", { name: "Tout copier" }));
+  expect(await screen.findByRole("button", { name: "Copié" })).toBeTruthy();
+  expect(writeText).toHaveBeenCalledWith("  ligne 1\n\nligne 2");
+  vi.unstubAllGlobals();
 });

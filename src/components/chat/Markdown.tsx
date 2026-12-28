@@ -6,6 +6,7 @@ import type { Plugin } from "unified";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { normalizeMath } from "../../lib/math";
 import { isMedia } from "../../lib/work";
+import { CodeBlock } from "./CodeBlock";
 import { LocalMedia } from "./Media";
 
 /** Loaded at the first formula and the first diagram: most answers have none. */
@@ -229,8 +230,9 @@ export function Markdown({
       pre({ children: preChildren, node }) {
         const code = node?.children[0] as HastNode | undefined;
         const classes = code ? classesOf(code) : [];
-        const text = (code?.children?.[0]?.value ?? "").trim();
-        const plain = <pre className="code-block">{preChildren}</pre>;
+        const source = code?.children?.[0]?.value ?? "";
+        const text = source.trim();
+        const plain = <CodeBlock text={source.replace(/\n$/, "")}>{preChildren}</CodeBlock>;
         if (classes.includes("math-display")) {
           return (
             <Suspense fallback={plain}>

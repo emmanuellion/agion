@@ -3,6 +3,7 @@ import mermaid from "mermaid";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { errorMessage } from "../../lib/api";
 import { Dialog } from "../ui/Dialog";
+import { CodeBlock } from "./CodeBlock";
 
 /** The colours of the interface, which Mermaid needs as plain values. */
 function colours(): Record<string, string> {
@@ -83,11 +84,7 @@ export default function Diagram({ source }: { source: string }) {
     };
   }, [id, source, look]);
 
-  const code = (
-    <pre className="code-block">
-      <code>{source}</code>
-    </pre>
-  );
+  const code = <CodeBlock text={source} />;
   if (error) {
     return (
       <div className="diagram">

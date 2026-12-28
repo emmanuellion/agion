@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { Message } from "../../lib/types";
 import type { LiveTurn } from "../../hooks/useAgentRun";
+import { useCopy } from "../../hooks/useCopy";
 import { cn, formatTime } from "../../lib/format";
 import { canSpeak, speak, stopSpeaking, useSpeaking } from "../../lib/speech";
 import { Markdown } from "./Markdown";
@@ -530,11 +531,11 @@ const AssistantTurn = memo(function AssistantTurn({
   onOpenPath: (path: string) => void;
   onRegenerate?: () => void;
 }) {
-  const [copied, setCopied] = useState(false);
   /** Why the answer cannot be read aloud, shown for a moment. */
   const [mute, setMute] = useState<string | null>(null);
   const reading = useSpeaking() === message.id;
   const content = message.content ?? "";
+  const { copied, copy } = useCopy(content);
   // Out of sight, nothing would stop the voice any more.
   useEffect(() => () => stopSpeaking(message.id), [message.id]);
 
@@ -544,16 +545,6 @@ const AssistantTurn = memo(function AssistantTurn({
     if (!problem) return;
     setMute(problem);
     window.setTimeout(() => setMute(null), 2500);
-  };
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(content);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      /* clipboard can be unavailable */
-    }
   };
 
   return (

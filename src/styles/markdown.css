@@ -119,6 +119,18 @@ button.media {
   line-height: 1.55;
 }
 
+.code-box {
+  position: relative;
+}
+
+/* Over the text, not in it: it stays in place when a long line scrolls. */
+.code-box__copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  background: var(--surface);
+}
+
 .markdown blockquote {
   margin: 0;
   padding-left: var(--s3);
