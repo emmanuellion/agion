@@ -1,0 +1,283 @@
+diff --git a/NOUVEAUTES.md b/NOUVEAUTES.md
+new file mode 100644
+index 0000000..5a42fe2
+--- /dev/null
++++ b/NOUVEAUTES.md
+@@ -0,0 +1,4 @@
++- `bilan` : vue d'ensemble de toutes les tables
++- `remplissage` : valeurs manquantes par colonne
++- `comparer` : changements d'une table entre deux bases
++- `doublons` : valeurs présentes plusieurs fois, sans tenir compte des majuscules ni des espaces autour
+diff --git a/docs/cli.rst b/docs/cli.rst
+index 60f48a4..fcb4701 100644
+--- a/docs/cli.rst
++++ b/docs/cli.rst
+@@ -950,6 +950,20 @@ This will show the schema for every table and index in the database. To view the
+ .. note::
+     In Python: :ref:`table.schema <python_api_introspection_schema>` or :ref:`db.schema <python_api_schema>`  CLI reference: :ref:`sqlite-utils schema <cli_ref_schema>`
+ 
++.. _cli_controles:
++
++Checking tables
++===============
++
++These commands take ``--limite N`` and ``--json``:
++
++.. code-block:: bash
++
++    sqlite-utils doublons data.db villes nom
++    sqlite-utils comparer avant.db apres.db villes --cle id
++    sqlite-utils remplissage data.db villes
++    sqlite-utils bilan data.db
++
+ .. _cli_analyze_tables:
+ 
+ Analyzing tables
+diff --git a/sqlite_utils/cli.py b/sqlite_utils/cli.py
+index 2c65fdc..38e9b33 100644
+--- a/sqlite_utils/cli.py
++++ b/sqlite_utils/cli.py
+@@ -3093,6 +3093,117 @@ def insert_files(
+             )
+ 
+ 
++def _options_resultats(fn):
++    fn = click.option("--json", "en_json", is_flag=True, help="Output JSON")(fn)
++    return click.option("--limite", type=int, help="Only show this many results")(fn)
++
++
++def _ouvrir(path, load_extension):
++    db = sqlite_utils.Database(path)
++    _register_db_for_cleanup(db)
++    _load_extensions(db, load_extension)
++    return db
++
++
++def _table_existante(db, table):
++    if table not in db.table_names():
++        raise click.ClickException(f"Table introuvable : {table}")
++    return db.table(table)
++
++
++def _afficher(calculer, en_json):
++    try:
++        resultats = calculer()
++    except ValueError as ex:
++        raise click.ClickException(str(ex))
++    if en_json:
++        click.echo(json.dumps(resultats, ensure_ascii=False, default=repr))
++    else:
++        lignes = [
++            {k: ", ".join(v) if isinstance(v, list) else v for k, v in r.items()}
++            for r in resultats
++        ]
++        click.echo(tabulate.tabulate(lignes, headers="keys"))
++
++
++_chemin = click.Path(file_okay=True, dir_okay=False, allow_dash=False, exists=True)
++
++
++@cli.command()
++@click.argument("path", type=_chemin)
++@click.argument("table")
++@click.argument("colonnes", nargs=-1, required=True)
++@_options_resultats
++@load_extension_option
++def doublons(path, table, colonnes, limite, en_json, load_extension):
++    """Show the values found in several rows
++
++    Example:
++
++    \b
++        sqlite-utils doublons data.db villes nom
++    """
++    trouvee = _table_existante(_ouvrir(path, load_extension), table)
++    inconnues = [c for c in colonnes if c not in trouvee.columns_dict]
++    if inconnues:
++        raise click.ClickException(f"Colonne introuvable : {', '.join(inconnues)}")
++    _afficher(lambda: trouvee.doublons(colonnes, limite=limite), en_json)
++
++
++@cli.command()
++@click.argument("avant", type=_chemin)
++@click.argument("apres", type=_chemin)
++@click.argument("table")
++@click.option("--cle", required=True, help="Column that identifies a row")
++@_options_resultats
++@load_extension_option
++def comparer(avant, apres, table, cle, limite, en_json, load_extension):
++    """Show what changed in a table between two databases
++
++    Example:
++
++    \b
++        sqlite-utils comparer avant.db apres.db villes --cle id
++    """
++    a, b = (_table_existante(_ouvrir(p, load_extension), table) for p in (avant, apres))
++    if cle not in a.columns_dict or cle not in b.columns_dict:
++        raise click.ClickException(f"Colonne introuvable : {cle}")
++    _afficher(lambda: a.comparer(b, cle=cle, limite=limite), en_json)
++
++
++@cli.command()
++@click.argument("path", type=_chemin)
++@click.argument("table")
++@_options_resultats
++@load_extension_option
++def remplissage(path, table, limite, en_json, load_extension):
++    """Show how many values are missing in each column
++
++    Example:
++
++    \b
++        sqlite-utils remplissage data.db villes
++    """
++    trouvee = _table_existante(_ouvrir(path, load_extension), table)
++    _afficher(lambda: trouvee.remplissage(limite=limite), en_json)
++
++
++@cli.command()
++@click.argument("path", type=_chemin)
++@_options_resultats
++@load_extension_option
++def bilan(path, limite, en_json, load_extension):
++    """Show an overview of every table
++
++    Example:
++
++    \b
++        sqlite-utils bilan data.db
++    """
++    db = _ouvrir(path, load_extension)
++    _afficher(lambda: db.bilan(limite=limite), en_json)
++
++
+ @cli.command(name="analyze-tables")
+ @click.argument(
+     "path",
+diff --git a/sqlite_utils/db.py b/sqlite_utils/db.py
+index 7458630..005786d 100644
+--- a/sqlite_utils/db.py
++++ b/sqlite_utils/db.py
+@@ -1090,6 +1090,26 @@ class Database:
+ 
+         return self.quote(value)
+ 
++    def bilan(self, limite: int | None = None) -> list[dict[str, Any]]:
++        """
++        An overview of every table.
++
++        :param limite: Only return this many tables
++        """
++        resultats = []
++        for name in sorted(self.table_names()):
++            table = self.table(name)
++            autres = [c.name for c in table.columns if not c.is_pk]
++            resultats.append(
++                {
++                    "table": name,
++                    "lignes": table.count,
++                    "doublons": len(table.doublons(autres)) if autres else 0,
++                    "vides": sum(c["vides"] for c in table.remplissage()),
++                }
++            )
++        return _premiers(resultats, limite)
++
+     def table_names(self, fts4: bool = False, fts5: bool = False) -> list[str]:
+         """
+         List of string table names in this database.
+@@ -2106,6 +2126,15 @@ class Database:
+         return result and bool(result[0])
+ 
+ 
++def _premiers(
++    resultats: list[dict[str, Any]], limite: int | None
++) -> list[dict[str, Any]]:
++    "The first ``limite`` results, or all of them"
++    if limite is not None and limite < 1:
++        raise ValueError("La limite doit être d'au moins 1")
++    return resultats[:limite]
++
++
+ class Queryable:
+     db: "Database"
+     name: str
+@@ -5556,6 +5585,78 @@ class Table(Queryable):
+         "Run ANALYZE against this table"
+         self.db.analyze(self.name)
+ 
++    def doublons(
++        self, colonnes: Iterable[str], limite: int | None = None
++    ) -> list[dict[str, Any]]:
++        """
++        Values found in several rows, ignoring case and surrounding spaces.
++
++        :param colonnes: Columns to compare
++        :param limite: Only return this many groups
++        """
++        colonnes = list(colonnes)
++        groupes: dict[tuple, dict[str, Any]] = {}
++        for row in self.rows_where(select=", ".join(map(quote_identifier, colonnes))):
++            valeurs = [row[colonne] for colonne in colonnes]
++            if any(valeur is None for valeur in valeurs):
++                continue
++            cle = tuple(
++                v.strip().casefold() if isinstance(v, str) else v for v in valeurs
++            )
++            groupe = groupes.setdefault(cle, {**row, "nombre": 0})
++            groupe["nombre"] += 1
++        trouves = [groupe for groupe in groupes.values() if groupe["nombre"] > 1]
++        trouves.sort(key=lambda groupe: -groupe["nombre"])
++        return _premiers(trouves, limite)
++
++    def comparer(
++        self, autre: "Table", cle: str, limite: int | None = None
++    ) -> list[dict[str, Any]]:
++        """
++        What changed between this table and a later version of it.
++
++        :param autre: The later version
++        :param cle: Column that identifies a row
++        :param limite: Only return this many changes
++        """
++        avant = {row[cle]: row for row in self.rows}
++        apres = {row[cle]: row for row in autre.rows}
++        changements = []
++        for valeur in sorted(avant.keys() | apres.keys()):
++            if valeur not in avant or valeur not in apres:
++                nature = "ajoutée" if valeur not in avant else "supprimée"
++                colonnes: list[str] = []
++            else:
++                a, b = avant[valeur], apres[valeur]
++                colonnes = [c for c in {**a, **b} if a.get(c) != b.get(c)]
++                nature = "modifiée"
++                if not colonnes:
++                    continue
++            changements.append(
++                {"cle": valeur, "changement": nature, "colonnes": colonnes}
++            )
++        return _premiers(changements, limite)
++
++    def remplissage(self, limite: int | None = None) -> list[dict[str, Any]]:
++        """
++        How many values are missing in each column.
++
++        :param limite: Only return this many columns
++        """
++        total = self.count
++        resultats = []
++        for column in self.columns:
++            vides = self.count_where(f"{quote_identifier(column.name)} is null")
++            resultats.append(
++                {
++                    "colonne": column.name,
++                    "vides": vides,
++                    "total": total,
++                    "pourcent": round(100 * vides / total, 1) if total else 0,
++                }
++            )
++        return _premiers(resultats, limite)
++
+     def analyze_column(
+         self,
+         column: str,

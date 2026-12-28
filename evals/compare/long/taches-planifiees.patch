@@ -1,0 +1,607 @@
+diff --git a/src-tauri/src/commands.rs b/src-tauri/src/commands.rs
+index 90205f1..8b862a8 100644
+--- a/src-tauri/src/commands.rs
++++ b/src-tauri/src/commands.rs
+@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
+ 
+ use async_trait::async_trait;
+ use serde_json::{json, Value};
+-use tauri::{AppHandle, Emitter, State};
++use tauri::{AppHandle, Emitter, Manager, State};
+ use tokio::sync::oneshot;
+ 
+ use crate::agent::{run_agent, AgentError, AgentHost};
+@@ -1562,3 +1562,39 @@ mod tests {
+         assert!(parse_models(&json!({})).0.is_empty());
+     }
+ }
++
++/// Ouvre une conversation au nom de la tâche et y pose sa demande.
++pub(crate) async fn open_planned(app: &AppHandle, state: &AppState, plan: &crate::planner::Plan) -> Result<(), String> {
++    let session = create_session(app.state()).await?;
++    let title = if plan.name.is_empty() { "Tâche planifiée" } else { &plan.name };
++    let id = session.id;
++    let begun = async {
++        edit_session(state, &id, |stored| {
++            stored.title = title.to_string();
++            Ok(())
++        })
++        .await?;
++        start_run(app, state, id.clone(), Some(plan.prompt.clone()), Vec::new()).await
++    }
++    .await;
++    if begun.is_err() {
++        delete_session(app.state(), id).await?;
++    }
++    begun
++}
++
++#[tauri::command]
++pub async fn planned_marks(state: State<'_, AppState>) -> Result<crate::planner::Marks, String> {
++    Ok(crate::planner::read(&state.paths.data_dir))
++}
++
++#[tauri::command]
++pub async fn launch_plan(app: AppHandle, state: State<'_, AppState>, mut plan: crate::planner::Plan) -> Result<(), String> {
++    plan.prompt = plan.prompt.trim().to_string();
++    if plan.prompt.is_empty() {
++        return Err("Cette tâche n'a pas de demande.".into());
++    }
++    let outcome = open_planned(&app, &state, &plan).await;
++    crate::planner::mark(&state.paths.data_dir, &plan, sessions::now_ms(), outcome.clone().err(), &jiff::tz::TimeZone::system())?;
++    outcome
++}
+diff --git a/src-tauri/src/config.rs b/src-tauri/src/config.rs
+index a1c20c6..99dd1bd 100644
+--- a/src-tauri/src/config.rs
++++ b/src-tauri/src/config.rs
+@@ -17,6 +17,8 @@ pub struct Config {
+     pub model: ModelConfig,
+     /// Settings of the collections used as projects, keyed by collection name.
+     pub projects: Vec<ProjectConfig>,
++    /// Demandes lancées toutes seules ; leur suivi est tenu par `planner`.
++    pub scheduled_tasks: Vec<crate::planner::Plan>,
+     /// Project of the conversation being run, set for one run and never saved.
+     #[serde(skip)]
+     pub run_project: Option<ProjectConfig>,
+@@ -493,6 +495,7 @@ impl Config {
+ 
+     /// Clamp user-provided values and make paths absolute.
+     pub fn normalize(&mut self) {
++        crate::planner::tidy(&mut self.scheduled_tasks);
+         self.server.ctx = self.server.ctx.clamp(512, 262_144);
+         self.server.parallel = self.server.parallel.clamp(1, 16);
+         self.server.threads = self.server.threads.min(256);
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 414c6b3..686ac0d 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -13,6 +13,7 @@ pub mod lsp;
+ pub mod mcp;
+ pub mod mcp_oauth;
+ pub mod memory;
++pub mod planner;
+ pub mod redact;
+ pub mod sandbox;
+ pub mod security;
+@@ -85,6 +86,8 @@ pub fn run() {
+                 }
+             });
+ 
++            tauri::async_runtime::spawn(planner::keep(handle.clone()));
++
+             let idle_handle = handle.clone();
+             tauri::async_runtime::spawn(async move {
+                 let state = idle_handle.state::<AppState>().inner().clone();
+@@ -129,6 +132,8 @@ pub fn run() {
+             commands::local_path_info,
+             commands::open_local_path,
+             commands::read_preview,
++            commands::planned_marks,
++            commands::launch_plan,
+             commands::undo_last,
+             commands::list_backups,
+             commands::undo_backup,
+diff --git a/src-tauri/src/planner.rs b/src-tauri/src/planner.rs
+new file mode 100644
+index 0000000..d342526
+--- /dev/null
++++ b/src-tauri/src/planner.rs
+@@ -0,0 +1,214 @@
++//! Demandes planifiées. Pour chacune, `planning.json` retient sa prochaine
++//! échéance : elle part quand l'heure du mur l'a atteinte ou dépassée, puis
++//! l'échéance suivante est calculée depuis maintenant. Rien ne se rattrape donc
++//! deux fois, même après trois jours d'arrêt.
++
++use std::collections::HashMap;
++use std::path::Path;
++use std::sync::Mutex;
++use std::time::Duration;
++
++use jiff::{civil, tz::TimeZone, Timestamp, ToSpan};
++use serde::{Deserialize, Serialize};
++use tauri::Manager;
++
++/// L'horloge est relue souvent : la mise en veille l'avance d'un coup.
++const EVERY: Duration = Duration::from_secs(5);
++const HOUR_MS: i64 = 3_600_000;
++static FILE: Mutex<()> = Mutex::new(());
++
++#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
++#[serde(rename_all = "lowercase")]
++pub enum Repeat {
++    #[default]
++    Days,
++    Hours,
++}
++
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct Plan {
++    pub id: String,
++    pub name: String,
++    pub prompt: String,
++    pub enabled: bool,
++    pub repeat: Repeat,
++    pub time: String,
++    pub days: Vec<i8>,
++    pub hours: i64,
++}
++
++impl Default for Plan {
++    fn default() -> Self {
++        Self {
++            id: String::new(),
++            name: String::new(),
++            prompt: String::new(),
++            enabled: true,
++            repeat: Repeat::Days,
++            time: "09:00".into(),
++            days: vec![1, 2, 3, 4, 5, 6, 7],
++            hours: 24,
++        }
++    }
++}
++
++impl Plan {
++    /// Ce qui, en changeant, fait repartir la tâche de maintenant.
++    fn rhythm(&self) -> String {
++        match self.repeat {
++            _ if !self.enabled => "arrêt".into(),
++            Repeat::Hours => format!("{} h", self.hours),
++            Repeat::Days => format!("{} {:?}", self.time, self.days),
++        }
++    }
++
++    fn clock(&self) -> Option<civil::Time> {
++        civil::Time::strptime("%H:%M", &self.time).ok()
++    }
++
++    fn after(&self, now: i64, zone: &TimeZone) -> Option<i64> {
++        if self.repeat == Repeat::Hours {
++            return Some(now + self.hours * HOUR_MS);
++        }
++        let today = Timestamp::from_millisecond(now).ok()?.to_zoned(zone.clone()).date();
++        let clock = self.clock()?;
++        (0..=7)
++            .filter_map(|ahead| today.checked_add(ahead.days()).ok())
++            .filter(|date| self.days.contains(&date.weekday().to_monday_one_offset()))
++            .filter_map(|date| Some(date.to_datetime(clock).to_zoned(zone.clone()).ok()?.timestamp().as_millisecond()))
++            .find(|moment| *moment > now)
++    }
++}
++
++/// Remet d'aplomb ce qu'un script ou un vieux fichier a pu écrire.
++pub fn tidy(plans: &mut [Plan]) {
++    for (index, plan) in plans.iter_mut().enumerate() {
++        plan.name = plan.name.trim().to_string();
++        plan.prompt = plan.prompt.trim().to_string();
++        plan.hours = plan.hours.clamp(1, 168);
++        plan.days.retain(|day| (1..=7).contains(day));
++        plan.days.sort_unstable();
++        plan.days.dedup();
++        if plan.id.is_empty() {
++            plan.id = format!("tache-{index}-{}", uuid::Uuid::new_v4());
++        }
++        if plan.clock().is_none() {
++            plan.time = Plan::default().time;
++        }
++    }
++}
++
++/// Le suivi d'une tâche.
++#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct Mark {
++    rhythm: String,
++    next: Option<i64>,
++    pub ran_at: Option<i64>,
++    pub failure: Option<String>,
++}
++
++pub type Marks = HashMap<String, Mark>;
++
++pub fn read(folder: &Path) -> Marks {
++    let raw = std::fs::read(folder.join("planning.json")).unwrap_or_default();
++    serde_json::from_slice(&raw).unwrap_or_default()
++}
++
++fn change(folder: &Path, edit: impl FnOnce(&mut Marks)) -> Result<Marks, String> {
++    let _held = FILE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++    let before = read(folder);
++    let mut marks = before.clone();
++    edit(&mut marks);
++    if marks != before {
++        let (path, fresh) = (folder.join("planning.json"), folder.join("planning.json.new"));
++        let bytes = serde_json::to_vec(&marks).map_err(|error| error.to_string())?;
++        std::fs::write(&fresh, bytes)
++            .and_then(|()| std::fs::rename(&fresh, &path))
++            .map_err(|error| format!("le suivi des tâches n'est pas enregistré : {error}"))?;
++    }
++    Ok(marks)
++}
++
++/// Accorde le suivi aux réglages : une tâche nouvelle, ou de rythme changé,
++/// attend sa prochaine heure. Les autres gardent leur échéance.
++pub fn follow(folder: &Path, plans: &[Plan], now: i64, zone: &TimeZone) -> Result<Marks, String> {
++    change(folder, |marks| {
++        marks.retain(|id, _| plans.iter().any(|plan| plan.id == *id));
++        for plan in plans {
++            let mark = marks.entry(plan.id.clone()).or_default();
++            if mark.rhythm != plan.rhythm() {
++                mark.rhythm = plan.rhythm();
++                mark.next = plan.after(now, zone);
++            }
++        }
++    })
++}
++
++pub fn mark(folder: &Path, plan: &Plan, now: i64, failure: Option<String>, zone: &TimeZone) -> Result<(), String> {
++    change(folder, |marks| {
++        let rhythm = plan.rhythm();
++        let next = plan.after(now, zone);
++        marks.insert(plan.id.clone(), Mark { rhythm, next, ran_at: Some(now), failure });
++    })
++    .map(|_| ())
++}
++
++fn due<'a>(plans: &'a [Plan], marks: &Marks, now: i64) -> Vec<&'a Plan> {
++    let ready = |plan: &&Plan| {
++        plan.enabled && !plan.prompt.is_empty() && marks.get(&plan.id).and_then(|mark| mark.next).is_some_and(|next| next <= now)
++    };
++    plans.iter().filter(ready).collect()
++}
++
++/// Tourne tant qu'Agion est ouvert.
++pub async fn keep(app: tauri::AppHandle) {
++    let state = app.state::<crate::state::AppState>().inner().clone();
++    let folder = state.paths.data_dir.clone();
++    loop {
++        tokio::time::sleep(EVERY).await;
++        let plans = state.config.read().await.scheduled_tasks.clone();
++        let (now, zone) = (crate::sessions::now_ms(), TimeZone::system());
++        let Ok(marks) = follow(&folder, &plans, now, &zone) else { continue };
++        for plan in due(&plans, &marks, now) {
++            // Toutes les places sont prises : elle reste due.
++            if state.running.lock().await.len() >= 4 {
++                break;
++            }
++            let failure = crate::commands::open_planned(&app, &state, plan).await.err();
++            if let Err(error) = mark(&folder, plan, now, failure, &zone) {
++                eprintln!("agion: {error}");
++                // Sans suivi, elle repartirait sans fin.
++                return;
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn paris(text: &str) -> i64 {
++        let zone = TimeZone::get("Europe/Paris").unwrap();
++        text.parse::<civil::DateTime>().unwrap().to_zoned(zone).unwrap().timestamp().as_millisecond()
++    }
++
++    #[test]
++    fn three_missed_days_are_owed_once_and_a_new_rhythm_owes_nothing() {
++        let zone = TimeZone::get("Europe/Paris").unwrap();
++        let dir = tempfile::tempdir().unwrap();
++        let mut plans = vec![Plan { id: "a".into(), prompt: "Résume".into(), ..Default::default() }];
++        let marks = follow(dir.path(), &plans, paris("2026-12-07T10:00"), &zone).unwrap();
++        assert!(due(&plans, &marks, paris("2026-12-08T08:59")).is_empty());
++        let late = paris("2026-12-10T15:00");
++        assert_eq!(due(&plans, &marks, late).len(), 1);
++        mark(dir.path(), &plans[0], late, None, &zone).unwrap();
++        assert!(due(&plans, &read(dir.path()), paris("2026-12-11T08:59")).is_empty());
++        assert_eq!(due(&plans, &read(dir.path()), paris("2026-12-11T09:00")).len(), 1);
++        plans[0].time = "08:00".into();
++        let marks = follow(dir.path(), &plans, paris("2026-12-11T09:30"), &zone).unwrap();
++        assert!(due(&plans, &marks, paris("2026-12-11T23:00")).is_empty());
++    }
++}
+diff --git a/src-tauri/src/state.rs b/src-tauri/src/state.rs
+index c5f1bab..c76b163 100644
+--- a/src-tauri/src/state.rs
++++ b/src-tauri/src/state.rs
+@@ -180,6 +180,8 @@ impl AppState {
+         cfg.agent.workspace = workspace.to_string_lossy().to_string();
+         config::save(&self.paths.settings_file, &cfg)
+             .map_err(|e| format!("impossible d'enregistrer la configuration : {e}"))?;
++        // Tout de suite : une heure passée avant l'enregistrement n'est pas due.
++        crate::planner::follow(&self.paths.data_dir, &cfg.scheduled_tasks, sessions::now_ms(), &jiff::tz::TimeZone::system())?;
+         *self.config.write().await = cfg.clone();
+         Ok(cfg)
+     }
+diff --git a/src/components/settings/PlannedTab.tsx b/src/components/settings/PlannedTab.tsx
+new file mode 100644
+index 0000000..699030c
+--- /dev/null
++++ b/src/components/settings/PlannedTab.tsx
+@@ -0,0 +1,152 @@
++import { useEffect, useState } from "react";
++import type { Plan, PlanMark } from "../../lib/types";
++import { api, errorMessage } from "../../lib/api";
++import { Field, NumberField, Section, Segmented, Toggle, type TabProps } from "./fields";
++
++const WEEK = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
++
++function lastTime(mark: PlanMark | undefined) {
++  if (!mark?.ran_at) return "Pas encore lancée.";
++  const when = new Date(mark.ran_at).toLocaleString("fr-FR", {
++    dateStyle: "short",
++    timeStyle: "short",
++  });
++  return mark.failure
++    ? `N'a pas pu partir le ${when} : ${mark.failure}`
++    : `Dernier lancement : ${when}.`;
++}
++
++/** Les demandes qu'Agion lance tout seul. */
++export function PlannedTab({ draft, update }: TabProps) {
++  const [marks, setMarks] = useState<Record<string, PlanMark>>({});
++  const plans = draft.scheduled_tasks ?? [];
++  const load = () =>
++    api
++      .plannedMarks()
++      .then(setMarks)
++      .catch(() => {});
++  useEffect(() => void load(), []);
++
++  const edit = (change: (plans: Plan[]) => Plan[]) =>
++    update((config) => ({ ...config, scheduled_tasks: change(config.scheduled_tasks ?? []) }));
++  const add = () =>
++    edit((all) => [
++      ...all,
++      {
++        id: crypto.randomUUID(),
++        name: "",
++        prompt: "",
++        enabled: true,
++        repeat: "days",
++        time: "09:00",
++        days: [1, 2, 3, 4, 5, 6, 7],
++        hours: 24,
++      },
++    ]);
++  const launch = (plan: Plan) =>
++    api
++      .launchPlan(plan)
++      .then(load)
++      .catch((cause) =>
++        setMarks((all) => ({
++          ...all,
++          [plan.id]: { ran_at: Date.now(), failure: errorMessage(cause) },
++        })),
++      );
++
++  return (
++    <>
++      {plans.map((plan) => {
++        const set = (patch: Partial<Plan>) =>
++          edit((all) =>
++            all.map((other) => (other.id === plan.id ? { ...other, ...patch } : other)),
++          );
++        return (
++          <Section key={plan.id} title={plan.name || "Nouvelle tâche"}>
++            <Toggle
++              checked={plan.enabled}
++              onChange={(enabled) => set({ enabled })}
++              label="Active"
++            />
++            <Field label="Nom">
++              <input value={plan.name} onChange={(event) => set({ name: event.target.value })} />
++            </Field>
++            <Field label="Demande" wide>
++              <textarea
++                rows={4}
++                value={plan.prompt}
++                onChange={(event) => set({ prompt: event.target.value })}
++              />
++            </Field>
++            <Segmented
++              label="Quand"
++              value={plan.repeat}
++              options={[
++                { id: "days", label: "À heure fixe" },
++                { id: "hours", label: "À intervalle" },
++              ]}
++              onChange={(repeat) => set({ repeat })}
++            />
++            {plan.repeat === "hours" ? (
++              <NumberField
++                label="Toutes les (heures)"
++                value={plan.hours}
++                min={1}
++                max={168}
++                onChange={(hours) => set({ hours })}
++              />
++            ) : (
++              <>
++                <Field label="Heure">
++                  <input
++                    type="time"
++                    required
++                    value={plan.time}
++                    onChange={(event) => set({ time: event.target.value || plan.time })}
++                  />
++                </Field>
++                <div className="row">
++                  {WEEK.map((name, index) => {
++                    const on = plan.days.includes(index + 1);
++                    const days = on
++                      ? plan.days.filter((day) => day !== index + 1)
++                      : [...plan.days, index + 1].sort();
++                    return (
++                      <button
++                        key={name}
++                        type="button"
++                        className={on ? "button button--primary" : "button"}
++                        aria-pressed={on}
++                        onClick={() => set({ days })}
++                      >
++                        {name}
++                      </button>
++                    );
++                  })}
++                </div>
++              </>
++            )}
++            <span className="hint" role="status">
++              {lastTime(marks[plan.id])}
++            </span>
++            <div className="row">
++              <button type="button" className="button" onClick={() => void launch(plan)}>
++                Lancer maintenant
++              </button>
++              <button
++                type="button"
++                className="button"
++                onClick={() => edit((all) => all.filter((other) => other.id !== plan.id))}
++              >
++                Supprimer
++              </button>
++            </div>
++          </Section>
++        );
++      })}
++      <button type="button" className="button" onClick={add}>
++        Ajouter une tâche
++      </button>
++    </>
++  );
++}
+diff --git a/src/components/settings/SettingsDialog.tsx b/src/components/settings/SettingsDialog.tsx
+index 859fddb..778a7e7 100644
+--- a/src/components/settings/SettingsDialog.tsx
++++ b/src/components/settings/SettingsDialog.tsx
+@@ -3,6 +3,7 @@ import {
+   BookOpen,
+   Bot,
+   Brain,
++  Clock,
+   Cpu,
+   Globe,
+   Settings2,
+@@ -21,6 +22,7 @@ import { ModelsTab } from "./ModelsTab";
+ import { MemoryTab } from "./MemoryTab";
+ import { PermissionsTab } from "./PermissionsTab";
+ import { SkillsTab } from "./SkillsTab";
++import { PlannedTab } from "./PlannedTab";
+ import { ToolsTab } from "./ToolsTab";
+ import { WebTab } from "./WebTab";
+ import { Toggle, type TabProps } from "./fields";
+@@ -36,6 +38,7 @@ const GROUPS: Array<Array<[SettingsTab, string, LucideIcon]>> = [
+     ["agent", "Agent", Bot],
+     ["skills", "Compétences", BookOpen],
+     ["memory", "Mémoire", Brain],
++    ["planned", "Tâches planifiées", Clock],
+   ],
+   [
+     ["tools", "Outils", Wrench],
+@@ -224,6 +227,8 @@ function TabContent({
+       return <SkillsTab {...props} />;
+     case "memory":
+       return <MemoryTab />;
++    case "planned":
++      return <PlannedTab {...props} />;
+     case "permissions":
+       return <PermissionsTab {...props} />;
+     case "general":
+diff --git a/src/lib/api.ts b/src/lib/api.ts
+index e165b48..c7c14de 100644
+--- a/src/lib/api.ts
++++ b/src/lib/api.ts
+@@ -7,6 +7,8 @@ import type {
+   BackupInfo,
+   FilePreview,
+   MemoryEntry,
++  Plan,
++  PlanMark,
+   SearchHit,
+   Config,
+   ModelCandidate,
+@@ -37,6 +39,8 @@ export const api = {
+     invoke<void>("open_local_path", { path, force, sessionId }),
+   readPreview: (path: string) => invoke<string>("read_preview", { path }),
+   undoLast: () => invoke<string>("undo_last"),
++  plannedMarks: () => invoke<Record<string, PlanMark>>("planned_marks"),
++  launchPlan: (plan: Plan) => invoke<void>("launch_plan", { plan }),
+   listBackups: () => invoke<BackupInfo[]>("list_backups"),
+   undoBackup: (id: string) => invoke<string>("undo_backup", { id }),
+   workspaceTree: (sessionId: string | null, path?: string, depth = 2) =>
+diff --git a/src/lib/types.ts b/src/lib/types.ts
+index d447d0e..b1e44ae 100644
+--- a/src/lib/types.ts
++++ b/src/lib/types.ts
+@@ -271,6 +271,23 @@ export interface ApiProbe {
+   latency_ms: number;
+ }
+ 
++/** Une demande lancée toute seule. */
++export interface Plan {
++  id: string;
++  name: string;
++  prompt: string;
++  enabled: boolean;
++  repeat: "days" | "hours";
++  time: string;
++  days: number[];
++  hours: number;
++}
++
++export interface PlanMark {
++  ran_at: number | null;
++  failure: string | null;
++}
++
+ export interface Config {
+   model_path: string | null;
+   model: ModelConfig;
+@@ -279,6 +296,7 @@ export interface Config {
+   tools: ToolsConfig;
+   ui: UiConfig;
+   projects: ProjectConfig[];
++  scheduled_tasks?: Plan[];
+ }
+ 
+ export interface Usage {
+@@ -487,7 +505,15 @@ export interface Toast {
+ }
+ 
+ export type SettingsTab =
+-  "models" | "agent" | "tools" | "web" | "skills" | "memory" | "permissions" | "general";
++  | "models"
++  | "agent"
++  | "tools"
++  | "web"
++  | "skills"
++  | "memory"
++  | "planned"
++  | "permissions"
++  | "general";
+ 
+ export interface WorkspaceTreeEntry {
+   name: string;

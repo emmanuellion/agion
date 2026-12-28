@@ -1,0 +1,348 @@
+diff --git a/src-tauri/src/agent/mod.rs b/src-tauri/src/agent/mod.rs
+index d227f22..112eb75 100644
+--- a/src-tauri/src/agent/mod.rs
++++ b/src-tauri/src/agent/mod.rs
+@@ -248,7 +248,8 @@ impl<'a> Run<'a> {
+                     last_answer = None;
+                     continue;
+                 }
+-                self.report_silent_end(session, truncated, has_answer, ignored_calls);
++                let spent = (ignored_calls && step == max_steps).then_some(max_steps);
++                self.report_silent_end(session, truncated, has_answer, ignored_calls, spent);
+                 break;
+             }
+             self.run_calls(session, tool_calls, truncated).await?;
+@@ -347,17 +348,20 @@ impl<'a> Run<'a> {
+         truncated: bool,
+         has_answer: bool,
+         ignored_calls: bool,
++        spent: Option<u32>,
+     ) {
+         // Cut at the token limit with nothing to run: the run would
+         // end in silence, mid-sentence or mid-thought.
+         let message = if truncated {
+-            let place = if has_answer { "" } else { " pendant la réflexion" };
++            let place = if has_answer { "" } else { " pendant la réflexion, deux fois de suite" };
+             format!(
+                 "La réponse a été coupée à la limite de {} tokens{place}. Passe « Longueur d'une réponse » sur Automatique dans Réglages > Agent, ou augmente-la, puis relance.",
+                 self.max_tokens
+             )
++        } else if let (Some(steps), false) = (spent, has_answer) {
++            format!("Limite de {steps} étapes atteinte. Écris « continue » pour reprendre là où il en est, ou augmente « Étapes par message » dans les réglages.")
+         } else if ignored_calls && !has_answer {
+-            "Le modèle s'est arrêté sans réponse finale (limite d'étapes atteinte ou appels répétés). Envoie un message pour continuer.".into()
++            "Le modèle s'est arrêté sans réponse finale (appels répétés). Envoie un message pour continuer.".into()
+         } else {
+             return;
+         };
+@@ -449,9 +453,19 @@ impl<'a> Run<'a> {
+         let params = self.chat_params(definitions, structured);
+         // With the envelope protocol the tools live in the prompt.
+         let wire_tools: &[Value] = if structured { &[] } else { definitions };
+-        let (mut turn, waiting, writing) = self
++        let (mut turn, mut waiting, mut writing) = self
+             .stream_with_retries(&session.id, &prepared.messages, wire_tools, &params)
+             .await?;
++        // Its thoughts took the whole answer: asked again at once, with a word
++        // that only this request carries.
++        let silent = turn.content.as_deref().unwrap_or("").trim().is_empty() && turn.tool_calls.is_empty();
++        if silent && turn.finish_reason.as_deref() == Some("length") {
++            let lost = turn.usage;
++            let mut messages = prepared.messages.clone();
++            messages.push(json!({"role": "user", "content": "Ta réflexion a pris toute la place et rien n'est sorti. Réfléchis en quelques lignes, puis agis : appelle un outil ou réponds."}));
++            (turn, waiting, writing) = self.stream_with_retries(&session.id, &messages, wire_tools, &params).await?;
++            turn.usage.add(lost);
++        }
+         if structured && turn.tool_calls.is_empty() {
+             apply_envelope(&mut turn, step)?;
+         }
+@@ -1938,7 +1952,7 @@ mod tests {
+         assert!(!offers_tools(&requests.lock().unwrap()[0]));
+         let errors = errors(&host);
+         assert_eq!(errors.len(), 1, "{errors:?}");
+-        assert!(errors[0].contains("sans réponse finale"), "{}", errors[0]);
++        assert!(errors[0].contains("Limite de 1 étapes atteinte"), "{}", errors[0]);
+     }
+ 
+     /// An identical read is served from the cache with a note; after
+diff --git a/src-tauri/src/agent/prompt.rs b/src-tauri/src/agent/prompt.rs
+index 87b4cad..a089b19 100644
+--- a/src-tauri/src/agent/prompt.rs
++++ b/src-tauri/src/agent/prompt.rs
+@@ -178,7 +178,7 @@ Cette conversation fait partie de ce projet. Ses consignes ne priment jamais sur
+     }
+ 
+     match mode {
+-        Mode::Normal => {}
++        Mode::Normal => prompt.push_str("\n# Mode\nMode normal, en vigueur maintenant : tu peux modifier des fichiers et agir, quoi que dise l'historique d'un mode plan ou d'une lecture seule.\n"),
+         Mode::Plan => prompt.push_str(
+             "\n# Mode plan\nTu es en lecture seule : tu peux lire et chercher, pas modifier. Rends un plan numéroté et concret, avec les fichiers touchés et la vérification prévue pour chaque étape. Termine en demandant à l'utilisateur s'il veut l'exécuter.\n",
+         ),
+diff --git a/src-tauri/src/commands/models.rs b/src-tauri/src/commands/models.rs
+index 7ce7ff7..dec000e 100644
+--- a/src-tauri/src/commands/models.rs
++++ b/src-tauri/src/commands/models.rs
+@@ -65,7 +65,7 @@ pub async fn test_api_connection(
+ 
+ /// Model ids of a /models answer, with the context window of those that
+ /// publish it.
+-fn parse_models(value: &Value) -> (Vec<String>, std::collections::HashMap<String, u64>) {
++pub(super) fn parse_models(value: &Value) -> (Vec<String>, std::collections::HashMap<String, u64>) {
+     let mut models = Vec::new();
+     let mut context_windows = std::collections::HashMap::new();
+     let items = ["data", "models"]
+diff --git a/src-tauri/src/commands/runs.rs b/src-tauri/src/commands/runs.rs
+index 554c892..ba60ce6 100644
+--- a/src-tauri/src/commands/runs.rs
++++ b/src-tauri/src/commands/runs.rs
+@@ -383,6 +383,8 @@ async fn prepare_and_spawn(
+         .extra_allowed_paths
+         .push(attachments_dir.to_string_lossy().to_string());
+ 
++    let served = served_context(&cfg, &state.http).await;
++    cfg.settle(served);
+     let client = chat_client(app, state, &cfg, &session_id).await?;
+ 
+     let added = content.is_some();
+@@ -414,6 +416,16 @@ async fn prepare_and_spawn(
+     Ok(())
+ }
+ 
++/// What a server of this computer says of its context. Asked for each message:
++/// it may have been started again with another size.
++async fn served_context(cfg: &Config, http: &reqwest::Client) -> Option<u32> {
++    let (address, model) = cfg.on_this_computer()?;
++    let request = http.get(format!("{address}/models")).timeout(Duration::from_secs(2));
++    let list = request.send().await.ok()?.json().await.ok()?;
++    let size = super::models::parse_models(&list).1.get(model).copied()?;
++    u32::try_from(size).ok()
++}
++
+ /// Client for the provider of the settings: the local server or the API.
+ async fn chat_client(
+     app: &AppHandle,
+diff --git a/src-tauri/src/config.rs b/src-tauri/src/config.rs
+index 6ec5db7..b8f612d 100644
+--- a/src-tauri/src/config.rs
++++ b/src-tauri/src/config.rs
+@@ -109,6 +109,19 @@ pub struct ApiProfile {
+     pub keep_reasoning: bool,
+     /// The model reads images: enables view_image.
+     pub vision: bool,
++    /// Limits of this connection alone; 0: see `Config::settle`.
++    pub max_steps: u32,
++    pub max_tokens: u32,
++}
++
++/// Whether an address names this very computer.
++fn names_this_computer(address: &str) -> bool {
++    match url::Url::parse(address).ok().as_ref().and_then(url::Url::host) {
++        Some(url::Host::Domain(name)) => name == "localhost",
++        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
++        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
++        None => false,
++    }
+ }
+ 
+ impl Default for ApiProfile {
+@@ -122,6 +135,8 @@ impl Default for ApiProfile {
+             context_window: 128_000,
+             keep_reasoning: false,
+             vision: false,
++            max_steps: 0,
++            max_tokens: 0,
+         }
+     }
+ }
+@@ -445,6 +460,41 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
+ 
+ impl Config {
+     /// Tokens the active model accepts in one request.
++    /// Address and model of the connection in use when it is on this computer.
++    pub fn on_this_computer(&self) -> Option<(&str, &str)> {
++        let profile = self.model.active().filter(|_| self.model.provider == ModelProvider::Api)?;
++        names_this_computer(&profile.base_url).then_some((profile.base_url.as_str(), profile.model.as_str()))
++    }
++
++    /// Settles the limits of one run: those of the connection take the place of
++    /// the Agent tab's in this copy of the settings, which is never saved.
++    /// `served`: the context a server of this computer says it has.
++    pub fn settle(&mut self, served: Option<u32>) {
++        let local = self.on_this_computer().is_some();
++        let active = self.model.active_profile.clone();
++        if self.model.provider != ModelProvider::Api {
++            return;
++        }
++        let Some(profile) = self.model.profiles.iter_mut().find(|profile| profile.id == active) else { return };
++        if local {
++            if let Some(served) = served.filter(|served| *served >= 1_024) {
++                profile.context_window = profile.context_window.min(served);
++            }
++            self.agent.preserve_reasoning = profile.keep_reasoning;
++        }
++        let quarter = profile.context_window / 4;
++        match (profile.max_steps, local) {
++            (0, true) => self.agent.max_steps = 100,
++            (0, false) => {}
++            (steps, _) => self.agent.max_steps = steps,
++        }
++        match (profile.max_tokens, local) {
++            (0, true) => self.agent.max_tokens = quarter,
++            (0, false) => {}
++            (tokens, _) => self.agent.max_tokens = tokens,
++        }
++    }
++
+     pub fn context_window(&self) -> usize {
+         match self.model.provider {
+             ModelProvider::Local => self.server.ctx as usize,
+@@ -516,6 +566,8 @@ impl Config {
+             profile.model = profile.model.trim().to_string();
+             profile.api_key = profile.api_key.trim().to_string();
+             profile.context_window = profile.context_window.clamp(2_048, 2_000_000);
++            profile.max_steps = profile.max_steps.min(500);
++            profile.max_tokens = profile.max_tokens.min(128_000);
+         }
+         if model.active().is_none() {
+             model.active_profile = model
+@@ -577,7 +629,7 @@ impl Config {
+         let agent = &mut self.agent;
+         agent.custom_instructions =
+             crate::tools::truncate_chars(agent.custom_instructions.trim(), INSTRUCTIONS_CHARS).0;
+-        agent.max_steps = agent.max_steps.clamp(1, 100);
++        agent.max_steps = agent.max_steps.clamp(1, 500);
+         agent.temperature = agent.temperature.clamp(0.0, 2.0);
+         agent.top_p = agent.top_p.clamp(0.01, 1.0);
+         // 0 means automatic, sized from the context window.
+@@ -1372,4 +1424,23 @@ mod tests {
+         let home = dirs::home_dir().unwrap();
+         assert_eq!(expand_tilde("~/x"), home.join("x"));
+     }
++
++    #[test]
++    fn a_connection_to_this_computer_settles_its_own_limits() {
++        for (address, here) in [("http://localhost:1/v1", true), ("http://127.4.5.6/v1", true), ("http://[::1]:8/v1", true), ("http://127.exemple.com/v1", false), ("http://192.168.1.4/v1", false)] {
++            assert_eq!(names_this_computer(address), here, "{address}");
++        }
++        let mut cfg = Config::default();
++        cfg.model.provider = ModelProvider::Api;
++        cfg.agent.max_steps = 3;
++        cfg.agent.preserve_reasoning = true;
++        cfg.model.profiles = vec![ApiProfile { id: "a".into(), base_url: "http://127.0.0.1:1/v1".into(), ..Default::default() }];
++        cfg.model.active_profile = "a".into();
++        let mut run = cfg.clone();
++        run.settle(Some(16_000));
++        assert_eq!((run.agent.max_steps, run.agent.max_tokens, run.agent.preserve_reasoning), (100, 4_000, false));
++        cfg.model.profiles[0].base_url = "https://api.exemple.com/v1".into();
++        cfg.settle(None);
++        assert_eq!((cfg.agent.max_steps, cfg.agent.max_tokens, cfg.agent.preserve_reasoning), (3, 0, true));
++    }
+ }
+diff --git a/src/components/settings/AgentTab.tsx b/src/components/settings/AgentTab.tsx
+index e49a90a..bc9d90b 100644
+--- a/src/components/settings/AgentTab.tsx
++++ b/src/components/settings/AgentTab.tsx
+@@ -54,7 +54,7 @@ export function AgentTab({ draft, update, expert }: TabProps) {
+               hint="Nombre maximum d'allers-retours entre le modèle et ses outils."
+               value={agent.max_steps}
+               min={1}
+-              max={100}
++              max={500}
+               onChange={(max_steps) => set({ max_steps })}
+             />
+             <div className="field">
+diff --git a/src/components/settings/ModelsTab.tsx b/src/components/settings/ModelsTab.tsx
+index ee920bb..1edc9ec 100644
+--- a/src/components/settings/ModelsTab.tsx
++++ b/src/components/settings/ModelsTab.tsx
+@@ -67,6 +67,9 @@ const BLANK: ApiProfile = {
+   vision: false,
+ };
+ 
++/** Une adresse de cet ordinateur, comme le juge config.rs. */
++const HERE = /^https?:\/\/(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?(\/|$)/i;
++
+ /** Id of the local llama.cpp entry in the list; API profiles use their own id. */
+ const LOCAL = "local";
+ 
+@@ -298,6 +301,7 @@ function ApiProfileForm({
+   const [probeError, setProbeError] = useState<string | null>(null);
+   const [probing, setProbing] = useState(false);
+   const service = PRESETS.find((preset) => preset.base_url === profile.base_url);
++  const here = HERE.test(profile.base_url);
+ 
+   const pickService = (name: string) => {
+     const preset = PRESETS.find((item) => item.name === name);
+@@ -449,7 +453,7 @@ function ApiProfileForm({
+             />
+           )}
+         </Field>
+-        {expert && (
++        {expert && !here && (
+           <NumberField
+             label="Fenêtre de contexte"
+             hint="En tokens. Remplie par la vérification quand le service la donne. Sert à décider quand résumer la conversation."
+@@ -461,7 +465,7 @@ function ApiProfileForm({
+           />
+         )}
+       </div>
+-      {(expert || profile.keep_reasoning) && (
++      {!here && (expert || profile.keep_reasoning) && (
+         <Toggle
+           checked={profile.keep_reasoning}
+           onChange={(keep_reasoning) => onChange({ keep_reasoning })}
+@@ -475,6 +479,41 @@ function ApiProfileForm({
+         label="Le modèle lit les images"
+         description="L'agent peut regarder ses captures et ses aperçus. À n'activer que si le modèle accepte les images, sinon le service refusera la requête."
+       />
++      {here && (
++        <>
++          <h4>Limites du modèle local</h4>
++          <div className="grid">
++            <NumberField
++              label="Étapes par message"
++              value={profile.max_steps || 100}
++              min={1}
++              max={500}
++              onChange={(max_steps) => onChange({ max_steps })}
++            />
++            <NumberField
++              label="Taille du contexte"
++              hint="En tokens. Ramenée à celle du serveur quand il en annonce une plus petite."
++              value={profile.context_window}
++              min={2048}
++              max={2_000_000}
++              onChange={(context_window) => onChange({ context_window })}
++            />
++            <NumberField
++              label="Longueur d'une réponse"
++              hint="En tokens. 0 : automatique, un quart du contexte."
++              value={profile.max_tokens ?? 0}
++              min={0}
++              max={128_000}
++              onChange={(max_tokens) => onChange({ max_tokens })}
++            />
++          </div>
++          <Toggle
++            checked={profile.keep_reasoning}
++            onChange={(keep_reasoning) => onChange({ keep_reasoning })}
++            label="Renvoyer la réflexion au modèle"
++          />
++        </>
++      )}
+     </Section>
+   );
+ }
+diff --git a/src/lib/types.ts b/src/lib/types.ts
+index 98e8c56..686d84c 100644
+--- a/src/lib/types.ts
++++ b/src/lib/types.ts
+@@ -274,6 +274,8 @@ export interface ApiProfile {
+   context_window: number;
+   keep_reasoning: boolean;
+   vision: boolean;
++  max_steps?: number;
++  max_tokens?: number;
+ }
+ 
+ interface ModelConfig {
