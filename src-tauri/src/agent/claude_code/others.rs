@@ -193,6 +193,7 @@ pub(super) fn terms(cfg: &Config, resume: Option<&ClaudeSession>, crew: Option<&
         rules: rules(cfg, crew, false),
         resume: resume.map(|kept| (kept.id.clone(), kept.fork)),
         reads_only: cfg.agent.plan_mode,
+        held: cfg.holds_agents().then(|| cfg.agent.extra_allowed_paths.clone()),
         shell: cfg.agent.shell_enabled,
         search: cfg.tools.search_enabled,
         fetch: cfg.tools.fetch_enabled,

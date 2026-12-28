@@ -437,6 +437,44 @@ async fn the_users_rules_hold_for_claude_code() {
     is(decided(plan, "Bash", command, true).await, ("deny", 0));
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn its_own_sandbox_lets_the_checks_go_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = settings(dir.path());
+    std::fs::write(dir.path().join("work").join("package.json"), r#"{"scripts": {"test": "vitest"}}"#).unwrap();
+    let given = |cfg: &Config| -> Value {
+        let settings = run_args(cfg, None, None).into_iter().find_map(|arg| arg.strip_prefix("--settings=").map(String::from)).unwrap();
+        serde_json::from_str::<Value>(&settings).unwrap()["sandbox"].clone()
+    };
+    assert_eq!(given(&cfg), Value::Null);
+    cfg.agent.sandbox_agents = true;
+    assert_eq!((&given(&cfg)["enabled"], &given(&cfg)["allowUnsandboxedCommands"]), (&json!(true), &json!(true)));
+
+    let shown = |cfg: Config, name: &'static str, input: Value| {
+        let dir = dir.path().to_path_buf();
+        async move {
+            let host = TestHost::new(true);
+            let _ = play(&host, &cfg, &dir, &[asked("r", name, input), end()]).await;
+            let events = host.events.lock().unwrap();
+            events.iter().find_map(|event| match event {
+                AgentEvent::ApprovalRequest { reason, always, .. } => Some((reason.clone(), always.is_some())),
+                _ => None,
+            })
+        }
+    };
+    assert_eq!(shown(cfg.clone(), "Bash", json!({"command": "npm test"})).await, None);
+    // Outside: each time, whatever was allowed.
+    let (why, always) = shown(cfg.clone(), "Bash", json!({"command": "npm test", LEAVES: true})).await.unwrap();
+    assert!(why.contains("sort du sandbox de Claude Code") && !always, "{why}");
+    let (why, _) = shown(cfg.clone(), "SandboxNetworkAccess", json!({"host": "example.com"})).await.unwrap();
+    assert!(why.contains("example.com"), "{why}");
+    assert!(shown(cfg.clone(), "Bash", json!({"command": "npm install left-pad"})).await.is_some());
+
+    cfg.agent.approval_mode = ApprovalMode::AutoAll;
+    assert_eq!(given(&cfg)["allowUnsandboxedCommands"], false);
+}
+
 #[tokio::test]
 async fn its_sub_agents_are_followed_and_what_they_did_is_kept() {
     let dir = tempfile::tempdir().unwrap();

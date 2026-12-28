@@ -118,6 +118,11 @@ fn assess(tools: &ToolContext, name: &str, args: &Value) -> Assessment {
     if ToolRegistry::find(name).is_some() {
         return ToolRegistry::assess(tools, name, args);
     }
+    // Its sandbox stops a command at each new address.
+    if let ("SandboxNetworkAccess", Some(host)) = (name, args["host"].as_str()) {
+        let why = Some(format!("Une commande retenue par le sandbox veut joindre {host}."));
+        return Assessment { risk: Risk::Network, summary: format!("Se connecter à {host}"), invalid: None, why };
+    }
     // One Agion does not know: its description, when it gives one.
     let about = args["description"].as_str().map(|text| format!("{name} : {text}"));
     let risk = if name.starts_with("mcp__") { Risk::Network } else { Risk::Read };
@@ -262,7 +267,19 @@ fn run_args(cfg: &Config, resume: Option<&ClaudeSession>, crew: Option<&Crew>) -
     // Past that length it keeps the output in a file and reads only its start:
     // the user's setting, within what it takes.
     let output = cfg.agent.max_tool_output_chars.clamp(4_000, 128_000);
-    add("--settings", json!({"permissions": {"ask": asked}, "bashOutputMaxChars": output}).to_string());
+    let mut settings = json!({"permissions": {"ask": asked}, "bashOutputMaxChars": output});
+    if cfg.holds_agents() {
+        settings["sandbox"] = json!({
+            "enabled": true,
+            "failIfUnavailable": true,
+            // Each command still comes to Agion, which copies the files first.
+            "autoAllowBashIfSandboxed": false,
+            // Nobody is there to say yes in that mode.
+            "allowUnsandboxedCommands": cfg.agent.approval_mode != ApprovalMode::AutoAll,
+            "network": {"allowLocalBinding": true},
+        });
+    }
+    add("--settings", settings.to_string());
     // Those two need an interface Agion does not give: it asks in its answer instead.
     let mut refused = vec!["AskUserQuestion", "ExitPlanMode"];
     refused.extend(OWN_AGENTS);
@@ -392,6 +409,9 @@ fn call_answer(message: &Value, outcome: Result<Value, String>) -> Value {
     let text = outcome.map_or_else(|error| error, |value| value.to_string());
     json!({"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text": text}], "isError": failed}})
 }
+
+/// Set on a command that runs out of the sandbox of its agent.
+const LEAVES: &str = "dangerouslyDisableSandbox";
 
 /// Agion's sandbox does not hold what another agent runs.
 fn unheld(tools: &ToolContext) -> ToolContext {

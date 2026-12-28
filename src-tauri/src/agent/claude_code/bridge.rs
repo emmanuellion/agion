@@ -31,6 +31,8 @@ pub(super) struct Terms {
     pub(super) resume: Option<(String, bool)>,
     /// It changes nothing.
     pub(super) reads_only: bool,
+    /// Its commands write in the folder and in these ones only. None: anywhere.
+    pub(super) held: Option<Vec<String>>,
     pub(super) shell: bool,
     pub(super) search: bool,
     pub(super) fetch: bool,

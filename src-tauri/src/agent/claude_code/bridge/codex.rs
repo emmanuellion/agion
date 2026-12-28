@@ -186,11 +186,21 @@ impl Codex {
         if terms.room > 0 {
             config["model_auto_compact_token_limit"] = json!(terms.room);
         }
+        let sandbox = match &terms.held {
+            _ if terms.reads_only => "read-only",
+            Some(others) => {
+                if !others.is_empty() {
+                    config["sandbox_workspace_write"] = json!({"writable_roots": others});
+                }
+                "workspace-write"
+            }
+            None => "danger-full-access",
+        };
         let mut params = json!({
             "cwd": terms.folder,
             // Agion decides, by the user's rules: Codex asks for all but plain reads.
             "approvalPolicy": "untrusted",
-            "sandbox": if terms.reads_only { "read-only" } else { "danger-full-access" },
+            "sandbox": sandbox,
             "developerInstructions": terms.rules,
             "config": config,
         });
@@ -486,7 +496,14 @@ impl Codex {
                 let item = params["itemId"].as_str().unwrap_or_default().to_string();
                 let calls = match (self.items.get(&item), params["command"].as_str()) {
                     // A part of it may be asked apart.
-                    (_, Some(command)) => vec![(item.clone(), "Bash".to_string(), json!({"command": bare(command), "cwd": params["cwd"]}))],
+                    (_, Some(command)) => {
+                        let mut input = json!({"command": bare(command), "cwd": params["cwd"]});
+                        // Stopped by the sandbox, it asks again to run outside, or says why it has to.
+                        if self.terms.held.is_some() && ["approvalId", "reason"].iter().any(|sign| params[*sign].is_string()) {
+                            input[LEAVES] = json!(true);
+                        }
+                        vec![(item.clone(), "Bash".to_string(), input)]
+                    }
                     (Some(calls), None) => calls.clone(),
                     // Nothing says what it would do.
                     (None, None) => return out.agent.push(json!({"id": request, "result": {"decision": "decline"}})),

@@ -523,6 +523,8 @@ pub struct AgentConfig {
     pub shell_enabled: bool,
     /// Runs Python and shell under a macOS Seatbelt sandbox (network denied).
     pub sandbox_enabled: bool,
+    /// Claude Code and Codex keep their commands in their own sandbox, on macOS.
+    pub sandbox_agents: bool,
     /// Uses a JSON envelope + GBNF grammar instead of native tool calls (local only).
     pub structured_tools: bool,
     /// Read-only planning mode: mutating tools are refused.
@@ -580,6 +582,7 @@ impl Default for AgentConfig {
             // GitHub runners expose no usable backend, so do not enable it by
             // default and break Python/shell on unsupported Windows hosts.
             sandbox_enabled: cfg!(target_os = "macos"),
+            sandbox_agents: false,
             structured_tools: false,
             plan_mode: false,
             python_enabled: true,
@@ -803,6 +806,11 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
 }
 
 impl Config {
+    /// Whether Claude Code and Codex are asked to keep to their own sandbox.
+    pub fn holds_agents(&self) -> bool {
+        cfg!(target_os = "macos") && self.agent.sandbox_agents
+    }
+
     /// Tokens the active model accepts in one request.
     pub fn context_window(&self) -> usize {
         match self.model.provider {

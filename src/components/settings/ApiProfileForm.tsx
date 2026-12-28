@@ -146,7 +146,7 @@ export function ApiProfileForm({
               onChange={(event) => onChange({ api_key: event.target.value })}
             />
             {/* The mark of vault.rs: the system refused to open the key. */}
-            {profile.api_key.startsWith("agion-enc:") && (
+            {profile.api_key?.startsWith("agion-enc:") && (
               <span className="hint" role="alert">
                 Le trousseau de l'ordinateur n'a pas laissé Agion ouvrir cette clé. Redémarre Agion
                 et accepte sa demande, ou saisis la clé à nouveau.

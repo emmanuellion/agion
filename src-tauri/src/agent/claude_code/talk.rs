@@ -467,8 +467,12 @@ impl Talk<'_, '_> {
         let refused = |message: &str| json!({"behavior": "deny", "message": message});
         let (name, args) = translated(request["tool_name"].as_str().unwrap_or_default(), &request["input"]);
         let known = ToolRegistry::find(&name).is_some();
-        let tools = unheld(&self.tools);
-        let assessment = assess(&tools, &name, &args);
+        let agent = &self.cfg.agent;
+        let leaves = self.cfg.holds_agents() && args[LEAVES] == true;
+        let mut tools = unheld(&self.tools);
+        // The sandbox of Claude Code holds what its own shell runs.
+        tools.sandbox_enabled = self.cfg.holds_agents() && !leaves && self.who == Program::ClaudeCode && request["tool_name"] == "Bash";
+        let mut assessment = assess(&tools, &name, &args);
         if let Some(reason) = &assessment.invalid {
             return Ok(refused(reason));
         }
@@ -477,10 +481,17 @@ impl Talk<'_, '_> {
         if self.cfg.agent.plan_mode && mutates {
             return Ok(refused("Mode plan actif : décris cette action dans le plan au lieu de l'exécuter."));
         }
-        let agent = &self.cfg.agent;
+        if leaves {
+            // Claude Code already keeps it inside in that mode.
+            if agent.approval_mode == ApprovalMode::AutoAll && self.who != Program::ClaudeCode {
+                return Ok(refused("Cette commande reste dans le sandbox : personne ne valide ici une sortie. Fais autrement, ou dis à l'utilisateur de la lancer."));
+            }
+            let why = assessment.why.take().map(|why| format!(" {why}")).unwrap_or_default();
+            assessment.why = Some(format!("Cette commande sort du sandbox de {}.{why}", self.who.name()));
+        }
         let risk = if known { assessment.risk } else { Risk::Write };
         let mut asks = should_ask(agent.approval_mode, &assessment);
-        let rules = (asks && agent.approval_mode != ApprovalMode::AlwaysAsk)
+        let rules = (asks && !leaves && agent.approval_mode != ApprovalMode::AlwaysAsk)
             .then(|| ToolRegistry::rules(&tools, &name, &args, &assessment))
             .flatten();
         if let Some(rules) = &rules {

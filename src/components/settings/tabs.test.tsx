@@ -90,10 +90,12 @@ test("the approval mode, the limits and the rules are changed", () => {
   show(PermissionsTab, agent({ always_allow: [rule], sandbox_enabled: false }));
   fireEvent.click(screen.getByRole("radio", { name: /Sans validation/ }));
   fireEvent.click(screen.getByLabelText(/Mode restreint/));
+  fireEvent.click(screen.getByLabelText(/Sandbox de Claude Code/));
   click("Ne plus toujours autoriser git status");
   expect(draft.agent).toMatchObject({
     approval_mode: "auto_all",
     restrict_to_workspace: true,
+    sandbox_agents: true,
     always_allow: [],
   });
   expect(screen.getByLabelText(/Autres dossiers accessibles/)).toBeTruthy();

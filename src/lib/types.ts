@@ -48,6 +48,7 @@ interface AgentConfig {
   reasoning_effort: ReasoningEffort;
   shell_enabled: boolean;
   sandbox_enabled: boolean;
+  sandbox_agents?: boolean;
   structured_tools: boolean;
   plan_mode: boolean;
   python_enabled: boolean;

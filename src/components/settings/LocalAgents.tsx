@@ -278,7 +278,7 @@ export function AgentForm({
       <p className="hint">
         {name} travaille avec ses propres tools, sa mémoire et ses réglages. Agion garde tes
         validations et la copie des fichiers avant chaque modification. Le sandbox d'Agion ne le
-        contient pas : si tu l'as activé, chaque commande te demande ton accord.
+        contient pas. Sur macOS, Claude Code et Codex ont le leur, à activer dans Permissions.
       </p>
     </Section>
   );

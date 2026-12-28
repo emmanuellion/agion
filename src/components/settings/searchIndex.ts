@@ -316,6 +316,11 @@ export const SETTINGS: SettingEntry[] = [
   },
   {
     tab: "permissions",
+    label: "Sandbox de Claude Code et de Codex",
+    keywords: "bac à sable sandbox isolation sécurité agents de l'ordinateur",
+  },
+  {
+    tab: "permissions",
     label: "Mode restreint",
     keywords:
       "sécurité accès complet disque images fichiers hors de l'espace de travail dossiers accessibles",

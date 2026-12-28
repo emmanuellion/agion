@@ -129,6 +129,12 @@ export function PermissionsTab({ draft, update, expert }: TabProps) {
           description="Écriture limitée au workspace et réseau coupé, sur macOS et Windows. Les tests et le build du projet partent alors sans validation. Ne s'applique pas à Claude Code, Codex et aux autres agents."
         />
         <Toggle
+          checked={agent.sandbox_agents ?? false}
+          onChange={(sandbox_agents) => set({ sandbox_agents })}
+          label="Sandbox de Claude Code et de Codex"
+          description="Sur macOS, leurs commandes n'écrivent que dans le dossier de travail et les dossiers temporaires, grâce à leur propre sandbox. En sortir demande ton accord ; avec « Sans validation », c'est refusé. Un site lancé dans Agion reste en dehors, et OpenCode, Gemini, Cursor et Command Code n'en ont pas."
+        />
+        <Toggle
           checked={agent.restrict_to_workspace}
           onChange={(restrict_to_workspace) => set({ restrict_to_workspace })}
           label="Mode restreint"

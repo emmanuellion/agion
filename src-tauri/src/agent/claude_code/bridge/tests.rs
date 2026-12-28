@@ -153,6 +153,26 @@ fn codex_is_told_why_it_was_refused() {
 }
 
 #[test]
+fn codex_asks_to_leave_its_sandbox() {
+    assert_eq!(at_work(terms()).sent("thread/start")["params"]["sandbox"], "danger-full-access");
+    let mut play = at_work(Terms { held: Some(vec!["/autre".into()]), ..terms() });
+    let start = &play.sent("thread/start")["params"];
+    assert_eq!((&start["sandbox"], &start["config"]["sandbox_workspace_write"]["writable_roots"]), (&json!("workspace-write"), &json!(["/autre"])));
+    let request = |id: u32, more: Value| {
+        let mut params = json!({"itemId": "c1", "command": "npm install"});
+        params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({"method": "item/commandExecution/requestApproval", "id": id, "params": params})
+    };
+    for (id, more, leaves) in [(0, json!({}), false), (1, json!({"approvalId": "again"}), true), (2, json!({"reason": "réseau"}), true)] {
+        play.gets(request(id, more));
+        assert_eq!(play.asked()["request"]["input"][LEAVES] == true, leaves);
+        play.tells(json!({"behavior": "allow"}));
+    }
+    let held = at_work(Terms { held: Some(Vec::new()), reads_only: true, ..terms() });
+    assert_eq!(held.sent("thread/start")["params"]["sandbox"], "read-only");
+}
+
+#[test]
 fn a_shell_cut_off_is_refused_without_asking() {
     let mut play = at_work(Terms { shell: false, ..terms() });
     assert_eq!(play.sent("thread/start")["params"]["config"]["features"]["shell_tool"], false);
