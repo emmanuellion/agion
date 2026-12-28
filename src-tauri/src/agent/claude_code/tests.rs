@@ -205,7 +205,8 @@ async fn a_site_it_starts_is_known_to_agion_and_outlives_the_answer() {
     let names = |launches| tool_server(None, launches, &[], &json!({"id": 1, "method": "tools/list"}))["result"]["tools"].as_array().unwrap().len();
     assert_eq!((names(true), names(false)), (4, 2));
 
-    let command = if cfg!(windows) { "ping -n 60 127.0.0.1 --port 48731" } else { "echo http://localhost:48731/; sleep 60" };
+    // Read by cmd as by Git Bash: both run the two commands.
+    let command = if cfg!(windows) { "echo http://localhost:48731/& ping -n 60 127.0.0.1" } else { "echo http://localhost:48731/; sleep 60" };
     let input = json!({"command": command, "wait_secs": 1});
     let tools = ToolContext::from_config(&cfg, &dir.path().join("data"), dir.path());
     let started = site(&tools, &json!({"id": 1, "params": {"name": LAUNCH, "arguments": input}})).await;
@@ -591,7 +592,8 @@ fn its_telemetry_is_named_after_agion() {
 fn the_folders_of_accounts_are_found() {
     let home = tempfile::tempdir().unwrap();
     let account = |name: &str| {
-        let folder = home.path().join(name);
+        // Part by part: Windows keeps a « / » as it was written.
+        let folder = name.split('/').fold(home.path().to_path_buf(), |folder, part| folder.join(part));
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(".claude.json"), "{}").unwrap();
         folder.to_string_lossy().to_string()
