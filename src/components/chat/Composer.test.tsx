@@ -87,6 +87,24 @@ test("a message starting with a slash offers the enabled skills", async () => {
   expect(onSend).not.toHaveBeenCalled();
 });
 
+test("a skill imported after a first opening is offered, and the arrows keep it in view", async () => {
+  const skill = { id: "pdf", name: "pdf", description: "", instructions: "", builtin: false };
+  vi.mocked(api.listSkills).mockResolvedValue([]);
+  const { rerender } = render(composer(false, { value: "/" }));
+  await screen.findByRole("option", { name: /\/plan/ });
+  rerender(composer(false, { value: "" }));
+  vi.mocked(api.listSkills).mockResolvedValue([skill]);
+  const config = { ...CONFIG, agent: { ...CONFIG.agent, enabled_skills: ["pdf"] } };
+  rerender(composer(false, { value: "/", config }));
+  const last = await screen.findByRole("option", { name: /\/pdf/ });
+  const seen = vi.fn();
+  last.scrollIntoView = seen;
+  // Up from the first goes to the last, below the visible rows.
+  fireEvent.keyDown(screen.getByLabelText("Message"), { key: "ArrowUp" });
+  expect(last.getAttribute("aria-selected")).toBe("true");
+  expect(seen).toHaveBeenCalledWith({ block: "nearest" });
+});
+
 test("the slash menu offers /plan and the MCP prompts with their server", async () => {
   vi.mocked(api.listSkills).mockResolvedValue([]);
   vi.mocked(api.mcpListPrompts).mockResolvedValue({

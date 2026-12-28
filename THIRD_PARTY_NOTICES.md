@@ -17,6 +17,11 @@ It bundles or launches third-party components with their own licenses:
 - **highlight.js** (syntax colours): BSD 3-Clause License.
 - **xterm.js** and its fit addon (terminal): MIT License.
 - **portable-pty** (terminal): MIT License.
+- **Mermaid** (diagrams): MIT License.
+- **KaTeX** and its fonts (formulas): MIT License.
+- **remark-math** (formulas in Markdown): MIT License.
+- **Granite Embedding 107M Multilingual** by IBM (search by meaning), converted to GGUF by
+  bartowski: Apache License 2.0. Not bundled: downloaded when the user asks for it.
 - **qrcodegen** (QR code of the phone page): MIT License.
 - **Tauri, React and other dependencies** — see `package-lock.json`,
   `src-tauri/Cargo.lock` and the upstream projects.

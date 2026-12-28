@@ -10,7 +10,7 @@ import type {
   Message,
   Session,
 } from "../lib/types";
-import { follow, type SubAgent } from "../lib/agents";
+import { follow, toldByAgion, type SubAgent } from "../lib/agents";
 import type { PushToast } from "./useToasts";
 
 export interface LiveTurn {
@@ -215,7 +215,7 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
         case "message":
           if (event.message.role === "assistant") clearLive(id);
           // A user message during a run is one that waited: the run took it.
-          if (event.message.role === "user") {
+          if (event.message.role === "user" && !toldByAgion(event.message)) {
             setQueued((previous) => {
               const [, ...rest] = previous[id] ?? [];
               return previous[id]?.length ? { ...previous, [id]: rest } : previous;
@@ -404,7 +404,7 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
       compact: async (model: Config["model"], focus?: string): Promise<Compacted | null> => {
         if (!id || running) return null;
         setMark(id, { state: "running" });
-        patch(id, { activity: "Résume la conversation" });
+        patch(id, { activity: "Compacte la conversation" });
         try {
           const done = await api.compactSession(id, model, focus);
           // Counted again at the next message.

@@ -3,7 +3,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ApiProfile, UsageSummary } from "../../lib/types";
 import { api } from "../../lib/api";
-import { CLAUDE_CODE } from "../../lib/models";
+import { programUrl } from "../../lib/models";
 import { BLANK } from "../../lib/services";
 import { until, UsageCard } from "./UsageCard";
 
@@ -42,7 +42,7 @@ test("a Claude account shows how full each window is and when it starts again", 
       five_hour: { ...window, used: 0.67, resets_at: at / 1000 + 7800 },
     },
   });
-  show({ base_url: CLAUDE_CODE });
+  show({ base_url: programUrl("claude-code") });
   expect(await screen.findByText("67 % utilisé")).toBeTruthy();
   expect(screen.getByText(/dans 2 h 1\d/)).toBeTruthy();
   // Over already: its share would be wrong.

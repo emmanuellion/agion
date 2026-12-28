@@ -25,6 +25,7 @@ use super::sessions::{edit_session, folder_of, new_session, project_of, remove_s
 
 mod host;
 mod start;
+pub(super) use start::start_run;
 use start::*;
 use host::*;
 
@@ -285,11 +286,13 @@ async fn spawn_run(
                         crate::agent::resumes_at(end)
                     )
                 }
+                AgentError::Limit(why) => why.clone(),
                 AgentError::Llm(e) => format!("{e}"),
             };
             let stop = match error {
                 AgentError::Cancelled => "cancelled",
                 AgentError::Unanswered(_) => "unanswered",
+                AgentError::Limit(_) => "limit",
                 AgentError::Llm(_) => "error",
             };
             host.log_end(stop, None, None, Some(&message));
@@ -394,6 +397,7 @@ fn plan_resume(app: &AppHandle, state: &AppState, session_id: &str, end: i64) {
 
 /// Gives back the place of a conversation that stopped generating.
 async fn release_run(state: &AppState, session_id: &str) {
+    crate::peers::left(session_id);
     state.cancels.lock().await.remove(session_id);
     // Under the lock send_message queues under: nothing can be queued for
     // a run that is gone. What it never took is dropped, and the interface
@@ -407,19 +411,21 @@ async fn release_run(state: &AppState, session_id: &str) {
         .remove(session_id);
 }
 
-/// Takes the summary just written. Claude Code keeps a whole conversation of its
-/// own, which it would go on with: it starts a new one from the summary.
-fn keep_summary(stored: &mut Session, written: Session, claude_code: bool) {
+/// Takes the summary just written. An agent of this computer keeps a whole
+/// conversation of its own, which it would go on with: it starts a new one from
+/// the summary.
+fn keep_summary(stored: &mut Session, written: Session, held: bool) {
     stored.compacted_summary = written.compacted_summary;
     stored.summary_through = written.summary_through;
     stored.shortened_through = written.shortened_through;
-    if claude_code && stored.compacted_summary.is_some() {
+    if held && stored.compacted_summary.is_some() {
         stored.claude = None;
     }
 }
 
-/// Summarises a conversation with `model`, which is about to take it over. The
-/// settings are left alone: the interface switches once this has worked.
+/// Shortens a conversation `model` is about to take over: it summarises it, unless
+/// the user prefers the record Agion makes alone. The settings are left alone: the
+/// interface switches once this has worked.
 #[tauri::command]
 pub async fn compact_session(
     app: AppHandle,
@@ -447,9 +453,10 @@ pub async fn compact_session(
         if let Some(choice) = &session.choice {
             cfg.agent.reasoning_effort = choice.effort.clone();
         }
+        let alone = cfg.agent.compact_without_model;
         // A local model just picked is still loading.
         let loading = state.server.lock().await.status().state == "starting";
-        if cfg.model.provider == ModelProvider::Local && loading {
+        if cfg.model.provider == ModelProvider::Local && loading && !alone {
             tokio::select! {
                 ready = wait_until_running(state) => ready?,
                 _ = crate::llm::cancelled(&cancel) => return Err("Résumé annulé.".into()),
@@ -457,11 +464,12 @@ pub async fn compact_session(
         }
         fit_local_context(&mut cfg, &state.http).await;
         let client;
-        let writer = match cfg.model.active().filter(|_| claude_code(&cfg)) {
-            Some(profile) => Writer::ClaudeCode(profile),
+        let writer = match cfg.model.active().filter(|_| held_apart(&cfg)) {
+            _ if alone => None,
+            Some(profile) => Some(Writer::Program(profile)),
             None => {
                 client = chat_client(&app, state, &cfg, &session_id).await?;
-                Writer::Client(&client)
+                Some(Writer::Client(&client))
             }
         };
         let compacted = crate::context::compact_with(writer, &cfg, &mut session, &cancel, focus.as_deref())
@@ -469,7 +477,7 @@ pub async fn compact_session(
             .map_err(|error| format!("La conversation n'a pas pu être résumée : {error}"))?;
         // Only the summary: the name or the project may have changed meanwhile.
         edit_session(state, &session_id, |stored| {
-            keep_summary(stored, session, claude_code(&cfg));
+            keep_summary(stored, session, held_apart(&cfg));
             Ok(())
         })
         .await?;

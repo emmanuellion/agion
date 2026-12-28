@@ -11,8 +11,24 @@ import { activeProfile, modelDisplayName } from "./format";
 /** Connection of the models that run on this computer, as LOCAL_CONNECTION in config.rs. */
 export const LOCAL = "local";
 
-/** Stands for an address in the connection of Claude Code, as CLAUDE_CODE in config.rs. */
-export const CLAUDE_CODE = "claude-code:";
+/** The agents of this computer that can hold a conversation, as Program in config.rs. */
+export const PROGRAMS = {
+  "claude-code": { name: "Claude Code", login: "claude" },
+  codex: { name: "Codex", login: "codex login" },
+  "command-code": { name: "Command Code", login: "command-code login" },
+  gemini: { name: "Gemini CLI", login: "gemini" },
+  opencode: { name: "OpenCode", login: "opencode auth login" },
+  cursor: { name: "Cursor", login: "cursor-agent login" },
+};
+export type Program = keyof typeof PROGRAMS;
+
+/** Stands for an address in the connection of an agent. */
+export const programUrl = (program: Program) => `${program}:`;
+
+export function programOf(url: string | undefined): Program | undefined {
+  const id = url?.endsWith(":") ? url.slice(0, -1) : "";
+  return Object.hasOwn(PROGRAMS, id) ? (id as Program) : undefined;
+}
 
 /** The server runs on this computer: same rule as ApiProfile::is_local. */
 export function isLocalUrl(url: string): boolean {
@@ -33,9 +49,9 @@ export const keepsReasoning = (profile: ApiProfile, agent: Config["agent"]): boo
         profile.keep_reasoning ||
         profile.model.toLowerCase().includes("deepseek"));
 
-/** Claude Code holds whole conversations: it does not serve the sub-agents. */
-export const isClaudeCode = (config: Config, id: string): boolean =>
-  config.model.profiles.some((profile) => profile.id === id && profile.base_url === CLAUDE_CODE);
+/** The agent behind a connection. It holds whole conversations: it does not serve the sub-agents. */
+export const agentOf = (config: Config, id: string): Program | undefined =>
+  programOf(config.model.profiles.find((profile) => profile.id === id)?.base_url);
 
 /** Past this many models, a service only offers its own to the sub-agents: MAX_PER_SERVICE in models.rs. */
 const MAX_PER_SERVICE = 30;

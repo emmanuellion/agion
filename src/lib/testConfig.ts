@@ -52,6 +52,7 @@ export const testConfig: Config = {
     preserve_reasoning: false,
     max_tool_output_chars: 16000,
     context_limit: 200_000,
+    compact_without_model: false,
     custom_instructions: "",
   },
   tools: {
@@ -80,9 +81,12 @@ export const testConfig: Config = {
     sounds: false,
     voice: true,
     voice_language: "fr",
+    speech_voice: "",
+    speech_rate: 1,
   },
   projects: [],
   scheduled_tasks: [],
+  limits: [],
   plugins: [],
   phone: { enabled: false, token: "" },
 };

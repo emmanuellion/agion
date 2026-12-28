@@ -6,22 +6,58 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ### Ajouté
 
+- Alertes et arrêts (Réglages) : un montant qui te prévient et un autre qui arrête l'agent, en
+  argent, en tokens ou en minutes. Ils se règlent pour une conversation, une journée, un subagent,
+  un objectif `/goal` et une tâche planifiée.
+- Tâches planifiées lancées par un événement : un fichier déposé dans un dossier, une pull request
+  ouverte ou la CI en échec. Ce qui était déjà là au moment du réglage ne lance rien.
+- Comparer des models : la même demande part vers 2 à 4 models (`/compare` ou la palette), leurs
+  réponses, durées et coûts s'affichent côte à côte. S'ils modifient des fichiers, chacun travaille
+  dans sa copie git et tu gardes les changements d'un seul.
+- Schémas Mermaid et formules mathématiques (`$…$`, `$$…$$`) dessinés dans les réponses, aux
+  couleurs du thème.
+- Recherche par le sens dans les conversations : « papiers pour partir à l'étranger » trouve celle
+  sur ton passeport. Un petit model de 115 Mo se télécharge depuis les réglages, puis tout est
+  calculé sur l'ordinateur.
+- Lire une réponse à voix haute, avec les voix installées sur l'ordinateur. La voix et la vitesse se
+  choisissent dans les réglages.
 - Plusieurs comptes Claude Code : Agion trouve leurs dossiers de configuration
   (`~/.claude`, `~/.claude-perso`…) ou prend celui que tu lui donnes. Chacun a son nom,
   affiché avec le model sous la zone de saisie.
+- Les autres agents de l'ordinateur servent de models comme Claude Code, avec leur propre connexion :
+  Codex (abonnement ChatGPT), Command Code, Gemini CLI, OpenCode et Cursor. Ils passent par les
+  validations, les copies de fichiers, les hooks, les limites et les outils d'Agion (subagents, sites,
+  conversations en parallèle). Codex peut avoir plusieurs comptes et montre son quota dans `/usage`.
+- Reprendre aussi les sessions commencées dans Codex, OpenCode et Command Code.
 - Reprendre dans Agion une session commencée dans Claude Code : depuis une nouvelle conversation ou
   la palette de commandes, pour tous les comptes de l'ordinateur. Agion continue sur une copie, la
   session d'origine ne change pas.
+- Importer les skills des autres agents de l'ordinateur (Réglages, Skills) : tous les comptes Claude
+  Code, plugins compris, Codex, Cursor, OpenCode et les autres. Agion les copie avec leurs fichiers
+  et les active : ils sont aussitôt dans le menu `/`, qui défile avec les flèches.
+- Conversations en parallèle sur un même projet : l'agent voit ce que font les autres
+  (`other_sessions`) et leur écrit (`tell_session`), avec le model d'Agion comme avec Claude Code.
+  Agion prévient celle qui change un fichier qu'une autre a changé.
 - `Ctrl+Tab` ouvre la conversation suivante de la liste, `Ctrl+Maj+Tab` la précédente.
 - `/usage` montre dans la conversation ses tokens, son coût et son context, puis le quota du compte
   (part utilisée, heure de remise à zéro) ou le crédit restant, selon ce que le service communique.
   `/stats` ouvre la même carte, qui remplace le message passager.
+- Compacter sans résumé (Réglages, Agent) : Agion remplace le début de la conversation par un
+  relevé (tes demandes, les fichiers lus et modifiés, les derniers appels, le plan), au lieu de le
+  faire résumer par le model. Immédiat et sans token, surtout utile en local.
 - Terminal intégré : un onglet montre la sortie de chaque site ou commande que l'agent laisse tourner,
   avec de quoi l'arrêter. Il s'ouvre seul quand l'agent lance un site, et l'agent n'ouvre plus
   l'application Terminal.
 
 ### Modifié
 
+- Cache des prompts : chaque service reçoit ce qu'il lui faut pour ne pas relire toute la
+  conversation à chaque étape. Claude avec une clé Anthropic, par OpenRouter ou un autre service n'en
+  profitait pas ; Qwen et MiniMax non plus là où il faut le demander. Les tokens écrits dans ce cache
+  sont comptés.
+- Longues conversations : les fichiers écrits il y a longtemps et les lectures périmées (fichier
+  modifié ou relu depuis) ne sont plus renvoyés en entier au model, quel qu'il soit. Il peut les
+  retrouver en les relisant.
 - Panneau de droite (page, fichiers, activité, historique) : chaque conversation a le sien, il ne
   reste plus ouvert en passant à une autre.
 - Télémétrie de Claude Code, si tu l'as activée : ce qu'Agion lui demande y porte le nom `agion`
@@ -31,6 +67,8 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ### Corrigé
 
+- `/skill` avec un compte Claude Code : le skill lui est envoyé en entier, au lieu de lui demander
+  d'appeler un tool qu'il n'a pas.
 - « Aucun usage aujourd'hui » ne bougeait jamais avec un compte Claude Code : ses réponses comptent
   maintenant dans les tokens du jour.
 - Fichiers changés par une commande ou par Python : ils apparaissent dans le panneau de
@@ -38,6 +76,8 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 - Models DeepSeek : leur réflexion leur est renvoyée d'office, quel que soit le service, y compris
   sur les connexions déjà créées. Sans elle, l'agent pouvait refaire son plan sans fin sur une
   longue tâche. Le réglage de la connexion permet toujours de la couper.
+- Passage à un agent de l'ordinateur après un « Compact » : il reçoit aussi tes demandes du début, mot
+  pour mot, et pas seulement le résumé.
 - Un service qui refuse la réflexion renvoyée n'arrête plus la conversation : elle continue sans.
 - Passage à Claude Code, ou d'un compte Claude à l'autre, au milieu d'un travail : il reçoit aussi ce
   qui a été fait depuis la dernière demande, au lieu de tout recommencer. Une action qui a échoué lui

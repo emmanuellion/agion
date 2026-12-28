@@ -188,6 +188,7 @@ impl ToolContext {
     /// Best-effort snapshot used by the undo feature. A failed snapshot never
     /// blocks the actual tool operation.
     pub fn backup(&self, paths: &[&std::path::Path], label: &str) {
+        crate::peers::touched(&self.session, paths);
         if let Err(error) = crate::backup::snapshot(&self.data_dir, &self.session, paths, label) {
             eprintln!("agion: sauvegarde impossible ({label}) : {error}");
         }

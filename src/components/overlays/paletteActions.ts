@@ -3,6 +3,8 @@ import { shortcut } from "../../lib/format";
 import type { SidePanelKind } from "../layout/Topbar";
 import type { PaletteAction } from "./CommandPalette";
 
+export const RESUME_AGENT = "Reprendre une session Claude Code, Codex…";
+
 interface Options {
   config: Config;
   session: Session | null;
@@ -14,7 +16,8 @@ interface Options {
   terminal: boolean;
   sidebarHidden: boolean;
   newChat: (free: boolean) => void;
-  resumeClaude: () => void;
+  resumeAgent: () => void;
+  compare: () => void;
   applyConfig: (change: (current: Config) => Config) => unknown;
   duplicate: () => void;
   toggleWorktree: () => void;
@@ -39,7 +42,8 @@ export function paletteActions({
   terminal,
   sidebarHidden,
   newChat,
-  resumeClaude,
+  resumeAgent,
+  compare,
   applyConfig,
   duplicate,
   toggleWorktree,
@@ -68,10 +72,16 @@ export function paletteActions({
       run: () => newChat(true),
     },
     {
-      id: "claude",
+      id: "agents",
       group: "Conversation",
-      label: "Reprendre une session Claude Code",
-      run: resumeClaude,
+      label: RESUME_AGENT,
+      run: resumeAgent,
+    },
+    {
+      id: "compare",
+      group: "Conversation",
+      label: "Comparer des models sur une même demande",
+      run: compare,
     },
     // A run keeps the settings it started with: switching plan mode mid-run would only look applied.
     ...(running

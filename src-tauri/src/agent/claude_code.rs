@@ -1,10 +1,12 @@
-//! Conversations held by Claude Code: the program the user installed and signed
-//! in to, run as it is, in place of Agion's own loop. Agion never sees the
-//! account. It shows what Claude Code does, answers its requests for approval
-//! with the user's rules, and saves each file before it changes.
+//! Conversations held by an agent of this computer, Claude Code first: the
+//! program the user installed and signed in to, run as it is, in place of
+//! Agion's own loop. Agion never sees the account. It shows what the agent does,
+//! answers its requests for approval with the user's rules, and saves each file
+//! before it changes.
 //!
 //! The exchange is JSON lines on the standard streams, the one the Claude Agent
-//! SDK uses (`--input-format stream-json`).
+//! SDK uses (`--input-format stream-json`). The others are brought to it by a
+//! bridge: Codex, and those of the Agent Client Protocol.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -21,17 +23,21 @@ use tokio::process::Command;
 
 use super::{ask, finish, models, tell_hook, parse_tool_args, should_ask, AgentError, AgentHost, Done, Mode, Run, DELEGATE};
 use crate::commands::ApiProbe;
-use crate::config::{ApiProfile, ApprovalMode, Config, Hook, HookWhen};
+use crate::config::{ApiProfile, ApprovalMode, Config, Hook, HookWhen, Program};
 use crate::events::AgentEvent;
 use crate::llm::{ChatClient, LlmError};
+use crate::peers;
 use crate::sessions::{ClaudeSession, Message, Session, ToolCall, Usage};
 use crate::tools::hooks::{self, AtEnd, Failure};
 use crate::tools::{ApprovalRequest, Assessment, Risk, ToolContext, ToolRegistry, ToolResult};
 
+mod bridge;
 pub mod import;
+pub mod others;
 mod program;
 mod talk;
 use talk::*;
+use others::{sign_in, unsigned};
 pub use program::*;
 
 /// Text of another model's conversation handed to Claude Code, at most.
@@ -45,6 +51,9 @@ const LAUNCH: &str = "launch_site";
 const LAUNCH_THERE: &str = "mcp__agion__launch_site";
 const FOLLOW: &str = "command_status";
 const FOLLOW_THERE: &str = "mcp__agion__command_status";
+/// See the other conversations of the project, and write to them.
+const SEE_THERE: &str = "mcp__agion__other_sessions";
+const TELL_THERE: &str = "mcp__agion__tell_session";
 /// Names of the user's hooks on this exchange.
 const ON_EDIT: &str = "edit";
 const ON_END: &str = "end";
@@ -55,8 +64,13 @@ const OWN_AGENTS: [&str; 3] = ["Agent", "Task", "Workflow"];
 /// Silence after a result that was not for the user's message: it was lost.
 const LOST: Duration = Duration::from_secs(60);
 
-fn failed(message: impl Into<String>) -> AgentError {
-    AgentError::Llm(LlmError::ClaudeCode(message.into()))
+fn failed(who: Program, message: impl Into<String>) -> AgentError {
+    AgentError::Llm(LlmError::Program(who, message.into()))
+}
+
+/// How a conversation names the agent that holds it.
+fn kept_as(who: Program) -> &'static str {
+    if who == Program::ClaudeCode { "" } else { who.id() }
 }
 
 /// The usage of the account is used up: the same request works later. A spending
@@ -82,6 +96,8 @@ fn translated(name: &str, input: &Value) -> (String, Value) {
         DELEGATE_THERE => (DELEGATE, &[]),
         LAUNCH_THERE => ("run_command", &[]),
         FOLLOW_THERE => (FOLLOW, &[]),
+        SEE_THERE => (peers::SEE, &[]),
+        TELL_THERE => (peers::TELL, &[]),
         _ => return (name.to_string(), input.clone()),
     };
     let mut args = input.clone();
@@ -131,7 +147,7 @@ fn result_of(tools: &ToolContext, name: &str, args: &Value, block: &Value, detai
         Ok(match name {
             "write_file" => json!({"path": path(), "created": details["type"] == "create"}),
             "edit_file" => json!({"path": path(), "created": false}),
-            FOLLOW => serde_json::from_str(&text).unwrap_or_else(|_| json!({"output": text})),
+            FOLLOW | peers::SEE | peers::TELL => serde_json::from_str(&text).unwrap_or_else(|_| json!({"output": text})),
             "run_command" => serde_json::from_str(&text)
                 .ok()
                 .filter(|_| args["background"] == true)
@@ -172,7 +188,11 @@ fn request_text(session: &Session, resumed: bool, instructions: &str, data_dir: 
         let length = text.chars().count();
         text.chars().skip(length.saturating_sub(MAX_HANDOVER)).collect()
     };
-    let start = summary.map_or(String::new(), |summary| format!("Résumé du début : {summary}\n\n"));
+    // Its requests too: a record made without a model does not repeat them.
+    let start = summary.map_or(String::new(), |summary| {
+        let asked = crate::context::requests(session, MAX_HANDOVER);
+        format!("Demandes du début, mot pour mot :\n{asked}\nRésumé du début : {summary}\n\n")
+    });
     let Some(end) = new.iter().rposition(|message| message.role == "user") else {
         // An answer to write again, or a work that broke off.
         let mut text = String::from("Reprends ma dernière demande : continue ce qui n'est pas fini, ou réponds de nouveau si tout était fait. Ne refais pas une action déjà faite.");
@@ -210,7 +230,7 @@ fn request_text(session: &Session, resumed: bool, instructions: &str, data_dir: 
 fn said(message: &Message, data_dir: &Path, ids: &[String]) -> String {
     let mut text = message.content.clone().unwrap_or_default();
     if message.role == "user" {
-        if let Some(expanded) = crate::skills::expand_command(data_dir, ids, &text) {
+        if let Some(expanded) = crate::skills::expand_whole(data_dir, ids, &text) {
             text = expanded;
         }
     }
@@ -270,34 +290,46 @@ fn run_args(cfg: &Config, resume: Option<&ClaudeSession>, crew: Option<&Crew>) -
     if let Some(claude) = resume {
         add("--resume", claude.id.clone());
     }
-    let mut told = "Cette conversation s'affiche dans Agion. À la fin de ta réponse, ce qui tourne encore en arrière-plan est arrêté : attends la fin de ce que tu lances, et ne promets pas de revenir plus tard. ".to_string();
-    told += super::prompt::SHOW_MEDIA;
-    if cfg.run_chat {
-        told += super::prompt::CHAT;
-    } else if !cfg.agent.restrict_to_workspace {
-        told += "Le dossier de travail est seulement ton point de départ : tu peux lire et modifier des fichiers ailleurs sur l'ordinateur, même si cela t'a été refusé plus tôt. ";
-    }
-    if crew.is_some() || launches(cfg) {
-        add("--mcp-config", json!({"mcpServers": {SERVER: {"type": "sdk", "name": SERVER}}}).to_string());
-    }
-    if launches(cfg) {
-        told += &format!("Pour un site ou un serveur, passe toujours par {LAUNCH_THERE} : il continue après ta réponse et l'utilisateur le voit dans Agion. Lancé par une autre commande, il s'arrête avec ta réponse et ne s'affiche pas. N'ouvre jamais l'application Terminal (open, fichier .command, osascript) : sa sortie s'affiche déjà dans le terminal d'Agion. ");
-    }
-    if let Some(crew) = crew {
-        let names: Vec<&str> = crew.run.models.iter().map(|choice| choice.key.as_str()).collect();
-        told += &format!(
-            "Sous-agents : l'utilisateur n'autorise que ces modèles : {}. Passe toujours par l'outil {DELEGATE_THERE}, un appel par mission, plusieurs dans la même réponse pour qu'ils travaillent en même temps, avec write: true aussi : donne alors à chacun ses propres fichiers. Ne lance aucun autre agent ni modèle, même par une commande.",
-            names.join(", ")
-        );
-    } else {
-        told += "L'utilisateur n'autorise aucun sous-agent : travaille seul, sans lancer d'agent ni de modèle, même par une commande.";
-    }
-    add("--append-system-prompt", told);
+    add("--mcp-config", json!({"mcpServers": {SERVER: {"type": "sdk", "name": SERVER}}}).to_string());
+    add("--append-system-prompt", rules(cfg, crew, true));
     if resume.is_some_and(|claude| claude.fork) {
         args.push("--fork-session".into());
     }
     args.extend(["--include-partial-messages", "--replay-user-messages"].map(String::from));
     args
+}
+
+/// What Agion tells an agent of the place it works in. Claude Code names the
+/// tools of a server in full.
+fn rules(cfg: &Config, crew: Option<&Crew>, full: bool) -> String {
+    let named = |tool: &'static str| if full { tool } else { tool.rsplit("__").next().unwrap_or(tool) };
+    let mut told = "Cette conversation s'affiche dans Agion. À la fin de ta réponse, ce qui tourne encore en arrière-plan est arrêté : attends la fin de ce que tu lances, et ne promets pas de revenir plus tard. ".to_string();
+    told += super::prompt::SHOW_MEDIA;
+    if cfg.run_question {
+        told += super::prompt::QUESTION;
+    }
+    if cfg.run_chat {
+        told += super::prompt::CHAT;
+    } else if !cfg.agent.restrict_to_workspace {
+        told += "Le dossier de travail est seulement ton point de départ : tu peux lire et modifier des fichiers ailleurs sur l'ordinateur, même si cela t'a été refusé plus tôt. ";
+    }
+    if !cfg.tools.disabled.iter().any(|name| name == peers::SEE) {
+        told += peers::RULE;
+    }
+    if launches(cfg) {
+        told += &format!("Pour un site ou un serveur, passe toujours par {} : il continue après ta réponse et l'utilisateur le voit dans Agion. Lancé par une autre commande, il s'arrête avec ta réponse et ne s'affiche pas. N'ouvre jamais l'application Terminal (open, fichier .command, osascript) : sa sortie s'affiche déjà dans le terminal d'Agion. ", named(LAUNCH_THERE));
+    }
+    if let Some(crew) = crew {
+        let names: Vec<&str> = crew.run.models.iter().map(|choice| choice.key.as_str()).collect();
+        told += &format!(
+            "Sous-agents : l'utilisateur n'autorise que ces modèles : {}. Passe toujours par l'outil {}, un appel par mission, plusieurs dans la même réponse pour qu'ils travaillent en même temps, avec write: true aussi : donne alors à chacun ses propres fichiers. Ne lance aucun autre agent ni modèle, même par une commande.",
+            names.join(", "),
+            named(DELEGATE_THERE)
+        );
+    } else {
+        told += "L'utilisateur n'autorise aucun sous-agent : travaille seul, sans lancer d'agent ni de modèle, même par une commande.";
+    }
+    told
 }
 
 /// Whether it may start sites through Agion.
@@ -306,7 +338,7 @@ fn launches(cfg: &Config) -> bool {
 }
 
 /// Answers a message to the tool server, except a call.
-fn tool_server(crew: Option<&Crew>, launches: bool, message: &Value) -> Value {
+fn tool_server(crew: Option<&Crew>, launches: bool, disabled: &[String], message: &Value) -> Value {
     let result = match message["method"].as_str().unwrap_or_default() {
         "initialize" => json!({
             "protocolVersion": message["params"]["protocolVersion"],
@@ -339,6 +371,14 @@ fn tool_server(crew: Option<&Crew>, launches: bool, message: &Value) -> Value {
                     }));
                 }
             }
+            let offered = [peers::SEE, peers::TELL].into_iter().filter(|name| !disabled.iter().any(|off| off == name));
+            tools.extend(offered.filter_map(ToolRegistry::find).map(|spec| json!({
+                "name": spec.name,
+                "description": spec.description,
+                "inputSchema": (spec.parameters)(),
+                "annotations": {"readOnlyHint": true},
+                "_meta": {"anthropic/alwaysLoad": true},
+            })));
             json!({"tools": tools})
         }
         _ => json!({}),
@@ -450,22 +490,32 @@ pub async fn run(
     data_dir: &Path,
     resource_dir: &Path,
 ) -> Result<(), AgentError> {
-    let program = program().ok_or_else(|| failed("le programme n'est pas installé sur cet ordinateur, ou a changé de place."))?;
+    let who = cfg.model.active().and_then(ApiProfile::program).unwrap_or(Program::ClaudeCode);
+    let program = others::find(who).ok_or_else(|| failed(who, "le programme n'est pas installé sur cet ordinateur, ou a changé de place."))?;
     let folder = cfg.agent.workspace.clone();
-    // It files its conversations by folder: from another one, it cannot find this one.
-    session.claude.take_if(|claude| claude.folder != folder);
+    // It files its conversations by folder: from another one, it cannot find this
+    // one. Nor can another agent.
+    session.claude.take_if(|claude| claude.folder != folder || claude.agent != kept_as(who));
     // Stands for no model: a mission always names its own.
     let client = ChatClient::from_url(String::new(), http.clone());
     let crew = Crew::new(host, &client, cfg, &session.id, data_dir, resource_dir).await;
     let crew = crew.as_ref();
     let (mut usage, mut steps) = (Usage::default(), 0);
     let mut pursuit = super::goal::Pursuit::new(session);
+    let id = session.id.clone();
+    let limits = super::limits::Watch::new(host, cfg, data_dir, session, &id, false);
     loop {
-        let mut outcome = attempt(&program, host, crew, cfg, session, data_dir, resource_dir).await;
+        if let Some(over) = limits.check(session, usage) {
+            if steps == 0 {
+                return Err(AgentError::Limit(over.refusal()));
+            }
+            return Err(AgentError::Limit(over.stopped()));
+        }
+        let mut outcome = attempt(who, &program, host, crew, cfg, session, data_dir, resource_dir, &limits).await;
         // Its own copy is gone: it reads the conversation again from Agion's.
-        if session.claude.is_some() && matches!(&outcome, Err(AgentError::Llm(LlmError::ClaudeCode(error))) if error.contains("No conversation found")) {
+        if session.claude.is_some() && matches!(&outcome, Err(AgentError::Llm(LlmError::Program(_, error))) if error.contains("No conversation found")) {
             session.claude = None;
-            outcome = attempt(&program, host, crew, cfg, session, data_dir, resource_dir).await;
+            outcome = attempt(who, &program, host, crew, cfg, session, data_dir, resource_dir, &limits).await;
         }
         // The limit is not waited for here: the run stops, and the app plans
         // the resume for when the account is free again.
@@ -513,7 +563,9 @@ pub async fn run(
 }
 
 /// One request to the program: what it used, and its number of steps.
+#[allow(clippy::too_many_arguments)]
 async fn attempt(
+    who: Program,
     program: &Path,
     host: &dyn AgentHost,
     crew: Option<&Crew<'_>>,
@@ -521,6 +573,7 @@ async fn attempt(
     session: &mut Session,
     data_dir: &Path,
     resource_dir: &Path,
+    limits: &super::limits::Watch<'_>,
 ) -> Result<(Usage, u32), AgentError> {
     let resume = session.claude.clone();
     let project = cfg.run_project.as_ref().map_or("", |project| project.instructions.trim());
@@ -528,13 +581,23 @@ async fn attempt(
     let text = request_text(session, resume.is_some(), instructions.trim(), data_dir, &cfg.agent.enabled_skills);
 
     let account = cfg.model.active().map_or("", |profile| &profile.config_dir);
-    let mut child = command(program, &run_args(cfg, resume.as_ref(), crew), account)
+    let mut held = None;
+    let mut started = if who == Program::ClaudeCode {
+        command(program, &run_args(cfg, resume.as_ref(), crew), account)
+    } else {
+        let terms = others::terms(cfg, resume.as_ref(), crew);
+        let other = others::hold(who, program, account, terms, &cfg.agent.extra_allowed_paths).await;
+        let others::Held { command, bridge, called, _kept } = other.map_err(|error| failed(who, format!("il ne démarre pas : {error}")))?;
+        held = Some((bridge, called, _kept));
+        command
+    };
+    let mut child = started
         .current_dir(&cfg.agent.workspace)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| failed(format!("il ne démarre pas : {error}")))?;
+        .map_err(|error| failed(who, format!("il ne démarre pas : {error}")))?;
     // Ends with the run, and all it started with it.
     let tree = crate::sandbox::Unfinished::of(&child);
     let input = child.stdin.take().expect("piped");
@@ -555,19 +618,32 @@ async fn attempt(
     tools.session = session.id.clone();
     tools.output_cap = cfg.agent.max_tool_output_chars;
     let from = session.claude.as_ref().map_or(0, |claude| claude.seen);
-    let mut talk = Talk { host, crew, unread: Vec::new(), from, answered: false, limited: None, cfg, tools, turn: Turn::default(), started: Default::default(), commands: Default::default(), agents: Default::default(), steps: 0, context: 0 };
+    let mut talk = Talk { host, crew, unread: Vec::new(), from, answered: false, limited: None, cfg, who, tools, turn: Turn::default(), started: Default::default(), commands: Default::default(), agents: Default::default(), steps: 0, context: 0, limits: Some(limits), live: Default::default() };
     let request = uuid::Uuid::new_v4().to_string();
+    let work = async {
+        match held {
+            None => talk.hold(session, &request, &text, input, output).await,
+            Some((bridge, called, _kept)) => {
+                let (input, output, carry) = others::bridged(bridge, (output, input), called);
+                others::together(talk.hold(session, &request, &text, input, output), carry).await
+            }
+        }
+    };
     let mut outcome = tokio::select! {
-        outcome = talk.hold(session, &request, &text, input, output) => outcome,
+        outcome = work => outcome,
         _ = crate::llm::cancelled(host.cancel_token()) => Err(AgentError::Cancelled),
     };
+    if who != Program::ClaudeCode && matches!(&outcome, Err(AgentError::Cancelled)) {
+        // Its input is closed: it stops the commands it holds in groups of their own.
+        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    }
     if matches!(&outcome, Err(AgentError::Llm(LlmError::Stream(_)))) {
         // It closed without a result: what it wrote on the way out says why.
         let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
         let errors = errors.lock().unwrap_or_else(|e| e.into_inner());
         let errors = crate::sandbox::decode_output(&errors);
         let why = Some(errors.trim()).filter(|text| !text.is_empty()).unwrap_or("il s'est arrêté sans répondre.");
-        outcome = Err(failed(crate::redact::secrets(why)));
+        outcome = Err(failed(who, crate::redact::secrets(why)));
     } else if outcome.is_ok() {
         // Its input is closed: it writes its own copy of the conversation, then leaves.
         let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;

@@ -107,7 +107,7 @@ fn valid_name(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.'))
 }
 
-fn read_text(path: &Path) -> Option<String> {
+pub(crate) fn read_text(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MAX_TEXT {
         return None;
@@ -138,7 +138,7 @@ fn is_plugin(dir: &Path) -> bool {
 
 /// `name` and `description` of a SKILL.md, and its text. The front matter is
 /// YAML; this reads what the two fields use: quotes, `>` and `|`, continuation.
-fn front_matter(text: &str) -> (BTreeMap<String, String>, String) {
+pub(crate) fn front_matter(text: &str) -> (BTreeMap<String, String>, String) {
     let text = text.replace("\r\n", "\n");
     let mut fields: BTreeMap<String, String> = BTreeMap::new();
     let Some((head, body)) = text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---")) else {
@@ -530,26 +530,32 @@ pub fn skills(data_dir: &Path, ids: &[String]) -> Vec<Skill> {
 pub fn load(data_dir: &Path, id: &str, file: Option<&str>) -> Result<Value, String> {
     let name = id.split_once(':').map_or("", |(name, _)| name);
     let found = skills_of(data_dir, name).into_iter().find(|found| found.skill.id == id).ok_or("skill introuvable")?;
+    let root = crate::security::canonicalize(root(data_dir).join(name)).map_err(|e| e.to_string())?;
+    let mut instructions = found.skill.instructions;
+    for variable in ["PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT"] {
+        instructions = instructions.replace(&format!("${{{variable}}}"), &root.display().to_string());
+    }
+    with_files(id, &found.folder, instructions, file)
+}
+
+/// A skill and the files of its folder, or one of these files.
+pub(crate) fn with_files(id: &str, folder: &Path, instructions: String, file: Option<&str>) -> Result<Value, String> {
     if let Some(file) = file {
-        let path = inside(&found.folder, file).ok_or_else(|| format!("fichier absent du skill : {file}"))?;
+        let path = inside(folder, file).ok_or_else(|| format!("fichier absent du skill : {file}"))?;
         let text = read_text(&path).ok_or_else(|| format!("{file} n'est pas un texte lisible"))?;
         return Ok(serde_json::json!({"name": id, "file": file, "content": text}));
     }
-    let root = crate::security::canonicalize(root(data_dir).join(name)).map_err(|e| e.to_string())?;
-    let mut instructions = found.skill.instructions;
-    for (variable, path) in [("PLUGIN_ROOT", &root), ("CLAUDE_PLUGIN_ROOT", &root), ("CLAUDE_SKILL_DIR", &found.folder)] {
-        instructions = instructions.replace(&format!("${{{variable}}}"), &path.display().to_string());
-    }
+    let instructions = instructions.replace("${CLAUDE_SKILL_DIR}", &folder.display().to_string());
     let mut value = serde_json::json!({"name": id, "instructions": instructions});
     // The files of a folder of its own; beside a command there are only others.
-    let files: Vec<String> = if found.folder.join("SKILL.md").is_file() {
-        walkdir::WalkDir::new(&found.folder)
+    let files: Vec<String> = if folder.join("SKILL.md").is_file() {
+        walkdir::WalkDir::new(folder)
             .sort_by_file_name()
             .into_iter()
             .filter_entry(|entry| !entry.file_name().to_string_lossy().starts_with('.') && entry.file_name() != "node_modules")
             .flatten()
             .filter(|entry| entry.file_type().is_file() && entry.file_name() != "SKILL.md")
-            .filter_map(|entry| Some(entry.path().strip_prefix(&found.folder).ok()?.to_string_lossy().replace('\\', "/")))
+            .filter_map(|entry| Some(entry.path().strip_prefix(folder).ok()?.to_string_lossy().replace('\\', "/")))
             .take(60)
             .collect()
     } else {
@@ -557,7 +563,7 @@ pub fn load(data_dir: &Path, id: &str, file: Option<&str>) -> Result<Value, Stri
     };
     if !files.is_empty() {
         value["files"] = serde_json::json!(files);
-        value["folder"] = serde_json::json!(found.folder.display().to_string());
+        value["folder"] = serde_json::json!(folder.display().to_string());
         value["note"] = serde_json::json!("Lis un de ces fichiers avec load_skill et file. Un script se lance depuis folder, en lecture seule : écris tes résultats dans l'espace de travail.");
     }
     Ok(value)
@@ -644,7 +650,7 @@ async fn clone(url: &str, branch: Option<&str>, target: &Path) -> Result<(), Str
 }
 
 /// Copies files and folders, leaving links and `.git` out.
-fn copy(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn copy(from: &Path, to: &Path) -> Result<(), String> {
     let (mut files, mut bytes) = (0, 0);
     for entry in walkdir::WalkDir::new(from).into_iter().filter_entry(|entry| entry.file_name() != ".git") {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -655,7 +661,7 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
             files += 1;
             bytes += entry.metadata().map_or(0, |meta| meta.len());
             if files > MAX_FILES || bytes > MAX_BYTES {
-                return Err(format!("plugin trop gros : {MAX_FILES} fichiers et {} Mo au plus", MAX_BYTES / 1024 / 1024));
+                return Err(format!("dossier trop gros : {MAX_FILES} fichiers et {} Mo au plus", MAX_BYTES / 1024 / 1024));
             }
             std::fs::copy(entry.path(), &target).map_err(|e| format!("{} : {e}", entry.path().display()))?;
         }
@@ -750,7 +756,7 @@ fn tempdir_in(folder: &Path) -> Result<PathBuf, String> {
 }
 
 /// Git marks its files read-only, which Windows then refuses to delete.
-fn remove_dir(path: &Path) -> std::io::Result<()> {
+pub(crate) fn remove_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     for entry in walkdir::WalkDir::new(path).into_iter().flatten().filter(|entry| entry.file_type().is_file()) {
         if let Ok(meta) = entry.metadata() {

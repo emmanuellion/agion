@@ -218,6 +218,7 @@ impl AppState {
 
     pub async fn shutdown(&self) {
         self.server.lock().await.stop();
+        crate::meaning::stop().await;
         crate::voice::stop();
     }
 }

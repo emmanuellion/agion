@@ -43,6 +43,8 @@ interface Props {
   chat?: boolean;
   /** What the conversation aims at, set with `/goal`. */
   goal?: string | null;
+  /** Shows the other models that got the same request, when there are some. */
+  onShowComparison?: () => void;
   onClearGoal?: () => void;
   /** Conversation whose folder the joined files belong to. */
   sessionId?: string | null;
@@ -103,6 +105,7 @@ export function Composer({
   blocked,
   chat = false,
   goal = null,
+  onShowComparison,
   onClearGoal,
   sessionId = null,
   workspace = null,
@@ -168,8 +171,8 @@ export function Composer({
   const slash = /^\/([^\s]*)$/.exec(value);
   const slashQuery = slash?.[1] ?? null;
   const slashOpen = slashQuery !== null;
+  const [skills, setSkills] = useState<Skill[] | null>(null);
   const [slashData, setSlashData] = useState<{
-    skills: Skill[];
     prompts: McpPrompt[];
     resources: McpResource[];
   } | null>(null);
@@ -177,11 +180,23 @@ export function Composer({
   const [slashClosed, setSlashClosed] = useState(false);
   const [asking, setAsking] = useState<McpPrompt | null>(null);
   const mcpEnabled = config.tools.mcp_servers.some((server) => server.enabled);
+  const enabledIds = config.agent.enabled_skills;
+  // Read at each opening: a skill can be made or imported in between.
+  useEffect(() => {
+    if (!slashOpen) return;
+    let live = true;
+    api.listSkills().then(
+      (found) => live && setSkills(found),
+      () => live && setSkills((known) => known ?? []),
+    );
+    return () => {
+      live = false;
+    };
+  }, [slashOpen, enabledIds]);
   useEffect(() => {
     if (!slashOpen || slashData !== null) return;
     let live = true;
     Promise.all([
-      api.listSkills().catch(() => [] as Skill[]),
       mcpEnabled
         ? api
             .mcpListPrompts()
@@ -194,8 +209,8 @@ export function Composer({
             .then((found) => found.resources)
             .catch(() => [] as McpResource[])
         : Promise.resolve([] as McpResource[]),
-    ]).then(([skills, prompts, resources]) => {
-      if (live) setSlashData({ skills, prompts, resources });
+    ]).then(([prompts, resources]) => {
+      if (live) setSlashData({ prompts, resources });
     });
     return () => {
       live = false;
@@ -203,9 +218,7 @@ export function Composer({
   }, [slashOpen, slashData, mcpEnabled]);
   useEffect(() => setSlashIndex(0), [slashQuery]);
   useEffect(() => setSlashClosed(false), [value]);
-  const enabledSkills = (slashData?.skills ?? []).filter((skill) =>
-    config.agent.enabled_skills.includes(skill.id),
-  );
+  const enabledSkills = (skills ?? []).filter((skill) => enabledIds.includes(skill.id));
   const needle = (slashQuery ?? "").toLowerCase();
   const matches = (text: string) => !needle || text.toLowerCase().includes(needle);
   const allSlashItems: SlashItem[] = [
@@ -213,6 +226,13 @@ export function Composer({
       id: "cmd:goal",
       label: "/goal",
       description: "Fixe l'objectif de la conversation ; /goal off l'efface",
+      source: "Agent",
+      kind: "command",
+    },
+    {
+      id: "cmd:compare",
+      label: "/compare",
+      description: "Donne la même demande à plusieurs models et compare leurs réponses",
       source: "Agent",
       kind: "command",
     },
@@ -286,7 +306,7 @@ export function Composer({
   const slashItems = allSlashItems.filter(
     (item) => matches(item.label) || matches(item.description) || matches(item.source),
   );
-  const slashShown = slashOpen && !slashClosed && slashData !== null;
+  const slashShown = slashOpen && !slashClosed && skills !== null && slashData !== null;
   const insertPrompt = async (prompt: McpPrompt, values: Record<string, string>) => {
     try {
       onChange(await api.mcpGetPrompt(prompt.server, prompt.name, values));
@@ -442,6 +462,7 @@ export function Composer({
         elsewhere={running ? null : elsewhere}
         goal={goal}
         onClearGoal={onClearGoal}
+        onShowComparison={onShowComparison}
         onOpenSession={onOpenSession}
       />
       {menuShown && (

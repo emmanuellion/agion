@@ -1,7 +1,7 @@
 //! Settings, skills, memory and the audit log, as the interface reads and saves them.
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 
 use crate::audit;
 use crate::config::{self, Config};
@@ -46,6 +46,28 @@ pub async fn save_skill(
 #[tauri::command]
 pub async fn delete_skill(state: State<'_, AppState>, id: String) -> Result<(), String> {
     crate::skills::delete(&state.paths.data_dir, &id)
+}
+
+/// The skills the other agents of this computer have.
+#[tauri::command]
+pub async fn list_other_skills(state: State<'_, AppState>) -> Result<Vec<crate::skills::import::Source>, String> {
+    let data_dir = state.paths.data_dir.clone();
+    tokio::task::spawn_blocking(move || crate::skills::import::sources(&data_dir)).await.map_err(|e| e.to_string())
+}
+
+/// Copies a skill of another agent, switched on at once: it was picked to be used.
+#[tauri::command]
+pub async fn import_skill(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<crate::skills::Skill, String> {
+    let data_dir = state.paths.data_dir.clone();
+    let skill = tokio::task::spawn_blocking(move || crate::skills::import::import(&data_dir, &path)).await.map_err(|e| e.to_string())??;
+    let mut config = state.config.read().await.clone();
+    if !config.agent.enabled_skills.contains(&skill.id) {
+        config.agent.enabled_skills.push(skill.id.clone());
+        state.update_config(config).await?;
+        // The interface holds its own copy of the settings: it reads them again.
+        let _ = app.emit("agion://config", ());
+    }
+    Ok(skill)
 }
 
 #[tauri::command]

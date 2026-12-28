@@ -1,3 +1,4 @@
+import type { Program } from "./models";
 export type Risk = "read" | "network" | "write" | "destructive" | "shell";
 export type ApprovalMode = "always_ask" | "auto_safe" | "auto_all";
 /** A call the user no longer wants to be asked about, as the backend words it. */
@@ -68,6 +69,8 @@ interface AgentConfig {
   max_tool_output_chars: number;
   /** Tokens a conversation may hold before its start is summarised; 0 for the whole window. */
   context_limit: number;
+  /** The start gives way to a record Agion makes, not to a summary of the model. */
+  compact_without_model: boolean;
   /** Added to every conversation: who the user is, how to answer. */
   custom_instructions: string;
 }
@@ -118,6 +121,16 @@ export interface Attachment {
 export interface SearchHit {
   id: string;
   snippet: string;
+}
+
+/** The model of the search by meaning, and the reading of the conversations. */
+export interface MeaningStatus {
+  state: "absent" | "downloading" | "reading" | "ready";
+  /** Bytes while downloading, conversations while reading. */
+  done: number;
+  total: number;
+  error: string | null;
+  size: number;
 }
 
 /** Tokens of the calls an API connection made with one model. */
@@ -348,6 +361,10 @@ interface UiConfig {
   voice: boolean;
   /** Language Whisper listens for: "fr", "en" or "auto". */
   voice_language: string;
+  /** Voice that reads the answers. Empty: one of the language of the text. */
+  speech_voice: string;
+  /** Speed of the reading, 1 for the usual one. */
+  speech_rate: number;
 }
 
 /** State of the dictation engine: off, missing, loading, ready or error. */
@@ -402,13 +419,13 @@ export interface ApiProfile {
   messages_api: boolean;
   /** A provider, and the models the user changed something of there. Null for an API. */
   models: ProviderModel[] | null;
-  /** Claude Code: the folder of the account. Empty: its default one. */
+  /** An agent of this computer: the folder of the account. Empty: its default one. */
   config_dir: string;
 }
 
-/** An account of the Claude Code of this computer. */
-/** A conversation started in Claude Code, outside Agion. */
-export interface ClaudeFound {
+/** A conversation started in an agent of this computer, outside Agion. */
+export interface AgentFound {
+  program: Program;
   id: string;
   /** Folder of its account, empty for the default one. */
   config_dir: string;
@@ -417,12 +434,20 @@ export interface ClaudeFound {
   updated_at: number;
 }
 
-export interface ClaudeStatus {
+/** An account of an agent of this computer. */
+export interface AgentStatus {
   /** Its folder, empty for the default one. */
   config_dir: string;
   signed_in: boolean;
   /** What pays for it, in words: a plan or a key. */
   account: string;
+}
+
+export interface LocalAgent {
+  program: Program;
+  accounts: AgentStatus[];
+  /** Why its accounts could not be read. */
+  error: string | null;
 }
 
 interface ModelConfig {
@@ -460,9 +485,20 @@ export interface Config {
   ui: UiConfig;
   projects: ProjectConfig[];
   scheduled_tasks: ScheduledTask[];
+  /** One per scope: a scope without one has no limit. */
+  limits: SpendLimit[];
   plugins: PluginSettings[];
   /** Following the agent from a phone; an empty token is replaced when saved. */
   phone: { enabled: boolean; token: string };
+}
+
+/** What the agent may use before it is told, then before it stops. 0 for none. */
+export interface SpendLimit {
+  scope: "conversation" | "day" | "subagent" | "goal" | "task";
+  /** cost: in the currency of the connection. tokens: read and written. */
+  unit: "cost" | "tokens" | "minutes";
+  alert: number;
+  stop: number;
 }
 
 /** A request the agent runs by itself, in a new conversation, at set times. */
@@ -472,13 +508,18 @@ export interface ScheduledTask {
   name: string;
   prompt: string;
   enabled: boolean;
-  /** days: at `time` on `days`. hours: every `hours`, counted from its last start. */
-  repeat: "days" | "hours";
+  /** days: at `time` on `days`. hours: every `hours`, counted from its last start.
+   * file: one dropped in `folder`. pull, ci: in the repository of `folder`. */
+  repeat: "days" | "hours" | "file" | "pull" | "ci";
   /** HH:MM, local time. */
   time: string;
   /** 1 = Monday to 7 = Sunday. */
   days: number[];
   hours: number;
+  /** What a trigger looks at. */
+  folder: string;
+  /** Names a dropped file must have, like « *.pdf, *.jpg ». Empty for all. */
+  pattern: string;
   /** Set by the backend: times before this moment are not owed. */
   since: number;
   /** Project its conversations start in, with its folder and instructions. Empty for none. */
@@ -585,7 +626,7 @@ export interface Session {
   /** A free talk, without a project folder. */
   chat?: boolean;
   collection?: string | null;
-  /** The copy Claude Code keeps, and the tokens it holds. */
+  /** The copy the agent it works with keeps, and the tokens it holds. */
   claude?: { tokens?: number } | null;
   /** Null, until the first message, follows the settings. */
   choice?: SessionModel | null;
@@ -593,6 +634,28 @@ export interface Session {
   goal?: string | null;
   /** Its own copy of the repository, on its own branch. */
   worktree?: { repo: string; path: string; branch: string; origin: string | null } | null;
+  /** The same request was given to other models. */
+  comparison?: { id: string; base?: string } | null;
+}
+
+/** The same request given to several models. */
+export interface Comparison {
+  prompt: string;
+  /** Whether each model works in its own copy of the project. */
+  copies: boolean;
+  entries: Array<{
+    session_id: string;
+    choice: SessionModel | null;
+    running: boolean;
+    answer: string;
+    duration_ms: number;
+    cost: SessionCost;
+    /** Null without a copy, or while it works. */
+    diff: string | null;
+    cut: boolean;
+    /** Why the changes could not be read. */
+    error: string | null;
+  }>;
 }
 
 export interface SessionSummary {
@@ -780,7 +843,7 @@ export type AgentEvent =
       tokens_per_second: number | null;
       prefill_tokens_per_second: number | null;
       prefill_estimated: boolean;
-      stop: "answer" | "length" | "step_limit" | "loop" | "text_call" | "empty";
+      stop: "answer" | "length" | "step_limit" | "limit" | "loop" | "text_call" | "empty";
     } & BaseEvent)
   | ({ type: "error"; message: string; cancelled: boolean } & BaseEvent)
   | ({ type: "warning"; message: string } & BaseEvent);
@@ -854,6 +917,13 @@ export interface Skill {
   description: string;
   instructions: string;
   builtin: boolean;
+}
+
+/** An agent of this computer, or one account of it, and the skills it has. */
+export interface SkillSource {
+  name: string;
+  folder: string;
+  skills: Array<{ name: string; description: string; path: string; imported: boolean }>;
 }
 
 /** An open pull request, as `gh` tells it. */

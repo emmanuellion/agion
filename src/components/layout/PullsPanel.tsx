@@ -1,13 +1,12 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowLeft, ChevronRight, ExternalLink, RefreshCw, X } from "lucide-react";
+import { ArrowLeft, ExternalLink, RefreshCw, X } from "lucide-react";
 import { api, errorMessage } from "../../lib/api";
-import { cn, plural } from "../../lib/format";
-import { highlightLines, languageOf } from "../../lib/lines";
-import { readDiff, type DiffFile } from "../../lib/pullDiff";
+import { plural } from "../../lib/format";
+import { readDiff } from "../../lib/pullDiff";
 import type { Pull, PullDetail, PullList, PullNote, PullVerdict } from "../../lib/types";
 import { Markdown } from "../chat/Markdown";
-import { RemarkForm } from "./FilesPanel";
+import { FileDiff } from "./FileDiff";
 
 interface Props {
   sessionId: string | null;
@@ -410,105 +409,5 @@ function PullView({
         </footer>
       )}
     </aside>
-  );
-}
-
-/** Files longer than this start closed: they would bury the others. */
-const LONG = 400;
-
-function FileDiff({
-  file,
-  notes,
-  onAdd,
-  onRemove,
-}: {
-  file: DiffFile;
-  notes: PullNote[];
-  onAdd: (note: PullNote) => void;
-  onRemove: (note: PullNote) => void;
-}) {
-  const [open, setOpen] = useState(file.lines.length <= LONG);
-  /** Index of the line being written on. */
-  const [draft, setDraft] = useState<number | null>(null);
-  const html = useMemo(
-    () =>
-      open
-        ? highlightLines(
-            file.lines.map((line) => line.text),
-            languageOf(file.path),
-          )
-        : [],
-    [file, open],
-  );
-  const row = (index: number): ReactNode => {
-    const { sign, line, text } = file.lines[index];
-    if (sign === "@") return <div className="pull-hunk">{text || "…"}</div>;
-    const old = sign === "-";
-    return (
-      <>
-        <div className={cn("code__row", sign === "+" && "is-added", old && "is-removed")}>
-          <button
-            type="button"
-            className="code__number"
-            data-number={line}
-            onClick={() => setDraft(index)}
-            tabIndex={sign === " " ? -1 : 0}
-            title="Écrire une note sur cette ligne"
-            aria-label={`Écrire une note sur la ligne ${line}${old ? " supprimée" : ""}`}
-          />
-          <code dangerouslySetInnerHTML={{ __html: html[index] || "\n" }} />
-        </div>
-        {notes
-          .filter((note) => note.line === line && note.old === old)
-          .map((note, at) => (
-            <div className="remark" key={at}>
-              <p>{note.text}</p>
-              <button
-                type="button"
-                className="icon-button"
-                onClick={() => onRemove(note)}
-                title="Supprimer la note"
-                aria-label="Supprimer la note"
-              >
-                <X size={13} aria-hidden />
-              </button>
-            </div>
-          ))}
-        {draft === index && (
-          <RemarkForm
-            onCancel={() => setDraft(null)}
-            onKeep={(text) => {
-              onAdd({ path: file.path, line, old, text });
-              setDraft(null);
-            }}
-          />
-        )}
-      </>
-    );
-  };
-  return (
-    <details
-      className="pull-file"
-      open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary>
-        <ChevronRight size={14} aria-hidden />
-        <span>{file.path}</span>
-        <span className="files__count">
-          <b>+{file.added}</b> <i>−{file.removed}</i>
-        </span>
-      </summary>
-      {open && (
-        <div className="code" role="group" aria-label={`Modifications de ${file.path}`}>
-          {file.lines.length === 0 && (
-            <p className="panel__note">Rien à montrer : renommé, vide ou binaire.</p>
-          )}
-          {file.lines.map((_, index) => (
-            <Fragment key={index}>{row(index)}</Fragment>
-          ))}
-        </div>
-      )}
-    </details>
   );
 }

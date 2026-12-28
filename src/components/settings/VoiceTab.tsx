@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../../lib/api";
 import type { VoiceStatus } from "../../lib/types";
+import { localVoices, onVoices, speak, stopSpeaking, useSpeaking } from "../../lib/speech";
 import { Field, Section, Toggle, type TabProps } from "./fields";
 
 const LANGUAGES: Array<{ id: string; label: string }> = [
@@ -37,6 +38,93 @@ function describe(
         ? { text: "Désactivé. Enregistre pour démarrer le moteur.", tone: "wait" }
         : { text: "Désactivé.", tone: "wait" };
   }
+}
+
+const SPEEDS: Array<{ rate: number; label: string }> = [
+  { rate: 0.8, label: "Lente" },
+  { rate: 1, label: "Normale" },
+  { rate: 1.25, label: "Rapide" },
+  { rate: 1.5, label: "Très rapide" },
+];
+const SAMPLE = "settings-sample";
+const languages = new Intl.DisplayNames(["fr"], { type: "language" });
+
+/** The voice that reads the answers, one of those of the computer. */
+function Reading({ draft, update }: Pick<TabProps, "draft" | "update">) {
+  const [voices, setVoices] = useState(localVoices);
+  const [problem, setProblem] = useState<string | null>(null);
+  const reading = useSpeaking() === SAMPLE;
+  const { speech_voice, speech_rate } = draft.ui;
+  useEffect(() => onVoices(() => setVoices(localVoices())), []);
+  useEffect(() => () => stopSpeaking(SAMPLE), []);
+  const change = (ui: Partial<typeof draft.ui>) =>
+    update((config) => ({ ...config, ui: { ...config.ui, ...ui } }));
+
+  return (
+    <Section
+      title="Lecture à voix haute"
+      description="Sous chaque réponse, « Lire à voix haute » la fait lire par une voix de cet ordinateur. Le code, les schémas et les adresses des liens ne sont pas lus."
+    >
+      <Field
+        label="Voix"
+        hint="Un texte dans une autre langue que celle de la voix choisie est lu par une voix de sa langue."
+      >
+        <select
+          value={speech_voice}
+          onChange={(event) => change({ speech_voice: event.target.value })}
+        >
+          <option value="">Automatique</option>
+          {speech_voice && !voices.some((voice) => voice.voiceURI === speech_voice) && (
+            <option value={speech_voice}>Voix introuvable sur cet ordinateur</option>
+          )}
+          {voices
+            .filter((voice) => /^(fr|en)/i.test(voice.lang))
+            .sort((a, b) => a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name))
+            .map((voice) => (
+              <option key={voice.voiceURI} value={voice.voiceURI}>
+                {voice.name}, {languages.of(voice.lang.replace("_", "-"))}
+              </option>
+            ))}
+        </select>
+      </Field>
+      <Field label="Vitesse de lecture">
+        <select
+          value={speech_rate}
+          onChange={(event) => change({ speech_rate: Number(event.target.value) })}
+        >
+          {!SPEEDS.some(({ rate }) => rate === speech_rate) && (
+            <option value={speech_rate}>{speech_rate.toLocaleString("fr")}</option>
+          )}
+          {SPEEDS.map(({ rate, label }) => (
+            <option key={rate} value={rate}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <div>
+        <button
+          type="button"
+          className="button"
+          onClick={() => {
+            if (reading) return stopSpeaking();
+            const chosen = voices.find((voice) => voice.voiceURI === speech_voice);
+            const text = chosen?.lang.toLowerCase().startsWith("en")
+              ? "This is the voice that reads the answers to you."
+              : "Voici la voix qui te lit les réponses.";
+            setProblem(speak(SAMPLE, text, { voice: speech_voice, rate: speech_rate }));
+          }}
+        >
+          {reading ? "Arrêter l'exemple" : "Écouter un exemple"}
+        </button>
+      </div>
+      {problem && (
+        <p className="form-error" role="alert">
+          {problem}. Ajoute une voix dans les réglages du système.
+        </p>
+      )}
+    </Section>
+  );
 }
 
 /** Dictation: the microphone's voice becomes text, with Whisper kept loaded. */
@@ -115,6 +203,7 @@ export function VoiceTab({ draft, update }: TabProps) {
           </p>
         )}
       </Section>
+      <Reading draft={draft} update={update} />
     </>
   );
 }

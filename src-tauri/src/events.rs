@@ -123,7 +123,7 @@ pub enum AgentEvent {
         tokens_per_second: Option<f64>,
         /// Prompt tokens read per second, cache excluded.
         prefill_tokens_per_second: Option<f64>,
-        /// Why the run ended: answer | length | step_limit | loop | text_call | empty.
+        /// Why the run ended: answer | length | step_limit | limit | loop | text_call | empty.
         stop: &'static str,
         /// The prefill rate was measured from the first token's wait, network
         /// included, because the service sends no timings.

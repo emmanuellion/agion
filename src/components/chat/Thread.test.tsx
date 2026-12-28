@@ -148,3 +148,23 @@ test("a note stays where it was asked for, after what the request before it gave
   rerender(show([...before, message("trois", "user", 20)]));
   expect(text()).toMatch(/un.*deux.*usage.*trois/);
 });
+
+test("an answer is read aloud, then stopped, and says when it cannot be", () => {
+  const speech = { getVoices: vi.fn(() => [] as object[]), speak: vi.fn(), cancel: vi.fn() };
+  vi.stubGlobal("speechSynthesis", speech);
+  vi.stubGlobal("SpeechSynthesisUtterance", class {});
+  const answer = { id: "a", role: "assistant" as const, content: "C'est **fait**.", created_at: 1 };
+  render(<Thread {...thread("").props} messages={[answer]} live={null} running={false} />);
+  fireEvent.click(screen.getByRole("button", { name: "Lire à voix haute" }));
+  expect(screen.getByRole("button", { name: "Aucune voix française installée" })).toBeTruthy();
+  act(() => void vi.advanceTimersByTime(3000));
+
+  speech.getVoices.mockReturnValue([
+    { voiceURI: "t", name: "Thomas", lang: "fr-FR", localService: true, default: true },
+  ]);
+  fireEvent.click(screen.getByRole("button", { name: "Lire à voix haute" }));
+  expect(speech.speak).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "Arrêter la lecture" }));
+  expect(speech.cancel).toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Lire à voix haute" })).toBeTruthy();
+});

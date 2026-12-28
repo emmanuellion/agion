@@ -229,10 +229,13 @@ impl Message {
     }
 }
 
-/// The copy Claude Code keeps of a conversation it holds.
+/// The copy an agent of this computer keeps of a conversation it holds.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaudeSession {
     pub id: String,
+    /// The id of that agent. Empty: Claude Code, the only one at first.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent: String,
     /// Messages it knows: those after come from another model.
     pub seen: usize,
     /// Folder it was started in.
@@ -377,6 +380,18 @@ pub struct Session {
     /// every step, and shown above the box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
+    /// The same request was given to other models: see `commands::compare`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<Comparison>,
+}
+
+/// What ties the conversations of one comparison together.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Comparison {
+    pub id: String,
+    /// Commit its git copy started from. None when the models only answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
 }
 
 /// A git copy of a project made for one conversation.
@@ -434,6 +449,7 @@ impl Session {
             claude: None,
             choice: None,
             goal: None,
+            comparison: None,
         }
     }
 
@@ -614,7 +630,7 @@ pub fn trim_history(history: &[Message], budget: usize, preserve_reasoning: bool
                 r#"{"ok":true,"note":"Résultat retiré pour libérer le contexte. Relance l'outil si tu en as encore besoin."}"#
                     .to_string(),
             );
-        } else if !shorten_calls(&mut messages[index]) {
+        } else if !shorten_calls(&mut messages[index], "la suite est retirée du contexte") {
             continue;
         }
         tokens = (tokens + message_tokens(&messages[index], preserve_reasoning)).saturating_sub(before);

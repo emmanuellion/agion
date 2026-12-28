@@ -234,6 +234,7 @@ fn apply_env_options(cfg: &mut Config, data_dir: &Path, resource_dir: &Path) {
         cfg.agent.top_p = user.agent.top_p;
         cfg.agent.preserve_reasoning = user.agent.preserve_reasoning;
         cfg.agent.context_limit = user.agent.context_limit;
+        cfg.agent.compact_without_model = user.agent.compact_without_model;
         // A long task gets its own step count, over the profile's.
         if steps != 18 {
             if let Some(profile) = cfg.model.profiles.iter_mut().find(|p| p.id == cfg.model.active_profile) {
@@ -491,11 +492,11 @@ async fn run_once(client: &ChatClient, workspace: &str, prompt_file: &str, resou
         host.resume(&session);
     }
     let done = session.messages.len();
-    let claude = cfg.model.active().is_some_and(|profile| profile.is_claude_code());
+    let held = cfg.model.active().is_some_and(|profile| profile.program().is_some());
     let mut cuts = 0;
     let outcome = loop {
         host.persist(&session).await;
-        let outcome = if claude {
+        let outcome = if held {
             claude_code::run(&host, &cfg, &mut session, client.http(), &data_dir, resource_dir).await
         } else {
             run_agent(&host, client, &cfg, &mut session, &data_dir, resource_dir).await

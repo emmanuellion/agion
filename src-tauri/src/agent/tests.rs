@@ -363,6 +363,67 @@ async fn calls_of_a_metered_client_are_counted_for_its_connection() {
     assert!(crate::usage::session_cost(dir.path(), "s1").counted);
 }
 
+fn limit(scope: &str, alert: f64, stop: f64) -> crate::config::SpendLimit {
+    crate::config::SpendLimit { scope: scope.into(), unit: "tokens".into(), alert, stop }
+}
+
+fn counted(body: String, tokens: u64) -> String {
+    let usage = json!({"choices": [], "usage": {"prompt_tokens": tokens, "completion_tokens": 0, "total_tokens": tokens}});
+    body.replace("data: [DONE]", &format!("data: {usage}\n\ndata: [DONE]"))
+}
+
+fn warnings(host: &TestHost) -> Vec<String> {
+    let events = host.events.lock().unwrap();
+    events.iter().filter_map(|event| match event { AgentEvent::Warning { message, .. } => Some(message.clone()), _ => None }).collect()
+}
+
+#[tokio::test]
+async fn a_limit_warns_then_ends_the_run_and_refuses_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let (client, server, requests) = recording_model(vec![
+        counted(tool_call("list_dir", json!({"path": "."})), 60),
+        counted(tool_call("list_dir", json!({"path": "..", "depth": 1})), 60),
+        counted(answer("voilà"), 60),
+    ]).await;
+    let mut cfg = config(dir.path());
+    cfg.limits = vec![limit("conversation", 50.0, 100.0)];
+    let mut session = Session::new(None);
+    session.messages.push(Message::user("Liste"));
+    let host = TestHost::new(true);
+    run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path()).await.unwrap();
+    let told = warnings(&host);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[0].starts_with("Alerte : cette conversation a utilisé 60 tokens sur 50"));
+    assert!(told[1].starts_with("Limite atteinte"));
+    assert!(requests.lock().unwrap()[2].to_string().contains("Dernière étape"));
+    assert!(host.events.lock().unwrap().iter().any(|event| matches!(event, AgentEvent::RunFinished { stop: "limit", steps: 3, .. })));
+    server.abort();
+
+    session.messages.push(Message::user("Encore"));
+    let refused = run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path()).await;
+    assert!(matches!(refused, Err(AgentError::Limit(_))));
+}
+
+#[tokio::test]
+async fn the_limit_of_a_sub_agent_leaves_its_parent_at_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (client, server) = mock_model(vec![
+        tool_call("delegate", json!({"task": "cherche"})),
+        counted(tool_call("list_dir", json!({"path": "."})), 90),
+        answer("trouvé en partie"),
+        counted(answer("fini"), 10),
+    ]).await;
+    let mut cfg = config(dir.path());
+    cfg.limits = vec![limit("subagent", 0.0, 80.0)];
+    let mut session = Session::new(None);
+    session.messages.push(Message::user("Cherche"));
+    let host = TestHost::new(true);
+    run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path()).await.unwrap();
+    server.abort();
+    assert_eq!(session.messages.last().unwrap().content.as_deref(), Some("fini"));
+    assert!(warnings(&host).iter().any(|told| told.contains("un subagent a utilisé 90 tokens")));
+}
+
 #[tokio::test]
 async fn each_call_is_written_down_sub_agents_and_failures_included() {
     let dir = tempfile::tempdir().unwrap();

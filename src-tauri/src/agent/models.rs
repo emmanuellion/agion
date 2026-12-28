@@ -69,7 +69,7 @@ fn ruled(rules: &[SubagentModel], profile: &str, model: &str) -> Option<bool> {
 pub(super) fn current_allowed(cfg: &Config) -> bool {
     let (profile, model) = match (cfg.model.provider, cfg.model.active()) {
         // It holds whole conversations, and the settings offer it to no sub-agent.
-        (ModelProvider::Api, Some(active)) if active.is_claude_code() => return false,
+        (ModelProvider::Api, Some(active)) if active.program().is_some() => return false,
         (ModelProvider::Api, Some(active)) => (active.id.as_str(), active.model.as_str()),
         _ => (LOCAL_CONNECTION, cfg.model_path.as_deref().unwrap_or_default()),
     };
@@ -106,8 +106,8 @@ pub(super) async fn choices(cfg: &Config, http: &reqwest::Client, data_dir: &Pat
         .model
         .profiles
         .iter()
-        // Claude Code holds a whole conversation, not the calls of another agent.
-        .filter(|profile| !profile.base_url.is_empty() && !profile.is_claude_code() && (!stays || profile.is_local()))
+        // Such an agent holds a whole conversation, not the calls of another one.
+        .filter(|profile| !profile.base_url.is_empty() && profile.program().is_none() && (!stays || profile.is_local()))
         .collect();
     let probes = futures_util::future::join_all(profiles.iter().map(|profile| published(profile, http))).await;
 

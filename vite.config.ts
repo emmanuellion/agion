@@ -15,6 +15,8 @@ export default defineConfig({
   build: {
     target: process.env.TAURI_ENV_PLATFORM === "windows" ? "chrome105" : "safari15",
     minify: "esbuild",
+    // The CSP refuses fonts written as data: URIs, which Vite does to the small ones.
+    assetsInlineLimit: (file) => (/\.(woff2?|ttf)$/.test(file) ? false : undefined),
     sourcemap: false,
   },
 });

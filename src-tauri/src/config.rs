@@ -23,6 +23,8 @@ pub struct Config {
     pub projects: Vec<ProjectConfig>,
     /// Requests the agent runs by itself at set times.
     pub scheduled_tasks: Vec<ScheduledTask>,
+    /// What the agent may spend, and when to tell the user: one entry per scope.
+    pub limits: Vec<SpendLimit>,
     /// What the user decided about the installed plugins.
     pub plugins: Vec<crate::plugins::PluginSettings>,
     /// Agion on the phone, over the home network.
@@ -33,6 +35,9 @@ pub struct Config {
     /// The conversation being run is a free talk. Never saved either.
     #[serde(skip)]
     pub run_chat: bool,
+    /// A read-only run that wants an answer, not a plan. Never saved either.
+    #[serde(skip)]
+    pub run_question: bool,
 }
 
 /// Agion followed from a phone.
@@ -42,6 +47,18 @@ pub struct PhoneConfig {
     pub enabled: bool,
     /// Secret of the address given to the phone. Emptied, it is made anew.
     pub token: String,
+}
+
+/// A ceiling on what the agent uses, and an amount that only warns. 0 for none.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpendLimit {
+    /// conversation | day | subagent | goal | task
+    pub scope: String,
+    /// cost: in the currency of the connection. tokens: read and written. minutes: of work.
+    pub unit: String,
+    pub alert: f64,
+    pub stop: f64,
 }
 
 /// A request the agent runs by itself, in a new conversation, at set times.
@@ -56,12 +73,18 @@ pub struct ScheduledTask {
     pub prompt: String,
     pub enabled: bool,
     /// days: at `time` on `days`. hours: every `hours`, counted from its last start.
+    /// file: a file dropped in `folder`. pull, ci: a pull request opened, a failed run of
+    /// GitHub Actions, in the repository of `folder`.
     pub repeat: String,
     /// HH:MM, local time.
     pub time: String,
     /// 1 = Monday to 7 = Sunday.
     pub days: Vec<u8>,
     pub hours: u32,
+    /// Folder a trigger looks at.
+    pub folder: String,
+    /// Names a file must have to count, like « *.pdf, *.jpg ». Empty for all.
+    pub pattern: String,
     /// Times before this moment (ms) are not owed: its creation, or the last
     /// change of its times. Set when the settings are saved.
     pub since: i64,
@@ -83,6 +106,8 @@ impl Default for ScheduledTask {
             time: "09:00".into(),
             days: (1..=7).collect(),
             hours: 24,
+            folder: String::new(),
+            pattern: String::new(),
             since: 0,
             project: String::new(),
             approval: None,
@@ -168,13 +193,57 @@ pub struct ApiProfile {
     /// A provider, and the models the user changed something of there. The
     /// fields above are those of the one in use. None: an API.
     pub models: Option<Vec<ProviderModel>>,
-    /// Claude Code: the folder of the account, its `CLAUDE_CONFIG_DIR`. Empty: its
-    /// default one.
+    /// An agent of this computer: the folder of the account, its
+    /// `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. Empty: its default one.
     pub config_dir: String,
 }
 
-/// Stands for an address in the connection of Claude Code, which is a program.
-pub const CLAUDE_CODE: &str = "claude-code:";
+/// An agent the user installed and signed in to, which holds a conversation in
+/// place of Agion's own loop. Its id stands for an address in its connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Program {
+    ClaudeCode,
+    Codex,
+    CommandCode,
+    Gemini,
+    #[serde(rename = "opencode")]
+    OpenCode,
+    Cursor,
+}
+
+impl Program {
+    pub const ALL: [Program; 6] =
+        [Program::ClaudeCode, Program::Codex, Program::CommandCode, Program::Gemini, Program::OpenCode, Program::Cursor];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Program::ClaudeCode => "claude-code",
+            Program::Codex => "codex",
+            Program::CommandCode => "command-code",
+            Program::Gemini => "gemini",
+            Program::OpenCode => "opencode",
+            Program::Cursor => "cursor",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Program::ClaudeCode => "Claude Code",
+            Program::Codex => "Codex",
+            Program::CommandCode => "Command Code",
+            Program::Gemini => "Gemini CLI",
+            Program::OpenCode => "OpenCode",
+            Program::Cursor => "Cursor",
+        }
+    }
+
+    /// The one a connection names in place of an address: `codex:`.
+    pub fn of(base_url: &str) -> Option<Program> {
+        let id = base_url.trim().strip_suffix(':')?;
+        Program::ALL.into_iter().find(|program| program.id() == id)
+    }
+}
 
 /// Whether a URL points at this computer.
 pub fn is_loopback(url: &str) -> bool {
@@ -198,9 +267,28 @@ impl ApiProfile {
         is_loopback(&self.base_url)
     }
 
-    /// Its conversations are held by the Claude Code of this computer.
-    pub fn is_claude_code(&self) -> bool {
-        self.base_url == CLAUDE_CODE
+    /// Its requests go to `/messages`. Anthropic also takes chat completions, but
+    /// keeps nothing in its cache there.
+    pub fn speaks_messages(&self) -> bool {
+        self.messages_api || self.base_url.contains("//api.anthropic.com")
+    }
+
+    /// Its cache only holds what the requests mark with `cache_control`: Claude
+    /// everywhere, and the other models of the services that ask for it. Elsewhere
+    /// the cache works by itself, and a strict service could refuse the marks.
+    pub fn marks_cache(&self) -> bool {
+        let model = self.model.to_lowercase();
+        let at = |host: &str| self.base_url.contains(host);
+        let asked = model.contains("claude")
+            || at("aliyuncs.com")
+            || at("openrouter.ai") && model.contains("qwen")
+            || at("ai-gateway.vercel.sh") && (model.contains("qwen") || model.contains("minimax"));
+        asked && !self.is_local()
+    }
+
+    /// The agent of this computer that holds its conversations. None: a service.
+    pub fn program(&self) -> Option<Program> {
+        Program::of(&self.base_url)
     }
 
     /// Cleans the models set at a provider, and takes on the one in use.
@@ -463,6 +551,9 @@ pub struct AgentConfig {
     /// large the window of the model: each step reads all of it again. 0: the
     /// whole window.
     pub context_limit: u32,
+    /// The start of a long conversation gives way to a record Agion makes of it,
+    /// rather than to a summary written by the model.
+    pub compact_without_model: bool,
     /// Takes over a conversation whose model reached its usage limit. None: it waits.
     pub fallback: Option<crate::sessions::SessionModel>,
     /// Reads the changes of a request before the agent ends. None: nobody does.
@@ -503,6 +594,7 @@ impl Default for AgentConfig {
             preserve_reasoning: false,
             max_tool_output_chars: 16_000,
             context_limit: 200_000,
+            compact_without_model: false,
             fallback: None,
             reviewer: None,
             custom_instructions: String::new(),
@@ -619,6 +711,10 @@ pub struct UiConfig {
     pub voice: bool,
     /// Language Whisper listens for: "fr", "en" or "auto".
     pub voice_language: String,
+    /// Voice that reads the answers aloud. Empty: one of the language of the text.
+    pub speech_voice: String,
+    /// Speed of the reading, from 0.5 to 2.
+    pub speech_rate: f64,
 }
 
 impl Default for UiConfig {
@@ -637,6 +733,8 @@ impl Default for UiConfig {
             sounds: false,
             voice: true,
             voice_language: "fr".to_string(),
+            speech_voice: String::new(),
+            speech_rate: 1.0,
             starters: vec![
                 starter(
                     "Ranger mes fichiers",
@@ -763,7 +861,7 @@ impl Config {
         const MINUTE: i64 = 60_000;
         let profile = self.active_api_profile().filter(|profile| !profile.is_local())?;
         let model = profile.model.to_lowercase();
-        Some(if profile.messages_api || model.contains("claude") {
+        Some(if profile.speaks_messages() || profile.marks_cache() {
             // What `cache_control: ephemeral` asks for.
             5 * MINUTE
         } else if model.contains("deepseek") {

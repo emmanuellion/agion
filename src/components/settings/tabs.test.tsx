@@ -133,6 +133,42 @@ test("a skill is made, turned on, then removed with its setting", async () => {
   await waitFor(() => expect(draft.agent.enabled_skills).toEqual([]));
 });
 
+test("the skills of another agent are imported, and a refusal is told", async () => {
+  const found = (name: string, imported = false) => ({
+    name,
+    description: "",
+    path: `/x/${name}`,
+    imported,
+  });
+  backend.list_skills = [];
+  backend.import_skill = { id: "pdf" };
+  backend.list_other_skills = [
+    {
+      name: "Claude Code",
+      folder: "~/.claude-perso",
+      skills: [found("pdf"), found("docx"), found("xlsx", true)],
+    },
+  ];
+  show(SkillsTab);
+  await screen.findByText("2 à importer");
+  expect(screen.queryByRole("button", { name: "Importer xlsx", hidden: true })).toBeNull();
+  fireEvent.click(screen.getByText("Importer les 2 skills"));
+  await waitFor(() =>
+    expect(calls.filter(([name]) => name === "import_skill")).toEqual([
+      ["import_skill", { path: "/x/pdf" }],
+      ["import_skill", { path: "/x/docx" }],
+    ]),
+  );
+  // Switched on without a click, and once.
+  expect(draft.agent.enabled_skills).toEqual(["pdf"]);
+  backend.import_skill = new Error("trop long");
+  await waitFor(() =>
+    expect((screen.getByLabelText("Importer pdf") as HTMLButtonElement).disabled).toBe(false),
+  );
+  fireEvent.click(screen.getByLabelText("Importer pdf"));
+  await screen.findByText("trop long");
+});
+
 test("a memory is read, changed and forgotten", async () => {
   backend.list_memories = [{ name: "style", title: "Style", size: 4, updated_at: 0 }];
   backend.read_memory = "court";

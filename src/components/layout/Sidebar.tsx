@@ -12,9 +12,9 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { ServerStatus, SessionSummary } from "../../lib/types";
+import type { SearchHit, ServerStatus, SessionSummary } from "../../lib/types";
 import { useShortcuts } from "../../hooks/useShortcuts";
-import { api } from "../../lib/api";
+import { api, errorMessage } from "../../lib/api";
 import type { RunMark } from "../../hooks/useAgentRun";
 import type { CreditBadge } from "../../hooks/useCredit";
 import type { TodayUsage } from "../../hooks/useTodayUsage";
@@ -114,6 +114,9 @@ export function Sidebar({
   const [folded, setFolded] = useState<Set<string>>(new Set());
   // Conversations whose messages hold the query, with the passage that matched.
   const [hits, setHits] = useState<Record<string, string>>({});
+  // The ones close in meaning, best first: shown apart, the words are surer.
+  const [near, setNear] = useState<SearchHit[]>([]);
+  const [nearError, setNearError] = useState<string | null>(null);
 
   useEffect(() => {
     const needle = query.trim();
@@ -131,6 +134,31 @@ export function Sidebar({
         })
         .catch(() => undefined);
     }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query]);
+
+  useEffect(() => {
+    const needle = query.trim();
+    setNearError(null);
+    if (needle.length < 3) {
+      setNear([]);
+      return;
+    }
+    let cancelled = false;
+    // A longer pause than for the words: half a word has no meaning.
+    const timer = window.setTimeout(() => {
+      api
+        .searchByMeaning(needle)
+        .then((found) => !cancelled && setNear(found))
+        .catch((cause) => {
+          if (cancelled) return;
+          setNear([]);
+          setNearError(errorMessage(cause));
+        });
+    }, 400);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -202,6 +230,11 @@ export function Sidebar({
     ...collections.flatMap(([name, items]) => (isOpen(name) ? items : [])),
     ...days.flatMap(([, items]) => items),
   ].flat();
+  const related = near.flatMap(({ id, snippet }) => {
+    const session = sessions.find((item) => item.id === id);
+    return session && !listed.includes(session) ? [{ session, snippet }] : [];
+  });
+  listed.push(...related.map(({ session }) => session));
   const chosen = listed.filter((session) => selected.has(session.id));
   const chosenIds = chosen.map((session) => session.id);
   const working = chosen.some((session) => runs[session.id]?.state === "running");
@@ -249,11 +282,11 @@ export function Sidebar({
     unselect();
   };
 
-  const row = (session: SessionSummary) => (
+  const row = (session: SessionSummary, snippet = hits[session.id]) => (
     <SessionRow
       key={session.id}
       session={session}
-      snippet={query.trim() ? hits[session.id] : undefined}
+      snippet={query.trim() ? snippet : undefined}
       current={session.id === currentId}
       mark={runs[session.id]}
       collections={names}
@@ -286,7 +319,7 @@ export function Sidebar({
         role="group"
         aria-label={`Côte à côte : ${enumeration.format(group.map((item) => item.title))}`}
       >
-        {group.map(row)}
+        {group.map((session) => row(session))}
       </div>
     );
 
@@ -337,7 +370,7 @@ export function Sidebar({
       >
         {pinned.length === 0 && collections.length === 0 && days.length === 0 && (
           <p className="sidebar__empty">
-            {query ? "Aucune conversation ne correspond." : "Aucune conversation."}
+            {query ? "Aucune conversation ne contient ces mots." : "Aucune conversation."}
           </p>
         )}
         {pinned.length > 0 && (
@@ -395,6 +428,17 @@ export function Sidebar({
             {items.map(block)}
           </section>
         ))}
+        {related.length > 0 && (
+          <section>
+            <h3>Sens proche</h3>
+            {related.map(({ session, snippet }) => row(session, snippet))}
+          </section>
+        )}
+        {nearError && (
+          <p className="sidebar__empty" role="status" title={nearError}>
+            La recherche par le sens n'a pas répondu. Les mots, eux, ont été cherchés.
+          </p>
+        )}
       </nav>
 
       {chosen.length > 0 &&

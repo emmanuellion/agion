@@ -69,6 +69,11 @@ export const SETTINGS: SettingEntry[] = [
   },
   {
     tab: "general",
+    label: "Recherche par le sens",
+    keywords: "conversations sémantique embeddings mots synonymes retrouver historique",
+  },
+  {
+    tab: "general",
     label: "Emplacements",
     expert: true,
     keywords: "données journaux logs fichiers conversations sauvegarde",
@@ -84,7 +89,7 @@ export const SETTINGS: SettingEntry[] = [
     tab: "providers",
     label: "Comptes",
     keywords:
-      "fournisseurs provider revendeur claude code abonnement openrouter commandcode fireworks hugging face cloudflare clé api modèles",
+      "fournisseurs provider revendeur claude code codex chatgpt gemini opencode cursor agent abonnement openrouter commandcode fireworks hugging face cloudflare clé api modèles",
   },
   {
     ...LOCAL,
@@ -150,12 +155,23 @@ export const SETTINGS: SettingEntry[] = [
     expert: false,
     keywords: "limite maximum tours interrompu arrêt",
   },
+  {
+    tab: "agent",
+    label: "Alertes et arrêts",
+    keywords:
+      "limite dépense coût argent budget prix tokens minutes subagent boucle objectif goal tâche journée plafond",
+  },
   { tab: "agent", label: "Longueur d'une réponse", expert: true, keywords: "tokens maximum" },
   {
     tab: "agent",
     label: "Auto-compact",
     keywords:
       "taille d'une conversation contexte tokens résumé compacter usage abonnement crédit cache",
+  },
+  {
+    tab: "agent",
+    label: "Compacter sans résumé",
+    keywords: "compact relevé conversation contexte local rapide tokens",
   },
   {
     tab: "agent",
@@ -189,6 +205,11 @@ export const SETTINGS: SettingEntry[] = [
     keywords: "compétences skills savoir-faire méthodes",
   },
   {
+    tab: "skills",
+    label: "Importer des skills",
+    keywords: "claude code codex cursor opencode agents comptes copier récupérer",
+  },
+  {
     tab: "plugins",
     label: "Installer un plugin",
     keywords: "extensions compétences serveurs mcp github ajouter paquet",
@@ -207,7 +228,8 @@ export const SETTINGS: SettingEntry[] = [
   {
     tab: "tasks",
     label: "Lancements automatiques",
-    keywords: "tâches planifiées programmer horaire chaque jour récurrent automatique heure",
+    keywords:
+      "tâches planifiées programmer horaire chaque jour récurrent automatique heure déclencheur événement fichier déposé dossier surveillé pull request ci échec",
   },
 
   {
@@ -219,6 +241,11 @@ export const SETTINGS: SettingEntry[] = [
     tab: "voice",
     label: "Langue",
     keywords: "dictée voix français english langue parler",
+  },
+  {
+    tab: "voice",
+    label: "Lecture à voix haute",
+    keywords: "écouter synthèse vocale voix vitesse lire réponse audio",
   },
   { tab: "tools", label: "Python", keywords: "scripts word excel powerpoint pdf" },
   { tab: "tools", label: "Commandes shell", keywords: "terminal bash ligne de commande" },

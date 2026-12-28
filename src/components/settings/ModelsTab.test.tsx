@@ -2,7 +2,8 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
-import type { ClaudeStatus, ApiProbe, Config } from "../../lib/types";
+import type { AgentStatus, ApiProbe, Config, LocalAgent } from "../../lib/types";
+import type { Program } from "../../lib/models";
 import { api } from "../../lib/api";
 import { ModelsTab } from "./ModelsTab";
 
@@ -10,10 +11,10 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("../../lib/api", () => ({
   api: {
     testApiConnection: vi.fn(),
-    claudeCodeAccounts: vi.fn(async (): Promise<ClaudeStatus[] | null> => null),
-    claudeCodeStatus: vi.fn(async (): Promise<ClaudeStatus | null> => null),
+    localAgents: vi.fn(async (): Promise<LocalAgent[]> => []),
+    agentStatus: vi.fn(async (): Promise<AgentStatus | null> => null),
     pickFolder: vi.fn(async () => null),
-    claudeCodeModels: vi.fn(async () => ({ models: ["opus", "sonnet"] })),
+    agentModels: vi.fn(async () => ({ models: ["opus", "sonnet"] })),
     // The usage section under each API connection loads these on mount.
     getApiUsage: vi.fn(async () => ({ models: [], reference: null })),
     fetchApiCredit: vi.fn(async () => null),
@@ -380,6 +381,11 @@ test("a provider whose list cannot be read says so, and still takes a model by n
   expect(screen.getByRole("button", { name: "Retirer a/b" })).toBeTruthy();
 });
 
+const agent = (program: Program, accounts: AgentStatus[]): LocalAgent => ({
+  program,
+  accounts,
+  error: null,
+});
 const perso = { config_dir: "/moi/.claude-perso", signed_in: true, account: "abonnement Max" };
 
 /** The providers page, with what it saves. */
@@ -406,8 +412,8 @@ function providersPage() {
 
 test("proposes each account of Claude Code, and connects them side by side", async () => {
   const pro = { config_dir: "", signed_in: true, account: "abonnement Team" };
-  vi.mocked(api.claudeCodeAccounts).mockResolvedValue([pro, perso]);
-  vi.mocked(api.claudeCodeStatus).mockImplementation(async (dir) => (dir ? perso : pro));
+  vi.mocked(api.localAgents).mockResolvedValue([agent("claude-code", [pro, perso])]);
+  vi.mocked(api.agentStatus).mockImplementation(async (_, dir) => (dir ? perso : pro));
   const saved = providersPage();
   fireEvent.click(await screen.findByRole("button", { name: "Utiliser Claude Code" }));
   // Its page opens, with the models of the account and no key to fill.
@@ -423,7 +429,7 @@ test("proposes each account of Claude Code, and connects them side by side", asy
   expect(screen.queryByRole("button", { name: "Utiliser Claude Code" })).toBeNull();
   fireEvent.click(other);
   await screen.findByText(/abonnement Max, \/moi\/.claude-perso/);
-  expect(api.claudeCodeModels).toHaveBeenLastCalledWith("/moi/.claude-perso");
+  expect(api.agentModels).toHaveBeenLastCalledWith("claude-code", "/moi/.claude-perso");
   expect(saved.config.model.profiles.slice(-2)).toMatchObject([
     { name: "Claude Pro", base_url: "claude-code:", config_dir: "", model: "opus", api_key: "" },
     { name: "Claude Code perso", base_url: "claude-code:", config_dir: "/moi/.claude-perso" },
@@ -431,8 +437,8 @@ test("proposes each account of Claude Code, and connects them side by side", asy
 });
 
 test("takes the folder of an account it did not find, and says why it cannot", async () => {
-  vi.mocked(api.claudeCodeAccounts).mockResolvedValue([]);
-  vi.mocked(api.claudeCodeStatus).mockRejectedValueOnce("pas un dossier de Claude Code");
+  vi.mocked(api.localAgents).mockResolvedValue([agent("claude-code", [])]);
+  vi.mocked(api.agentStatus).mockRejectedValueOnce("pas un dossier de Claude Code");
   const saved = providersPage();
   const folder = await screen.findByLabelText(/Dossier d'un autre compte/);
   fireEvent.change(folder, { target: { value: "~/Documents" } });
@@ -440,7 +446,7 @@ test("takes the folder of an account it did not find, and says why it cannot", a
   expect(await screen.findByText("pas un dossier de Claude Code")).toBeTruthy();
   expect(saved.config.model.profiles).toHaveLength(1);
 
-  vi.mocked(api.claudeCodeStatus).mockResolvedValue(perso);
+  vi.mocked(api.agentStatus).mockResolvedValue(perso);
   fireEvent.change(folder, { target: { value: "~/.claude-perso" } });
   fireEvent.click(screen.getByRole("button", { name: "Connecter" }));
   await screen.findByText(/abonnement Max/);
@@ -449,10 +455,46 @@ test("takes the folder of an account it did not find, and says why it cannot", a
 });
 
 test("tells how to sign in when Claude Code has no account", async () => {
-  vi.mocked(api.claudeCodeAccounts).mockResolvedValue([
-    { config_dir: "", signed_in: false, account: "clé d'API" },
+  vi.mocked(api.localAgents).mockResolvedValue([
+    agent("claude-code", [{ config_dir: "", signed_in: false, account: "clé d'API" }]),
+    { ...agent("gemini", []), error: "il ne répond pas" },
   ]);
   render(<Connected profile={{ models: [] }} seen={vi.fn()} />);
   expect(await screen.findByRole("button", { name: "Vérifier à nouveau" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: /Utiliser Claude Code/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Utiliser/ })).toBeNull();
+  expect(screen.getByText("claude")).toBeTruthy();
+  expect(screen.getByText("Gemini CLI : il ne répond pas")).toBeTruthy();
+});
+
+test("connects the other agents of the computer, each beside its own accounts", async () => {
+  const plus = { config_dir: "", signed_in: true, account: "abonnement ChatGPT Go" };
+  vi.mocked(api.localAgents).mockResolvedValue([
+    agent("claude-code", [perso]),
+    agent("codex", [plus]),
+    agent("command-code", [{ ...plus, signed_in: false }]),
+  ]);
+  vi.mocked(api.agentStatus).mockResolvedValue(plus);
+  vi.mocked(api.agentModels).mockResolvedValue({ models: ["gpt-5.5"] } as ApiProbe);
+  const saved = providersPage();
+  // Not signed in: what to run is told, and nothing to press.
+  expect(await screen.findByText("command-code login")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Utiliser Command Code" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Utiliser Codex" }));
+  await screen.findByText(/abonnement ChatGPT Go, dossier par défaut/);
+  expect(saved.config.model.profiles.at(-1)).toMatchObject({
+    name: "Codex",
+    base_url: "codex:",
+    model: "gpt-5.5",
+  });
+
+  // A folder goes to the agent chosen for it.
+  fireEvent.click(screen.getByRole("button", { name: "Tous les providers" }));
+  const target = await screen.findByLabelText("Agent de ce dossier");
+  expect(screen.queryByRole("button", { name: "Utiliser Codex" })).toBeNull();
+  fireEvent.change(target, { target: { value: "codex" } });
+  fireEvent.change(screen.getByPlaceholderText("~/.codex-perso"), { target: { value: "/x" } });
+  vi.mocked(api.agentStatus).mockResolvedValue({ ...plus, config_dir: "/x" });
+  fireEvent.click(screen.getByRole("button", { name: "Connecter" }));
+  await screen.findByText(/abonnement ChatGPT Go, \/x/);
+  expect(api.agentStatus).toHaveBeenCalledWith("codex", "/x");
 });

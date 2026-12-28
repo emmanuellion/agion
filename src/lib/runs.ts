@@ -1,6 +1,6 @@
-import type { Config, Message, Session, SessionModel, SessionSummary } from "./types";
+import type { ApiProfile, Config, Message, Session, SessionModel, SessionSummary } from "./types";
 import { activeProfile } from "./format";
-import { isClaudeCode, isLocalUrl, LOCAL } from "./models";
+import { agentOf, isLocalUrl, LOCAL } from "./models";
 
 /** Conversations an API answers at once; the backend holds the same limit. */
 const MAX_API_RUNS = 4;
@@ -23,12 +23,26 @@ export function coldTokens(session: Session | null, now: number): number {
  */
 export function cacheLife(own: Config): number | null {
   if (own.model.provider !== "api") return null;
-  if (isClaudeCode(own, own.model.active_profile)) return COLD_AFTER;
+  if (agentOf(own, own.model.active_profile) === "claude-code") return COLD_AFTER;
   const profile = activeProfile(own);
   if (!profile || isLocalUrl(profile.base_url)) return null;
-  const model = profile.model.toLowerCase();
-  if (profile.messages_api || model.includes("claude")) return 5 * 60_000;
-  return model.includes("deepseek") ? 24 * COLD_AFTER : COLD_AFTER;
+  if (marksCache(profile)) return 5 * 60_000;
+  return profile.model.toLowerCase().includes("deepseek") ? 24 * COLD_AFTER : COLD_AFTER;
+}
+
+/** Its cache only holds what the requests mark, for five minutes. As `marks_cache`
+ * and `speaks_messages` in config.rs. */
+function marksCache({ base_url, messages_api, model }: ApiProfile): boolean {
+  const at = (host: string) => base_url.includes(host);
+  const named = (name: string) => model.toLowerCase().includes(name);
+  return (
+    messages_api ||
+    named("claude") ||
+    at("//api.anthropic.com") ||
+    at("aliyuncs.com") ||
+    (at("openrouter.ai") && named("qwen")) ||
+    (at("ai-gateway.vercel.sh") && (named("qwen") || named("minimax")))
+  );
 }
 
 /** When the service last read the conversation; 0 before its first answer. */

@@ -225,16 +225,25 @@ pub(super) fn stream_error(error: &Value) -> LlmError {
 }
 
 pub(super) fn parse_usage(usage: &Value) -> Usage {
+    let details = &usage["prompt_tokens_details"];
+    // Each service has its own name for them: the first one given counts.
+    let first = |counts: &[&Value]| counts.iter().find_map(|count| count.as_u64()).unwrap_or(0);
     Usage {
         prompt_tokens: usage["prompt_tokens"].as_u64().unwrap_or(0),
         completion_tokens: usage["completion_tokens"].as_u64().unwrap_or(0),
         total_tokens: usage["total_tokens"].as_u64().unwrap_or(0),
         // DeepSeek names it apart; OpenAI and llama.cpp nest it.
-        cached_tokens: usage["prompt_cache_hit_tokens"]
-            .as_u64()
-            .or_else(|| usage["prompt_tokens_details"]["cached_tokens"].as_u64())
-            .unwrap_or(0),
-        cache_write_tokens: 0,
+        cached_tokens: first(&[
+            &usage["prompt_cache_hit_tokens"],
+            &details["cached_tokens"],
+            &usage["cached_tokens"],
+        ]),
+        // OpenAI and OpenRouter, then Alibaba.
+        cache_write_tokens: first(&[
+            &details["cache_write_tokens"],
+            &details["cache_creation_input_tokens"],
+            &usage["cache_creation_input_tokens"],
+        ]),
     }
 }
 

@@ -120,6 +120,11 @@ impl AgentHost for TauriHost {
         let _ = self.app.emit("agion://agent", &event);
     }
 
+    fn alert(&self, session_id: &str, message: String) {
+        crate::schedule::notify_unseen(&self.app, "Agion", &message);
+        self.emit(AgentEvent::Warning { session_id: session_id.into(), message });
+    }
+
     async fn approve(&self, request: ApprovalRequest) -> bool {
         self.wait(request, &[]).await.is_some()
     }
@@ -145,12 +150,19 @@ impl AgentHost for TauriHost {
     }
 
     fn take_messages(&self) -> Vec<Message> {
-        self.state
+        let mut messages = self
+            .state
             .pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.session_id)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        messages.extend(crate::peers::notice(&self.state, &self.session_id));
+        messages
+    }
+
+    async fn peers(&self, name: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+        crate::peers::call(&self.state, &self.session_id, name, args, &self.cancel).await
     }
 
     fn unanswered(&self) -> bool {

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
 
+use crate::agent::claude_code::others;
 use crate::config::{self, Config, ModelCandidate};
 use crate::events::ServerStatus;
 use crate::server;
@@ -33,8 +34,8 @@ pub async fn test_api_connection(
     headers: BTreeMap<String, String>,
     config_dir: Option<String>,
 ) -> Result<ApiProbe, String> {
-    if base_url.trim() == config::CLAUDE_CODE {
-        return crate::agent::claude_code::models(&config_dir.unwrap_or_default()).await;
+    if let Some(program) = config::Program::of(&base_url) {
+        return others::models_of(program, &config_dir.unwrap_or_default()).await;
     }
     let mut probe =
         fetch_models(&state.http, &base_url, &api_key, &headers, std::time::Duration::from_secs(20)).await?;
@@ -198,15 +199,15 @@ pub(crate) fn parse_models(value: &Value) -> ApiProbe {
     probe
 }
 
-/// The accounts of Claude Code that can be proposed. None: it is not on this computer.
+/// The agents of this computer that can be proposed, with their accounts.
 #[tauri::command]
-pub async fn claude_code_accounts() -> Result<Option<Vec<crate::agent::claude_code::Status>>, String> {
-    crate::agent::claude_code::accounts().await
+pub async fn agent_accounts() -> Result<Vec<others::Agent>, String> {
+    Ok(others::agents().await)
 }
 
 #[tauri::command]
-pub async fn claude_code_status(config_dir: String) -> Result<Option<crate::agent::claude_code::Status>, String> {
-    crate::agent::claude_code::status(&config_dir).await
+pub async fn agent_status(program: config::Program, config_dir: String) -> Result<Option<crate::agent::claude_code::Status>, String> {
+    others::status_of(program, &config_dir).await
 }
 
 #[tauri::command]

@@ -10,7 +10,7 @@ use super::sessions::{edit_session, workspace_of};
 use crate::sessions::{Session, Worktree};
 use crate::state::AppState;
 
-async fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) async fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
     // The hooks of the repository are not run by a click in Agion.
     let mut all = vec!["-c", "core.hooksPath=/dev/null", "-c", "core.longpaths=true"];
     all.extend(args);
@@ -20,14 +20,15 @@ async fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
 /// Gives a conversation its own copy of the project, on a new branch.
 #[tauri::command]
 pub async fn start_worktree(state: State<'_, AppState>, id: String) -> Result<Session, String> {
-    start(state.inner(), &id).await
+    start(state.inner(), &id, false).await
 }
 
-async fn start(state: &AppState, id: &str) -> Result<Session, String> {
+/// `throwaway`: a copy the user does not commit in, which the sandbox allows.
+pub(super) async fn start(state: &AppState, id: &str, throwaway: bool) -> Result<Session, String> {
     if state.running.lock().await.contains(id) {
         return Err("Cette conversation travaille : attends la fin.".into());
     }
-    if state.config.read().await.agent.sandbox_enabled {
+    if !throwaway && state.config.read().await.agent.sandbox_enabled {
         return Err("Une copie git ne marche pas avec le sandbox : l'agent ne pourrait pas y faire de commit.".into());
     }
     let own = state.sessions.read().await.get(id).cloned().ok_or("session introuvable")?;
@@ -133,12 +134,12 @@ mod tests {
         let state = crate::commands::test_state(dir.path().join("data"), &session);
         state.config.write().await.agent.sandbox_enabled = false;
 
-        let copy = start(&state, &session.id).await.unwrap();
+        let copy = start(&state, &session.id, false).await.unwrap();
         let work = copy.workspace.clone().unwrap();
         let tree = copy.worktree.clone().unwrap();
         assert!(Path::new(&work).ends_with("projet/app") && Path::new(&work).join("a.txt").is_file());
         assert_eq!(copy.summary().workspace, origin, "the list shows the project, not its copy");
-        assert!(start(&state, &session.id).await.is_err());
+        assert!(start(&state, &session.id, false).await.is_err());
 
         std::fs::write(Path::new(&work).join("b.txt"), "deux").unwrap();
         let refused = leave(&state, &session.id).await.unwrap_err();

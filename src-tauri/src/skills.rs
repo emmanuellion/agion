@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+pub mod import;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Skill {
     pub id: String,
@@ -57,6 +59,16 @@ fn skills_dir(data_dir: &Path) -> PathBuf {
 
 fn file_for(data_dir: &Path, id: &str) -> PathBuf {
     skills_dir(data_dir).join(format!("{id}.json"))
+}
+
+/// Files of an imported skill, its SKILL.md included.
+fn folder_for(data_dir: &Path, id: &str) -> PathBuf {
+    skills_dir(data_dir).join(id)
+}
+
+/// Where an imported skill was copied from.
+fn source_file(data_dir: &Path, id: &str) -> PathBuf {
+    skills_dir(data_dir).join(format!("{id}.source"))
 }
 
 pub fn list(data_dir: &Path) -> Vec<Skill> {
@@ -130,10 +142,20 @@ pub fn save(data_dir: &Path, mut skill: Skill) -> Result<Skill, String> {
 }
 
 pub fn delete(data_dir: &Path, id: &str) -> Result<(), String> {
-    let path = file_for(data_dir, &clean_id(id));
+    let id = clean_id(id);
+    // Without a name, the folder of the skill would be that of all of them.
+    if id.is_empty() {
+        return Ok(());
+    }
+    let path = file_for(data_dir, &id);
     if path.exists() {
         std::fs::remove_file(path).map_err(|e| e.to_string())?;
     }
+    let folder = folder_for(data_dir, &id);
+    if folder.is_dir() {
+        crate::plugins::remove_dir(&folder).map_err(|e| e.to_string())?;
+    }
+    let _ = std::fs::remove_file(source_file(data_dir, &id));
     Ok(())
 }
 
@@ -150,14 +172,14 @@ fn enabled(data_dir: &Path, ids: &[String]) -> Vec<Skill> {
     found
 }
 
-/// Announced only: too long, or one of a plugin, which may bring many.
-fn is_long(skill: &Skill) -> bool {
-    crate::plugins::is_plugin_skill(&skill.id) || skill.instructions.chars().count() > SHORT
+/// Announced only: too long, with files to read, or one of a plugin, which may bring many.
+fn is_long(data_dir: &Path, skill: &Skill) -> bool {
+    crate::plugins::is_plugin_skill(&skill.id) || folder_for(data_dir, &skill.id).is_dir() || skill.instructions.chars().count() > SHORT
 }
 
 /// Whether load_skill has something to load.
 pub fn has_long(data_dir: &Path, ids: &[String]) -> bool {
-    enabled(data_dir, ids).iter().any(is_long)
+    enabled(data_dir, ids).iter().any(|skill| is_long(data_dir, skill))
 }
 
 /// The enabled skills. With `on_demand`, a long one is only announced, and
@@ -166,7 +188,7 @@ pub fn prompt(data_dir: &Path, ids: &[String], on_demand: bool) -> String {
     let mut out = String::new();
     let mut announced = String::new();
     for skill in enabled(data_dir, ids) {
-        if on_demand && is_long(&skill) {
+        if on_demand && is_long(data_dir, &skill) {
             let description = crate::tools::truncate_chars(&skill.description, 500).0.replace('\n', " ");
             announced.push_str(&format!("- {} : {description}\n", skill.id));
         } else {
@@ -185,10 +207,9 @@ pub fn prompt(data_dir: &Path, ids: &[String], on_demand: bool) -> String {
     out
 }
 
-/// `/skill` or `/Nom du skill` at the start of a message: the agent is told to
-/// load that skill and follow it for the rest of the message. None when the
-/// word is not the id or the name of an enabled skill.
-pub fn expand_command(data_dir: &Path, ids: &[String], text: &str) -> Option<String> {
+/// The enabled skill `/skill` or `/Nom du skill` names at the start of a
+/// message, and what is asked of it.
+fn asked(data_dir: &Path, ids: &[String], text: &str) -> Option<(Skill, String)> {
     let rest = text.strip_prefix('/')?;
     let (word, tail) = match rest.find(char::is_whitespace) {
         Some(at) => (&rest[..at], rest[at..].trim_start()),
@@ -206,7 +227,14 @@ pub fn expand_command(data_dir: &Path, ids: &[String], text: &str) -> Option<Str
     } else {
         format!("Demande : {tail}")
     };
-    Some(if is_long(&skill) {
+    Some((skill, ask))
+}
+
+/// A `/skill` command: the agent is told to load that skill and follow it for
+/// the rest of the message. None when no enabled skill has that id or name.
+pub fn expand_command(data_dir: &Path, ids: &[String], text: &str) -> Option<String> {
+    let (skill, ask) = asked(data_dir, ids, text)?;
+    Some(if is_long(data_dir, &skill) {
         format!(
             "(Commande /{}) Charge le skill « {} » avec load_skill (name: \"{}\"), puis suis-le. {ask}",
             skill.id, skill.name, skill.id
@@ -214,6 +242,18 @@ pub fn expand_command(data_dir: &Path, ids: &[String], text: &str) -> Option<Str
     } else {
         format!("(Commande /{}) Suis le skill « {} » de tes consignes. {ask}", skill.id, skill.name)
     })
+}
+
+/// The same for Claude Code, which has neither load_skill nor the skills in its
+/// prompt: the text of the skill comes with the request.
+pub fn expand_whole(data_dir: &Path, ids: &[String], text: &str) -> Option<String> {
+    let (skill, ask) = asked(data_dir, ids, text)?;
+    let loaded = read(data_dir, &skill, None).ok()?;
+    let files = loaded["folder"].as_str().map_or(String::new(), |folder| {
+        format!("\n\nSes fichiers sont dans {folder}, en lecture seule : écris tes résultats dans l'espace de travail.")
+    });
+    let instructions = loaded["instructions"].as_str().unwrap_or_default();
+    Some(format!("(Commande /{}) Suis le skill « {} » ci-dessous. {ask}\n\n# Skill « {} »\n{instructions}{files}", skill.id, skill.name, skill.name))
 }
 
 /// What `/goal` asks: fix the goal of the conversation, or clear it.
@@ -273,15 +313,23 @@ pub fn expand_message(message: &crate::sessions::Message, data_dir: &Path, ids: 
     }
 }
 
+/// The text of a skill and the names of its files, or one of these files.
+fn read(data_dir: &Path, skill: &Skill, file: Option<&str>) -> Result<serde_json::Value, String> {
+    if crate::plugins::is_plugin_skill(&skill.id) {
+        return crate::plugins::load(data_dir, &skill.id, file);
+    }
+    match crate::security::canonicalize(folder_for(data_dir, &skill.id)) {
+        Ok(folder) => crate::plugins::with_files(&skill.name, &folder, skill.instructions.clone(), file),
+        Err(_) => Ok(serde_json::json!({"name": skill.name, "instructions": skill.instructions})),
+    }
+}
+
 /// `load_skill`: the full instructions of an enabled skill.
 pub fn load(ctx: &crate::tools::ToolContext, args: &serde_json::Value) -> Result<serde_json::Value, String> {
     let wanted = crate::tools::str_arg(args, "name")?.trim().to_lowercase();
     let skills = enabled(&ctx.data_dir, &ctx.skills);
     match skills.iter().find(|skill| skill.id.to_lowercase() == wanted || skill.name.to_lowercase() == wanted) {
-        Some(skill) if crate::plugins::is_plugin_skill(&skill.id) => {
-            crate::plugins::load(&ctx.data_dir, &skill.id, crate::tools::opt_str(args, "file").as_deref())
-        }
-        Some(skill) => Ok(serde_json::json!({"name": skill.name, "instructions": skill.instructions})),
+        Some(skill) => read(&ctx.data_dir, skill, crate::tools::opt_str(args, "file").as_deref()),
         None => Err(format!(
             "skill « {wanted} » absent ou désactivé. Disponibles : {}",
             skills.iter().map(|skill| skill.id.as_str()).collect::<Vec<_>>().join(", ")

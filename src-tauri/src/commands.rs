@@ -1,8 +1,10 @@
 //! The commands the interface calls, one module per domain.
 
+mod compare;
 mod dialog;
 mod files;
 mod mcp;
+mod meaning;
 mod models;
 mod pulls;
 mod runs;
@@ -12,9 +14,11 @@ mod terminal;
 mod voice;
 mod worktree;
 
+pub use compare::*;
 pub use dialog::*;
 pub use files::*;
 pub use mcp::*;
+pub use meaning::*;
 pub use models::*;
 pub use pulls::*;
 pub use runs::*;

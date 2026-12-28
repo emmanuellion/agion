@@ -184,8 +184,17 @@ pub(super) const APART: Duration = Duration::from_secs(300);
 /// One question to a model of the account, answered from this text alone:
 /// without tools, the user's settings, or a conversation kept there.
 pub async fn ask_apart(profile: &ApiProfile, rules: &str, text: &str, cancel: &AtomicBool) -> Result<String, LlmError> {
-    let broken = |error: std::io::Error| LlmError::ClaudeCode(format!("il ne répond pas : {error}"));
-    let program = program().ok_or_else(|| LlmError::ClaudeCode("le programme n'est pas installé sur cet ordinateur.".into()))?;
+    let who = profile.program().unwrap_or(Program::ClaudeCode);
+    if who != Program::ClaudeCode {
+        return tokio::select! {
+            answer = tokio::time::timeout(APART, others::ask_other(who, profile, rules, text)) => {
+                answer.unwrap_or_else(|_| Err(LlmError::Program(who, "il ne répond pas.".into())))
+            }
+            _ = crate::llm::cancelled(cancel) => Err(LlmError::Cancelled),
+        };
+    }
+    let broken = |error: std::io::Error| LlmError::Program(Program::ClaudeCode, format!("il ne répond pas : {error}"));
+    let program = program().ok_or_else(|| LlmError::Program(Program::ClaudeCode, "le programme n'est pas installé sur cet ordinateur.".into()))?;
     let answer = async {
         let mut child = command(&program, &apart_args(&profile.model, rules), &profile.config_dir)
             // No project there: it would read its files for context.
@@ -205,7 +214,7 @@ pub async fn ask_apart(profile: &ApiProfile, rules: &str, text: &str, cancel: &A
     };
     tokio::select! {
         answer = tokio::time::timeout(APART, answer) => {
-            answer.unwrap_or_else(|_| Err(LlmError::ClaudeCode("il ne répond pas.".into())))
+            answer.unwrap_or_else(|_| Err(LlmError::Program(Program::ClaudeCode, "il ne répond pas.".into())))
         }
         _ = crate::llm::cancelled(cancel) => Err(LlmError::Cancelled),
     }
@@ -223,12 +232,12 @@ pub(super) fn apart_args(model: &str, rules: &str) -> Vec<String> {
 pub(super) fn read_apart(output: &[u8], errors: &[u8]) -> Result<String, LlmError> {
     let Ok(value) = serde_json::from_slice::<Value>(output) else {
         let why = crate::sandbox::decode_output(if errors.is_empty() { output } else { errors });
-        return Err(LlmError::ClaudeCode(crate::redact::excerpt(why.trim(), 500)));
+        return Err(LlmError::Program(Program::ClaudeCode, crate::redact::excerpt(why.trim(), 500)));
     };
     let text = value["result"].as_str().unwrap_or_default().trim();
     match (value["is_error"] == true, text) {
-        (true, "") => Err(LlmError::ClaudeCode("il a échoué sans dire pourquoi.".into())),
-        (true, why) => Err(LlmError::ClaudeCode(why.into())),
+        (true, "") => Err(LlmError::Program(Program::ClaudeCode, "il a échoué sans dire pourquoi.".into())),
+        (true, why) => Err(LlmError::Program(Program::ClaudeCode, why.into())),
         (false, "") => Err(LlmError::Parse("réponse vide".into())),
         (false, text) => Ok(text.into()),
     }

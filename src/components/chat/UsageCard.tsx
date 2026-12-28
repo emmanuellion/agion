@@ -3,7 +3,7 @@ import { X } from "lucide-react";
 import type { ApiCredit, ApiProfile, Usage, UsageSummary, UsageWindow } from "../../lib/types";
 import { api } from "../../lib/api";
 import { formatNumber } from "../../lib/format";
-import { CLAUDE_CODE, isLocalUrl } from "../../lib/models";
+import { isLocalUrl, programOf } from "../../lib/models";
 import { formatMoney, remaining, sessionCostFigure, sessionTokens } from "../../lib/usage";
 import { useSessionCost } from "../../hooks/useSessionCost";
 
@@ -13,6 +13,7 @@ const WINDOWS: Array<[string, string]> = [
   ["seven_day", "Semaine, tous les models"],
   ["seven_day_opus", "Semaine, Opus"],
   ["seven_day_sonnet", "Semaine, Sonnet"],
+  ["month", "Mois, tous les models"],
   ["requests", "Requêtes"],
   ["tokens", "Tokens"],
   ["input-tokens", "Tokens en entrée"],
@@ -119,7 +120,7 @@ function Account({ profile, revision }: { profile: ApiProfile | undefined; revis
   const [now, setNow] = useState(Date.now);
   const { id, base_url: url = "", api_key: key = "" } = profile ?? {};
   const local = !profile || isLocalUrl(url);
-  const claude = url === CLAUDE_CODE;
+  const agent = programOf(url);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
@@ -134,13 +135,13 @@ function Account({ profile, revision }: { profile: ApiProfile | undefined; revis
       .then((summary) => current && setKnown({ id, summary }))
       .catch(() => undefined);
     // A service that does not answer leaves the estimate from the statement, if there is one.
-    (claude ? Promise.resolve(null) : api.fetchApiCredit(url, key).catch(() => null)).then(
+    (agent ? Promise.resolve(null) : api.fetchApiCredit(url, key).catch(() => null)).then(
       (told) => current && setCredit({ id, told }),
     );
     return () => {
       current = false;
     };
-  }, [id, url, key, local, claude, revision]);
+  }, [id, url, key, local, agent, revision]);
 
   if (local) {
     return (
@@ -185,7 +186,7 @@ function Account({ profile, revision }: { profile: ApiProfile | undefined; revis
       {!left && windows.length === 0 && <p className="hint">Lecture en cours…</p>}
       {nothing && (
         <p className="hint">
-          {claude
+          {agent === "claude-code" || agent === "codex"
             ? "Le quota s'affichera après la prochaine réponse de ce compte dans Agion."
             : "Ce service n'a communiqué ni quota, ni crédit."}
         </p>

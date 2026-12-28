@@ -4,11 +4,16 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { ServerStatus, SessionSummary } from "../../lib/types";
 import type { RunMark } from "../../hooks/useAgentRun";
 import type { Split } from "../../lib/splits";
+import { api } from "../../lib/api";
 import { Sidebar } from "./Sidebar";
 import { formatTokens } from "../../lib/usage";
 
 vi.mock("../../lib/api", () => ({
-  api: { searchSessions: vi.fn(async () => [{ id: "b", snippet: "…la facture Dupont…" }]) },
+  api: {
+    searchSessions: vi.fn(async () => [{ id: "b", snippet: "…la facture Dupont…" }]),
+    searchByMeaning: vi.fn(async () => []),
+  },
+  errorMessage: (cause: unknown) => String(cause),
 }));
 
 const session = (id: string, title: string, collection: string | null = null): SessionSummary => ({
@@ -374,4 +379,31 @@ test("a selection moves to a new project, and is not deleted while one of it wor
   fireEvent.change(input, { target: { value: "Finances" } });
   fireEvent.keyDown(input, { key: "Enter" });
   expect(onMove).toHaveBeenCalledWith(["b"], "Finances");
+});
+
+test("lists apart the conversations close in meaning, without repeating one", async () => {
+  vi.mocked(api.searchByMeaning).mockResolvedValue([
+    { id: "a", snippet: "la page d'accueil" },
+    { id: "b", snippet: "les dépenses du mois" },
+  ]);
+  setup();
+  fireEvent.change(screen.getByLabelText("Rechercher dans les conversations"), {
+    target: { value: "Dupont" },
+  });
+  const heading = await screen.findByText("Sens proche");
+  const section = within(heading.closest("section") as HTMLElement);
+  expect(section.getByText("Site perso")).toBeTruthy();
+  expect(section.getByText("la page d'accueil")).toBeTruthy();
+  expect(section.queryByText("Budget")).toBeNull();
+  expect(screen.getAllByText("Budget")).toHaveLength(1);
+});
+
+test("keeps the results of the words when the search by meaning fails", async () => {
+  vi.mocked(api.searchByMeaning).mockRejectedValue("en panne");
+  setup();
+  fireEvent.change(screen.getByLabelText("Rechercher dans les conversations"), {
+    target: { value: "Dupont" },
+  });
+  expect(await screen.findByText(/n'a pas répondu/)).toBeTruthy();
+  expect(screen.getByText("Budget")).toBeTruthy();
 });

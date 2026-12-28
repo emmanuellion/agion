@@ -60,12 +60,7 @@ const GROUPS: Array<{ title: string; tabs: Array<[SettingsTab, string, LucideIco
         Palette,
         "Les couleurs, la largeur du texte et l'écran d'accueil.",
       ],
-      [
-        "voice",
-        "Dictée vocale",
-        Mic,
-        "Parle au lieu d'écrire : ta voix devient du texte dans la zone de saisie.",
-      ],
+      ["voice", "Voix", Mic, "Dicter tes demandes, et écouter les réponses."],
     ],
   },
   {
@@ -81,7 +76,7 @@ const GROUPS: Array<{ title: string; tabs: Array<[SettingsTab, string, LucideIco
         "providers",
         "Providers",
         Cloud,
-        "Les comptes qui donnent accès à plusieurs models d'un coup, comme ton abonnement Claude ou OpenRouter.",
+        "Les comptes qui donnent accès à plusieurs models d'un coup, comme ton abonnement Claude, ChatGPT ou OpenRouter.",
       ],
       [
         "agent",

@@ -4,7 +4,7 @@ use super::*;
 fn talk<'a>(host: &'a TestHost, cfg: &'a Config, dir: &Path) -> Talk<'a, 'a> {
     let mut tools = ToolContext::from_config(cfg, &dir.join("data"), dir);
     tools.session = "s".into();
-    Talk { host, crew: None, unread: Vec::new(), from: 0, answered: false, limited: None, cfg, tools, turn: Turn::default(), started: Default::default(), commands: Default::default(), agents: Default::default(), steps: 0, context: 0 }
+    Talk { host, crew: None, unread: Vec::new(), from: 0, answered: false, limited: None, cfg, who: Program::ClaudeCode, tools, turn: Turn::default(), started: Default::default(), commands: Default::default(), agents: Default::default(), steps: 0, context: 0, limits: None, live: Default::default() }
 }
 
 /// Plays `lines` as Claude Code's output; gives the conversation and what Agion sent.
@@ -121,7 +121,7 @@ async fn its_sub_agents_run_only_on_the_models_the_user_allows() {
     cfg.model.provider = crate::config::ModelProvider::Api;
     cfg.model.active_profile = "claude".into();
     // Nothing answers there: a mission that starts fails at once.
-    cfg.model.profiles = vec![profile("claude", crate::config::CLAUDE_CODE, "opus"), profile("p", "http://127.0.0.1:9/v1", "petit")];
+    cfg.model.profiles = vec![profile("claude", "claude-code:", "opus"), profile("p", "http://127.0.0.1:9/v1", "petit")];
     cfg.model.profiles[1].base_url = "http://service.invalid/v1".into();
     let host = TestHost::new(true);
     let client = ChatClient::from_url(String::new(), reqwest::Client::new());
@@ -129,7 +129,7 @@ async fn its_sub_agents_run_only_on_the_models_the_user_allows() {
     let args = run_args(&cfg, None, Some(&crew)).join(" ");
     assert!(args.contains("--autocompact=200000"), "{args}");
     assert!(args.contains("Agent,Task,Workflow") && args.contains("ces modèles : petit."), "{args}");
-    let schema = tool_server(Some(&crew), false, &json!({"id": 1, "method": "tools/list"}))["result"]["tools"][0]["inputSchema"].clone();
+    let schema = tool_server(Some(&crew), false, &[], &json!({"id": 1, "method": "tools/list"}))["result"]["tools"][0]["inputSchema"].clone();
     assert_eq!(schema["properties"]["model"]["enum"], json!(["petit"]));
     for asked in [json!({"task": "x"}), json!({"task": "x", "model": "opus"})] {
         let answer = crew.mission("s", &json!({"id": 2, "params": {"arguments": asked}})).await;
@@ -177,7 +177,7 @@ async fn missions_that_write_do_not_wait_for_each_other() {
     cfg.model.provider = crate::config::ModelProvider::Api;
     cfg.model.active_profile = "claude".into();
     let service = format!("http://service.test:{}/v1", address.port());
-    cfg.model.profiles = vec![profile("claude", crate::config::CLAUDE_CODE.into(), "opus"), profile("p", service, "petit")];
+    cfg.model.profiles = vec![profile("claude", "claude-code:".into(), "opus"), profile("p", service, "petit")];
     let host = TestHost::new(true);
     let http = reqwest::Client::builder().no_proxy().resolve("service.test", address).build().unwrap();
     let client = ChatClient::from_url(String::new(), http);
@@ -202,8 +202,8 @@ async fn a_site_it_starts_is_known_to_agion_and_outlives_the_answer() {
     cfg.agent.sandbox_enabled = true;
     let args = run_args(&cfg, None, None).join(" ");
     assert!(args.contains("--mcp-config") && args.contains(LAUNCH_THERE), "{args}");
-    let names = |launches| tool_server(None, launches, &json!({"id": 1, "method": "tools/list"}))["result"]["tools"].as_array().unwrap().len();
-    assert_eq!((names(true), names(false)), (2, 0));
+    let names = |launches| tool_server(None, launches, &[], &json!({"id": 1, "method": "tools/list"}))["result"]["tools"].as_array().unwrap().len();
+    assert_eq!((names(true), names(false)), (4, 2));
 
     let command = if cfg!(windows) { "ping -n 60 127.0.0.1 --port 48731" } else { "echo http://localhost:48731/; sleep 60" };
     let input = json!({"command": command, "wait_secs": 1});
@@ -236,6 +236,45 @@ async fn a_site_it_starts_is_known_to_agion_and_outlives_the_answer() {
 
     cfg.agent.plan_mode = true;
     assert!(!launches(&cfg));
+}
+
+#[tokio::test]
+async fn it_asks_agion_about_the_other_conversations() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = settings(dir.path());
+    let host = TestHost::new(false);
+    let ask = json!({"type": "control_request", "request_id": "m", "request": {"subtype": "mcp_message", "server_name": SERVER,
+        "message": {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": peers::SEE, "arguments": {}}}}});
+    // It ends only once answered, as Claude Code does.
+    let (mut program, output) = tokio::io::duplex(4096);
+    let (input, answers) = tokio::io::duplex(1 << 16);
+    let mut session = Session::new(None);
+    let mut talk = talk(&host, &cfg, dir.path());
+    let plays = async {
+        for line in [read("r1"), asked("r", SEE_THERE, json!({})), ask] {
+            program.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+        }
+        let (mut answers, mut sent) = (tokio::io::BufReader::new(answers).lines(), Vec::<Value>::new());
+        while sent.last().is_none_or(|line| line["response"]["response"]["mcp_response"].is_null()) {
+            sent.push(serde_json::from_str(&answers.next_line().await.unwrap().unwrap()).unwrap());
+        }
+        program.write_all(format!("{}\n", end()).as_bytes()).await.unwrap();
+        sent
+    };
+    let held = talk.hold(&mut session, "r1", "Qui travaille ?", input, tokio::io::BufReader::new(output));
+    let (outcome, sent) = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(held, plays) }).await.expect("no answer");
+    outcome.unwrap();
+    // Without a question to the user: it only reads.
+    assert!(sent.iter().any(|line| line["response"]["response"]["behavior"] == "allow"), "{sent:?}");
+    // This host has none, and says so itself: the call did not go to the sites.
+    let answer = sent.iter().map(|line| &line["response"]["response"]["mcp_response"]).find(|answer| answer["id"] == 7).unwrap();
+    assert!(answer["result"]["content"][0]["text"].as_str().unwrap().contains("autres conversations"), "{answer}");
+
+    let told = |cfg: &Config| run_args(cfg, None, None).join(" ").contains(peers::RULE.trim());
+    assert!(told(&cfg));
+    cfg.tools.disabled = vec![peers::SEE.into(), peers::TELL.into()];
+    assert!(!told(&cfg));
+    assert_eq!(tool_server(None, false, &cfg.tools.disabled, &json!({"id": 1, "method": "tools/list"}))["result"]["tools"], json!([]));
 }
 
 fn end() -> Value {
@@ -461,7 +500,7 @@ async fn an_answer_counts_in_the_day_of_its_account() {
     let mut cfg = settings(dir.path());
     cfg.model.provider = crate::config::ModelProvider::Api;
     cfg.model.active_profile = "perso".into();
-    cfg.model.profiles = vec![ApiProfile { id: "perso".into(), base_url: crate::config::CLAUDE_CODE.into(), model: "opus".into(), ..Default::default() }];
+    cfg.model.profiles = vec![ApiProfile { id: "perso".into(), base_url: "claude-code:".into(), model: "opus".into(), ..Default::default() }];
     let (session, outcome, _) = play(&TestHost::new(true), &cfg, dir.path(), &[end()]).await;
     outcome.unwrap();
     let data = dir.path().join("data");
@@ -483,7 +522,7 @@ fn it_reads_only_what_it_missed() {
     ];
     let first = request_text(&session, false, "Sois bref", Path::new(""), &[]);
     assert!(first.contains("Sois bref") && first.contains("Assistant : Salut") && first.ends_with("Continue"), "{first}");
-    session.claude = Some(ClaudeSession { id: "a".into(), seen: 2, folder: String::new(), tokens: 0, fork: false });
+    session.claude = Some(ClaudeSession { id: "a".into(), agent: String::new(), seen: 2, folder: String::new(), tokens: 0, fork: false });
     assert_eq!(request_text(&session, true, "Sois bref", Path::new(""), &[]), "Continue");
     // Several messages in a row are all to answer.
     session.messages.push(Message::user("Et vite"));
@@ -509,7 +548,7 @@ fn it_goes_on_with_what_another_model_left_in_the_middle() {
     assert!(first.starts_with("Crée a et b\n\n# Déjà fait pour cette demande\nAssistant : Je commence."), "{first}");
     assert!(first.contains("(action faite : Créer a)") && first.contains("(action échouée : Créer b)"), "{first}");
     // It knew the request and left before the last action.
-    session.claude = Some(ClaudeSession { id: "a".into(), seen: 3, folder: String::new(), tokens: 0, fork: false });
+    session.claude = Some(ClaudeSession { id: "a".into(), agent: String::new(), seen: 3, folder: String::new(), tokens: 0, fork: false });
     let back = request_text(&session, true, "", Path::new(""), &[]);
     assert!(back.starts_with("Reprends") && back.contains("Créer b") && !back.contains("Créer a"), "{back}");
     // Already in the summary: not told twice.
@@ -517,6 +556,8 @@ fn it_goes_on_with_what_another_model_left_in_the_middle() {
     (session.compacted_summary, session.summary_through) = (Some("a est créé".into()), 3);
     let short = request_text(&session, false, "", Path::new(""), &[]);
     assert!(short.contains("Résumé du début : a est créé") && !short.contains("Créer a)") && short.contains("Créer b"), "{short}");
+    // A record made without a model does not repeat what was asked.
+    assert!(short.contains("mot pour mot :\n- Crée a et b"), "{short}");
 }
 
 #[test]
@@ -569,10 +610,10 @@ fn a_question_apart_gives_its_answer_or_why_it_failed() {
     let read = |value: Value| read_apart(value.to_string().as_bytes(), b"");
     assert_eq!(read(json!({"is_error": false, "result": " Résumé. "})).unwrap(), "Résumé.");
     let refused = read(json!({"is_error": true, "result": "You've hit your limit"})).unwrap_err();
-    assert!(matches!(refused, LlmError::ClaudeCode(why) if why.contains("limit")));
+    assert!(matches!(refused, LlmError::Program(_, why) if why.contains("limit")));
     // It answered nothing: the list of calls stands for the summary.
     assert!(matches!(read(json!({"is_error": false})), Err(LlmError::Parse(_))));
-    assert!(matches!(read_apart(b"", b"unknown option"), Err(LlmError::ClaudeCode(why)) if why == "unknown option"));
+    assert!(matches!(read_apart(b"", b"unknown option"), Err(LlmError::Program(_, why)) if why == "unknown option"));
 }
 
 #[test]
@@ -630,7 +671,7 @@ fn a_session_of_claude_code_is_read_as_it_ended() {
     write(&rows, "{\"type\":\"us");
     let account = account.to_string_lossy().to_string();
     let mut cfg = Config::default();
-    cfg.model.profiles = vec![ApiProfile { id: "p".into(), base_url: crate::config::CLAUDE_CODE.into(), model: "opus".into(), config_dir: account.clone(), ..Default::default() }];
+    cfg.model.profiles = vec![ApiProfile { id: "p".into(), base_url: "claude-code:".into(), model: "opus".into(), config_dir: account.clone(), ..Default::default() }];
 
     let found = import::in_account(&account);
     assert_eq!((found.len(), found[0].title.as_str(), found[0].folder.as_str()), (1, "Revue du projet", work.as_str()));
@@ -655,4 +696,25 @@ fn a_session_of_claude_code_is_read_as_it_ended() {
     assert!(read().unwrap_err().contains("Rien n'a été importé"));
     write(&rows, "abîmé\n{}\n");
     assert!(read().is_err());
+}
+
+#[test]
+fn a_limit_stops_claude_code_and_keeps_its_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = settings(dir.path());
+    cfg.limits = vec![crate::config::SpendLimit { scope: "conversation".into(), unit: "tokens".into(), alert: 0.0, stop: 100.0 }];
+    let host = TestHost::new(true);
+    let mut session = Session::new(None);
+    let data = dir.path().join("data");
+    let limits = crate::agent::limits::Watch::new(&host, &cfg, &data, &session, "s", false);
+    let mut talk = talk(&host, &cfg, dir.path());
+    talk.limits = Some(&limits);
+    talk.blocks(&json!({"id": "m1", "usage": {"input_tokens": 60, "output_tokens": 1}, "content": []}));
+    assert!(talk.check_limits(&mut session).is_ok());
+    // The same answer told again is not counted twice.
+    talk.blocks(&json!({"id": "m1", "usage": {"input_tokens": 60, "output_tokens": 9}, "content": []}));
+    assert!(talk.check_limits(&mut session).is_ok());
+    talk.blocks(&json!({"id": "m2", "usage": {"input_tokens": 40, "output_tokens": 1}, "content": []}));
+    assert!(matches!(talk.check_limits(&mut session), Err(AgentError::Limit(_))));
+    assert_eq!(session.usage.total_tokens, 110);
 }

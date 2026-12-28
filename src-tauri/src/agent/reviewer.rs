@@ -75,7 +75,7 @@ impl Reviewer {
         let choice = self.cfg.agent.reviewer.as_ref().filter(|choice| !choice.is_local());
         choice.ok_or("un model local ne peut pas relire")?.apply(&mut cfg)?;
         let profile = cfg.model.active().ok_or("sa connexion n'existe plus")?;
-        if profile.is_claude_code() {
+        if profile.program().is_some() {
             // Dropped with this future: the program stops with it.
             let cancel = AtomicBool::new(false);
             return super::claude_code::ask_apart(profile, RULES, text, &cancel).await.map_err(|error| error.to_string());

@@ -33,6 +33,7 @@ function setup({ running = false, goal = "" } = {}) {
     selectModel: vi.fn(async () => true),
     keepModel: vi.fn(async () => true),
     showHelp: vi.fn(),
+    compare: vi.fn(),
     showUsage: vi.fn(),
   };
   const { result } = renderHook(() =>

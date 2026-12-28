@@ -17,6 +17,8 @@ interface Options {
   showHelp: () => void;
   /** Shows the usage in the conversation itself. */
   showUsage: (id: string) => void;
+  /** Opens the form that gives a request to several models. */
+  compare: (id: string, prompt: string) => void;
 }
 
 /** The slash commands that act on a conversation without sending a message. */
@@ -31,8 +33,9 @@ export function useCommands({
   keepModel,
   showHelp,
   showUsage,
+  compare,
 }: Options) {
-  /** Summarises the conversation now, with the model it uses. */
+  /** Shortens the conversation now, for the model it uses. */
   const compactNow = async (id: string, focus: string) => {
     if (!config) return;
     const { session, running } = run.view(id);
@@ -46,7 +49,7 @@ export function useCommands({
     toast(
       "success",
       done.summarized_messages > 0
-        ? `Conversation résumée : environ ${formatNumber(done.before)} tokens ramenés à ${formatNumber(done.after)}.`
+        ? `Conversation compactée : environ ${formatNumber(done.before)} tokens ramenés à ${formatNumber(done.after)}.`
         : "Conversation déjà courte, gardée telle quelle.",
     );
   };
@@ -113,6 +116,10 @@ export function useCommands({
     }
     if (command === "/usage" || command === "/stats") {
       showUsage(id);
+      return true;
+    }
+    if (command === "/compare") {
+      compare(id, text.slice(word.length).trim());
       return true;
     }
     if (command === "/compact") {

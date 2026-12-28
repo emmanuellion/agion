@@ -25,7 +25,7 @@ async fn gh(folder: &Path, args: &[&str], input: Option<&str>) -> Result<String,
     })
 }
 
-async fn gh_json(folder: &Path, args: &[&str]) -> Result<Value, String> {
+pub(crate) async fn gh_json(folder: &Path, args: &[&str]) -> Result<Value, String> {
     serde_json::from_str(&gh(folder, args, None).await?).map_err(|e| format!("réponse de gh illisible : {e}"))
 }
 

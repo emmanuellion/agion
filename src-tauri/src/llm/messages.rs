@@ -57,9 +57,15 @@ pub(super) fn request(
         turns.insert(0, json!({"role": "user", "content": "(suite de la conversation)"}));
     }
     // Read from the cache up to there at the next step, for a tenth of the price.
-    let last = turns.last_mut().and_then(|turn| turn["content"].as_array_mut()?.last_mut());
-    for block in [system.last_mut(), last].into_iter().flatten() {
-        block["cache_control"] = json!({"type": "ephemeral"});
+    // Where the previous request ended is marked again: Anthropic only looks for
+    // it twenty blocks back, and one step may add more.
+    let mark = |block: &mut Value| block["cache_control"] = json!({"type": "ephemeral"});
+    system.last_mut().map(mark);
+    let previous = turns.iter().rposition(|turn| turn["role"] == "assistant").and_then(|answer| answer.checked_sub(1));
+    for at in [previous, turns.len().checked_sub(1)].into_iter().flatten() {
+        let mut blocks = turns[at]["content"].as_array_mut().into_iter().flatten();
+        // Thoughts take no mark.
+        blocks.rfind(|block| !is_thought(block)).map(mark);
     }
 
     // No temperature nor top_p: the recent Claude models refuse them.
@@ -91,6 +97,10 @@ pub(super) fn request(
 fn call_id(id: &Value) -> String {
     let id = id.as_str().unwrap_or_default();
     id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect()
+}
+
+fn is_thought(block: &Value) -> bool {
+    block["type"] == "thinking" || block["type"] == "redacted_thinking"
 }
 
 fn is_blank(block: &Value) -> bool {
@@ -254,8 +264,7 @@ impl SseParser {
 
     /// The answer to send back as it came: it thought, then called tools.
     pub(super) fn to_keep(&self) -> Option<(String, Vec<Value>)> {
-        let thought = |block: &Value| block["type"] == "thinking" || block["type"] == "redacted_thinking";
-        if self.finish_reason.as_deref() != Some("tool_calls") || !self.blocks.values().any(thought) {
+        if self.finish_reason.as_deref() != Some("tool_calls") || !self.blocks.values().any(is_thought) {
             return None;
         }
         let mut blocks = Vec::new();
@@ -310,7 +319,7 @@ mod tests {
                 "output_config": {"effort": "high"},
                 "tools": [{"name": "read", "description": "d", "input_schema": {"type": "object"}}],
                 "messages": [
-                    {"role": "user", "content": [{"type": "text", "text": "lis"}]},
+                    {"role": "user", "content": [{"type": "text", "text": "lis", "cache_control": cache}]},
                     {"role": "assistant", "content": [
                         {"type": "tool_use", "id": "functions_read_0", "name": "read", "input": {"path": "a"}},
                         {"type": "tool_use", "id": "c2", "name": "read", "input": {}}]},

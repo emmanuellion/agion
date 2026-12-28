@@ -1059,6 +1059,49 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         handler: Handler::Agent,
     },
     ToolSpec {
+        name: crate::peers::SEE,
+        group: Agent,
+        risk: Read,
+        requires: User,
+        title: "Voir les autres conversations",
+        subject: None,
+        also: None,
+        paths: &[],
+        description: "Montre les autres conversations d'Agion qui travaillent sur le même projet, ou y ont travaillé ces dernières heures : leur demande, leur dernière action et les fichiers qu'elles ont changés. À appeler quand tu vois des changements qui ne viennent pas de toi, ou avant un travail qui touche beaucoup de fichiers. Avec un id, donne les derniers messages de cette conversation.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "Id d'une conversation, pour lire ses derniers messages"}
+                }
+            })
+        },
+        handler: Handler::Agent,
+    },
+    ToolSpec {
+        name: crate::peers::TELL,
+        group: Agent,
+        risk: Read,
+        requires: User,
+        title: "Écrire à une autre conversation",
+        subject: Some("message"),
+        also: None,
+        paths: &[],
+        description: "Envoie un message à une autre conversation d'Agion en train de travailler sur le même projet, qui le lit à sa prochaine étape. Sert à se répartir des fichiers, à annoncer un changement qui la touche ou à lui poser une question. Pas de politesses ni de comptes rendus. L'id vient de other_sessions.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "Id de la conversation"},
+                    "message": {"type": "string", "description": "Compréhensible seul : elle ne connaît pas ta conversation. Chemins complets."},
+                    "wait_secs": {"type": "integer", "minimum": 0, "maximum": 300, "description": "Attendre sa réponse, au plus ce temps. Seulement si tu ne peux rien faire sans elle. Défaut : 0"}
+                },
+                "required": ["id", "message"]
+            })
+        },
+        handler: Handler::Agent,
+    },
+    ToolSpec {
         name: "compact",
         group: Agent,
         risk: Read,
@@ -1072,7 +1115,7 @@ pub(super) static TOOLS: &[ToolSpec] = &[
             json!({
                 "type": "object",
                 "properties": {
-                    "focus": {"type": "string", "description": "Ce que le résumé doit garder en priorité : décisions, chemins, valeurs, prochaines étapes"}
+                    "focus": {"type": "string", "description": "Ce que le résumé doit garder en priorité, écrit en entier : décisions, chemins, valeurs, prochaines étapes"}
                 }
             })
         },

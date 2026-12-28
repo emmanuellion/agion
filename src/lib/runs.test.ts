@@ -55,6 +55,8 @@ test("each kind of service keeps its cache its own time, this computer without e
   const minutes = (config: Config) => (cacheLife(config) ?? 0) / 60_000;
   const base_url = "https://api.example.com/v1";
   expect(minutes(own({ model: "claude-opus", base_url }))).toBe(5);
+  expect(minutes(own({ model: "qwen3", base_url: "https://openrouter.ai/api/v1" }))).toBe(5);
+  expect(minutes(own({ model: "qwen3", base_url }))).toBe(60);
   expect(minutes(own({ model: "deepseek-flash", base_url }))).toBe(24 * 60);
   expect(minutes(own({ model: "gpt", base_url }))).toBe(60);
   expect(minutes(own({ model: "opus", base_url: "claude-code:" }))).toBe(60);

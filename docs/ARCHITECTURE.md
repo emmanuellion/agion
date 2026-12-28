@@ -14,7 +14,8 @@ Deux boucles de fond tournent tant que l'application est ouverte :
 `server::idle_watch` décharge le modèle local resté sans message, et
 `schedule::watch` lance les tâches planifiées arrivées à échéance (toutes les
 30 secondes ; leur dernier lancement et la façon dont il s'est
-terminé sont notés dans `schedule.json`).
+terminé sont notés dans `schedule.json`). Elle regarde aussi les déclencheurs
+(`schedule/triggers.rs`).
 
 ## Cycle de vie
 
@@ -91,7 +92,7 @@ Run::drive
 | `state.rs` | `AppState`, chemins, chargement config/sessions |
 | `config.rs` | schéma des préférences, normalisation, découverte GGUF |
 | `terminal.rs` | terminal de l'utilisateur, un pseudo-terminal par conversation, fermé avec elle ou avec l'app |
-| `commands.rs`, `commands/` | commandes IPC, un module par domaine : `runs` (exécutions, `TauriHost`, tâches planifiées), `sessions`, `models`, `mcp`, `files`, `terminal`, `settings`, `dialog`, `pulls`, `voice`, `worktree` |
+| `commands.rs`, `commands/` | commandes IPC, un module par domaine : `runs` (exécutions, `TauriHost`, tâches planifiées), `sessions`, `models`, `mcp`, `files`, `terminal`, `settings`, `dialog`, `pulls`, `voice`, `worktree`, `compare`, `meaning` |
 | `commands/runs/` | `host` (pont entre la boucle et la fenêtre), `start` (préparation et lancement d'une exécution) |
 | `config/` | `models` (découverte et caractéristiques des modèles), `normalize` (valeurs corrigées à la lecture) |
 | `agent/mod.rs` | boucle agent, garde-fous, sous-agents, hôte abstrait |
@@ -100,13 +101,20 @@ Run::drive
 | `agent/models.rs` | modèles proposés aux sous-agents : ceux de chaque connexion (`/models` ; au-delà de 30, celui de la connexion seulement ) et le modèle local, moins ceux que l'utilisateur exclut (`agent.subagent_models`) |
 | `agent/background.rs` | sous-agents en arrière-plan : ils vivent dans l'exécution qui les a lancés et s'arrêtent avec elle |
 | `agent/goal.rs` | objectif de la conversation (`/goal`), relancé jusqu'à ce que l'agent le dise atteint ou bloqué |
+| `agent/limits.rs` | alertes et arrêts des réglages, regardés avant chaque requête au modèle : conversation, journée, sous-agent, objectif, tâche planifiée |
+| `schedule/triggers.rs` | tâches lancées par un événement : fichier déposé (stable sur deux regards), pull request ouverte, CI en échec (par `gh`). Le premier regard note ce qui existe (`triggers.json`) sans rien lancer ; dix lancements par heure au plus |
+| `commands/compare.rs` | même demande à 2, 3 ou 4 modèles, une conversation chacun, et une copie git chacun s'ils modifient ; les changements gardés arrivent dans le projet sans commit |
+| `meaning.rs` | recherche par le sens : téléchargement du modèle (URL et SHA-256 fixés), index, recherche |
 | `agent/on_demand.rs` | outils courants envoyés en entier, les autres en une ligne avec `use_tool` ; la liste ne change pas pendant une exécution, pour garder le cache du modèle |
+| `skills.rs`, `skills/import.rs` | skills de l'utilisateur ; recherche de ceux des autres agents (`~/.<agent>/skills`, `~/.config/<agent>/skills`, comptes et plugins de Claude Code) et copie avec leurs fichiers |
 | `plugins.rs` | plugins : lecture des formats, installation, ajout de leurs skills et serveurs MCP à la configuration d'une exécution |
 | `agent/prompt.rs` | prompt système, assemblé selon les outils offerts |
-| `context.rs` | comptage de tokens, compaction, écartement des vieux tours |
-| `agent/claude_code.rs` | conversations tenues par le programme Claude Code de l'utilisateur, lancé tel quel : échange en JSON par lignes, validations et copies de fichiers d'Agion, messages lus en cours de travail, `delegate` d'Agion à la place de ses propres agents, `launch_site` et `command_status` pour que ses sites tournent dans `tools/shell/jobs.rs`, reprise |
+| `context.rs` | comptage de tokens, allègement des vieux messages (`context/cuts.rs`), compaction, écartement des vieux tours |
+| `agent/claude_code.rs` | conversations tenues par le programme Claude Code de l'utilisateur, lancé tel quel : échange en JSON par lignes, validations et copies de fichiers d'Agion, messages lus en cours de travail, `delegate` d'Agion à la place de ses propres agents, `launch_site` et `command_status` pour que ses sites tournent dans `tools/shell/jobs.rs`, `other_sessions` et `tell_session`, reprise |
 | `agent/claude_code/import.rs` | sessions commencées dans Claude Code : liste par compte, lecture de la dernière branche (un fichier qui ne se tient pas est refusé), reprise par `--resume --fork-session` pour laisser l'original intact |
 | `agent/claude_code/` | `program` (trouver et lancer le programme), `talk` (échange avec lui) |
+| `agent/claude_code/others.rs` | les autres agents (`config::Program`) : où est chacun, comment il démarre, ses comptes, models et sessions, questions à part |
+| `agent/claude_code/bridge.rs`, `bridge/` | traduit leur protocole dans les lignes de Claude Code, que `talk` lit sans savoir qui parle : `codex` (`codex app-server`), `acp` (Agent Client Protocol : Command Code, Gemini CLI, OpenCode, Cursor), `lent` (outils d'Agion servis en MCP sur 127.0.0.1, derrière un chemin secret, le temps d'une réponse) |
 | `llm/stream.rs` | lecture du flux de réponse |
 | `mcp/transport.rs` | échange avec un serveur MCP, stdio ou HTTP |
 | `sessions/request.rs` | messages envoyés au modèle |
@@ -117,6 +125,7 @@ Run::drive
 | `tools/lean.rs` | ce que le modèle lit d'un résultat d'outil ; la conversation garde le JSON complet pour l'interface |
 | `tools/hooks.rs` | hooks de l'utilisateur, après une modification (`edit`) ou avant la fin (`end`, trois relances au plus), ou avant une action qu'une erreur bloque (`before`) ; Claude Code les appelle par `hook_callback`. Les fichiers changés par une commande ou par Python comptent pour ceux de la fin, sauf ceux d'une commande laissée en arrière-plan |
 | `tools/computer.rs` | souris et clavier, par l'API de Windows |
+| `peers.rs` | conversations qui travaillent sur le même projet : `other_sessions`, `tell_session` (par la file des messages lus en cours de travail) et avis de fichier changé par deux d'entre elles |
 | `phone.rs`, `phone.html` | page pour le téléphone, servie sur le réseau local |
 | `mentions.rs` | fichiers cités par `@` dans un message |
 | `tools/mod.rs` | types `ToolSpec`, `ToolRegistry`, plafonnement des sorties |
@@ -191,19 +200,28 @@ La fenêtre vient du serveur local (`server.ctx`) ou du profil API actif
 (`context_window`). Le budget du prompt vaut `fenêtre - réponse - 512`, où la
 réponse réservée est plafonnée au quart de la fenêtre. Avant chaque requête :
 
-- les résultats de tools plus vieux que les 10 000 derniers tokens sont raccourcis
-  ensemble, dès que cela libère 40 000 tokens ou évite un résumé : pas plus souvent, pour
-  garder le cache. Une fois ce cache expiré (`Config::cache_life` : 5 minutes pour Claude,
-  24 heures pour DeepSeek, une heure ailleurs, jamais en local), 10 000 tokens suffisent.
-  Le texte entier va dans `result-<id>.txt`, dans les pièces jointes de
-  la session, et l'historique affiché ne change pas ;
+- les messages plus vieux que les 10 000 derniers tokens sont allégés ensemble
+  (`context/cuts.rs`), dès que cela libère 40 000 tokens ou évite un résumé : pas plus
+  souvent, pour garder le cache. Une fois ce cache expiré (`Config::cache_life` : 5 minutes
+  pour Claude et les services où le cache se demande, 24 heures pour DeepSeek, une heure
+  ailleurs, jamais en local), 10 000 tokens suffisent. L'historique affiché ne change pas :
+  - un long résultat garde son début et sa fin, son texte entier va dans `result-<id>.txt`,
+    dans les pièces jointes de la session ;
+  - les longs textes des arguments (un fichier écrit par `write_file`) gardent leur début,
+    l'appel entier va dans `call-<id>.txt`. Un modèle qui recopierait ce texte coupé dans
+    un nouvel appel voit cet appel refusé (`holds_cut_text`) ;
+  - une lecture de fichier disparaît quand le fichier a changé depuis, ou quand les mêmes
+    lignes ont été relues plus bas. Seuls comptent les messages déjà allégés : le rendu
+    reste le même d'une étape à l'autre ;
 - quand les messages occupent 85 % de la place laissée par le système et les
   outils, les plus anciens sont résumés, même au milieu d'un long tour. Les 30 %
   les plus récents restent tels quels. Le résumé est stocké dans la session
   (`context_compacted`) et voyage dans un message, avec les demandes de
   l'utilisateur mot pour mot. Il est demandé à la suite de la conversation, que
-  le serveur a déjà en cache, ou à part si elle ne tient plus. La liste des
-  appels déjà faits complète un résumé coupé et remplace un résumé raté ;
+  le serveur a déjà en cache, ou à part si elle ne tient plus. Un relevé fait par
+  Agion (fichiers lus et modifiés, derniers appels, plan, dernières réponses) complète un
+  résumé coupé et remplace un résumé raté. Avec `agent.compact_without_model`, il remplace
+  tous les résumés, et aucune requête n'est faite ;
 - si cela ne suffit pas, les tours complets les plus anciens ne sont pas
   envoyés, puis les vieux résultats et les longs arguments sont raccourcis
   (`context_trimmed`). L'historique stocké et affiché reste entier ;
@@ -221,7 +239,8 @@ plus 120 000 caractères, les plus longs messages étant coupés, et environ 8 0
 tokens d'échanges récents restent tels quels. Le modèle actif ne change que si le
 résumé a réussi. Un modèle de Claude Code l'écrit par une question à part
 (`claude -p`, sans outils ni conversation gardée), puis repart de ce résumé dans
-une nouvelle conversation de son côté.
+une nouvelle conversation de son côté. `agent.compact_without_model` vaut aussi ici,
+pour toutes les connexions ; l'auto-compact des agents de l'ordinateur reste le leur.
 
 Le comptage utilise `/tokenize` de llama.cpp, et une estimation prudente
 (`caractères / 3 + 8`) pour les API. Le compte rendu par le serveur après chaque
@@ -230,6 +249,19 @@ réponse corrige cette estimation (`token_ratio` de la session).
 Le message système ne change pas pendant une conversation : la date, l'espace de
 travail et la mémoire sont joints au message de l'utilisateur, seulement quand
 ils ont changé. Le cache de prompt du serveur reste ainsi valable.
+
+Chaque service est aidé à le retrouver, selon ce qu'il documente (`llm.rs`) :
+
+- Claude, par n'importe quel service : des marques `cache_control` sur le message système et
+  sur les derniers messages. Avec une clé Anthropic, les requêtes partent au format
+  Messages (`/messages`), le seul qui a ce cache ;
+- Qwen et MiniMax reçoivent les mêmes marques chez les services qui les demandent
+  (Alibaba, OpenRouter, Vercel) ;
+- les autres (OpenAI, Mistral, Kimi, DeepSeek, Groq, Gemini…) ont un cache automatique :
+  ils reçoivent `prompt_cache_key`, et l'en-tête de session d'OpenRouter ou de Vercel, pour
+  retomber sur le même serveur ;
+- un champ refusé est retiré et la requête renvoyée ;
+- un serveur local garde son cache tout seul, et les agents de l'ordinateur gèrent le leur.
 
 ## Outils
 
@@ -275,6 +307,18 @@ Arguments générés :
 Le binaire est statique (pas de dépendance Homebrew) et recherché dans plusieurs emplacements, avec priorité à `AGION_LLAMA_SERVER`.
 
 Chaque lancement écrit `server.json` (PID, port, jeton, modèle) et passe un alias unique `--alias agion-<jeton>` au serveur. Au démarrage suivant, Agion vérifie si ce PID est encore vivant et si sa ligne de commande contient le jeton ; si oui, il s'agit d'un serveur orphelin laissé par un crash et il est arrêté avant de relancer. Le plugin single-instance empêche deux applications de se disputer le même serveur. SIGTERM et Ctrl+C déclenchent un arrêt propre.
+
+### Recherche par le sens
+
+Le modèle d'embeddings (Granite Embedding 107M Multilingual, 121 Mo) tourne dans un second `llama-server --embeddings`, sur le processeur, lancé à la demande et arrêté après 5 minutes sans usage. `cleanup_stale` arrête aussi celui qu'un crash aurait laissé.
+
+Les conversations sont découpées en passages de 700 caractères au plus. `search/index/<id>.bin` ne garde que leurs vecteurs et leurs empreintes, jamais le texte, et disparaît avec la conversation. Les scores ne séparent pas nettement ce qui est proche de ce qui ne l'est pas : l'interface montre donc ces résultats à part, sous « Sens proche ».
+
+## Rendu des réponses
+
+- `Diagram.tsx` et `Formula.tsx` chargent Mermaid et KaTeX au premier schéma ou à la première formule. Un schéma invalide reste affiché en code.
+- Les polices de KaTeX ne sont jamais intégrées en `data:` (`vite.config.ts`) : la CSP les refuserait.
+- `lib/speech.ts` lit une réponse avec la synthèse vocale de la WebView, et seulement les voix installées sur l'ordinateur : une voix en ligne enverrait le texte ailleurs.
 
 ## Empaquetage
 

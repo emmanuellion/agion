@@ -1,7 +1,7 @@
 import { Plus, Trash2 } from "lucide-react";
 import type { ApiProbe, CustomAgent } from "../../lib/types";
 import { EFFORTS } from "../../lib/efforts";
-import { isClaudeCode, modelGroups, subagentAllowed } from "../../lib/models";
+import { agentOf, modelGroups, subagentAllowed } from "../../lib/models";
 import { ModelSelect } from "./ModelSelect";
 import { Field, Section, Toggle, patchAgent, type TabProps } from "./fields";
 
@@ -14,7 +14,7 @@ export function CustomAgents({
   const agents = draft.agent.custom_agents;
   const set = (custom_agents: CustomAgent[]) => patchAgent(update, { custom_agents });
   const groups = modelGroups(draft, apiModels, [])
-    .filter((group) => !isClaudeCode(draft, group.id))
+    .filter((group) => !agentOf(draft, group.id))
     .map((group) => ({
       ...group,
       models: group.models.filter((item) => subagentAllowed(draft, group, item.model)),

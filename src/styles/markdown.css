@@ -150,3 +150,59 @@ button.media {
   border: 0;
   border-top: 1px solid var(--line);
 }
+
+/* ----- Formulas and diagrams */
+
+.formula--block {
+  display: block;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.formula--block .katex-display {
+  margin: 0;
+  padding: var(--s1) 0;
+}
+
+/* Its space above comes from the text around it. */
+.diagram {
+  margin-right: 0;
+  margin-bottom: 0;
+  margin-left: 0;
+}
+
+.diagram__drawing {
+  overflow-x: auto;
+}
+
+.diagram__drawing svg {
+  display: block;
+  height: auto;
+  margin: 0 auto;
+}
+
+.diagram figcaption {
+  display: flex;
+  gap: var(--s1);
+  margin-top: var(--s1);
+}
+
+.diagram__error {
+  margin-top: var(--s1);
+  color: var(--text-2);
+  font-size: var(--text-s);
+}
+
+.diagram-large {
+  width: auto;
+  min-width: min(720px, 100%);
+  max-width: 100%;
+  padding: var(--s5);
+}
+
+/* Its natural size, whatever the width of the window: it scrolls. */
+.diagram-large .diagram__drawing svg {
+  width: 100%;
+  min-width: 100%;
+  max-width: none !important;
+}

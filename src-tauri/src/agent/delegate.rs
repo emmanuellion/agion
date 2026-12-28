@@ -248,6 +248,10 @@ impl AgentHost for SubHost<'_> {
         }
     }
 
+    fn alert(&self, _session_id: &str, message: String) {
+        self.parent.alert(&self.session_id, message);
+    }
+
     async fn approve(&self, request: ApprovalRequest) -> bool {
         self.asks && self.parent.approve(self.for_parent(request)).await
     }

@@ -22,9 +22,10 @@ use crate::tools::{ApprovalRequest, Handler, Risk, ToolContext, ToolRegistry, To
 mod background;
 pub mod claude_code;
 mod goal;
+mod limits;
 mod models;
 mod on_demand;
-mod plan;
+pub(crate) mod plan;
 mod prompt;
 pub mod reviewer;
 mod answer;
@@ -70,7 +71,10 @@ const MAX_SAME_ERRORS: u32 = 4;
 /// goes back and forth. Commands are left out: tests run again and again.
 const MAX_SAME_WRITES: u32 = 4;
 /// Tools whose answer changes on its own: never served from the cache.
-const LIVE: [&str; 9] = ["command_status", "computer", "browser_session", "http_request", "screenshot", "clipboard", "ask_user", "compact", "mcp_manage"];
+const LIVE: [&str; 11] = [
+    crate::peers::SEE, crate::peers::TELL, "command_status", "computer", "browser_session", "http_request", "screenshot", "clipboard", "ask_user", "compact",
+    "mcp_manage",
+];
 /// Read-only calls of one answer run at the same time, at most.
 const PARALLEL: usize = 6;
 /// Sub-agents that work at the same time, at most: each mostly waits for its model.
@@ -100,6 +104,9 @@ pub enum AgentError {
     /// once the user is back.
     #[error("personne n'a répondu à la demande d'accord : {0}")]
     Unanswered(String),
+    /// A limit of the settings was already reached: nothing more is asked.
+    #[error("{0}")]
+    Limit(String),
     #[error("{0}")]
     Llm(#[from] LlmError),
 }
@@ -109,6 +116,10 @@ pub enum AgentError {
 #[async_trait]
 pub trait AgentHost: Send + Sync {
     fn emit(&self, event: AgentEvent);
+    /// Something to tell the user even when they look elsewhere.
+    fn alert(&self, session_id: &str, message: String) {
+        self.emit(AgentEvent::Warning { session_id: session_id.into(), message });
+    }
     async fn approve(&self, request: ApprovalRequest) -> bool;
     /// `approve` for a question of an MCP server: the value of the choice
     /// picked, None for a refusal. A host without a list to pick from
@@ -152,6 +163,10 @@ pub trait AgentHost: Send + Sync {
     }
     /// The goal was reached: the conversation has none any more.
     async fn goal_reached(&self, _session_id: &str) {}
+    /// Runs a tool of `crate::peers`, for the other conversations of the project.
+    async fn peers(&self, _name: &str, _args: &Value) -> Result<Value, String> {
+        Err("les autres conversations ne sont pas accessibles ici".into())
+    }
     /// The MCP servers of the settings, those of the plugins included.
     async fn mcp_servers(&self) -> Result<Vec<crate::config::McpServer>, String> {
         Err("les réglages MCP ne sont pas accessibles ici".into())
@@ -398,6 +413,8 @@ impl<'a> Run<'a> {
             max_steps = max_steps.saturating_mul(goal::STEPS);
         }
         let mut pursuit = goal::Pursuit::new(session);
+        let limits = limits::Watch::new(self.host, self.cfg, self.data_dir, session, &self.tools.session, !matches!(self.mode, Mode::Normal | Mode::Plan));
+        let mut limited = false;
         let mut last_answer: Option<String> = None;
         let mut steps = 0;
         let mut relaunched = false;
@@ -415,8 +432,17 @@ impl<'a> Run<'a> {
                 relaunched = false;
             }
             self.tell_ended_commands(session).await;
+            let over = limits.check(session, self.usage);
+            if let Some(over) = &over {
+                if step == 1 {
+                    return Err(AgentError::Limit(over.refusal()));
+                }
+                if !std::mem::replace(&mut limited, true) {
+                    self.host.alert(&self.tools.session, over.ending());
+                }
+            }
             // The last step is kept for the answer.
-            if step == max_steps {
+            if step == max_steps || over.is_some() {
                 self.answer_only = true;
             }
             self.host.emit(AgentEvent::Step {
@@ -537,6 +563,7 @@ impl<'a> Run<'a> {
                 stop = match () {
                     _ if truncated => "length",
                     _ if step == max_steps => "step_limit",
+                    _ if limited => "limit",
                     _ if text_call => "text_call",
                     _ if self.answer_only => "loop",
                     _ if no_answer => "empty",

@@ -107,36 +107,61 @@ pub fn message_tokens(message: &Message, preserve_reasoning: bool) -> usize {
 }
 
 /// The call with the long texts of its arguments cut. None when nothing is long.
-pub(super) fn short_call(call: &ToolCall) -> Option<ToolCall> {
+fn short_call(call: &ToolCall, rest: &str) -> Option<ToolCall> {
     let mut args: Value = serde_json::from_str(&call.function.arguments).ok()?;
-    let cut = cut_long_texts(args.as_object_mut()?);
+    let cut = args.is_object() && cut_long_texts(&mut args, rest);
     cut.then(|| ToolCall::new(call.id.clone(), call.function.name.clone(), args.to_string()))
 }
 
-pub(super) fn cut_long_texts(args: &mut serde_json::Map<String, Value>) -> bool {
-    let mut cut = false;
-    for value in args.values_mut() {
-        // The arguments of a tool called through use_tool.
-        if let Some(inner) = value.as_object_mut() {
-            cut |= cut_long_texts(inner);
-            continue;
-        }
-        let Some(text) = value.as_str() else { continue };
-        let length = text.chars().count();
-        if length > KEEP_ARGUMENT_CHARS {
+/// Between the length of a text cut in a call and where its rest is.
+const CUT_TEXT: &str = " caractères en tout, coupé par Agion : ";
+
+/// At any depth: the edits of a file are in a list, and use_tool wraps the
+/// arguments of another tool.
+fn cut_long_texts(value: &mut Value, rest: &str) -> bool {
+    match value {
+        Value::Object(fields) => fields.values_mut().fold(false, |cut, value| cut_long_texts(value, rest) | cut),
+        Value::Array(items) => items.iter_mut().fold(false, |cut, value| cut_long_texts(value, rest) | cut),
+        // Cut once already: where its rest is must stay.
+        Value::String(text) if is_cut(text) => false,
+        Value::String(text) => {
+            let length = text.chars().count();
             let start: String = text.chars().take(KEEP_ARGUMENT_CHARS).collect();
-            *value = json!(format!("{start}… [{length} caractères en tout, la suite est retirée du contexte]"));
-            cut = true;
+            let short = format!("{start}… [{length}{CUT_TEXT}{rest}]");
+            let shorter = short.chars().count() < length;
+            if shorter {
+                *text = short;
+            }
+            shorter
         }
+        _ => false,
     }
-    cut
 }
 
-/// Cuts the long arguments of a message. True when something was cut.
-pub(super) fn shorten_calls(message: &mut Message) -> bool {
+/// A model that imitates its own old calls, cut by `shorten_calls`, would write
+/// that mark in the user's files.
+pub(crate) fn holds_cut_text(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => fields.values().any(holds_cut_text),
+        Value::Array(items) => items.iter().any(holds_cut_text),
+        Value::String(text) => is_cut(text),
+        _ => false,
+    }
+}
+
+fn is_cut(text: &str) -> bool {
+    text.match_indices(CUT_TEXT).any(|(at, _)| {
+        let before = text[..at].trim_end_matches(|c: char| c.is_ascii_digit());
+        before.len() < at && before.ends_with("… [")
+    })
+}
+
+/// Cuts the long arguments of a message; `rest` says where they are whole. True
+/// when something was cut.
+pub(crate) fn shorten_calls(message: &mut Message, rest: &str) -> bool {
     let mut cut = false;
     for call in message.tool_calls.iter_mut().flatten() {
-        if let Some(short) = short_call(call) {
+        if let Some(short) = short_call(call, rest) {
             *call = short;
             cut = true;
         }

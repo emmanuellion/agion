@@ -4,7 +4,7 @@ import type { ApiProbe } from "../../lib/types";
 import {
   choiceLabel,
   matches,
-  isClaudeCode,
+  agentOf,
   modelGroups,
   setSubagentsAllowed,
   subagentAllowed,
@@ -72,9 +72,7 @@ export function SubagentModels({
 }: TabProps & { apiModels: Record<string, ApiProbe> }) {
   const [query, setQuery] = useState("");
   // On this computer, a sub-agent only has the model its server runs.
-  const groups = modelGroups(draft, apiModels, []).filter(
-    (group) => !isClaudeCode(draft, group.id),
-  );
+  const groups = modelGroups(draft, apiModels, []).filter((group) => !agentOf(draft, group.id));
   const enabled = draft.agent.subagents_enabled;
   const count = groups.reduce((sum, group) => sum + group.models.length, 0);
   const shown = groups

@@ -2,6 +2,7 @@ import { EFFORTS, effortsOf, fitEffort } from "../../lib/efforts";
 import type { ApiProbe, ModelCandidate } from "../../lib/types";
 import { NumberField, Section, Segmented, Toggle, patchAgent, type TabProps } from "./fields";
 import { ModelOption } from "./ModelOption";
+import { SpendLimits } from "./SpendLimits";
 
 export function AgentTab({
   draft,
@@ -109,7 +110,18 @@ export function AgentTab({
             />
           )}
         </div>
+        <Toggle
+          checked={agent.compact_without_model}
+          onChange={(compact_without_model) => set({ compact_without_model })}
+          label="Compacter sans résumé"
+          description="Agion remplace le début de la conversation par un relevé : tes demandes mot pour mot, les fichiers lus et modifiés, les derniers appels, le plan et les dernières réponses. Immédiat et sans token, surtout utile avec un model local, mais moins fidèle qu'un résumé écrit par le model. Claude Code, Codex et les autres agents de cet ordinateur gardent leur propre auto-compact : pour eux, ce réglage ne vaut que pour /compact et le bouton Compact."
+        />
       </Section>
+
+      <SpendLimits
+        limits={draft.limits}
+        onChange={(limits) => update((config) => ({ ...config, limits }))}
+      />
 
       {expert && (
         <Section

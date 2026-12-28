@@ -187,6 +187,50 @@
   font-size: var(--text-xs);
 }
 
+/* Skills of another agent: folded, an account may hold dozens. */
+.skill-source__folder {
+  margin-left: var(--s2);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.skill-source summary {
+  padding: var(--s2) 0;
+  cursor: pointer;
+}
+
+.skill-source__count {
+  float: right;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.skill-source ul {
+  margin: var(--s2) 0;
+  padding: 0;
+  list-style: none;
+}
+
+.skill-source li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+  padding: var(--s2) 0;
+  border-top: 1px solid var(--line);
+}
+
+.skill-source li > :last-child {
+  flex: none;
+}
+
+.skill-source__about {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 /* Notes of the agent: title first, the file name and size under it. */
 .memories {
   display: grid;
@@ -416,6 +460,27 @@
   width: 5em;
 }
 
+.task__when .segmented {
+  flex-wrap: wrap;
+}
+
+.task__folder {
+  display: flex;
+  flex: 1 1 20rem;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.task__folder input {
+  flex: 1;
+  min-width: 0;
+}
+
+.task__folder .task__pattern {
+  flex: 0 1 9rem;
+}
+
 .task__options,
 .task__options label {
   display: flex;
@@ -459,6 +524,46 @@
 
 .task__foot .button {
   flex: none;
+}
+
+/* ----- Alerts and stops on what the agent uses */
+
+.spend {
+  display: grid;
+  gap: var(--s3);
+}
+
+.spend__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7rem 7.5rem 7.5rem;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  font-size: var(--text-s);
+}
+
+.spend__row .hint {
+  display: block;
+}
+
+.spend__row input,
+.spend__row select {
+  width: 100%;
+}
+
+.spend__row--head {
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+@media (max-width: 760px) {
+  .spend__row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .spend__row > [role="rowheader"],
+  .spend__row--head > :first-child {
+    grid-column: 1 / -1;
+  }
 }
 
 /* ----- Usage and credit of an API connection */
@@ -714,4 +819,11 @@
 .phone__text code {
   overflow-wrap: anywhere;
   user-select: all;
+}
+
+/* ----- Search by meaning */
+
+.meaning-progress {
+  width: 100%;
+  accent-color: var(--accent);
 }

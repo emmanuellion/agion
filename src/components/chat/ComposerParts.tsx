@@ -30,7 +30,7 @@ import {
 } from "../../lib/format";
 import { EFFORTS } from "../../lib/efforts";
 import {
-  CLAUDE_CODE,
+  programOf,
   LOCAL,
   choiceLabel,
   modelGroups,
@@ -74,6 +74,7 @@ export function ComposerNotes({
   queued,
   elsewhere,
   goal,
+  onShowComparison,
   onClearGoal,
   onOpenSession,
 }: {
@@ -83,10 +84,19 @@ export function ComposerNotes({
   /** What the conversation aims at, set with `/goal`. */
   goal?: string | null;
   onClearGoal?: () => void;
+  onShowComparison?: () => void;
   onOpenSession: (id: string) => void;
 }) {
   return (
     <>
+      {onShowComparison && (
+        <p className="composer__elsewhere">
+          D'autres models ont reçu la même demande.
+          <button type="button" className="link" onClick={onShowComparison}>
+            Voir la comparaison
+          </button>
+        </p>
+      )}
       {goal && (
         <p className="composer__goal" role="status">
           <span className="composer__goal-label">Objectif</span>
@@ -242,8 +252,8 @@ export function ModelMenu({
   disabled: boolean;
 }) {
   const { choices, items, selection } = modelMenu(config, apiModels, localModels);
-  // Two accounts of Claude Code have the same models: the name tells which one answers.
-  const accounts = config.model.profiles.filter((item) => item.base_url === CLAUDE_CODE);
+  // Two accounts may have the same models: the name tells which one answers.
+  const accounts = config.model.profiles.filter((item) => programOf(item.base_url));
   const account =
     config.model.provider === "api" && accounts.length > 1
       ? accounts.find((item) => item.id === config.model.active_profile)
@@ -302,7 +312,9 @@ export function CompactMenu({
       empty="Aucun model pour l'instant."
       search="Rechercher un model"
       footer={() =>
-        "Le model choisi résume la conversation, puis la continue sans la relire en entier. Les messages affichés restent."
+        config.agent.compact_without_model
+          ? "Agion raccourcit la conversation sans model, puis le model choisi la continue sans la relire en entier. Les messages affichés restent."
+          : "Le model choisi résume la conversation, puis la continue sans la relire en entier. Les messages affichés restent."
       }
     >
       <FoldVertical size={13} aria-label="Compact" />

@@ -30,6 +30,7 @@ impl Config {
         self.normalize_paths();
         self.normalize_projects();
         self.normalize_tasks();
+        self.normalize_limits();
         self.normalize_tools();
         self.normalize_ui();
         if self.phone.enabled && self.phone.token.len() < 32 {
@@ -120,7 +121,10 @@ impl Config {
             if task.id.trim().is_empty() {
                 task.id = uuid::Uuid::new_v4().to_string();
             }
-            if task.repeat != "hours" {
+            let folder = task.folder.trim();
+            task.folder = if folder.is_empty() { String::new() } else { expand_tilde(folder).display().to_string() };
+            task.pattern = crate::tools::truncate_chars(task.pattern.trim(), 200).0;
+            if !matches!(task.repeat.as_str(), "hours" | "file" | "pull" | "ci") {
                 task.repeat = "days".into();
             }
             if crate::schedule::parse_time(&task.time).is_none() {
@@ -135,6 +139,21 @@ impl Config {
             }
             task.hours = task.hours.clamp(1, 168);
             ids.insert(task.id.clone())
+        });
+    }
+
+    pub(super) fn normalize_limits(&mut self) {
+        let mut scopes = std::collections::HashSet::new();
+        self.limits.retain_mut(|limit| {
+            for amount in [&mut limit.alert, &mut limit.stop] {
+                *amount = if amount.is_finite() { amount.clamp(0.0, 1e12) } else { 0.0 };
+            }
+            // Only what runs from a start to an end has a duration.
+            let timed = matches!(limit.scope.as_str(), "subagent" | "goal" | "task");
+            if limit.unit != "tokens" && !(limit.unit == "minutes" && timed) {
+                limit.unit = "cost".into();
+            }
+            (timed || matches!(limit.scope.as_str(), "conversation" | "day")) && scopes.insert(limit.scope.clone())
         });
     }
 
@@ -193,5 +212,6 @@ impl Config {
         if accent.len() != 6 || !accent.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             ui.accent.clear();
         }
+        ui.speech_rate = if ui.speech_rate.is_finite() { ui.speech_rate.clamp(0.5, 2.0) } else { 1.0 };
     }
 }

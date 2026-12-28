@@ -469,6 +469,11 @@ impl<'a> Run<'a> {
         truncated: bool,
     ) -> Option<Value> {
         let done = match parse_tool_args(&call.function.arguments) {
+            // It copies one of its old calls, which it no longer sees whole.
+            Ok(args) if crate::sessions::holds_cut_text(&args) => {
+                let error = "un argument contient « caractères en tout, coupé par Agion » : ce texte vient d'un ancien appel raccourci dans ton contexte. Rien n'a été fait. Écris l'argument en entier ; son texte complet est dans le fichier que l'ancien appel indique, s'il en indique un".to_string();
+                Done::rejected(call, args, "Arguments invalides", error)
+            }
             Ok(args) => {
                 let name = &call.function.name;
                 match crate::tools::schema::validate_tool_arguments(&self.definitions, name, &args)
@@ -548,6 +553,7 @@ impl<'a> Run<'a> {
                 "ask_user" => self.question(&session.id, args).await,
                 "compact" => self.compact(session, args).await,
                 "mcp_manage" => self.mcp_manage(args).await,
+                crate::peers::SEE | crate::peers::TELL => self.host.peers(name, args).await,
                 _ => self.delegate(&session.id, call_id, args).await,
             };
             ToolRegistry::wrap(outcome, self.tools.output_cap)
@@ -598,7 +604,7 @@ impl<'a> Run<'a> {
     pub(super) async fn compact(&self, session: &mut Session, args: &Value) -> Result<Value, String> {
         let focus = crate::tools::opt_str(args, "focus");
         let done = crate::context::compact_with(
-            crate::context::Writer::Client(self.client),
+            Some(crate::context::Writer::Client(self.client)),
             self.cfg,
             session,
             self.host.cancel_token(),

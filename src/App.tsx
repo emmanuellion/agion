@@ -1,15 +1,16 @@
 import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { Message, Config, Attachment, ProjectConfig, Session, SettingsTab } from "./lib/types";
+import { configureSpeech } from "./lib/speech";
 import { api, errorMessage } from "./lib/api";
-import { CLAUDE_CODE } from "./lib/models";
 import { activeProfile, cn, formatNumber } from "./lib/format";
 import { effortsOf, fitEffort } from "./lib/efforts";
 import {
   LOCAL,
   choiceLabel,
   configOf,
-  isClaudeCode,
+  agentOf,
+  programOf,
   modelsTab,
   sessionModel,
   withModel,
@@ -36,7 +37,7 @@ import { useUndo } from "./hooks/useUndo";
 import { useToasts } from "./hooks/useToasts";
 import { Composer } from "./components/chat/Composer";
 import { MediaSession } from "./components/chat/Media";
-import { claudeActions } from "./components/overlays/claudeActions";
+import { agentActions } from "./components/overlays/agentActions";
 import { EmptyState, Starters } from "./components/chat/EmptyState";
 import { Season } from "./components/chat/Season";
 import { Home } from "./components/chat/Home";
@@ -50,7 +51,8 @@ import { CacheMeter } from "./components/layout/CacheMeter";
 import { TokenCounter } from "./components/layout/TokenCounter";
 import { Topbar, type SidePanelKind } from "./components/layout/Topbar";
 import { CommandPalette, type PaletteAction } from "./components/overlays/CommandPalette";
-import { paletteActions } from "./components/overlays/paletteActions";
+import { RESUME_AGENT, paletteActions } from "./components/overlays/paletteActions";
+import { CompareForm, ComparisonDialog } from "./components/overlays/Compare";
 import { Onboarding } from "./components/overlays/Onboarding";
 import { ServerPanel } from "./components/overlays/ServerPanel";
 import { ToastStack } from "./components/overlays/Toast";
@@ -65,6 +67,7 @@ type AgentRun = ReturnType<typeof useSessions>["run"];
 /** What `/help` lists. */
 const COMMANDS: Array<[string, string]> = [
   ["/goal <objectif>", "Fixe l'objectif de la conversation ; /goal off l'efface."],
+  ["/compare <demande>", "Donne la même demande à plusieurs models et compare leurs réponses."],
   ["/compact [focus]", "Résume la conversation pour la raccourcir."],
   ["/model <nom>", "Change le model de cette conversation."],
   ["/effort <niveau>", "Change l'effort (low, medium, high, max…)."],
@@ -115,8 +118,11 @@ export default function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [serverOpen, setServerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  /** Conversations of Claude Code to pick from, while their list is open. */
-  const [claudeFound, setClaudeFound] = useState<PaletteAction[] | null>(null);
+  /** Conversations of the other agents to pick from, while their list is open. */
+  const [agentFound, setAgentFound] = useState<PaletteAction[] | null>(null);
+  /** The form of a comparison to start, and the comparison on screen. */
+  const [comparing, setComparing] = useState<{ id: string | null; prompt: string } | null>(null);
+  const [comparison, setComparison] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [onboardingSkipped, setOnboardingSkipped] = useState(false);
   const [sidebarHidden, setSidebarHidden] = useState(false);
@@ -166,7 +172,7 @@ export default function App() {
     focus,
     openBeside,
     duplicate,
-    importClaude,
+    importAgent,
     separate,
     revision,
     setRevision,
@@ -174,6 +180,7 @@ export default function App() {
     newChat,
     selectSession,
     deleteSessions,
+    endComparison,
     workspaces,
     changeWorkspace,
     pickWorkspace,
@@ -210,6 +217,10 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(
+    () => configureSpeech(config?.ui.speech_voice ?? "", config?.ui.speech_rate ?? 1),
+    [config?.ui.speech_voice, config?.ui.speech_rate],
+  );
   useTheme(config?.ui.theme ?? "system", config?.ui.palette ?? "sable", config?.ui.accent ?? "");
   const apiModels = useApiModels(config?.model.profiles ?? []);
   /** The settings with the model of a conversation, and an effort that model takes. */
@@ -334,7 +345,7 @@ export default function App() {
     toast(
       "success",
       done.summarized_messages > 0
-        ? `Conversation résumée : environ ${formatNumber(done.before)} tokens ramenés à ${formatNumber(done.after)}. Elle continue avec ${choiceLabel(choice)}.`
+        ? `Conversation compactée : environ ${formatNumber(done.before)} tokens ramenés à ${formatNumber(done.after)}. Elle continue avec ${choiceLabel(choice)}.`
         : `Conversation déjà courte, gardée telle quelle. Elle continue avec ${choiceLabel(choice)}.`,
     );
   };
@@ -477,6 +488,7 @@ export default function App() {
     selectModel,
     keepModel,
     showHelp: () => setHelpOpen(true),
+    compare: (id, prompt) => setComparing({ id, prompt }),
     showUsage: (id) => setUsageAt((all) => ({ ...all, [id]: Date.now() })),
   });
 
@@ -572,16 +584,10 @@ export default function App() {
     const project = config.projects.find((item) => item.name === session?.collection);
     return session?.workspace ?? (project?.workspace || config.agent.workspace);
   };
-  const resumeClaude = async () => {
+  const resumeAgent = async () => {
     try {
-      const found = await api.listClaudeSessions();
-      setClaudeFound(
-        claudeActions(
-          found,
-          workspaceOf(session),
-          (item) => void importClaude(item.id, item.config_dir),
-        ),
-      );
+      const found = await api.listAgentSessions();
+      setAgentFound(agentActions(found, workspaceOf(session), (item) => void importAgent(item)));
     } catch (cause) {
       toast("error", errorMessage(cause));
     }
@@ -596,7 +602,8 @@ export default function App() {
     terminal: currentId !== null && terminals.includes(currentId),
     sidebarHidden,
     newChat: (free) => void newChat(undefined, free || undefined),
-    resumeClaude: () => void resumeClaude(),
+    resumeAgent: () => void resumeAgent(),
+    compare: () => setComparing({ id: currentId, prompt: (drafts[currentId ?? ""] ?? "").trim() }),
     applyConfig,
     duplicate: () => currentId && void duplicate(currentId),
     toggleWorktree: () => currentId && toggleWorktree(currentId, session?.worktree),
@@ -627,7 +634,8 @@ export default function App() {
         startServer,
       },
     );
-    const claude = own.model.provider === "api" && isClaudeCode(own, own.model.active_profile);
+    const claude =
+      own.model.provider === "api" && agentOf(own, own.model.active_profile) === "claude-code";
     const cold = !running && claude ? coldTokens(session, Date.now()) : 0;
     const model = activeProfile(own)?.model;
     // The setup problem comes first: nothing can be sent before it is fixed.
@@ -760,6 +768,9 @@ export default function App() {
           blocked={blocked}
           chat={session?.chat}
           goal={session?.goal ?? null}
+          onShowComparison={
+            session?.comparison ? () => setComparison(session.comparison!.id) : undefined
+          }
           onClearGoal={() => id && void editSessions(api.setSessionGoal(id, null))}
           sessionId={id}
           workspace={session && !session.chat ? workspaceOf(session) : null}
@@ -810,12 +821,12 @@ export default function App() {
               starters={session?.chat ? [] : config.ui.starters}
               onPick={(text) => id && setDrafts((previous) => ({ ...previous, [id]: text }))}
             />
-            {config.model.profiles.some((profile) => profile.base_url === CLAUDE_CODE) && (
+            {config.model.profiles.some((profile) => programOf(profile.base_url)) && (
               <div className="starters">
                 <ul>
                   <li>
-                    <button type="button" onClick={() => void resumeClaude()}>
-                      Reprendre une session Claude Code
+                    <button type="button" onClick={() => void resumeAgent()}>
+                      {RESUME_AGENT}
                     </button>
                   </li>
                 </ul>
@@ -1030,12 +1041,73 @@ export default function App() {
         )}
 
       {paletteOpen && <CommandPalette actions={actions} onClose={() => setPaletteOpen(false)} />}
-      {claudeFound && (
+      {agentFound && (
         <CommandPalette
-          label="Sessions Claude Code"
-          placeholder="Chercher une session Claude Code"
-          actions={claudeFound}
-          onClose={() => setClaudeFound(null)}
+          label="Sessions des autres agents"
+          placeholder="Chercher une session"
+          actions={agentFound}
+          onClose={() => setAgentFound(null)}
+        />
+      )}
+      {comparing && (
+        <CompareForm
+          sessionId={comparing.id}
+          initialPrompt={comparing.prompt}
+          config={settingsOf(config, run.view(comparing.id).session?.choice)}
+          apiModels={apiModels}
+          localModels={models}
+          onStarted={(id, errors) => {
+            setComparing(null);
+            setComparison(id);
+            for (const error of errors) toast("error", error);
+          }}
+          onClose={() => setComparing(null)}
+        />
+      )}
+      {comparison && (
+        <ComparisonDialog
+          id={comparison}
+          runs={run.runs}
+          onOpenSession={(id) => {
+            setComparison(null);
+            void selectSession(id);
+          }}
+          onOpenPath={(path, id) => {
+            setComparison(null);
+            void selectSession(id);
+            void openPath(path, id);
+          }}
+          onEnd={(shown, keep) =>
+            setConfirmation({
+              title: !keep
+                ? "Supprimer la comparaison ?"
+                : shown.copies
+                  ? "Garder ces changements ?"
+                  : "Garder cette réponse ?",
+              body: !keep
+                ? "Toutes ses conversations sont supprimées, avec les changements faits dans leurs copies."
+                : shown.copies
+                  ? "Les changements arrivent dans le dossier du projet, sans commit. Les autres conversations et leurs copies sont supprimées."
+                  : "Sa conversation reste dans la liste. Les autres sont supprimées.",
+              confirmLabel: !keep
+                ? "Supprimer la comparaison"
+                : shown.copies
+                  ? "Garder ces changements"
+                  : "Garder cette réponse",
+              danger: !keep,
+              onConfirm: () =>
+                void endComparison(
+                  comparison,
+                  shown.entries.map((entry) => entry.session_id),
+                  keep,
+                ).then((done) => {
+                  if (!done) return;
+                  setComparison(null);
+                  if (keep) void selectSession(keep);
+                }),
+            })
+          }
+          onClose={() => setComparison(null)}
         />
       )}
       {projectOpen && (

@@ -5,7 +5,7 @@ use super::*;
 /// Starts a run on a session. With `content` it appends a user message,
 /// without it the last user message is answered again. `task` is the scheduled
 /// task it runs for, whose approval mode it takes.
-pub(super) async fn start_run(
+pub(in crate::commands) async fn start_run(
     app: &AppHandle,
     state: &AppState,
     session_id: String,
@@ -132,6 +132,12 @@ pub(super) async fn prepare_and_spawn(
     if plan {
         cfg.agent.plan_mode = true;
     }
+    // Compared answers: every model works in the same folder, so none writes.
+    let asked = session.messages.iter().filter(|message| message.role == "user").count() + usize::from(content.is_some());
+    if asked == 1 && session.comparison.as_ref().is_some_and(|own| own.base.is_none()) {
+        cfg.agent.plan_mode = true;
+        cfg.run_question = true;
+    }
     if let Some(goal) = goal {
         session.goal = goal;
     }
@@ -146,8 +152,8 @@ pub(super) async fn prepare_and_spawn(
     }
 
     fit_local_context(&mut cfg, &state.http).await;
-    // Claude Code talks to its service by itself.
-    let client = match claude_code(&cfg) {
+    // An agent of this computer talks to its service by itself.
+    let client = match held_apart(&cfg) {
         true => None,
         false => Some(chat_client(app, state, &cfg, &session_id).await?),
     };
@@ -208,9 +214,10 @@ pub(super) async fn fit_local_context(cfg: &mut Config, http: &reqwest::Client) 
     }
 }
 
-/// Whether the model in use is one of Claude Code, which then holds the conversation.
-pub(super) fn claude_code(cfg: &Config) -> bool {
-    cfg.model.provider == ModelProvider::Api && cfg.model.active().is_some_and(config::ApiProfile::is_claude_code)
+/// Whether the model in use is one of an agent of this computer, which then
+/// holds the conversation.
+pub(super) fn held_apart(cfg: &Config) -> bool {
+    cfg.model.provider == ModelProvider::Api && cfg.model.active().is_some_and(|profile| profile.program().is_some())
 }
 
 /// Client for the provider of the settings: the local server or the API.

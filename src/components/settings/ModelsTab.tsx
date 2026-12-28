@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { ChevronLeft, ChevronRight, Plus, Trash2 } from "lucide-react";
 import type { ApiProfile, ModelCandidate } from "../../lib/types";
-import { CLAUDE_CODE } from "../../lib/models";
+import { programOf, programUrl } from "../../lib/models";
 import { cn, modelDisplayName } from "../../lib/format";
 import { Section, type TabProps } from "./fields";
-import { ClaudeCodeForm, ClaudeCodeOffer, accountName } from "./ClaudeCode";
+import { AgentForm, AgentsOffer, accountName } from "./LocalAgents";
 import { UsageSection } from "./UsageSection";
 import { BLANK, BLANK_PROVIDER, host } from "../../lib/services";
 import { ApiProfileForm } from "./ApiProfileForm";
@@ -50,6 +50,7 @@ export function ModelsTab({
     wasActive: boolean;
   } | null>(null);
   const current = profiles.find((item) => item.id === openId) ?? null;
+  const program = programOf(current?.base_url);
 
   const setModel = (patch: Partial<typeof draft.model>) =>
     update((config) => ({ ...config, model: { ...config.model, ...patch } }));
@@ -130,7 +131,7 @@ export function ModelsTab({
       name: profile.name || "Sans nom",
       meta: [
         profile.model || "Model à choisir",
-        profile.base_url === CLAUDE_CODE
+        programOf(profile.base_url)
           ? profile.config_dir || "avec le programme de cet ordinateur"
           : profile.base_url && host(profile.base_url),
       ]
@@ -207,8 +208,12 @@ export function ModelsTab({
           <ChevronLeft size={15} aria-hidden />
           {providers ? "Tous les providers" : "Toutes les connexions"}
         </button>
-        {current?.base_url === CLAUDE_CODE ? (
-          <ClaudeCodeForm profile={current} onChange={(patch) => change(current.id, patch)} />
+        {current && program ? (
+          <AgentForm
+            profile={current}
+            program={program}
+            onChange={(patch) => change(current.id, patch)}
+          />
         ) : current ? (
           <>
             <ApiProfileForm
@@ -271,15 +276,13 @@ export function ModelsTab({
     <>
       {list}
       {providers && (
-        <ClaudeCodeOffer
-          connected={profiles
-            .filter((profile) => profile.base_url === CLAUDE_CODE)
-            .map((profile) => profile.config_dir ?? "")}
-          onConnect={(config_dir, model) =>
+        <AgentsOffer
+          connected={profiles}
+          onConnect={(program, config_dir, model) =>
             add({
               ...BLANK_PROVIDER,
-              name: accountName(config_dir),
-              base_url: CLAUDE_CODE,
+              name: accountName(program, config_dir),
+              base_url: programUrl(program),
               config_dir,
               model,
               context_window: 200_000,

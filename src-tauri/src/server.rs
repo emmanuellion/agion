@@ -159,15 +159,7 @@ impl ServerManager {
         self.touch();
 
         // Lets the next launch clean up this process if the app crashes.
-        let pid_file = self.paths.data_dir.join("server.json");
-        let payload = json!({
-            "pid": pid,
-            "port": port,
-            "token": token,
-            "model": model.to_string_lossy(),
-            "started_at": self.status.started_at,
-        });
-        let _ = std::fs::write(pid_file, payload.to_string());
+        note_process(&self.paths.data_dir, PID_FILE, pid, &token);
 
         Ok(self.status.clone())
     }
@@ -187,7 +179,7 @@ impl ServerManager {
         self.status.error = None;
         self.status.unloaded = false;
         self.api_key = None;
-        let _ = std::fs::remove_file(self.paths.data_dir.join("server.json"));
+        let _ = std::fs::remove_file(self.paths.data_dir.join(PID_FILE));
     }
 
     pub fn poll_child(&mut self, generation: u64) -> ChildPoll {
@@ -238,7 +230,7 @@ impl ServerManager {
                 self.status.error = Some(message);
                 self.status.pid = None;
                 self.api_key = None;
-                let _ = std::fs::remove_file(self.paths.data_dir.join("server.json"));
+                let _ = std::fs::remove_file(self.paths.data_dir.join(PID_FILE));
                 if let Some(mut child) = self.child.take() {
                     let _ = child.start_kill();
                 }
@@ -314,7 +306,7 @@ fn build_args(
     args
 }
 
-fn choose_port(preferred: u16) -> u16 {
+pub(crate) fn choose_port(preferred: u16) -> u16 {
     for offset in 0..30u16 {
         let port = preferred.saturating_add(offset);
         if port < 1024 {
@@ -499,9 +491,23 @@ pub async fn idle_watch(app: AppHandle, state: AppState) {
     }
 }
 
-/// Kills a llama-server left behind by a crashed/force-quit previous run.
+/// The llama-server of the conversations, and the one of the search by meaning.
+const PID_FILE: &str = "server.json";
+pub(crate) const SEARCH_PID_FILE: &str = "search.json";
+
+/// Writes down a llama-server for `cleanup_stale_server`, which knows it by its token.
+pub(crate) fn note_process(data_dir: &Path, file: &str, pid: Option<u32>, token: &str) {
+    let _ = std::fs::write(data_dir.join(file), json!({ "pid": pid, "token": token }).to_string());
+}
+
+/// Kills the llama-servers left behind by a crashed/force-quit previous run.
 pub fn cleanup_stale_server(paths: &AppPaths) {
-    let pid_file = paths.data_dir.join("server.json");
+    for file in [PID_FILE, SEARCH_PID_FILE] {
+        cleanup_stale(paths.data_dir.join(file));
+    }
+}
+
+fn cleanup_stale(pid_file: PathBuf) {
     let Ok(data) = std::fs::read(&pid_file) else {
         return;
     };

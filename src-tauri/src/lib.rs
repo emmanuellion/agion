@@ -16,8 +16,10 @@ pub mod local_path;
 pub mod lsp;
 pub mod mcp;
 pub mod mcp_oauth;
+pub mod meaning;
 pub mod memory;
 pub mod mentions;
+pub mod peers;
 pub mod phone;
 pub mod plugins;
 pub mod redact;
@@ -244,6 +246,14 @@ pub fn run() {
                 schedule::watch(tasks_handle, state).await;
             });
 
+            // What was said since the last time, once the start is over.
+            let meaning_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                let state = meaning_handle.state::<AppState>().inner().clone();
+                meaning::refresh(meaning_handle, state).await;
+            });
+
             let update_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 let state = update_handle.state::<AppState>().inner().clone();
@@ -281,10 +291,14 @@ pub fn run() {
             commands::pick_file,
             commands::save_config,
             commands::duplicate_session,
-            commands::list_claude_sessions,
-            commands::import_claude_session,
+            commands::list_agent_sessions,
+            commands::import_agent_session,
             commands::start_worktree,
             commands::leave_worktree,
+            commands::start_comparison,
+            commands::get_comparison,
+            commands::end_comparison,
+            commands::can_compare_changes,
             commands::find_files,
             commands::list_pulls,
             commands::read_pull,
@@ -341,12 +355,16 @@ pub fn run() {
             commands::agent_commands,
             commands::stop_agent_command,
             commands::voice_status,
+            commands::meaning_status,
+            commands::meaning_install,
+            commands::meaning_remove,
+            commands::search_by_meaning,
             commands::voice_start,
             commands::voice_transcribe,
             commands::voice_cancel,
             commands::test_api_connection,
-            commands::claude_code_accounts,
-            commands::claude_code_status,
+            commands::agent_accounts,
+            commands::agent_status,
             commands::mcp_list_tools,
             commands::mcp_list_prompts,
             commands::mcp_get_prompt,
@@ -358,6 +376,8 @@ pub fn run() {
             commands::list_skills,
             commands::save_skill,
             commands::delete_skill,
+            commands::list_other_skills,
+            commands::import_skill,
             commands::list_plugins,
             commands::install_plugin,
             commands::delete_plugin,

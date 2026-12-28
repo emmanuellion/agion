@@ -315,3 +315,42 @@ async fn the_loop_never_starts_twice_when_its_file_cannot_be_written() {
     check(&app, dir.path(), &tasks, &mut started, nine + 60_000, &utc).await;
     assert_eq!(app.starts(), ["a"]);
 }
+
+#[tokio::test]
+async fn a_dropped_file_waits_for_a_free_place_and_starts_its_task_once() {
+    let (dir, drop) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let app = Fake::default();
+    let mut triggers = triggers::Triggers::default();
+    let tasks = [ScheduledTask { repeat: "file".into(), folder: drop.path().display().to_string(), ..task("09:00", &[]) }];
+    let full = |yes| app.full.store(yes, std::sync::atomic::Ordering::Relaxed);
+    check_events(&app, dir.path(), &tasks, &mut triggers, 0).await;
+    std::fs::write(drop.path().join("facture.pdf"), "a").unwrap();
+    full(true);
+    for now in 1..4 {
+        check_events(&app, dir.path(), &tasks, &mut triggers, now).await;
+    }
+    assert!(app.starts().is_empty());
+    full(false);
+    for now in 4..8 {
+        check_events(&app, dir.path(), &tasks, &mut triggers, now).await;
+    }
+    assert_eq!(app.starts(), ["t"]);
+    // Its time of day means nothing here.
+    assert_eq!(next_due(&tasks[0], 0, &TimeZone::UTC), None);
+}
+
+#[tokio::test]
+async fn a_start_that_fails_keeps_the_file_for_later() {
+    let (dir, drop) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let app = Fake { fails: true, ..Default::default() };
+    let mut triggers = triggers::Triggers::default();
+    let tasks = [ScheduledTask { repeat: "file".into(), folder: drop.path().display().to_string(), ..task("09:00", &[]) }];
+    check_events(&app, dir.path(), &tasks, &mut triggers, 0).await;
+    std::fs::write(drop.path().join("facture.pdf"), "a").unwrap();
+    for now in 1..6 {
+        check_events(&app, dir.path(), &tasks, &mut triggers, now).await;
+    }
+    assert_eq!(app.starts().len(), 1);
+    check_events(&app, dir.path(), &tasks, &mut triggers, triggers::RETRY + 10).await;
+    assert_eq!(app.starts().len(), 2);
+}

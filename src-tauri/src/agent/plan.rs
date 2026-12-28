@@ -79,12 +79,9 @@ pub fn summary(plan: &Plan) -> String {
     }
 }
 
-/// The note added to a request when the plan has not moved for a while.
-pub fn reminder(plan: &Plan) -> String {
-    let mut text = String::from(
-        "(Agion) Ton plan pour l'utilisateur n'a pas été mis à jour depuis plusieurs étapes. \
-         Ce qu'il affiche encore :\n",
-    );
+/// The whole plan, a step per line with where it stands.
+pub fn lines(plan: &Plan) -> String {
+    let mut text = String::new();
     for (index, step) in plan.steps.iter().enumerate() {
         let mark = match step.status.as_str() {
             "done" => "fait",
@@ -93,6 +90,16 @@ pub fn reminder(plan: &Plan) -> String {
         };
         text.push_str(&format!("{}. [{}] {}\n", index + 1, mark, step.text));
     }
+    text
+}
+
+/// The note added to a request when the plan has not moved for a while.
+pub fn reminder(plan: &Plan) -> String {
+    let mut text = String::from(
+        "(Agion) Ton plan pour l'utilisateur n'a pas été mis à jour depuis plusieurs étapes. \
+         Ce qu'il affiche encore :\n",
+    );
+    text.push_str(&lines(plan));
     text.push_str(
         "Appelle update_plan avec toute la liste dès qu'une étape est terminée ou commencée : \
          une étape done, la suivante in_progress. Si le plan ne correspond plus au travail, \

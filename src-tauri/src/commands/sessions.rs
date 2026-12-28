@@ -2,7 +2,8 @@
 
 use tauri::State;
 
-use crate::agent::claude_code::import;
+use crate::agent::claude_code::{import, others};
+use crate::config::Program;
 use crate::config::{self, Config, ModelProvider};
 use crate::sessions::{self, Session, SessionSummary};
 use crate::state::AppState;
@@ -94,6 +95,7 @@ pub(super) async fn remove_session(state: &AppState, id: &str) -> Result<(), Str
         let _ = tokio::fs::remove_dir_all(dir).await;
     }
     crate::usage::forget_session(&state.paths.data_dir, id);
+    crate::meaning::forget(&state.paths.data_dir, id);
     Ok(())
 }
 
@@ -125,6 +127,7 @@ async fn duplicate(state: &AppState, id: &str, before: Option<&str>) -> Result<S
     copy.draft = None;
     // Claude Code writes in its own copy: two conversations cannot share it.
     copy.claude = None;
+    copy.comparison = None;
     if let Some(worktree) = copy.worktree.take() {
         copy.workspace = worktree.origin;
     }
@@ -157,20 +160,26 @@ async fn duplicate(state: &AppState, id: &str, before: Option<&str>) -> Result<S
     Ok(copy)
 }
 
-/// The conversations of Claude Code on this computer, for the user to pick one.
+/// The conversations of the agents of this computer, for the user to pick one.
 #[tauri::command]
-pub async fn list_claude_sessions() -> Result<Vec<import::Found>, String> {
-    tokio::task::spawn_blocking(import::list).await.map_err(|e| e.to_string())
+pub async fn list_agent_sessions(state: State<'_, AppState>) -> Result<Vec<import::Found>, String> {
+    let held = state.sessions.read().await.values().filter_map(|session| session.claude.as_ref()).map(|kept| kept.id.clone()).collect();
+    let (claude, mut found) = tokio::join!(tokio::task::spawn_blocking(import::list), others::sessions(&held));
+    found.extend(claude.map_err(|e| e.to_string())?);
+    found.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
+    Ok(found)
 }
 
-/// Goes on in Agion with a conversation of Claude Code, which stays as it is.
+/// Goes on in Agion with a conversation of an agent, which stays as it is.
 #[tauri::command]
-pub async fn import_claude_session(state: State<'_, AppState>, id: String, config_dir: String) -> Result<Session, String> {
+pub async fn import_agent_session(state: State<'_, AppState>, program: Program, id: String, config_dir: String) -> Result<Session, String> {
     let cfg = state.config.read().await.clone();
     let (data, resources) = (state.paths.data_dir.clone(), state.paths.resource_dir.clone());
-    let session = tokio::task::spawn_blocking(move || import::read(&cfg, &id, &config_dir, &data, &resources))
-        .await
-        .map_err(|e| e.to_string())??;
+    let session = if program == Program::ClaudeCode {
+        tokio::task::spawn_blocking(move || import::read(&cfg, &id, &config_dir, &data, &resources)).await.map_err(|e| e.to_string())??
+    } else {
+        others::read(program, &cfg, &id, &config_dir, &data, &resources).await?
+    };
     sessions::save(&state.paths.sessions_dir, &session).await.map_err(|e| format!("création de la session : {e}"))?;
     state.sessions.write().await.insert(session.id.clone(), session.clone());
     Ok(session)
@@ -431,7 +440,7 @@ pub(super) async fn workspace_of(state: &AppState, session_id: Option<&str>) -> 
 /// Folder of a conversation: its own, else its project's, None for the settings'.
 /// A free talk starts from the user's own, except when the agent is held in its
 /// folder: the sandbox or the restricted mode would open everything there.
-pub(super) fn folder_of(cfg: &Config, session: &Session) -> Option<String> {
+pub(crate) fn folder_of(cfg: &Config, session: &Session) -> Option<String> {
     if session.chat {
         let held = cfg.agent.sandbox_enabled || cfg.agent.restrict_to_workspace;
         return dirs::home_dir().filter(|_| !held).map(|home| home.to_string_lossy().to_string());
@@ -449,8 +458,8 @@ pub(super) fn project_of(cfg: &Config, session: &Session) -> Option<config::Proj
 /// A conversation whose messages contain the searched words.
 #[derive(serde::Serialize)]
 pub struct SearchHit {
-    id: String,
-    snippet: String,
+    pub(super) id: String,
+    pub(super) snippet: String,
 }
 
 /// Searches the words of every conversation, the newest first.

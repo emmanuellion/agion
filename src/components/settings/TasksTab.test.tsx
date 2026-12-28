@@ -8,7 +8,7 @@ import { newTask } from "../../lib/schedule";
 import { TasksTab } from "./TasksTab";
 
 vi.mock("../../lib/api", () => ({
-  api: { getTaskRuns: vi.fn(), runTaskNow: vi.fn() },
+  api: { getTaskRuns: vi.fn(), runTaskNow: vi.fn(), pickFolder: vi.fn() },
   errorMessage: String,
 }));
 
@@ -155,4 +155,18 @@ test("a task is started now as the form has it, and a refusal is shown", async (
   fireEvent.click(first);
   const refusal = await screen.findByText("Crédit épuisé");
   expect(refusal.className).toContain("is-failed");
+});
+
+test("a task can wait for a file dropped in a folder", async () => {
+  vi.mocked(api.pickFolder).mockResolvedValue("/Users/moi/Factures");
+  render(<Harness initial={[VEILLE]} />);
+  fireEvent.click(screen.getByRole("radio", { name: "Fichier déposé" }));
+  expect(screen.getByText("Dès qu'un fichier arrive : choisis le dossier")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Choisir" }));
+  await waitFor(() => expect(tasks[0].folder).toBe("/Users/moi/Factures"));
+  fireEvent.change(screen.getByLabelText("Noms de fichier de la tâche 1"), {
+    target: { value: "*.pdf" },
+  });
+  expect(tasks[0]).toMatchObject({ repeat: "file", pattern: "*.pdf" });
+  expect(screen.getByText("Dès qu'un fichier *.pdf arrive dans Factures")).toBeTruthy();
 });

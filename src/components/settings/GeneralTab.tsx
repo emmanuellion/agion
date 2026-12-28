@@ -4,6 +4,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { AppInfo } from "../../lib/types";
 import { errorMessage } from "../../lib/api";
 import { chime } from "../../lib/chime";
+import { MeaningSearch } from "./MeaningSearch";
 import { Phone } from "./Phone";
 import { Section, Toggle, type TabProps } from "./fields";
 
@@ -50,6 +51,8 @@ export function GeneralTab({
           description="Un autre son prévient quand l'agent attend ta validation."
         />
       </Section>
+
+      <MeaningSearch />
 
       <Phone draft={draft} update={update} />
 

@@ -27,8 +27,11 @@ pub enum Mode {
     Worker,
 }
 
+/// Several models get this request and the user compares what they answer.
+pub(super) const QUESTION: &str = "Pour cette demande, tu es en lecture seule : lis et cherche ce qu'il te faut, sans rien modifier, puis réponds directement et complètement. Ne rends pas de plan et ne propose pas de l'exécuter. ";
+
 /// Both are given to Claude Code too.
-pub(super) const SHOW_MEDIA: &str = "Pour montrer à l'utilisateur une image, un son ou une vidéo de cet ordinateur, écris dans ta réponse ![légende](<chemin absolu>), avec des / dans le chemin : il s'affiche ou se joue dans la conversation. ";
+pub(super) const SHOW_MEDIA: &str = "Pour montrer à l'utilisateur une image, un son ou une vidéo de cet ordinateur, écris dans ta réponse ![légende](<chemin absolu>), avec des / dans le chemin : il s'affiche ou se joue dans la conversation. Un bloc de code mermaid s'y affiche en schéma, et une formule LaTeX, $…$ dans une phrase ou $$…$$ sur ses lignes, y est mise en forme. ";
 pub(super) const CHAT: &str = "Ceci est une discussion libre, pas une tâche sur un projet : réponds directement, comme dans une conversation. Cherche sur le web dès qu'une information a pu changer ou que tu n'en es pas sûr. N'explore pas l'ordinateur de toi-même : utilise les fichiers et les commandes seulement quand la conversation le demande, en partant du dossier personnel de l'utilisateur. Un fichier à créer sans emplacement précis va dans Documents ou Téléchargements, jamais à la racine du dossier personnel. ";
 
 pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode) -> String {
@@ -83,6 +86,10 @@ pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode)
     }
     if has("delegate") {
         prompt.push_str("- Pour une exploration large (beaucoup de fichiers ou de pages), confie-la à delegate et travaille à partir de sa conclusion. Si elle se découpe en parties indépendantes, appelle delegate une fois par partie dans la même réponse : ces sous-agents travaillent en même temps. Avec write: true aussi : donne alors à chacun ses propres fichiers.\n");
+    }
+
+    if has(crate::peers::SEE) {
+        prompt.push_str(&format!("- {}\n", crate::peers::RULE.trim_end()));
     }
 
     prompt.push_str(
@@ -189,6 +196,7 @@ Cette conversation fait partie de ce projet. Ses consignes ne priment jamais sur
         Mode::Normal => prompt.push_str(
             "\n# Mode\nMode normal : tu peux lire, créer et modifier des fichiers. Ce mode est celui en vigueur, même si l'historique parle de mode plan ou de lecture seule.\n",
         ),
+        Mode::Plan if cfg.run_question => prompt.push_str(&format!("\n# Lecture seule\n{QUESTION}\n")),
         Mode::Plan => prompt.push_str(
             "\n# Mode plan\nTu es en lecture seule : tu peux lire et chercher, pas modifier. Rends un plan numéroté et concret, avec les fichiers touchés et la vérification prévue pour chaque étape. Termine en demandant à l'utilisateur s'il veut l'exécuter.\n",
         ),

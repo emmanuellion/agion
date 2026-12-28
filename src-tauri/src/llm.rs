@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::calls::{Call, CallLog};
+use crate::config::Program;
 use crate::sessions::{ToolCall, Usage};
 
 mod messages;
@@ -51,11 +52,12 @@ pub enum LlmError {
     Idle,
     #[error("le model a refusé de répondre{0}")]
     Refused(String),
-    #[error("Claude Code : {0}")]
-    ClaudeCode(String),
+    /// An agent of this computer failed.
+    #[error("{name} : {1}", name = .0.name())]
+    Program(Program, String),
     /// The plan of its account is used up, until `until` (epoch seconds) when known.
-    #[error("Claude Code : {message}")]
-    Limit { message: String, until: Option<i64> },
+    #[error("{} : {message}", .program.name())]
+    Limit { program: Program, message: String, until: Option<i64> },
 }
 
 /// What servers say when the prompt is longer than their window.
@@ -118,7 +120,7 @@ impl LlmError {
             LlmError::Stream(_) => "stream_interrupted".into(),
             LlmError::Idle => "timeout".into(),
             LlmError::Refused(_) => "refusal".into(),
-            LlmError::ClaudeCode(_) => "claude_code".into(),
+            LlmError::Program(program, _) => program.id().replace('-', "_"),
             LlmError::Limit { .. } => "usage_limit".into(),
         })
     }
@@ -140,14 +142,22 @@ pub enum DeltaKind {
     ToolCall,
 }
 
-/// Sampling parameters some OpenAI-compatible servers refuse.
-const OPTIONAL_PARAMS: [&str; 5] = [
+/// Parameters some OpenAI-compatible servers refuse.
+const OPTIONAL_PARAMS: [&str; 7] = [
     "max_tokens",
     "reasoning_effort",
     "temperature",
     "top_p",
     "stream_options",
+    "prompt_cache_key",
+    "cache_control",
 ];
+
+/// Header that keeps a conversation on the server which holds it in its cache,
+/// where the service spreads the requests over many. The other services that
+/// have one get it from the headers of their connection.
+const STICKY_HEADERS: [(&str, &str); 2] =
+    [("openrouter.ai", "x-session-id"), ("ai-gateway.vercel.sh", "x-session-affinity")];
 
 fn rejected_param(error_body: &str) -> Option<&'static str> {
     OPTIONAL_PARAMS
@@ -174,6 +184,28 @@ fn without_reasoning(message: &Value) -> Value {
     let mut message = message.clone();
     message.as_object_mut().map(|fields| fields.remove("reasoning_content"));
     message
+}
+
+/// Marks what the service must keep in its cache: the instructions, the end of
+/// the previous request, where it finds what it already read, and that of this one.
+fn mark_cache(messages: &[Value]) -> Vec<Value> {
+    let mut messages = messages.to_vec();
+    let is = |role: &'static str| move |message: &Value| message["role"] == role;
+    let rules = messages.iter().position(is("system"));
+    let previous = messages.iter().rposition(is("assistant")).and_then(|answer| answer.checked_sub(1));
+    for at in [rules, previous, messages.len().checked_sub(1)].into_iter().flatten() {
+        let content = &mut messages[at]["content"];
+        if let Some(text) = content.as_str() {
+            *content = json!([{"type": "text", "text": text}]);
+        }
+        let texts = content.as_array_mut().into_iter().flatten();
+        // A mark on an empty text is refused.
+        let mut written = texts.filter(|part| part["text"].as_str().is_some_and(|text| !text.trim().is_empty()));
+        if let Some(part) = written.next_back() {
+            part["cache_control"] = json!({"type": "ephemeral"});
+        }
+    }
+    messages
 }
 
 #[derive(Debug, Clone, Default)]
@@ -221,6 +253,11 @@ pub struct ChatClient {
     headers: HeaderMap,
     model: Option<String>,
     local: bool,
+    /// Name of the conversation for the service, which sends its requests to the
+    /// server that already read it. None on this computer.
+    cache_key: Option<String>,
+    /// Its cache only holds what the requests mark.
+    marks: bool,
     /// Parameters this endpoint rejected, left out of the following requests.
     rejected: Arc<Mutex<HashSet<&'static str>>>,
     /// Where the tokens of each call are counted, for an API connection.
@@ -280,6 +317,8 @@ impl ChatClient {
             headers: HeaderMap::new(),
             model: None,
             local: true,
+            cache_key: None,
+            marks: false,
             rejected: Arc::default(),
             meter: None,
             log: None,
@@ -299,6 +338,8 @@ impl ChatClient {
             headers: HeaderMap::new(),
             model: None,
             local: false,
+            cache_key: None,
+            marks: false,
             rejected: Arc::default(),
             meter: None,
             log: None,
@@ -321,9 +362,22 @@ impl ChatClient {
         } else {
             profile.api_key.clone()
         };
-        let mut headers = connection_headers(&profile.headers, &key, session)?;
+        let mut own = profile.headers.clone();
+        // The Messages address of Anthropic takes no bearer token.
+        if profile.base_url.contains("//api.anthropic.com") && !own.values().any(|value| value.contains("{key}")) {
+            own.insert("x-api-key".into(), "{key}".into());
+        }
+        let mut headers = connection_headers(&own, &key, session)?;
+        let sticky = STICKY_HEADERS.iter().find(|(host, _)| profile.base_url.contains(host));
+        if let (Some((_, name)), Ok(value)) = (sticky, HeaderValue::from_str(session)) {
+            headers.entry(*name).or_insert(value);
+        }
         let mut client = Self::from_url(profile.base_url.clone(), http);
-        if profile.messages_api {
+        if !profile.is_local() {
+            client.cache_key = Some(session.to_string()).filter(|session| !session.is_empty());
+            client.marks = profile.marks_cache();
+        }
+        if profile.speaks_messages() {
             headers.entry("anthropic-version").or_insert(HeaderValue::from_static(messages::VERSION));
             client.chat_url = format!("{}/messages", client.base_url);
             client.messages = true;
@@ -576,8 +630,20 @@ impl ChatClient {
         images && body.to_lowercase().contains("image") && leave_out()
             || self.drop_reasoning(status, body, messages)
             || self.drop_rejected(status, body, effort)
+            || self.drop_cache_hints(status, body)
             // Refused without a reason: the images are the likeliest one left.
             || images && matches!(status, 400 | 404 | 415 | 422) && leave_out()
+    }
+
+    /// Refused without a reason: what was only there for the cache goes first.
+    fn drop_cache_hints(&self, status: u16, body: &str) -> bool {
+        if !matches!(status, 400 | 422) || self.messages || overflows(body) {
+            return false;
+        }
+        let mut rejected = self.rejected.lock().unwrap_or_else(|e| e.into_inner());
+        let key = self.cache_key.is_some() && rejected.insert("prompt_cache_key");
+        let marks = self.marks && rejected.insert("cache_control");
+        key || marks
     }
 
     /// The service does not know the field. DeepSeek also names it, to ask for it.
@@ -620,6 +686,12 @@ impl ChatClient {
         let mut body = json!({"messages": messages, "stream": true});
         if rejected.contains("reasoning_content") {
             body["messages"] = messages.iter().map(without_reasoning).collect();
+        }
+        if let Some(sent) = body["messages"].as_array().filter(|_| self.marks && !rejected.contains("cache_control")) {
+            body["messages"] = json!(mark_cache(sent));
+        }
+        if let Some(key) = self.cache_key.as_ref().filter(|_| !rejected.contains("prompt_cache_key")) {
+            body["prompt_cache_key"] = json!(key);
         }
         if !rejected.contains("stream_options") {
             body["stream_options"] = json!({"include_usage": true});

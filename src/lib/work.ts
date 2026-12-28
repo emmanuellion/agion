@@ -76,7 +76,7 @@ function filesOf(tool: string, result: Record<string, unknown>): WorkFile[] {
 
 /** Sites of this computer named by the result of a call. */
 function addressesOf(result: Record<string, unknown>, tool: string): string[] {
-  // Claude Code's own Bash tells neither: Agion did not start that site and cannot show it.
+  // The own shell of another agent tells neither: Agion did not start that site and cannot show it.
   if (tool === "run_command" && !("running" in result) && !("exit_code" in result)) return [];
   const found = (JSON.stringify(result).match(ADDRESS) ?? []).map((text) => {
     const address = text.replace(/0\.0\.0\.0|\[::1?\]/, "localhost").replace(/[.,;:]+$/, "");

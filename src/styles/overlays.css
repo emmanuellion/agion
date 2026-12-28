@@ -488,3 +488,102 @@
 .project__dissolve {
   margin-right: auto;
 }
+
+/* ----- Several models on the same request */
+
+.compare-form__add {
+  justify-self: start;
+}
+
+.compare {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  max-width: 1500px;
+  height: 100%;
+  padding: var(--s5);
+}
+
+.compare__head p {
+  max-height: 4.5em;
+  margin-top: var(--s1);
+  overflow: auto;
+  color: var(--text-2);
+  white-space: pre-wrap;
+}
+
+.compare__note {
+  color: var(--text-2);
+  font-size: var(--text-s);
+}
+
+.compare__columns {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(var(--columns), minmax(300px, 1fr));
+  gap: var(--s5);
+  min-height: 0;
+  overflow-x: auto;
+}
+
+/* Each one scrolls by itself: the answers have different lengths. */
+.compare__column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+  overflow-y: auto;
+}
+
+.compare__column > * {
+  flex: none;
+}
+
+.compare__column h3 {
+  overflow: hidden;
+  font-size: var(--text-m);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compare__facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--s1) var(--s4);
+  margin: 0;
+  font-size: var(--text-s);
+}
+
+.compare__facts dt {
+  color: var(--text-2);
+}
+
+.compare__facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.compare__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.compare__answer {
+  padding-top: var(--s3);
+  border-top: 1px solid var(--line);
+}
+
+.compare__answer.is-empty {
+  color: var(--text-2);
+  font-size: var(--text-s);
+}
+
+.compare .dialog__actions {
+  margin-top: 0;
+}
+
+.compare__delete {
+  margin-right: auto;
+}

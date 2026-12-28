@@ -48,10 +48,12 @@ fn an_unknown_look_goes_back_to_the_default_one() {
     config.ui.accent = "red;}".into();
     config.normalize();
     assert_eq!((config.ui.palette.as_str(), config.ui.accent.as_str()), ("sable", ""));
+    config.ui.speech_rate = 9.0;
     config.ui.palette = "miel".into();
     config.ui.accent = "#3B82c4".into();
     config.normalize();
     assert_eq!((config.ui.palette.as_str(), config.ui.accent.as_str()), ("miel", "#3B82c4"));
+    assert_eq!(config.ui.speech_rate, 2.0);
 }
 
 #[test]

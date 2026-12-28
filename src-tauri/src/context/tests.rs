@@ -140,6 +140,118 @@ async fn old_results_are_shortened_before_anything_is_summarised() {
     assert_eq!(session.shortened_through, 3);
 }
 
+/// One call to `name` and its result.
+fn done(id: &str, name: &str, args: Value, result: Value) -> [Message; 2] {
+    let call = crate::sessions::ToolCall::new(id.into(), name.into(), args.to_string());
+    [
+        Message::assistant(None, None, vec![call]),
+        Message::tool(id.into(), name.into(), json!({"ok": true, "result": result}).to_string()),
+    ]
+}
+
+fn read(id: &str, path: &str, (start, end): (u64, u64)) -> [Message; 2] {
+    let content = format!("{path} {}", "ligne\n".repeat(400));
+    done(id, "read_file", json!({"path": path}), json!({"path": path, "content": content, "start_line": start, "end_line": end}))
+}
+
+#[tokio::test]
+async fn the_long_texts_of_old_calls_are_shortened_with_their_results() {
+    let client = fake_model("500 Internal Server Error", "{}").await;
+    let folder = tempfile::tempdir().unwrap();
+    let cancel = AtomicBool::new(false);
+    let cfg = Config::default();
+    let mut session = Session::new(None);
+    session.messages.push(user("Écris les pages"));
+    let page = |index: usize| format!("page {index}\n{}fin {index}", "\"texte\"\n".repeat(2_000));
+    for index in 0..12 {
+        let path = format!("{index}.html");
+        let args = json!({"path": path, "content": page(index)});
+        session.messages.extend(done(&index.to_string(), "write_file", args, json!({"path": path, "bytes": 1})));
+    }
+    // The texts of a list of edits, and those of a tool called through use_tool.
+    let edits = json!({"path": "0.html", "edits": [{"old_string": page(0), "new_string": "court"}]});
+    let edits = json!({"name": "edit_file", "arguments": edits});
+    let edited = done("e", "edit_file", edits, json!({"path": "0.html", "replacements": 1}));
+    session.messages.splice(3..3, edited);
+    macro_rules! prepare {
+        () => {
+            prepare(&client, &cfg, &mut session, "s", &[], 200_000, false, None, Path::new(""), Some(folder.path()), &cancel).await
+        };
+    }
+    let prepared = prepare!();
+    assert!(prepared.shortened && prepared.summarized_messages == 0);
+    let sent = |index: usize| -> Value {
+        let text = prepared.messages[index]["tool_calls"][0]["function"]["arguments"].as_str().unwrap();
+        serde_json::from_str(text).expect("still JSON")
+    };
+    assert_eq!(sent(2)["path"], "0.html");
+    let text = sent(2)["content"].as_str().unwrap().to_string();
+    assert!(text.starts_with("page 0") && text.chars().count() < 800, "{text}");
+    let path = text.rsplit("en entier dans ").next().unwrap().trim_end_matches(']');
+    assert!(std::fs::read_to_string(path).unwrap().contains(&page(0)), "readable as it was written");
+    let edit = &sent(4)["arguments"]["edits"][0];
+    assert!(edit["old_string"].as_str().unwrap().len() < 1_000 && edit["new_string"] == "court", "{edit}");
+    let last = &prepared.messages[prepared.messages.len() - 2]["tool_calls"][0]["function"]["arguments"];
+    assert!(last.as_str().unwrap().contains("fin 11"), "the latest call stays whole");
+    assert!(session.messages[1].tool_calls.as_ref().unwrap()[0].function.arguments.contains("fin 0"), "the conversation keeps it");
+
+    // Written back as it is, that text is refused rather than put in a file.
+    assert!(crate::sessions::holds_cut_text(&sent(2)) && crate::sessions::holds_cut_text(&sent(4)));
+    assert!(!crate::sessions::holds_cut_text(&json!({"content": page(0), "edits": [{"new_string": "… [{length} caractères en tout, coupé par Agion : {rest}]"}]})));
+
+    let again = prepare!();
+    assert!(!again.shortened);
+    assert_eq!(again.messages, prepared.messages);
+    // Its copy is gone: whole again rather than lost.
+    std::fs::remove_file(path).unwrap();
+    assert!(prepare!().messages[2]["tool_calls"][0]["function"]["arguments"].as_str().unwrap().contains("fin 0"));
+}
+
+#[test]
+fn a_read_goes_once_its_file_changed_or_was_read_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut session = Session::new(None);
+    session.messages.push(user("Corrige"));
+    let failed = Message::tool("f".into(), "edit_file".into(), json!({"ok": false, "error": "absent"}).to_string());
+    for (index, group) in [
+        read("changed", "a.rs", (1, 50)),
+        read("partly", "b.rs", (1, 50)),
+        read("again", "c.rs", (10, 20)),
+        read("same", "d.rs", (1, 50)),
+        done("w", "write_file", json!({"path": "a.rs"}), json!({"path": "a.rs"})),
+        read("b", "b.rs", (40, 90)),
+        read("c", "c.rs", (1, 50)),
+        [Message::assistant(None, None, vec![]), failed],
+        done("p", "apply_patch", json!({"patch": "…"}), json!({"cwd": ".", "files": ["e.rs", "f.rs"]})),
+        read("late", "e.rs", (1, 50)),
+        done("d", "edit_file", json!({"path": "d.rs"}), json!({"path": "d.rs"})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(session.messages.len(), 1 + 2 * index);
+        session.messages.extend(group);
+    }
+    let sent = |through: usize| -> Vec<(usize, String)> {
+        let mut gone: Vec<_> = cuts(&session, through, folder.path())
+            .into_iter()
+            .filter(|(_, cut)| cut.copy.is_none())
+            .map(|(index, cut)| (index, cut.message.content.unwrap()))
+            .collect();
+        gone.sort();
+        gone
+    };
+    let all = sent(session.messages.len());
+    let indices: Vec<usize> = all.iter().map(|(index, _)| *index).collect();
+    // a.rs written, c.rs read again in whole, d.rs edited. Not b.rs, read again
+    // in part only, nor e.rs, read after its change.
+    assert_eq!(indices, [2, 6, 8], "{all:?}");
+    assert!(all[0].1.contains("a.rs") && all[0].1.contains("a changé"), "{all:?}");
+    assert!(all[1].1.contains("relues plus bas"), "{all:?}");
+    // What comes after the last pass does not count: the cache would be lost.
+    assert_eq!(sent(9), []);
+}
+
 #[tokio::test]
 async fn old_results_are_shortened_sooner_once_the_cache_has_expired() {
     let client = fake_model("500 Internal Server Error", "{}").await;
@@ -204,6 +316,63 @@ async fn a_failed_summary_is_replaced_by_the_list_of_calls() {
     let prepared = prepare(&client, &Config::default(), &mut session, "s", &[], 3000, false, None, std::path::Path::new(""), None, &cancel).await;
     assert!(prepared.summarized_messages > 0);
     assert!(session.compacted_summary.as_deref().unwrap().contains("- read_file"));
+}
+
+#[tokio::test]
+async fn a_conversation_is_compacted_without_a_model_when_asked() {
+    // Any request would fail: none may be made.
+    let client = fake_model("500 Internal Server Error", "{}").await;
+    let cancel = AtomicBool::new(false);
+    let mut cfg = Config::default();
+    cfg.agent.compact_without_model = true;
+    let mut session = Session::new(None);
+    session.messages.push(user("OBJECTIF : corrige le panier"));
+    session.messages.extend(read("r", "lu.rs", (1, 400)));
+    session.messages.extend(read("r2", "panier.rs", (1, 400)));
+    session.messages.extend(done("w", "edit_file", json!({}), json!({"path": "panier.rs"})));
+    let [call, output] = done("t", "run_command", json!({}), json!({"exit_code": 101, "stdout": "raté"}));
+    session.messages.extend([call, output.with_meta(json!({"summary": "Exécuter « cargo test »"}))]);
+    let steps = json!({"items": [{"text": "Corriger", "status": "done"}, {"text": "Tester", "status": "in_progress"}]});
+    let [call, plan] = done("p", "update_plan", json!({}), steps);
+    session.messages.extend([call, plan.with_meta(json!({"tool": "update_plan", "is_error": false}))]);
+    session.messages.push(Message::tool("f".into(), "fetch_url".into(), json!({"ok": false, "error": "page absente"}).to_string()));
+    session.messages.push(Message::assistant(Some("Le total oublie la remise.".into()), None, vec![]));
+    for index in 0..4 {
+        session.messages.push(user(&format!("suite {index}")));
+        session.messages.extend(called(&index.to_string(), &"x".repeat(12_000)));
+    }
+    let whole = session.clone();
+
+    let done = compact_with(None, &cfg, &mut session, &cancel, Some("remise de 12,5 %")).await.unwrap();
+    assert!(done.summarized_messages > 0 && done.after < done.before, "{done:?}");
+    let written = session.compacted_summary.clone().unwrap();
+    for part in [
+        "À garder en priorité : remise de 12,5 %",
+        "Fichiers modifiés :\npanier.rs",
+        "Fichiers lus :\nlu.rs",
+        "- run_command : Exécuter « cargo test » → code 101",
+        "- fetch_url → échec : page absente",
+        "2. [en cours] Tester",
+        "Le total oublie la remise.",
+    ] {
+        assert!(written.contains(part), "{part} : {written}");
+    }
+    assert!(carried(&session, 30_000).unwrap().contains("OBJECTIF : corrige le panier"));
+
+    // Again later: one record of the whole, and what had to be kept stays.
+    for index in 0..4 {
+        session.messages.extend(called(&format!("n{index}"), &"x".repeat(12_000)));
+    }
+    compact(&client, &cfg, &mut session, &cancel).await.unwrap();
+    let again = session.compacted_summary.unwrap();
+    assert_eq!(again.matches(RECORD).count(), 1, "{again}");
+    assert!(again.contains("remise de 12,5 %") && again.contains("panier.rs"), "{again}");
+
+    // The same when the context is full in the middle of a run.
+    let mut session = whole;
+    let prepared = prepare(&client, &cfg, &mut session, "s", &[], 12_000, false, None, Path::new(""), None, &cancel).await;
+    assert!(prepared.summarized_messages > 0);
+    assert!(session.compacted_summary.unwrap().contains(RECORD));
 }
 
 /// Cut by the token limit: the unfinished line goes, the calls complete it.

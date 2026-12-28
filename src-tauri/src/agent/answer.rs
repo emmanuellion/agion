@@ -71,7 +71,7 @@ impl Run<'_> {
                     self.budget = (self.budget.min(prepared.tokens) * 6 / 10).max(1024);
                     self.host.emit(AgentEvent::Activity {
                         session_id: session.id.clone(),
-                        text: "Conversation trop longue pour le model, je la résume".into(),
+                        text: "Conversation trop longue pour le model, je la raccourcis".into(),
                     });
                 }
                 Err(error) => return Err(error),

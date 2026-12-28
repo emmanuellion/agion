@@ -409,10 +409,9 @@ pub fn spawn_windows(
     if !program.starts_with(&scratch) {
         let_read(program_folders(&program));
     }
-    // The scripts of the plugins, to run without being able to change them.
-    let plugins = data_dir.join("plugins");
-    if plugins.is_dir() {
-        let_read(vec![plugins]);
+    // The scripts of the plugins and skills, to run without being able to change them.
+    for folder in ["plugins", "skills"].map(|name| data_dir.join(name)).into_iter().filter(|folder| folder.is_dir()) {
+        let_read(vec![folder]);
     }
 
     let mut all = vec![("TEMP".to_string(), scratch.to_string_lossy().into_owned()), ("TMP".to_string(), scratch.to_string_lossy().into_owned())];

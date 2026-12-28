@@ -7,6 +7,9 @@ use crate::config::Config;
 use crate::llm::{ChatClient, ChatParams, LlmError};
 use crate::sessions::{Message, Session};
 
+mod cuts;
+use cuts::cuts;
+
 /// Compaction starts when the messages take this share, in percent, of the room
 /// the system prompt and the tools leave them...
 const COMPACT_RATIO: usize = 85;
@@ -15,16 +18,11 @@ const COMPACT_RATIO: usize = 85;
 const KEEP_RATIO: usize = 30;
 /// Latest messages whose tool results always stay whole, in tokens.
 const WHOLE_RESULTS: usize = 10_000;
-/// Old results are shortened together, once they free this much: each time, the
+/// Old messages are shortened together, once they free this much: each time, the
 /// service reads again what follows them instead of taking it from its cache.
 const SHORTEN_AT: usize = 40_000;
 /// The same once that cache has expired: everything is read again anyway.
 const SHORTEN_COLD_AT: usize = 10_000;
-/// What is left of one, in characters, and the length under which it stays whole.
-const SHORT_RESULT: usize = 600;
-const LONG_RESULT: usize = 1_400;
-/// Results nothing gives back, or that hold instructions still to follow.
-const KEPT_WHOLE: [&str; 3] = ["delegate", "ask_user", "load_skill"];
 /// The user's own requests, repeated word for word beside the summary.
 const REQUEST_CHARS: usize = 2_000;
 const REQUESTS_CHARS: usize = 6_000;
@@ -44,7 +42,7 @@ pub struct PreparedContext {
     pub budget: usize,
     /// Messages folded into the stored summary by this call.
     pub summarized_messages: usize,
-    /// Old tool results were just shortened: `session` changed.
+    /// Old calls and results were just shortened: `session` changed.
     pub shortened: bool,
     /// Messages left out of this request only, or shortened in it.
     pub dropped: usize,
@@ -88,35 +86,86 @@ pub(crate) fn cut_middle(text: &str, max: usize) -> String {
     format!("{start}\n\n[…]\n\n{end}")
 }
 
-/// Stands in for a summary the model could not write: what was done, call by call.
-fn digest(previous: Option<&str>, messages: &[Message]) -> String {
-    let calls: Vec<String> = messages
-        .iter()
-        .flat_map(|message| message.tool_calls.iter().flatten())
-        .map(|call| {
-            let args: String = call.function.arguments.chars().take(100).collect();
-            format!("- {} {args}", call.function.name)
-        })
-        .collect();
-    let said = messages
+/// Starts what Agion writes itself in a summary. What a model wrote is before it.
+const RECORD: &str = "Relevé fait par Agion, sans le détail des échanges. Relis les fichiers dont tu as besoin.";
+
+/// What the messages did, read from the messages alone.
+fn record(messages: &[Message]) -> String {
+    let (mut changed, mut read): (Vec<String>, Vec<String>) = Default::default();
+    for touched in messages.iter().filter_map(cuts::touched) {
+        let files = if touched.changed { &mut changed } else { &mut read };
+        for path in touched.paths {
+            files.retain(|known| *known != path);
+            files.push(path);
+        }
+    }
+    read.retain(|path| !changed.contains(path));
+    let calls: Vec<String> = messages.iter().filter(|message| message.role == "tool").map(call_line).collect();
+    let mut said: Vec<String> = messages
         .iter()
         .rev()
         .filter(|message| message.role == "assistant")
-        .find_map(|message| message.content.as_deref().filter(|text| !text.trim().is_empty()))
-        .unwrap_or("");
-    format!(
-        "{}Appels d'outils déjà faits :\n{}\n\nDernière réponse :\n{}",
-        previous.map(|text| format!("{}\n\n", cut_middle(text, 1_500))).unwrap_or_default(),
-        calls[calls.len().saturating_sub(15)..].join("\n"),
-        cut_middle(said, 600)
-    )
+        .filter_map(|message| message.content.as_deref().filter(|text| !text.trim().is_empty()))
+        .take(3)
+        .map(|text| cut_middle(text.trim(), 600))
+        .collect();
+    said.reverse();
+    let plan = crate::agent::plan::current(messages).map(|plan| crate::agent::plan::lines(&plan));
+
+    let latest = |items: &[String], most: usize, between: &str| items[items.len().saturating_sub(most)..].join(between);
+    let mut out = RECORD.to_string();
+    for (title, text) in [
+        ("Fichiers modifiés", latest(&changed, 30, ", ")),
+        ("Fichiers lus", latest(&read, 20, ", ")),
+        ("Derniers appels d'outils", latest(&calls, 20, "\n")),
+        ("Plan", plan.unwrap_or_default()),
+        ("Dernières réponses", said.join("\n\n")),
+    ] {
+        if !text.is_empty() {
+            out.push_str(&format!("\n\n{title} :\n{}", text.trim_end()));
+        }
+    }
+    out
 }
 
-/// What replaces the summarised messages: the user's requests word for word,
-/// the last known context and the summary. The same at every request until the
-/// next compaction. The requests take a sixth of the budget at most.
-fn carried(session: &Session, budget: usize) -> Option<String> {
-    let summary = session.compacted_summary.as_deref()?;
+/// A finished call in one line, and why it failed.
+fn call_line(message: &Message) -> String {
+    let short = |text: &str| crate::tools::truncate_chars(text, 200).0.replace('\n', " ");
+    let mut line = format!("- {}", message.name.as_deref().unwrap_or("outil"));
+    if let Some(summary) = message.meta.as_ref().and_then(|meta| meta["summary"].as_str()) {
+        line.push_str(&format!(" : {}", short(summary)));
+    }
+    let whole: Value = message.content.as_deref().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
+    if let Some(error) = whole["error"].as_str() {
+        line.push_str(&format!(" → échec : {}", short(error)));
+    } else if let Some(code) = whole["result"]["exit_code"].as_i64().filter(|code| *code != 0) {
+        line.push_str(&format!(" → code {code}"));
+    }
+    line
+}
+
+/// Longest summary kept, in characters: more room for the values it copies, where
+/// the context has some.
+fn longest_summary(limit: usize) -> usize {
+    SUMMARY_CHARS.max(limit / 8)
+}
+
+/// Stands in for a summary no model wrote: what one wrote before, what must be kept,
+/// and the record of all that was done until `through`.
+fn digest(session: &Session, through: usize, limit: usize, focus: Option<&str>) -> String {
+    let most = longest_summary(limit);
+    let mut kept = session.compacted_summary.as_deref().and_then(|text| text.split(RECORD).next()).unwrap_or("").trim().to_string();
+    if let Some(focus) = focus.map(str::trim).filter(|focus| !focus.is_empty()) {
+        kept.push_str(&format!("\n\nÀ garder en priorité : {focus}"));
+    }
+    let kept = cut_middle(kept.trim_start(), most / 2);
+    let done = cut_middle(&record(&session.messages[..through]), most);
+    if kept.is_empty() { done } else { format!("{kept}\n\n{done}") }
+}
+
+/// The user's requests that were summarised, word for word, one per line. They take
+/// a sixth of the budget at most.
+pub(crate) fn requests(session: &Session, budget: usize) -> String {
     let done = &session.messages[..session.summary_through];
     let mut requests: Vec<String> = Vec::new();
     let mut room = REQUESTS_CHARS.min(budget / 2);
@@ -139,16 +188,22 @@ fn carried(session: &Session, budget: usize) -> Option<String> {
         requests.push(text);
     }
     requests.extend(first);
-    requests.reverse();
+    requests.iter().rev().map(|request| format!("- {request}\n")).collect()
+}
+
+/// What replaces the summarised messages: the user's requests word for word,
+/// the last known context and the summary. The same at every request until the
+/// next compaction.
+fn carried(session: &Session, budget: usize) -> Option<String> {
+    let summary = session.compacted_summary.as_deref()?;
+    let done = &session.messages[..session.summary_through];
     let mut out = String::new();
     if let Some(context) = done.iter().rev().find_map(Message::context) {
         out.push_str(context);
         out.push_str("\n\n");
     }
     out.push_str("# Reprise\nLes échanges précédents ont été résumés pour libérer le contexte.\n\nDemandes de l'utilisateur, mot pour mot :\n");
-    for request in requests {
-        out.push_str(&format!("- {request}\n"));
-    }
+    out.push_str(&requests(session, budget));
     out.push_str(&format!(
         "\nRésumé du travail déjà fait :\n{summary}\n\nLes messages qui suivent sont les derniers échanges, en entier. Le résumé peut déjà en compter certains, mais ce sont eux qui font foi : reprends au tout dernier, sans rien sauter ni refaire."
     ));
@@ -243,26 +298,6 @@ fn forget_stale_summary(session: &mut Session) {
     session.shortened_through = session.shortened_through.min(session.messages.len());
 }
 
-/// File that keeps an old result in full, and that text. None for a message
-/// that stays as it is.
-fn long_result(message: &Message, folder: &Path) -> Option<(PathBuf, String)> {
-    let name = message.name.as_deref().filter(|name| message.role == "tool" && !KEPT_WHOLE.contains(name))?;
-    let content = message.content.as_deref().filter(|text| text.len() > LONG_RESULT)?;
-    let text = crate::tools::lean::for_model(name, content);
-    (text.chars().count() > LONG_RESULT).then(|| (folder.join(format!("result-{}.txt", message.id)), text))
-}
-
-/// The same message with the start and the end of its result, and where the rest is.
-fn shortened(message: &Message, path: &Path, text: &str) -> Message {
-    let length = text.chars().count();
-    let start = cut_middle(text, SHORT_RESULT);
-    let content = format!(
-        "{start}\n\n(Agion) Ancien résultat raccourci : {length} caractères en tout. Si la suite te manque, lis-le en entier avec read_file : {}",
-        path.display()
-    );
-    Message { content: Some(content), ..message.clone() }
-}
-
 /// The service has forgotten the conversation since its last answer.
 fn is_cold(session: &Session, cfg: &Config) -> bool {
     let last = session.messages.iter().rev().find(|message| message.role == "assistant");
@@ -271,28 +306,34 @@ fn is_cold(session: &Session, cfg: &Config) -> bool {
         .is_some_and(|(life, last)| crate::sessions::now_ms() - last.created_at > life)
 }
 
-/// Shortens the old tool results when it frees `enough` tokens: what they held stays
-/// one read away, where a summary would lose it. True when something changed.
+/// Shortens the old calls and results when it frees `enough` tokens: what they held
+/// stays one read away, where a summary would lose it. True when something changed.
 fn shorten(session: &mut Session, folder: &Path, room: usize, enough: usize, preserve: bool) -> bool {
     let from = session.shortened_through.max(session.summary_through);
     let keep = WHOLE_RESULTS.min(room * KEEP_RATIO / 100);
     let end = split_point(&session.messages, from, keep, preserve);
-    let long: Vec<_> = session.messages[from..end]
-        .iter()
-        .filter_map(|message| long_result(message, folder).map(|(path, text)| (message, path, text)))
-        .collect();
+    if end <= from {
+        return false;
+    }
+    // All of them, not only the new ones: a file changed since makes a read
+    // already shortened go too.
+    let (now, then) = (cuts(session, session.shortened_through, folder), cuts(session, end, folder));
     let size = |message: &Message| crate::sessions::message_tokens(message, preserve);
-    let freed: usize = long
+    let freed: usize = then
         .iter()
-        .map(|(message, path, text)| size(message).saturating_sub(size(&shortened(message, path, text))))
+        .map(|(index, cut)| {
+            let sent = now.get(index).filter(|cut| cut.holds()).map_or(&session.messages[*index], |cut| &cut.message);
+            size(sent).saturating_sub(size(&cut.message))
+        })
         .sum();
     if freed < enough.max(1) {
         return false;
     }
+    let missing = then.values().filter(|cut| !cut.holds()).filter_map(|cut| cut.copy.as_ref());
     let saved = std::fs::create_dir_all(folder)
-        .and_then(|()| long.iter().try_for_each(|(_, path, text)| std::fs::write(path, text)));
+        .and_then(|()| missing.into_iter().try_for_each(|(path, text)| std::fs::write(path, text)));
     if let Err(error) = saved {
-        eprintln!("agion: anciens résultats gardés entiers, copie impossible : {error}");
+        eprintln!("agion: anciens messages gardés entiers, copie impossible : {error}");
         return false;
     }
     session.shortened_through = end;
@@ -309,11 +350,12 @@ pub struct Compacted {
     pub after: usize,
 }
 
-/// Who writes a summary asked for: a model at an address, or one of Claude Code.
+/// Who writes a summary asked for: a model at an address, or one of an agent of
+/// this computer.
 #[derive(Clone, Copy)]
 pub enum Writer<'a> {
     Client(&'a ChatClient),
-    ClaudeCode(&'a crate::config::ApiProfile),
+    Program(&'a crate::config::ApiProfile),
 }
 
 /// Summarises all but the latest exchanges, for the model of `client` to go on
@@ -325,12 +367,13 @@ pub async fn compact(
     session: &mut Session,
     cancel: &AtomicBool,
 ) -> Result<Compacted, LlmError> {
-    compact_with(Writer::Client(client), cfg, session, cancel, None).await
+    compact_with(Some(Writer::Client(client)), cfg, session, cancel, None).await
 }
 
 /// `compact`, with what the summary must keep first when the agent asks for it.
+/// Without a writer, or when the user wants none, Agion makes a record instead.
 pub async fn compact_with(
-    writer: Writer<'_>,
+    writer: Option<Writer<'_>>,
     cfg: &Config,
     session: &mut Session,
     cancel: &AtomicBool,
@@ -360,10 +403,13 @@ pub async fn compact_with(
     }
     let previous = session.compacted_summary.as_deref();
     let messages = &session.messages[from..split];
-    let summary = match summarize_apart(writer, previous, messages, &cfg.agent.reasoning_effort, limit, cancel, focus).await {
-        // It answered, without a usable summary.
-        Err(LlmError::Parse(_)) => digest(previous, messages),
-        outcome => outcome?,
+    let summary = match writer.filter(|_| !cfg.agent.compact_without_model) {
+        Some(writer) => match summarize_apart(writer, previous, messages, &cfg.agent.reasoning_effort, limit, cancel, focus).await {
+            // It answered, without a usable summary.
+            Err(LlmError::Parse(_)) => digest(session, split, limit, focus),
+            outcome => outcome?,
+        },
+        None => digest(session, split, limit, focus),
     };
     session.compacted_summary = Some(summary);
     session.summary_through = split;
@@ -384,7 +430,7 @@ pub async fn prepare(
     images: Option<&std::path::Path>,
     // App data folder: the skills a `/skill` command asks for are read there.
     data_dir: &std::path::Path,
-    // Where the old tool results are kept once shortened. None leaves them whole.
+    // Where the old calls and results are kept once shortened. None leaves them whole.
     results: Option<&Path>,
     cancel: &AtomicBool,
 ) -> PreparedContext {
@@ -392,17 +438,11 @@ pub async fn prepare(
     let preserve = cfg.preserve_reasoning();
     // What the model reads of the conversation: a `/skill` command is expanded.
     let recent = |session: &Session| -> Vec<Message> {
-        session.messages[session.summary_through..]
-            .iter()
-            .enumerate()
-            .map(|(index, message)| {
-                let old = session.summary_through + index < session.shortened_through;
-                let long = results.filter(|_| old).and_then(|folder| long_result(message, folder));
-                match long {
-                    // Its copy may be gone: whole again.
-                    Some((path, text)) if path.is_file() => shortened(message, &path, &text),
-                    _ => crate::skills::expand_message(message, data_dir, &cfg.agent.enabled_skills),
-                }
+        let mut old = results.map(|folder| cuts(session, session.shortened_through, folder)).unwrap_or_default();
+        (session.summary_through..session.messages.len())
+            .map(|index| match old.remove(&index).filter(|cut| cut.holds()) {
+                Some(cut) => cut.message,
+                None => crate::skills::expand_message(&session.messages[index], data_dir, &cfg.agent.enabled_skills),
             })
             .collect()
     };
@@ -462,7 +502,12 @@ pub async fn prepare(
                 effort: &cfg.agent.reasoning_effort,
                 limit,
             };
-            if let Some(summary) = summarize(client, session, from..split, request, cancel).await {
+            let summary = if cfg.agent.compact_without_model {
+                Some(digest(session, split, limit, None))
+            } else {
+                summarize(client, session, from..split, request, cancel).await
+            };
+            if let Some(summary) = summary {
                 summarized_messages = split - from;
                 session.compacted_summary = Some(summary);
                 session.summary_through = split;
@@ -541,6 +586,7 @@ async fn summarize(
     cancel: &AtomicBool,
 ) -> Option<String> {
     let previous = session.compacted_summary.as_deref();
+    let through = range.end;
     let messages = &session.messages[range];
     if let Some(current) = request.current {
         let mut asked = current.to_vec();
@@ -557,7 +603,7 @@ async fn summarize(
         Err(LlmError::Cancelled) => None,
         Err(error) => {
             eprintln!("agion: résumé impossible : {error}");
-            Some(digest(previous, messages))
+            Some(digest(session, through, request.limit, None))
         }
     }
 }
@@ -581,7 +627,7 @@ async fn summarize_apart(
     }
     let client = match writer {
         Writer::Client(client) => client,
-        Writer::ClaudeCode(profile) => {
+        Writer::Program(profile) => {
             let answer = crate::agent::claude_code::ask_apart(profile, &rules, &input, cancel).await?;
             return Ok(checked((answer, false), messages, limit));
         }
@@ -631,10 +677,9 @@ async fn ask_summary(
 }
 
 /// A summary that stops short has lost its last facts, often the next steps:
-/// the list of calls made completes it.
+/// the record of what was done completes it.
 fn checked((summary, cut): (String, bool), messages: &[Message], limit: usize) -> String {
-    // Room for the values it copies, where the context has some.
-    let most = SUMMARY_CHARS.max(limit / 8);
+    let most = longest_summary(limit);
     if !cut && summary.chars().count() <= most {
         return summary;
     }
@@ -643,7 +688,7 @@ fn checked((summary, cut): (String, bool), messages: &[Message], limit: usize) -
     if let Some(end) = kept.rfind('\n') {
         kept.truncate(end);
     }
-    format!("{kept}\n\n(Résumé coupé ici.) {}", digest(None, messages))
+    format!("{kept}\n\n(Résumé coupé ici.)\n\n{}", record(messages))
 }
 
 /// Adds a passing instruction at the end of a request, never stored: what comes

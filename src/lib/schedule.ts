@@ -23,14 +23,23 @@ export function newTask(): ScheduledTask {
     time: "09:00",
     days: [1, 2, 3, 4, 5, 6, 7],
     hours: 24,
+    folder: "",
+    pattern: "",
     since: 0,
     project: "",
     approval: null,
   };
 }
 
-/** « Chaque jour à 09:00 », « Les lundis et vendredis à 18:30 », « Toutes les 6 heures ». */
+/** « Dès que la CI échoue dans agion », « Chaque jour à 09:00 », « Les lundis et vendredis à 18:30 », « Toutes les 6 heures ». */
 export function describeSchedule(task: ScheduledTask): string {
+  const folder = task.folder.split(/[\\/]/).filter(Boolean).pop();
+  const at = folder ? ` dans ${folder}` : " : choisis le dossier";
+  if (task.repeat === "file") {
+    return `Dès qu'un fichier ${task.pattern ? `${task.pattern} ` : ""}arrive${at}`;
+  }
+  if (task.repeat === "pull") return `Dès qu'une pull request s'ouvre${at}`;
+  if (task.repeat === "ci") return `Dès que la CI échoue${at}`;
   if (task.repeat === "hours") {
     return task.hours <= 1 ? "Toutes les heures" : `Toutes les ${task.hours} heures`;
   }

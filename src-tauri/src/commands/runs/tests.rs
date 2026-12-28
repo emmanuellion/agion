@@ -118,7 +118,7 @@ fn a_usage_limit_resumes_when_the_account_is_free_again() {
 
 #[test]
 fn claude_code_goes_on_from_the_summary_and_not_from_its_own_copy() {
-    let claude = Some(sessions::ClaudeSession { id: "a".into(), seen: 9, folder: String::new(), tokens: 0, fork: false });
+    let claude = Some(sessions::ClaudeSession { id: "a".into(), agent: String::new(), seen: 9, folder: String::new(), tokens: 0, fork: false });
     let mut stored = Session { claude, ..Session::new(None) };
     // Too short to be summarised: its own copy is still the best.
     keep_summary(&mut stored, Session::new(None), true);

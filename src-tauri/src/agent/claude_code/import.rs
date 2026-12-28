@@ -15,6 +15,7 @@ const TAIL: u64 = 1024 * 1024;
 
 #[derive(Debug, Serialize)]
 pub struct Found {
+    pub program: Program,
     pub id: String,
     /// Folder of the account, empty for the default one.
     pub config_dir: String,
@@ -31,7 +32,8 @@ pub fn list() -> Vec<Found> {
     found
 }
 
-fn accounts() -> Vec<String> {
+/// Their folders, empty for the default one.
+pub(crate) fn accounts() -> Vec<String> {
     dirs::home_dir().map_or(Vec::new(), |home| folders(&home, std::env::var_os(program::CONFIG_DIR).map(PathBuf::from)))
 }
 
@@ -69,6 +71,7 @@ fn summary(path: &Path, config_dir: &str) -> Option<Found> {
     let title = last("customTitle").or_else(|| last("aiTitle")).or_else(|| last("lastPrompt"))?;
     let modified = about.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some(Found {
+        program: Program::ClaudeCode,
         id: path.file_stem()?.to_str()?.into(),
         config_dir: config_dir.into(),
         title: titled(title),
@@ -77,7 +80,7 @@ fn summary(path: &Path, config_dir: &str) -> Option<Found> {
     })
 }
 
-fn titled(text: &str) -> String {
+pub(super) fn titled(text: &str) -> String {
     crate::tools::truncate_chars(&text.split_whitespace().collect::<Vec<_>>().join(" "), 70).0
 }
 
@@ -261,6 +264,7 @@ pub(super) fn read_file(cfg: &Config, path: &Path, config_dir: &str, data_dir: &
     }
     session.claude = folder.clone().zip(path.file_stem()).map(|(folder, id)| ClaudeSession {
         id: id.to_string_lossy().into(),
+        agent: String::new(),
         seen: session.messages.len(),
         folder,
         tokens,
@@ -268,7 +272,7 @@ pub(super) fn read_file(cfg: &Config, path: &Path, config_dir: &str, data_dir: &
     });
     session.workspace = folder;
     // Its own account goes on with all it read; another one gets what is shown here.
-    let profile = cfg.model.profiles.iter().find(|profile| profile.is_claude_code() && program::kept(&profile.config_dir) == config_dir);
+    let profile = cfg.model.profiles.iter().find(|profile| profile.program() == Some(Program::ClaudeCode) && program::kept(&profile.config_dir) == config_dir);
     if let Some(profile) = profile {
         let mut cfg = cfg.clone();
         cfg.model.provider = crate::config::ModelProvider::Api;

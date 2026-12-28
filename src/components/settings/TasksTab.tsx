@@ -9,7 +9,16 @@ import { Section, Segmented, Toggle, type TabProps } from "./fields";
 const REPEATS: Array<{ id: ScheduledTask["repeat"]; label: string }> = [
   { id: "days", label: "À heure fixe" },
   { id: "hours", label: "À intervalle" },
+  { id: "file", label: "Fichier déposé" },
+  { id: "pull", label: "Pull request" },
+  { id: "ci", label: "CI en échec" },
 ];
+/** What a trigger does with the folder it is given. */
+const TRIGGERS: Partial<Record<ScheduledTask["repeat"], string>> = {
+  file: "Un lancement par arrivage, avec le chemin des nouveaux fichiers. Les sous-dossiers ne comptent pas, ni ce que la tâche écrit elle-même.",
+  pull: "Le dossier d'un dépôt GitHub. Chaque pull request qui s'ouvre lance la tâche, avec son titre et sa branche. Demande gh, connecté à ton compte.",
+  ci: "Le dossier d'un dépôt GitHub. Chaque exécution de GitHub Actions qui échoue lance la tâche, avec son nom et sa branche. Demande gh, connecté à ton compte.",
+};
 const DAYS = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
 // The names the modes have in Réglages, Dossiers et autorisations.
 const APPROVALS: Array<{ id: NonNullable<ScheduledTask["approval"]>; label: string }> = [
@@ -67,7 +76,7 @@ export function TasksTab({ draft, update }: TabProps) {
   return (
     <Section
       title="Lancements automatiques"
-      description="Des demandes que l'agent lance seul, chacune dans une nouvelle conversation. Elles partent seulement quand Agion est ouvert : une tâche manquée est lancée une fois à la réouverture."
+      description="Des demandes que l'agent lance seul, chacune dans une nouvelle conversation. À une heure, ou quand quelque chose arrive. Elles partent seulement quand Agion est ouvert : une tâche manquée est lancée une fois à la réouverture."
     >
       <p className="hint">
         Une tâche suit la validation des actions de tes réglages, sauf si tu lui en choisis une.
@@ -124,6 +133,17 @@ function TaskEditor({
   onLaunch: () => void;
 }) {
   const last = launch ?? describeRun(run);
+  const trigger = TRIGGERS[task.repeat];
+  const [pickError, setPickError] = useState<string | null>(null);
+  const pick = async () => {
+    setPickError(null);
+    try {
+      const folder = await api.pickFolder();
+      if (folder) onChange({ folder });
+    } catch (cause) {
+      setPickError(errorMessage(cause));
+    }
+  };
   const toggleDay = (day: number) => {
     const days = task.days.includes(day)
       ? task.days.filter((other) => other !== day)
@@ -172,7 +192,30 @@ function TaskEditor({
           options={REPEATS}
           onChange={(repeat) => onChange({ repeat })}
         />
-        {task.repeat === "days" ? (
+        {trigger ? (
+          <span className="task__folder">
+            <input
+              value={task.folder}
+              placeholder="Dossier à surveiller"
+              aria-label={`Dossier surveillé par la tâche ${position}`}
+              onChange={(event) => onChange({ folder: event.target.value })}
+            />
+            <button type="button" className="button button--small" onClick={() => void pick()}>
+              Choisir
+            </button>
+            {task.repeat === "file" && (
+              <input
+                className="task__pattern"
+                value={task.pattern}
+                maxLength={200}
+                placeholder="*.pdf, *.jpg"
+                aria-label={`Noms de fichier de la tâche ${position}`}
+                title="Noms acceptés, séparés par des virgules. Vide : tous les fichiers."
+                onChange={(event) => onChange({ pattern: event.target.value })}
+              />
+            )}
+          </span>
+        ) : task.repeat === "days" ? (
           <>
             <input
               type="time"
@@ -210,6 +253,16 @@ function TaskEditor({
           </label>
         )}
       </div>
+      {trigger && (
+        <p className="hint">
+          {trigger} Ce qui est déjà là ne compte pas. Au plus 10 lancements par heure.
+        </p>
+      )}
+      {pickError && (
+        <p className="task__alone" role="alert">
+          {pickError}
+        </p>
+      )}
       <div className="task__options">
         {projects.length > 0 && (
           <label>
@@ -274,7 +327,9 @@ function TaskEditor({
           disabled={!task.prompt.trim()}
           title={
             task.prompt.trim()
-              ? "Lance la tâche tout de suite, une fois"
+              ? trigger
+                ? "Lance la tâche tout de suite, une fois, sans rien de nouveau à lui montrer"
+                : "Lance la tâche tout de suite, une fois"
               : "Écris d'abord la demande"
           }
         >

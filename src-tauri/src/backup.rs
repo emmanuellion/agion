@@ -375,6 +375,34 @@ pub fn changed_since(data_dir: &Path, session: &str, since: i64) -> Vec<(i64, Pa
         .collect()
 }
 
+/// What one operation changed.
+pub struct Change {
+    pub session: String,
+    /// Seen in the folder once a command ended: someone else may have done it.
+    pub command: bool,
+    pub paths: Vec<PathBuf>,
+}
+
+/// What every conversation changed since `since`, the last first.
+pub fn recent(data_dir: &Path, since: i64) -> Vec<Change> {
+    let Ok(read) = std::fs::read_dir(backups_dir(data_dir)) else { return Vec::new() };
+    let mut manifests: Vec<Manifest> = read
+        .flatten()
+        .filter_map(|entry| read_manifest(&entry.path()))
+        .filter(|manifest| !manifest.session.is_empty() && manifest.created_at >= since && !manifest.restored)
+        .collect();
+    manifests.sort_by_key(|manifest| std::cmp::Reverse(manifest.created_at));
+    manifests
+        .into_iter()
+        .map(|manifest| {
+            let command = matches!(manifest.label.as_str(), SHELL | PYTHON);
+            let own = || manifest.entries.iter().map(|entry| entry.original.clone()).collect();
+            let paths = if command { manifest.changed.unwrap_or_default() } else { own() };
+            Change { session: manifest.session, command, paths }
+        })
+        .collect()
+}
+
 /// How `path` was before a conversation first touched it.
 #[derive(Debug, PartialEq)]
 pub enum Before {

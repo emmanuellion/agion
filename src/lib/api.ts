@@ -3,12 +3,14 @@ import type {
   ApiCredit,
   ApiProbe,
   ApiProfile,
-  ClaudeFound,
-  ClaudeStatus,
+  AgentFound,
+  AgentStatus,
+  LocalAgent,
   AppInfo,
   Attachment,
   BackupInfo,
   Compacted,
+  Comparison,
   Config,
   FilePreview,
   McpAuthStatus,
@@ -21,6 +23,7 @@ import type {
   ModelPrice,
   PathInfo,
   ScheduledTask,
+  MeaningStatus,
   SearchHit,
   ServerStatus,
   AgentCommand,
@@ -35,6 +38,7 @@ import type {
   Plugin,
   InstalledPlugin,
   Skill,
+  SkillSource,
   TaskRun,
   ToolInfo,
   UsageSummary,
@@ -42,7 +46,7 @@ import type {
   VoiceStatus,
   WorkspaceTreeEntry,
 } from "./types";
-import { CLAUDE_CODE } from "./models";
+import { programUrl, type Program } from "./models";
 
 export const api = {
   getConfig: () => invoke<Config>("get_config"),
@@ -98,19 +102,19 @@ export const api = {
   voiceTranscribe: (session: number, chunk: string, language: string, last: boolean) =>
     invoke<VoiceResult>("voice_transcribe", { session, chunk, language, last }),
   voiceCancel: (session: number) => invoke<void>("voice_cancel", { session }),
-  /** The accounts of Claude Code found on this computer; null when it is not installed. */
-  claudeCodeAccounts: () => invoke<ClaudeStatus[] | null>("claude_code_accounts"),
-  /** The account of a folder; null when Claude Code is not installed. */
-  claudeCodeStatus: (configDir: string) =>
-    invoke<ClaudeStatus | null>("claude_code_status", { configDir }),
-  /** The conversations of Claude Code on this computer, the latest first. */
-  listClaudeSessions: () => invoke<ClaudeFound[]>("list_claude_sessions"),
+  /** The agents installed on this computer, with their accounts. */
+  localAgents: () => invoke<LocalAgent[]>("agent_accounts"),
+  /** The account of a folder; null when the agent is not installed. */
+  agentStatus: (program: Program, configDir: string) =>
+    invoke<AgentStatus | null>("agent_status", { program, configDir }),
+  /** The conversations started in the agents of this computer, the latest first. */
+  listAgentSessions: () => invoke<AgentFound[]>("list_agent_sessions"),
   /** Goes on with one of them in Agion; the original stays as it is. */
-  importClaudeSession: (id: string, configDir: string) =>
-    invoke<Session>("import_claude_session", { id, configDir }),
-  claudeCodeModels: (configDir: string) =>
+  importAgentSession: ({ program, id, config_dir }: AgentFound) =>
+    invoke<Session>("import_agent_session", { program, id, configDir: config_dir }),
+  agentModels: (program: Program, configDir: string) =>
     invoke<ApiProbe>("test_api_connection", {
-      baseUrl: CLAUDE_CODE,
+      baseUrl: programUrl(program),
       apiKey: "",
       headers: {},
       configDir,
@@ -139,6 +143,8 @@ export const api = {
   listSkills: () => invoke<Skill[]>("list_skills"),
   saveSkill: (skill: Skill) => invoke<Skill>("save_skill", { skill }),
   deleteSkill: (id: string) => invoke<void>("delete_skill", { id }),
+  listOtherSkills: () => invoke<SkillSource[]>("list_other_skills"),
+  importSkill: (path: string) => invoke<Skill>("import_skill", { path }),
   listPlugins: () => invoke<Plugin[]>("list_plugins"),
   installPlugin: (source: string) => invoke<InstalledPlugin>("install_plugin", { source }),
   deletePlugin: (name: string) => invoke<void>("delete_plugin", { name }),
@@ -163,6 +169,24 @@ export const api = {
     invoke<Session>("duplicate_session", { id, before }),
   startWorktree: (id: string) => invoke<Session>("start_worktree", { id }),
   leaveWorktree: (id: string) => invoke<Session>("leave_worktree", { id }),
+  /** With `write`, each model works in its own git copy; otherwise they only answer. */
+  startComparison: (
+    sessionId: string | null,
+    prompt: string,
+    models: SessionModel[],
+    write: boolean,
+  ) =>
+    invoke<{ id: string; errors: string[] }>("start_comparison", {
+      sessionId,
+      prompt,
+      models,
+      write,
+    }),
+  getComparison: (id: string) => invoke<Comparison>("get_comparison", { id }),
+  /** Brings back the changes of the kept conversation and deletes the others. */
+  endComparison: (id: string, keep: string | null) => invoke<void>("end_comparison", { id, keep }),
+  canCompareChanges: (sessionId: string | null) =>
+    invoke<boolean>("can_compare_changes", { sessionId }),
   /** Files of the project whose path holds the text. */
   findFiles: (sessionId: string, query: string) =>
     invoke<string[]>("find_files", { sessionId, query }),
@@ -215,6 +239,11 @@ export const api = {
   addAttachmentData: (sessionId: string, name: string, data: string) =>
     invoke<Attachment>("add_attachment_data", { sessionId, name, data }),
   searchSessions: (query: string) => invoke<SearchHit[]>("search_sessions", { query }),
+  /** The closest conversations first. None while its model is not installed. */
+  searchByMeaning: (query: string) => invoke<SearchHit[]>("search_by_meaning", { query }),
+  meaningStatus: () => invoke<MeaningStatus>("meaning_status"),
+  meaningInstall: () => invoke<void>("meaning_install"),
+  meaningRemove: () => invoke<void>("meaning_remove"),
   previewFile: (path: string, sessionId: string | null) =>
     invoke<FilePreview>("preview_file", { path, sessionId }),
 

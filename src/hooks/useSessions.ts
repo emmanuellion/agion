@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import type { Session, SessionSummary } from "../lib/types";
+import type { AgentFound, Session, SessionSummary } from "../lib/types";
 import { api, errorMessage } from "../lib/api";
 import {
   placeBeside,
@@ -134,10 +134,10 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
     }
   };
 
-  /** Opens a conversation of Claude Code as one of Agion. */
-  const importClaude = async (id: string, configDir: string) => {
+  /** Opens a conversation of another agent as one of Agion. */
+  const importAgent = async (found: AgentFound) => {
     try {
-      const session = await api.importClaudeSession(id, configDir);
+      const session = await api.importAgentSession(found);
       setSessions(await api.listSessions());
       await openSession(session.id, splits);
     } catch (cause) {
@@ -169,19 +169,9 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
     if (next) show(next, beside);
   };
 
-  const deleteSessions = useCallback(
-    async (ids: string[]) => {
-      const gone: string[] = [];
-      try {
-        for (const id of ids) {
-          await api.deleteSession(id);
-          gone.push(id);
-        }
-      } catch (cause) {
-        toast("error", errorMessage(cause));
-      }
-      // What was deleted before a failure still leaves the screen.
-      if (gone.length === 0) return;
+  /** Takes conversations that were deleted off the list and the screen. */
+  const forget = useCallback(
+    async (gone: string[]) => {
       try {
         const list = await api.listSessions();
         if (list.length === 0) {
@@ -201,6 +191,44 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
       }
     },
     [panes, splits, keepSplits, openSession, show, toast],
+  );
+
+  const deleteSessions = useCallback(
+    async (ids: string[]) => {
+      const gone: string[] = [];
+      try {
+        for (const id of ids) {
+          await api.deleteSession(id);
+          gone.push(id);
+        }
+      } catch (cause) {
+        toast("error", errorMessage(cause));
+      }
+      // What was deleted before a failure still leaves the screen.
+      if (gone.length > 0) await forget(gone);
+    },
+    [forget, toast],
+  );
+
+  /** Ends a comparison: one conversation stays, or none. False when it could not, which is said. */
+  const endComparison = useCallback(
+    async (id: string, all: string[], keep: string | null): Promise<boolean> => {
+      let done = true;
+      try {
+        await api.endComparison(id, keep);
+      } catch (cause) {
+        toast("error", errorMessage(cause));
+        done = false;
+      }
+      // Even after a failure: some may be gone.
+      const left = new Set((await api.listSessions().catch(() => sessions)).map((item) => item.id));
+      const gone = all.filter((item) => !left.has(item));
+      if (gone.length > 0) await forget(gone);
+      // It left its copy for the folder of the project.
+      if (done && keep) run.setSession(await api.getSession(keep));
+      return done;
+    },
+    [forget, run, sessions, toast],
   );
 
   // The settings' folder, then the folders of the latest conversations.
@@ -267,7 +295,7 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
     focus,
     openBeside,
     duplicate,
-    importClaude,
+    importAgent,
     separate,
     revision,
     setRevision,
@@ -275,6 +303,7 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
     newChat,
     selectSession,
     deleteSessions,
+    endComparison,
     workspaces,
     changeWorkspace,
     pickWorkspace,

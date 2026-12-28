@@ -4,7 +4,7 @@
 
 # Agion
 
-**L'agent IA de bureau qui marche avec le modèle de ton choix : sur ton ordinateur, par API ou avec Claude Code.**
+**L'agent IA de bureau qui marche avec le modèle de ton choix : sur ton ordinateur, par API ou avec Claude Code, Codex et d'autres agents.**
 
 [![Version](https://img.shields.io/badge/version-0.3.0-orange)](https://github.com/emmanuellion/agion/releases/latest)
 [![Plateformes](https://img.shields.io/badge/plateformes-Windows%20%7C%20macOS-lightgrey)](#téléchargement)
@@ -56,7 +56,8 @@ Les fichiers publiés sont dans les [releases](https://github.com/emmanuellion/a
 
 1. Choisis un model :
    - **en ligne** : colle la clé d'un provider dans **Réglages, Models** ;
-   - **Claude Code** : s'il est installé et connecté, Agion propose de l'utiliser ;
+   - **Claude Code, Codex, Command Code, Gemini CLI, OpenCode ou Cursor** : s'il est installé et
+     connecté, Agion propose de l'utiliser ;
    - **local** : place un fichier `.gguf` dans Téléchargements, Bureau, Documents ou
      `~/Models`, Agion le détecte. Les poids d'Olala (environ 5,6 Go) ne sont pas fournis.
 2. Ouvre un dossier, ou discute sans dossier.
@@ -69,15 +70,20 @@ Les fichiers publiés sont dans les [releases](https://github.com/emmanuellion/a
 
 - **En local** avec llama.cpp, **par API** compatible OpenAI ou au format Messages
   d'Anthropic (OpenRouter, DeepSeek, OpenAI, Anthropic, Mistral, Ollama, LM Studio…), ou
-  avec **Claude Code** et ton abonnement.
-- **Reprendre une session Claude Code** commencée dans le terminal, avec Claude ou un autre
-  model : Agion continue sur une copie, l'original ne change pas.
+  avec **Claude Code**, **Codex** (ChatGPT), **Command Code**, **Gemini CLI**, **OpenCode** ou
+  **Cursor**, et l'abonnement que tu y as.
+- **Reprendre une session** de Claude Code, Codex, OpenCode ou Command Code commencée dans le
+  terminal, avec le même model ou un autre : l'original ne change pas.
 - **Model, effort et validation par conversation**, sous la zone de saisie. Les efforts
   proposés suivent le model choisi.
 - **Changer de model en route** : « Compact » résume la conversation, puis la continue
-  avec un autre model.
+  avec un autre model. Un réglage la raccourcit sans résumé, donc sans token.
 - **Reprise automatique** après une limite d'utilisation, et model de secours au choix.
 - **Tokens, cache, coût et crédit** visibles, subagents compris.
+- **Alertes et arrêts** en argent, en tokens ou en minutes, pour une conversation, une journée,
+  un subagent, un objectif ou une tâche planifiée.
+- **Comparer des models** : la même demande à 2, 3 ou 4 models, leurs réponses et leurs changements
+  côte à côte, et tu gardes ceux que tu préfères.
 
 ### Travail sur les fichiers et le code
 
@@ -104,20 +110,24 @@ Les fichiers publiés sont dans les [releases](https://github.com/emmanuellion/a
 - **Web** : recherche DuckDuckGo, Brave, Tavily ou SearXNG, lecture de pages,
   téléchargements, appels HTTP et vrai navigateur où l'agent clique et remplit.
 - **Images, sons et vidéos** affichés ou joués dans la conversation.
+- **Schémas Mermaid et formules mathématiques** dessinés dans les réponses.
 
 ### Subagents et travail en autonomie
 
 - **Subagents** en parallèle ou en arrière-plan, suivis en direct. Tu choisis les models
   permis et peux créer les tiens, avec leur rôle et leurs consignes.
+- **Conversations en parallèle** sur un même projet : chacune voit ce que font les autres et
+  leur écrit, et Agion la prévient quand elle change un fichier qu'une autre a changé.
 - **Mode plan** en lecture seule, et plan d'étapes suivi pendant le travail.
 - **`/goal`** garde l'agent au travail jusqu'à ce que l'objectif soit atteint.
-- **Tâches planifiées** à heure fixe ou à intervalle, dans le projet de ton choix.
+- **Tâches planifiées** à heure fixe, à intervalle, ou quand un fichier est déposé, une pull
+  request ouverte ou la CI en échec, dans le projet de ton choix.
 - **Relecteur** optionnel, qui vérifie le travail avant la fin.
 - **Questions à choix** quand une décision t'appartient.
 
 ### Extensions
 
-- **Skills** : des consignes réutilisables, appelées avec `/`.
+- **Skills** : des consignes réutilisables, appelées avec `/`. Ceux de Claude Code, Codex et des autres agents de l'ordinateur s'importent dans les réglages.
 - **Plugins** au format [Agent Plugins](https://agent-plugins.org), Claude Code ou Codex,
   installés depuis GitHub, un dépôt Git ou le disque.
 - **MCP** : GitHub, Gmail, Google Drive et Google Agenda prêts à connecter, ou tout
@@ -134,6 +144,9 @@ Les fichiers publiés sont dans les [releases](https://github.com/emmanuellion/a
 - **Projets** avec leur dossier et leurs consignes ; épingler, dupliquer, exporter,
   sélectionner plusieurs conversations.
 - **`@`** joint un fichier, **`/`** ouvre les commandes et les skills.
+- **Recherche par le sens** dans les conversations, avec un petit model de 115 Mo qui tourne sur
+  l'ordinateur (à télécharger dans les réglages).
+- **Lecture à voix haute** des réponses, avec les voix de l'ordinateur.
 - **Dictée vocale** avec Whisper large-v3, le texte apparaît pendant que tu parles.
 - **Téléphone** : suivre l'agent et valider ses actions depuis le même réseau, après un
   QR code (désactivé par défaut).
@@ -154,7 +167,7 @@ Sur Mac, `Ctrl` devient `⌘`, sauf pour `Ctrl+Tab`.
 | `Ctrl+J` | Terminal | `/model`, `/effort` | Changer de model ou d'effort |
 | `Ctrl+B` | Liste des conversations | `/usage` | Voir les tokens, le coût et le quota |
 | `Ctrl+,` | Réglages | `/help` | Voir les commandes |
-| `Ctrl+Tab` | Conversation suivante (`Maj` : précédente) | | |
+| `Ctrl+Tab` | Conversation suivante (`Maj` : précédente) | `/compare` | Comparer des models |
 
 ## Tools de l'agent
 
@@ -169,7 +182,7 @@ Chacun se désactive dans **Réglages, Tools**. Ils sont déclarés dans
 | Web | `web_search` `fetch_url` `http_request` `download_file` `browse` `browser_session` |
 | Documents et données | `read_document` `office_create` `office_edit` `inspect_artifact` `query_data` `read_image_text` `view_image` |
 | Ordinateur | `clipboard` `screenshot` `computer` |
-| Organisation | `update_plan` `ask_user` `delegate` `compact` `remember` `recall` `forget` |
+| Organisation | `update_plan` `ask_user` `delegate` `compact` `other_sessions` `tell_session` `remember` `recall` `forget` |
 | Extensions | `load_skill` `mcp_manage` `use_tool` `mcp__<serveur>__<outil>` |
 
 ## Sécurité
@@ -241,7 +254,7 @@ npm run build            # types et build de l'interface
 
 ```text
 Interface React ── Tauri 2 ── boucle d'agent (Rust)
-                                 ├── models : llama-server · API · Claude Code
+                                 ├── models : llama-server · API · Claude Code et autres agents
                                  ├── tools  : fichiers · code · web · Office · MCP
                                  └── données locales : réglages, conversations, journaux
 ```
@@ -249,7 +262,7 @@ Interface React ── Tauri 2 ── boucle d'agent (Rust)
 ```text
 src/components/        interface : chat, layout, settings, overlays, ui
 src/hooks/  src/lib/   état de l'app et fonctions partagées
-src-tauri/src/agent/   boucle d'agent, subagents, Claude Code
+src-tauri/src/agent/   boucle d'agent, subagents, Claude Code et autres agents
 src-tauri/src/tools/   catalogue des tools et leur code
 src-tauri/src/         models, conversations, MCP, plugins, serveur local
 scripts/  release/     build et packaging
@@ -272,8 +285,16 @@ Pour aller plus loin : [Architecture](docs/ARCHITECTURE.md) ·
   la sandbox.
 - Les tâches planifiées ne partent que si Agion tourne. Une tâche manquée est lancée une
   fois au retour.
+- Les tâches lancées par une pull request ou par la CI demandent [GitHub CLI](https://cli.github.com)
+  connecté, et regardent GitHub toutes les 2 minutes.
+- Codex et Gemini CLI lancent sans demander les commandes qu'ils jugent sans effet (`ls`, `cat`).
+- Command Code, Gemini CLI, OpenCode et Cursor lisent les messages envoyés pendant leur travail à la
+  fin de leur réponse, pas au milieu. Le quota ne s'affiche que pour Claude Code et Codex.
+- Les limites d'argent suivent les prix donnés dans Models : l'abonnement d'un agent, le model
+  local ou un model sans prix se limitent en tokens. L'arrêt se fait entre deux étapes, le total peut
+  donc dépasser un peu.
 - Les erreurs et la navigation dans le code demandent le serveur de langage installé.
-- La recherche par pertinence compare les mots, pas le sens (BM25).
+- La recherche par pertinence dans les fichiers compare les mots, pas le sens (BM25).
 - Les aperçus Office demandent LibreOffice, QuickLook, Chrome ou Edge.
 - Le mode à grammaire GBNF, optionnel, n'a pas été validé avec le model Olala réel.
 

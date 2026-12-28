@@ -8,10 +8,13 @@ import {
   History,
   Image as ImageIcon,
   RotateCw,
+  Square,
+  Volume2,
 } from "lucide-react";
 import type { Message } from "../../lib/types";
 import type { LiveTurn } from "../../hooks/useAgentRun";
 import { cn, formatTime } from "../../lib/format";
+import { canSpeak, speak, stopSpeaking, useSpeaking } from "../../lib/speech";
 import { Markdown } from "./Markdown";
 import { ImageThumb } from "./Media";
 import { workOf, type Undo, type Work } from "../../lib/work";
@@ -407,7 +410,11 @@ export function Thread({
             {live?.reasoning && (
               <Reasoning text={live.reasoning} open={!live.content} label="Thinking en cours" />
             )}
-            {live?.content && <Markdown onOpenPath={onOpenPath}>{live.content}</Markdown>}
+            {live?.content && (
+              <Markdown onOpenPath={onOpenPath} live>
+                {live.content}
+              </Markdown>
+            )}
             {/* The sub-agents say what they do themselves. */}
             {agents.length === 0 && (activity || !live?.content) && (
               <div className="activity">
@@ -524,7 +531,20 @@ const AssistantTurn = memo(function AssistantTurn({
   onRegenerate?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
+  /** Why the answer cannot be read aloud, shown for a moment. */
+  const [mute, setMute] = useState<string | null>(null);
+  const reading = useSpeaking() === message.id;
   const content = message.content ?? "";
+  // Out of sight, nothing would stop the voice any more.
+  useEffect(() => () => stopSpeaking(message.id), [message.id]);
+
+  const listen = () => {
+    if (reading) return stopSpeaking();
+    const problem = speak(message.id, content);
+    if (!problem) return;
+    setMute(problem);
+    window.setTimeout(() => setMute(null), 2500);
+  };
 
   const copy = async () => {
     try {
@@ -546,6 +566,12 @@ const AssistantTurn = memo(function AssistantTurn({
             {copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
             {copied ? "Copié" : "Copier"}
           </button>
+          {canSpeak() && (
+            <button type="button" className="ghost" onClick={listen}>
+              {reading ? <Square size={13} aria-hidden /> : <Volume2 size={13} aria-hidden />}
+              {mute ?? (reading ? "Arrêter la lecture" : "Lire à voix haute")}
+            </button>
+          )}
           {onRegenerate && (
             <button type="button" className="ghost" onClick={onRegenerate}>
               <RotateCw size={13} aria-hidden />

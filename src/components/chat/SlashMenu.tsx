@@ -51,7 +51,12 @@ export function SlashMenu({ files = false, query, items, active, onActive, onPic
               role="option"
               aria-selected={index === active}
               className={cn("menu__item", index === active && "is-active")}
-              onMouseEnter={() => onActive(index)}
+              // The arrows move past the visible rows: keep the active one in view.
+              ref={
+                index === active ? (el) => el?.scrollIntoView?.({ block: "nearest" }) : undefined
+              }
+              // Not on enter: rows scrolled under a still mouse would take the choice back.
+              onMouseMove={() => index !== active && onActive(index)}
               onMouseDown={(event) => {
                 // Keeps the focus in the box.
                 event.preventDefault();

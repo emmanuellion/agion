@@ -1,10 +1,16 @@
-import { useMemo } from "react";
+import { Suspense, lazy, useMemo } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 import type { Plugin } from "unified";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { normalizeMath } from "../../lib/math";
 import { isMedia } from "../../lib/work";
 import { LocalMedia } from "./Media";
+
+/** Loaded at the first formula and the first diagram: most answers have none. */
+const Formula = lazy(() => import("./Formula"));
+const Diagram = lazy(() => import("./Diagram"));
 
 type HastNode = {
   type: string;
@@ -110,10 +116,16 @@ function replaceText(parent: HastNode, index: number, text: string, inCode: bool
   parent.children?.splice(index, 1, ...children);
 }
 
+const classesOf = (node: HastNode) => {
+  const names = node.properties?.className;
+  return Array.isArray(names) ? names : [];
+};
+
 function walk(node: HastNode, context: WalkContext) {
   if (!node.children) return;
   const tag = node.tagName;
   if (tag === "a" || tag === "pre" || tag === "script" || tag === "style") return;
+  if (tag === "code" && classesOf(node).includes("language-math")) return;
 
   const next: WalkContext = {
     pre: context.pre,
@@ -156,9 +168,12 @@ function mediaPath(src: string): string | null {
 export function Markdown({
   children,
   onOpenPath,
+  live = false,
 }: {
   children: string;
   onOpenPath?: (path: string) => void;
+  /** Still being written. */
+  live?: boolean;
 }) {
   // Kept between renders: otherwise a picture is read again at each streamed word.
   const components = useMemo<Components>(
@@ -203,10 +218,35 @@ export function Markdown({
         );
       },
       code({ className, children: codeChildren }) {
-        return <code className={className}>{codeChildren}</code>;
+        const plain = <code className={className}>{codeChildren}</code>;
+        if (!className?.includes("math-inline")) return plain;
+        return (
+          <Suspense fallback={plain}>
+            <Formula source={String(codeChildren)} block={false} />
+          </Suspense>
+        );
       },
-      pre({ children: preChildren }) {
-        return <pre className="code-block">{preChildren}</pre>;
+      pre({ children: preChildren, node }) {
+        const code = node?.children[0] as HastNode | undefined;
+        const classes = code ? classesOf(code) : [];
+        const text = (code?.children?.[0]?.value ?? "").trim();
+        const plain = <pre className="code-block">{preChildren}</pre>;
+        if (classes.includes("math-display")) {
+          return (
+            <Suspense fallback={plain}>
+              <Formula source={text} block />
+            </Suspense>
+          );
+        }
+        // Half a diagram cannot be drawn: its text shows until the answer is complete.
+        if (!live && text && classes.includes("language-mermaid")) {
+          return (
+            <Suspense fallback={plain}>
+              <Diagram source={text} />
+            </Suspense>
+          );
+        }
+        return plain;
       },
       img({ src, alt }) {
         const href = typeof src === "string" ? src : undefined;
@@ -234,18 +274,19 @@ export function Markdown({
         );
       },
     }),
-    [onOpenPath],
+    [onOpenPath, live],
   );
+  const text = useMemo(() => normalizeMath(children), [children]);
   return (
     <div className="markdown">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: false }]]}
         rehypePlugins={[rehypeLocalPaths]}
         // "C:" reads as an unknown protocol; `img` sorts out what it may load.
         urlTransform={(url, key) => (key === "src" ? url : defaultUrlTransform(url))}
         components={components}
       >
-        {children}
+        {text}
       </ReactMarkdown>
     </div>
   );

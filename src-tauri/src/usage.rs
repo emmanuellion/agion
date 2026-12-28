@@ -29,6 +29,16 @@ pub struct Counters {
 }
 
 impl Counters {
+    /// One call.
+    fn of(usage: Usage) -> Self {
+        Counters {
+            requests: 1,
+            input: usage.prompt_tokens.saturating_sub(usage.cached_tokens),
+            cached: usage.cached_tokens.min(usage.prompt_tokens),
+            output: usage.completion_tokens,
+        }
+    }
+
     fn add(&mut self, other: Counters) {
         self.requests += other.requests;
         self.input += other.input;
@@ -226,12 +236,7 @@ fn record_on(
     if profile.is_empty() {
         return Ok(());
     }
-    let call = Counters {
-        requests: 1,
-        input: usage.prompt_tokens.saturating_sub(usage.cached_tokens),
-        cached: usage.cached_tokens.min(usage.prompt_tokens),
-        output: usage.completion_tokens,
-    };
+    let call = Counters::of(usage);
     change(data_dir, |ledger| {
         ledger
             .profiles
@@ -291,6 +296,65 @@ pub fn session_cost(data_dir: &Path, session: &str) -> SessionCost {
         unpriced,
         counted: true,
     }
+}
+
+/// What a limit looks at: tokens read and written, and one sum per currency.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Spent {
+    pub tokens: u64,
+    pub amounts: BTreeMap<String, f64>,
+}
+
+impl Spent {
+    fn count(&mut self, profile: Option<&Profile>, model: &str, counters: Counters) {
+        self.tokens += counters.input + counters.cached + counters.output;
+        if let Some(price) = profile.and_then(|profile| profile.prices.get(model)) {
+            let currency = profile.and_then(|profile| profile.currency.clone()).unwrap_or_else(|| "USD".into());
+            *self.amounts.entry(currency).or_default() += cost(counters, *price);
+        }
+    }
+
+    /// What was added since `earlier`.
+    pub fn since(mut self, earlier: &Spent) -> Spent {
+        self.tokens = self.tokens.saturating_sub(earlier.tokens);
+        for (currency, amount) in &mut self.amounts {
+            *amount = (*amount - earlier.amounts.get(currency).copied().unwrap_or(0.0)).max(0.0);
+        }
+        self
+    }
+}
+
+pub fn spent_by_session(data_dir: &Path, session: &str) -> Spent {
+    let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let ledger = load(data_dir);
+    let mut spent = Spent::default();
+    for (profile, models) in ledger.sessions.get(session).into_iter().flatten() {
+        for (model, counters) in models {
+            spent.count(ledger.profiles.get(profile), model, *counters);
+        }
+    }
+    spent
+}
+
+/// Every connection together, the local model included.
+pub fn spent_today(data_dir: &Path) -> Spent {
+    let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (ledger, day) = (load(data_dir), today().to_string());
+    let mut spent = Spent::default();
+    for profile in ledger.profiles.values() {
+        for (model, counters) in profile.days.get(&day).into_iter().flatten() {
+            spent.count(Some(profile), model, *counters);
+        }
+    }
+    spent
+}
+
+/// The same for one run on one model, counted apart from its conversation.
+pub fn spent_by_run(data_dir: &Path, profile: &str, model: &str, usage: Usage) -> Spent {
+    let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut spent = Spent::default();
+    spent.count(load(data_dir).profiles.get(profile), model, Counters::of(usage));
+    spent
 }
 
 /// Drops the count of a deleted conversation. Its calls stay in the totals

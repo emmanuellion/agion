@@ -178,10 +178,21 @@ test("a message sent during the run waits until the run takes it", async () => {
   expect(result.current.queued).toEqual([{ text: "Et trie par date", attachments: [] }]);
   expect(result.current.running).toBe(true);
 
+  // A word from another conversation is not the one that waits.
+  act(() =>
+    emit(
+      event({
+        type: "message",
+        message: message("p1", "user", "(Agion) Message de la conversation « B »"),
+      }),
+    ),
+  );
+  expect(result.current.queued).toHaveLength(1);
+
   // The run takes it at its next step: it joins the thread and stops waiting.
   act(() => emit(event({ type: "message", message: message("m2", "user", "Et trie par date") })));
   expect(result.current.queued).toEqual([]);
-  expect(result.current.messages.map((item) => item.id)).toEqual(["m1", "m2"]);
+  expect(result.current.messages.map((item) => item.id)).toEqual(["m1", "p1", "m2"]);
 });
 
 test("a message the run never took is still there when the run ends, to be given back", async () => {

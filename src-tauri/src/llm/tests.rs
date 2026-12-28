@@ -192,6 +192,94 @@ fn no_reasoning_is_asked_for_and_left_out_once_refused() {
     assert_eq!(client.chat_body(&[], &[], &high)["reasoning_effort"], "high");
 }
 
+fn service(base_url: &str, model: &str) -> ChatClient {
+    let profile = crate::config::ApiProfile {
+        base_url: base_url.into(),
+        model: model.into(),
+        api_key: "k".into(),
+        ..Default::default()
+    };
+    ChatClient::for_profile(&profile, reqwest::Client::new(), std::path::Path::new("."), "conv-1").unwrap()
+}
+
+#[test]
+fn every_service_is_told_how_to_find_the_conversation_in_its_cache() {
+    let params = ChatParams { temperature: 0.3, top_p: 0.9, max_tokens: 10, reasoning_effort: "low".into(), grammar: None };
+    let messages = [
+        json!({"role": "system", "content": "règles"}),
+        json!({"role": "user", "content": "lis"}),
+        json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]}),
+        json!({"role": "tool", "tool_call_id": "c1", "content": "A"}),
+        json!({"role": "user", "content": [
+            {"type": "text", "text": "et ça ?"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}]}),
+    ];
+    let sent = |url: &str, model: &str| service(url, model).chat_body(&messages, &[], &params);
+    let sticky = |url: &str, name: &str| {
+        let client = service(url, "m");
+        client.headers.get(name).map(|value| value.to_str().unwrap().to_string())
+    };
+
+    for url in ["https://api.openai.com/v1", "https://api.mistral.ai/v1", "https://api.moonshot.ai/v1"] {
+        let body = sent(url, "m");
+        assert_eq!(body["prompt_cache_key"], "conv-1");
+        assert_eq!(body["messages"], json!(messages), "{url} needs no marks");
+    }
+    let mark = json!({"type": "ephemeral"});
+    for (url, model) in [
+        ("https://openrouter.ai/api/v1", "anthropic/claude-sonnet"),
+        ("https://openrouter.ai/api/v1", "qwen/qwen3-max"),
+        ("https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "glm"),
+        ("https://ai-gateway.vercel.sh/v1", "minimax/m2"),
+        ("https://proxy.example.com/v1", "Claude-Opus"),
+    ] {
+        let sent = sent(url, model)["messages"].clone();
+        assert_eq!(sent[0]["content"], json!([{"type": "text", "text": "règles", "cache_control": mark}]));
+        assert_eq!(sent[1]["content"], json!([{"type": "text", "text": "lis", "cache_control": mark}]));
+        assert!((2..4).all(|at| sent[at] == messages[at]));
+        assert_eq!(sent[4]["content"][0]["cache_control"], mark);
+        assert_eq!(sent[4]["content"][1], messages[4]["content"][1]);
+    }
+    assert_eq!(sticky("https://openrouter.ai/api/v1", "x-session-id").as_deref(), Some("conv-1"));
+    assert_eq!(sticky("https://ai-gateway.vercel.sh/v1", "x-session-affinity").as_deref(), Some("conv-1"));
+    assert_eq!(sticky("https://api.openai.com/v1", "x-session-id"), None);
+
+    // A server of this computer finds its prefix by itself.
+    let local = sent("http://localhost:1234/v1", "claude-distill");
+    assert!(local.get("prompt_cache_key").is_none());
+    assert_eq!(local["messages"], json!(messages));
+}
+
+#[test]
+fn anthropic_is_spoken_to_in_the_format_that_has_a_cache() {
+    let client = service("https://api.anthropic.com/v1", "claude-opus");
+    assert_eq!(client.chat_url, "https://api.anthropic.com/v1/messages");
+    assert_eq!(client.headers["x-api-key"], "k");
+    assert!(client.headers.contains_key("anthropic-version") && !client.headers.contains_key("authorization"));
+}
+
+/// The cache is only a help: a service that refuses its fields answers without them.
+#[tokio::test]
+async fn refused_cache_fields_are_left_out_and_the_request_sent_again() {
+    let done = r#"{"choices":[{"message":{"content":"ok"}}]}"#;
+    let params = ChatParams { temperature: 0.3, top_p: 0.9, max_tokens: 10, reasoning_effort: "low".into(), grammar: None };
+    let messages = [json!({"role": "user", "content": "x"})];
+    for (refusal, marked) in [("Unknown name \"prompt_cache_key\"", true), ("bad request", false)] {
+        let (url, server) = serve(vec![("400 Bad Request", refusal), ("200 OK", done)]).await;
+        let mut client = ChatClient::from_url(url, reqwest::Client::new());
+        client.cache_key = Some("conv-1".into());
+        client.marks = true;
+        assert_eq!(client.complete(&messages, &[], &params).await.unwrap().0, "ok");
+        let bodies = server.await.unwrap();
+        assert_eq!(bodies[0]["prompt_cache_key"], "conv-1");
+        assert!(bodies[1].get("prompt_cache_key").is_none());
+        assert_eq!(bodies[1]["messages"][0]["content"].is_array(), marked, "{refusal}");
+        assert!(!client.drop_cache_hints(400, "bad") || marked, "nothing is left to drop");
+    }
+    let client = ChatClient::from_url("https://x.test".into(), reqwest::Client::new());
+    assert!(!client.drop_cache_hints(400, "bad"));
+}
+
 #[test]
 fn drops_parameters_the_endpoint_rejected() {
     let params = ChatParams {
@@ -456,6 +544,13 @@ fn reads_usage_from_every_provider_shape() {
     assert_eq!(turn.usage.completion_tokens, 0);
     assert_eq!(turn.usage.total_tokens, 0);
     assert_eq!(turn.usage.cached_tokens, 5);
+
+    // What was written to the cache: OpenRouter and OpenAI, Alibaba, then others.
+    let counts = |usage: Value| (parse_usage(&usage).cached_tokens, parse_usage(&usage).cache_write_tokens);
+    let nested = json!({"prompt_tokens_details": {"cached_tokens": 3, "cache_write_tokens": 4}});
+    assert_eq!(counts(nested), (3, 4));
+    assert_eq!(counts(json!({"prompt_tokens_details": {"cache_creation_input_tokens": 6}})), (0, 6));
+    assert_eq!(counts(json!({"cached_tokens": 8, "cache_creation_input_tokens": 9})), (8, 9));
 
     // A null usage keeps the last one; a later usage replaces it whole.
     let (parser, _, _) = feed(&[

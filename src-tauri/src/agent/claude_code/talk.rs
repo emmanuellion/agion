@@ -1,4 +1,4 @@
-//! Follows one running conversation with the claude program.
+//! Follows one running conversation with an agent, in the lines of Claude Code.
 
 use super::*;
 
@@ -15,6 +15,8 @@ pub(super) struct Talk<'a, 'c> {
     /// When the limit of the account ends, once reached.
     pub(super) limited: Option<i64>,
     pub(super) cfg: &'a Config,
+    /// The agent it follows.
+    pub(super) who: Program,
     pub(super) tools: ToolContext,
     pub(super) turn: Turn,
     /// When each call started.
@@ -26,9 +28,32 @@ pub(super) struct Talk<'a, 'c> {
     pub(super) steps: u32,
     /// Tokens in the context at the last answer.
     pub(super) context: usize,
+    pub(super) limits: Option<&'a crate::agent::limits::Watch<'a>>,
+    /// What each answer used so far, by its id: the total only comes at the end.
+    pub(super) live: std::collections::HashMap<String, Usage>,
+}
+
+/// Between two looks at the limits: each one reads the counts on disk.
+const LIMITS_EVERY: Duration = Duration::from_secs(3);
+
+fn usage_of(told: &Value) -> Usage {
+    let used = |field: &str| told[field].as_u64().unwrap_or(0);
+    let (cached, written) = (used("cache_read_input_tokens"), used("cache_creation_input_tokens"));
+    let prompt = used("input_tokens") + cached + written;
+    Usage {
+        prompt_tokens: prompt,
+        completion_tokens: used("output_tokens"),
+        total_tokens: prompt + used("output_tokens"),
+        cached_tokens: cached,
+        cache_write_tokens: written,
+    }
 }
 
 impl Talk<'_, '_> {
+    fn failed(&self, message: impl Into<String>) -> AgentError {
+        failed(self.who, message)
+    }
+
     /// Sends the request and follows the work until its result.
     pub(super) async fn hold(
         &mut self,
@@ -41,10 +66,10 @@ impl Talk<'_, '_> {
         let gone = |error: std::io::Error| AgentError::Llm(LlmError::Stream(error.to_string()));
         let reviewer = super::super::reviewer::Reviewer::new(self.cfg, session);
         // A closed input is told better by the output, or by its absence.
-        let _ = send(&mut input, hello(self.crew.is_some() || launches(self.cfg), &self.tools.hooks, reviewer.is_some())).await;
+        let _ = send(&mut input, hello(true, &self.tools.hooks, reviewer.is_some())).await;
         let _ = send(&mut input, user_line(request, text)).await;
         self.unread.push((request.into(), None));
-        let (crew, launches) = (self.crew, launches(self.cfg));
+        let (host, crew, launches, disabled) = (self.host, self.crew, launches(self.cfg), &self.cfg.tools.disabled);
         let session_id = session.id.clone();
         let ctx = Arc::new(self.tools.clone());
         let end_hooks = Arc::new(tokio::sync::Mutex::new(AtEnd::new(reviewer)));
@@ -53,6 +78,7 @@ impl Talk<'_, '_> {
         let mut usage = Usage::default();
         let mut lost: Option<Instant> = None;
         let mut tick = tokio::time::interval(Duration::from_millis(500));
+        let mut looked = Instant::now();
         let mut lines = output.lines();
         loop {
             let line = tokio::select! {
@@ -74,7 +100,11 @@ impl Talk<'_, '_> {
                         self.unread.push((id, Some(message)));
                     }
                     if lost.is_some_and(|since| since.elapsed() > LOST) {
-                        return Err(failed("il n'a pas lu ton message. Relance-le."));
+                        return Err(self.failed("il n'a pas lu ton message. Relance-le."));
+                    }
+                    if looked.elapsed() > LIMITS_EVERY {
+                        looked = Instant::now();
+                        self.check_limits(session)?;
                     }
                     continue;
                 }
@@ -108,14 +138,16 @@ impl Talk<'_, '_> {
                         self.flush(session).await;
                         let (session_id, ctx) = (session_id.clone(), ctx.clone());
                         missions.push(Box::pin(async move {
-                            let answer = match crew.filter(|_| message["params"]["name"] == DELEGATE) {
-                                Some(crew) => crew.mission(&session_id, &message).await,
-                                None => site(&ctx, &message).await,
+                            let params = &message["params"];
+                            let answer = match (params["name"].as_str().unwrap_or_default(), crew) {
+                                (DELEGATE, Some(crew)) => crew.mission(&session_id, &message).await,
+                                (name @ (peers::SEE | peers::TELL), _) => call_answer(&message, host.peers(name, &params["arguments"]).await),
+                                _ => site(&ctx, &message).await,
                             };
                             (id, json!({"mcp_response": answer}), None)
                         }));
                     } else {
-                        let _ = send(&mut input, answer_line(&id, json!({"mcp_response": tool_server(crew, launches, &message)}))).await;
+                        let _ = send(&mut input, answer_line(&id, json!({"mcp_response": tool_server(crew, launches, disabled, &message)}))).await;
                     }
                 }
                 "control_request" if event["request"]["subtype"] == "hook_callback" => {
@@ -169,6 +201,7 @@ impl Talk<'_, '_> {
                 "result" => {
                     self.flush(session).await;
                     usage.add(self.ended(session, &event)?);
+                    self.live.clear();
                     // It first ends what a cut background task left, or a message
                     // came too late for this answer: the user's own is next.
                     if !self.unread.is_empty() {
@@ -178,7 +211,7 @@ impl Talk<'_, '_> {
                     if !self.answered {
                         let text = event["result"].as_str().unwrap_or_default().trim();
                         if text.is_empty() {
-                            return Err(failed("il a fini sans rien répondre. Relance ta demande."));
+                            return Err(self.failed("il a fini sans rien répondre. Relance ta demande."));
                         }
                         self.turn.text = text.into();
                         self.flush(session).await;
@@ -216,15 +249,15 @@ impl Talk<'_, '_> {
                 if let Some(id) = event["session_id"].as_str() {
                     let seen = self.seen(session);
                     let tokens = session.claude.as_ref().map_or(0, |claude| claude.tokens);
-                    session.claude = Some(ClaudeSession { id: id.into(), seen, folder: self.cfg.agent.workspace.clone(), tokens, fork: false });
+                    session.claude = Some(ClaudeSession { id: id.into(), agent: kept_as(self.who).into(), seen, folder: self.cfg.agent.workspace.clone(), tokens, fork: false });
                 }
                 return;
             }
-            "status" if event["status"] == "compacting" => "Claude Code résume la conversation",
-            "api_retry" => "Le service ne répond pas, Claude Code réessaie",
+            "status" if event["status"] == "compacting" => format!("{} résume la conversation", self.who.name()),
+            "api_retry" => format!("Le service ne répond pas, {} réessaie", self.who.name()),
             _ => return,
         };
-        self.host.emit(AgentEvent::Activity { session_id: session.id.clone(), text: activity.into() });
+        self.host.emit(AgentEvent::Activity { session_id: session.id.clone(), text: activity });
     }
 
     pub(super) async fn stream(&mut self, session: &mut Session, event: &Value) {
@@ -248,6 +281,25 @@ impl Talk<'_, '_> {
         }
     }
 
+    /// Stops the program on a limit of the settings. It gives no count when it
+    /// is cut: what its answers told is counted in its place.
+    pub(super) fn check_limits(&mut self, session: &mut Session) -> Result<(), AgentError> {
+        let Some(limits) = self.limits else { return Ok(()) };
+        let mut used = Usage::default();
+        self.live.values().for_each(|usage| used.add(*usage));
+        let Some(over) = limits.check_with(session, Usage::default(), used.total_tokens) else { return Ok(()) };
+        self.count(session, used);
+        Err(AgentError::Limit(over.stopped()))
+    }
+
+    /// For the account and its day: the conversation has its own count.
+    fn count(&self, session: &mut Session, usage: Usage) {
+        session.usage.add(usage);
+        if let Some(profile) = self.cfg.model.active().filter(|_| usage.total_tokens > 0) {
+            crate::usage::record(&self.tools.data_dir, &profile.id, &profile.model, None, usage);
+        }
+    }
+
     /// Takes the finished blocks of an answer: they come one by one.
     pub(super) fn blocks(&mut self, message: &Value) {
         // What it says of an error in place of the model: the result has it too.
@@ -255,8 +307,15 @@ impl Talk<'_, '_> {
             return;
         }
         let used = &message["usage"];
+        if let Some(id) = message["id"].as_str() {
+            self.live.insert(id.into(), usage_of(used));
+        }
         let fields = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"];
-        self.context = fields.iter().filter_map(|field| used[*field].as_u64()).sum::<u64>() as usize;
+        let context = fields.iter().filter_map(|field| used[*field].as_u64()).sum::<u64>() as usize;
+        // An agent that tells it apart sends its blocks without any count.
+        if context > 0 {
+            self.context = context;
+        }
         for block in message["content"].as_array().into_iter().flatten() {
             match block["type"].as_str() {
                 Some("text") => self.turn.text.push_str(block["text"].as_str().unwrap_or_default()),
@@ -401,7 +460,7 @@ impl Talk<'_, '_> {
         }
     }
 
-    /// Whether Claude Code may make a call, by Agion's rules, then by the user.
+    /// Whether it may make a call, by Agion's rules, then by the user.
     pub(super) async fn permission(&mut self, session: &Session, request: &Value) -> Result<Value, AgentError> {
         let refused = |message: &str| json!({"behavior": "deny", "message": message});
         let (name, args) = translated(request["tool_name"].as_str().unwrap_or_default(), &request["input"]);
@@ -432,7 +491,7 @@ impl Talk<'_, '_> {
                 args: args.clone(),
                 risk,
                 summary: assessment.summary.clone(),
-                reason: "Claude Code attend ton accord.".into(),
+                reason: format!("{} attend ton accord.", self.who.name()),
                 always: rule,
             };
             let allowed = ask(self.host, approval, Vec::new()).await.is_some();
@@ -455,8 +514,12 @@ impl Talk<'_, '_> {
         match name {
             "write_file" | "edit_file" => {
                 if let Some(path) = args["path"].as_str() {
-                    self.tools.backup(&[Path::new(path)], "modification par Claude Code");
+                    self.tools.backup(&[Path::new(path)], &format!("modification par {}", self.who.name()));
                 }
+            }
+            "delete_path" | "move_path" => {
+                let paths: Vec<&Path> = ["path", "source", "destination"].iter().filter_map(|field| args[*field].as_str()).map(Path::new).collect();
+                self.tools.backup(&paths, &format!("modification par {}", self.who.name()));
             }
             "run_command" => {
                 if let Some(watched) = self.tools.watch(crate::backup::SHELL) {
@@ -468,28 +531,15 @@ impl Talk<'_, '_> {
     }
 
     pub(super) fn ended(&self, session: &mut Session, event: &Value) -> Result<Usage, AgentError> {
-        let used = |field: &str| event["usage"][field].as_u64().unwrap_or(0);
-        let (cached, written) = (used("cache_read_input_tokens"), used("cache_creation_input_tokens"));
-        let prompt = used("input_tokens") + cached + written;
-        let usage = Usage {
-            prompt_tokens: prompt,
-            completion_tokens: used("output_tokens"),
-            total_tokens: prompt + used("output_tokens"),
-            cached_tokens: cached,
-            cache_write_tokens: written,
-        };
-        session.usage.add(usage);
-        // For the account and its day only: the conversation has its own count, just above.
-        if let Some(profile) = self.cfg.model.active().filter(|_| usage.total_tokens > 0) {
-            crate::usage::record(&self.tools.data_dir, &profile.id, &profile.model, None, usage);
-        }
+        let usage = usage_of(&event["usage"]);
+        self.count(session, usage);
         if event["is_error"] == true || event["subtype"] != "success" {
             let errors = event["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n");
             let why = event["result"].as_str().filter(|text| !text.is_empty()).unwrap_or(&errors);
-            if is_limit(why) {
-                return Err(AgentError::Llm(LlmError::Limit { message: why.into(), until: self.limited }));
+            if event["limit"] == true || is_limit(why) {
+                return Err(AgentError::Llm(LlmError::Limit { program: self.who, message: why.into(), until: self.limited }));
             }
-            return Err(failed(if why.is_empty() { "le travail s'est arrêté sur une erreur." } else { why }));
+            return Err(self.failed(if why.is_empty() { "le travail s'est arrêté sur une erreur." } else { why }));
         }
         let window = event["modelUsage"].as_object().into_iter().flatten().filter_map(|(_, model)| model["contextWindow"].as_u64()).max();
         if let Some(window) = window.filter(|_| self.context > 0) {
