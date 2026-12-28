@@ -66,13 +66,15 @@ impl Talk<'_, '_> {
         let gone = |error: std::io::Error| AgentError::Llm(LlmError::Stream(error.to_string()));
         let reviewer = super::super::reviewer::Reviewer::new(self.cfg, session);
         // A closed input is told better by the output, or by its absence.
-        let _ = send(&mut input, hello(true, &self.tools.hooks, reviewer.is_some())).await;
+        let _ = send(&mut input, hello(true, &self.tools.hooks, reviewer.is_some() || self.cfg.agent.prove_answers)).await;
         let _ = send(&mut input, user_line(request, text)).await;
         self.unread.push((request.into(), None));
         let (host, crew, launches, disabled) = (self.host, self.crew, launches(self.cfg), &self.cfg.tools.disabled);
         let session_id = session.id.clone();
         let ctx = Arc::new(self.tools.clone());
         let end_hooks = Arc::new(tokio::sync::Mutex::new(AtEnd::new(reviewer)));
+        // Sent back once for a check its answer claims and the journal does not show.
+        let mut doubted = !self.cfg.agent.prove_answers;
         // What takes time, each with the answer it ends on, and a failed hook.
         let mut missions: FuturesUnordered<BoxFuture<'_, (Value, Value, Option<Failure>)>> = FuturesUnordered::new();
         let mut usage = Usage::default();
@@ -155,8 +157,12 @@ impl Talk<'_, '_> {
                     let ctx = ctx.clone();
                     if request["callback_id"] == ON_END {
                         let end_hooks = end_hooks.clone();
+                        self.flush(session).await;
+                        let gap = self.prove(session).await.filter(|_| !doubted);
+                        doubted |= gap.is_some();
+                        let gap = gap.map(|message| Failure { message, told: "", again: true });
                         missions.push(Box::pin(async move {
-                            let failure = end_hooks.lock().await.run(&ctx).await;
+                            let failure = end_hooks.lock().await.run(&ctx).await.or(gap);
                             let answer = match &failure {
                                 Some(failure) if failure.again => json!({"decision": "block", "reason": failure.message}),
                                 _ => json!({}),
@@ -216,6 +222,7 @@ impl Talk<'_, '_> {
                         self.turn.text = text.into();
                         self.flush(session).await;
                     }
+                    self.prove(session).await;
                     return Ok(usage);
                 }
                 _ => {}
@@ -408,6 +415,11 @@ impl Talk<'_, '_> {
             });
         }
         self.save(session).await;
+    }
+
+    /// What its answer rests on. Gives what to tell it when the journal does not follow.
+    async fn prove(&self, session: &mut Session) -> Option<String> {
+        super::super::proofs::attach(self.host, session, &self.tools.data_dir, &self.tools.workspace).await
     }
 
     pub(super) async fn save(&self, session: &mut Session) {

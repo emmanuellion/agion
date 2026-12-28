@@ -94,7 +94,7 @@ const GROUPS: Array<{ title: string; tabs: Array<[SettingsTab, string, LucideIco
         "review",
         "Relecture",
         Eye,
-        "Un autre model relit les changements avant que l'agent te rende son travail.",
+        "La preuve de ce que dit l'agent, et un autre model qui relit ses changements.",
       ],
     ],
   },

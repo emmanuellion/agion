@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Proof } from "../../lib/types";
 import { Thread } from "./Thread";
 
 beforeEach(() => {
@@ -167,4 +168,44 @@ test("an answer is read aloud, then stopped, and says when it cannot be", () => 
   fireEvent.click(screen.getByRole("button", { name: "Arrêter la lecture" }));
   expect(speech.cancel).toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Lire à voix haute" })).toBeTruthy();
+});
+
+test("under an answer, what the journal shows of the checks it claims", () => {
+  const answer = {
+    id: "a",
+    role: "assistant" as const,
+    content: "Fait.",
+    created_at: 1,
+    meta: {
+      proofs: [
+        { kind: "tests", state: "held", claim: "41 tests", command: "npm test", said: "41 passed" },
+        { kind: "build", state: "missing", claim: "Le build passe." },
+        {
+          kind: "analysis",
+          state: "stale",
+          claim: "Lint propre.",
+          command: "eslint",
+          changed: ["a.ts"],
+        },
+        { kind: "tests", state: "held", claim: "52", command: "jest", unseen: ["52"] },
+      ] as Proof[],
+    },
+  };
+  render(<Thread {...thread("").props} messages={[answer]} live={null} running={false} />);
+  const lines = [
+    ...screen.getByRole("list", { name: "Ce que montre le journal" }).children,
+  ] as HTMLElement[];
+  expect(lines.map((line) => line.classList.contains("is-doubt"))).toEqual([
+    false,
+    true,
+    true,
+    true,
+  ]);
+  expect(lines[0].textContent).toBe(
+    "Tests : npm test a réussi, et rien n'a changé depuis41 passed",
+  );
+  expect(lines[1].textContent).toContain("aucune commande de ce type n'a été lancée");
+  expect(lines[1].textContent).toContain("« Le build passe. »");
+  expect(lines[2].textContent).toContain("eslint date d'avant la modification de a.ts");
+  expect(lines[3].textContent).toContain("52 : ce nombre n'apparaît dans aucun résultat");
 });

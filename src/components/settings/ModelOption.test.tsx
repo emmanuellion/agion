@@ -40,4 +40,10 @@ test("an option with its own model is off until one is picked, and off again wit
   fireEvent.click(option);
   expect(latest.agent.reviewer).toBeNull();
   expect(screen.queryByRole("combobox")).toBeNull();
+
+  // The proof is asked for from the start.
+  const proof = screen.getByRole<HTMLInputElement>("switch", { name: /Demander la preuve/ });
+  expect(proof.checked).toBe(true);
+  fireEvent.click(proof);
+  expect(latest.agent.prove_answers).toBe(false);
 });

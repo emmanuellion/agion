@@ -397,6 +397,47 @@ async fn the_users_hooks_run_for_claude_code_too() {
 }
 
 #[tokio::test]
+async fn a_check_it_claims_without_a_run_is_asked_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = settings(dir.path());
+    let host = TestHost::new(true);
+    let mut session = Session::new(None);
+    let (theirs, input_side) = tokio::io::duplex(64_000);
+    let (ours, mut output) = tokio::io::duplex(64_000);
+    let program = async {
+        let mut lines = BufReader::new(input_side).lines();
+        let mut next = async || serde_json::from_str::<Value>(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        next().await;
+        next().await;
+        let stop = |id: &str| json!({"type": "control_request", "request_id": id, "request": {"subtype": "hook_callback", "callback_id": ON_END, "input": {}}});
+        let mut answers = Vec::new();
+        for line in [
+            read("r1"),
+            call("1", "Bash", json!({"command": "ls"})),
+            result("1", "a.ts", json!({"stdout": "a.ts", "stderr": ""})),
+            text("Les tests passent."),
+            stop("s1"),
+            text("Les tests passent, vraiment."),
+            stop("s2"),
+        ] {
+            output.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+            if line["type"] == "control_request" {
+                answers.push(next().await["response"]["response"].clone());
+            }
+        }
+        output.write_all(format!("{}\n", end()).as_bytes()).await.unwrap();
+        answers
+    };
+    let mut talk = talk(&host, &cfg, dir.path());
+    let (outcome, answers) = tokio::join!(talk.hold(&mut session, "r1", "Vas-y", theirs, BufReader::new(ours)), program);
+    outcome.unwrap();
+    assert_eq!((&answers[0]["decision"], &answers[1]), (&json!("block"), &json!({})));
+    assert!(answers[0]["reason"].as_str().unwrap().contains("aucune commande de ce type"));
+    let last = session.messages.iter().rfind(|message| message.role == "assistant").unwrap();
+    assert_eq!((last.content.as_deref(), &last.meta.as_ref().unwrap()["proofs"][0]["state"]), (Some("Les tests passent, vraiment."), &json!("missing")));
+}
+
+#[tokio::test]
 async fn the_users_rules_hold_for_claude_code() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = settings(dir.path());

@@ -65,6 +65,8 @@ interface AgentConfig {
   fallback: SessionModel | null;
   /** Reads the changes before the agent ends; null: nobody. */
   reviewer: SessionModel | null;
+  /** An answer that claims a check the journal does not show is sent back, once. */
+  prove_answers?: boolean;
   enabled_skills: string[];
   preserve_reasoning: boolean;
   max_tool_output_chars: number;
@@ -553,6 +555,23 @@ interface ToolCall {
   function: { name: string; arguments: string };
 }
 
+/** A check an answer claims, and what the journal shows of it. */
+export interface Proof {
+  kind: "tests" | "build" | "analysis" | "page" | "look" | "tried";
+  /** unclear: it ran, and what came of it cannot be read. */
+  state: "held" | "stale" | "failed" | "unclear" | "missing";
+  claim: string;
+  command?: string;
+  /** The line of its output that sums it up. */
+  said?: string;
+  /** Files changed since. */
+  changed?: string[];
+  /** Numbers of the claim that no output holds. */
+  unseen?: string[];
+  /** Another check of the same kind, which failed. */
+  failed?: string;
+}
+
 export interface MessageMeta {
   tool?: string;
   risk?: Risk;
@@ -581,6 +600,8 @@ export interface MessageMeta {
   };
   /** Files the user joined to the message. */
   attachments?: Attachment[];
+  /** On an answer that says it checked. */
+  proofs?: Proof[];
 }
 
 export interface Message {

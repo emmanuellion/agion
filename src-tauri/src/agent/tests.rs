@@ -1166,6 +1166,41 @@ async fn a_hook_before_an_action_blocks_it_and_the_model_knows_why() {
 }
 
 #[tokio::test]
+async fn a_check_the_answer_claims_and_the_journal_does_not_show_is_asked_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |checked: bool, last: &'static str| {
+        let path = dir.path().to_path_buf();
+        async move {
+            let mut bodies = vec![tool_call("write_file", json!({"path": "a.ts", "content": "x"})), answer("Les tests passent.")];
+            bodies.extend(checked.then(|| answer(last)));
+            let (client, server) = mock_model(bodies).await;
+            let mut cfg = config(&path);
+            cfg.agent.prove_answers = checked;
+            let mut session = Session::new(None);
+            session.messages.push(Message::user("Écris a.ts"));
+            let host = TestHost::new(true);
+            run_agent(&host, &client, &cfg, &mut session, &path, &path).await.unwrap();
+            server.await.unwrap();
+            // Shown again with what it rests on, under the same id.
+            let shown = host.events.lock().unwrap().iter().filter(|event| matches!(event, AgentEvent::Message { message, .. } if message.id == session.messages[3].id)).count();
+            (session, shown)
+        }
+    };
+    let state = |message: &Message| message.meta.as_ref().map(|meta| meta["proofs"][0]["state"].clone());
+    let (session, shown) = run(true, "Je n'ai pas lancé les tests.").await;
+    assert_eq!((session.messages.len(), shown), (6, 2));
+    assert_eq!(state(&session.messages[3]), Some(json!("missing")));
+    assert!(session.messages[4].content.as_deref().unwrap().contains("(« Les tests passent. »)"));
+    assert_eq!(state(&session.messages[5]), None);
+    // Said again: it ends, and the user sees it.
+    let (session, _) = run(true, "Les tests passent.").await;
+    assert_eq!((session.messages.len(), state(&session.messages[5])), (6, Some(json!("missing"))));
+    // Turned off, it is only told.
+    let (session, _) = run(false, "").await;
+    assert_eq!((session.messages.len(), state(&session.messages[3])), (4, Some(json!("missing"))));
+}
+
+#[tokio::test]
 async fn the_goal_keeps_the_agent_at_work_until_it_says_it_is_reached() {
     let dir = tempfile::tempdir().unwrap();
     let run = |bodies: Vec<String>| {

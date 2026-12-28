@@ -18,6 +18,7 @@ import { cn, formatTime } from "../../lib/format";
 import { canSpeak, speak, stopSpeaking, useSpeaking } from "../../lib/speech";
 import { Markdown } from "./Markdown";
 import { ImageThumb } from "./Media";
+import { Proofs } from "./Proofs";
 import { workOf, type Undo, type Work } from "../../lib/work";
 import { agentOf, inBackground, isAgentCall, toldByAgion, type SubAgent } from "../../lib/agents";
 import { AgentFleet } from "./AgentFleet";
@@ -551,6 +552,7 @@ const AssistantTurn = memo(function AssistantTurn({
     <div className="turn turn--assistant">
       {message.reasoning_content && <Reasoning text={message.reasoning_content} label="Thinking" />}
       {content && <Markdown onOpenPath={onOpenPath}>{content}</Markdown>}
+      {message.meta?.proofs && <Proofs proofs={message.meta.proofs} />}
       {content && (
         <div className={cn("turn__actions", onRegenerate && "is-pinned")}>
           <button type="button" className="ghost" onClick={() => void copy()}>

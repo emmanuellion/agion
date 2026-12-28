@@ -27,6 +27,7 @@ mod models;
 mod on_demand;
 pub(crate) mod plan;
 mod prompt;
+pub mod proofs;
 pub mod reviewer;
 mod answer;
 mod calls;
@@ -421,6 +422,8 @@ impl<'a> Run<'a> {
         let mut relaunched = false;
         let mut stop = "answer";
         let mut end_hooks = crate::tools::hooks::AtEnd::new(reviewer::Reviewer::new(self.cfg, session).filter(|_| self.mode == Mode::Normal));
+        // Sent back once for a check its answer claims and the journal does not show.
+        let mut doubted = !self.cfg.agent.prove_answers;
         self.attach_context(session);
 
         for step in 1..=max_steps {
@@ -552,6 +555,13 @@ impl<'a> Run<'a> {
                         continue;
                     }
                     if self.end_hooks(session, &mut end_hooks, can_go_on).await? {
+                        last_answer = None;
+                        continue;
+                    }
+                    let gap = proofs::attach(self.host, session, self.data_dir, &self.tools.workspace).await;
+                    if let Some(gap) = gap.filter(|_| can_go_on && !doubted) {
+                        doubted = true;
+                        tell_agent(self.host, session, &gap).await;
                         last_answer = None;
                         continue;
                     }

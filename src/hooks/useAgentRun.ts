@@ -283,8 +283,11 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
           break;
         case "message":
           patch(id, ({ messages, activity }) => ({
+            // Told again with what its answer rests on.
             messages: messages.some((message) => message.id === event.message.id)
-              ? messages
+              ? messages.map((message) =>
+                  message.id === event.message.id ? event.message : message,
+                )
               : [...messages, event.message],
             // At once: a sub-agent leaves the live ones as its result comes in.
             agents: fleets.current[id] ?? [],

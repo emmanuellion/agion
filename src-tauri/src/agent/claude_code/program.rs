@@ -243,14 +243,15 @@ pub(super) fn read_apart(output: &[u8], errors: &[u8]) -> Result<String, LlmErro
     }
 }
 
-pub(super) fn hello(serves: bool, hooks: &[Hook], reviewed: bool) -> Value {
+/// `checked`: its answers are, by a reviewer or against the journal.
+pub(super) fn hello(serves: bool, hooks: &[Hook], checked: bool) -> Value {
     let servers: &[&str] = if serves { &[SERVER] } else { &[] };
     let mut request = json!({"subtype": "initialize", "sdkMcpServers": servers});
     // It calls Agion back then, which runs them as for its own loop. In seconds, past those of a hook.
     if hooks.iter().any(|hook| hook.when == HookWhen::Edit) {
         request["hooks"]["PostToolUse"] = json!([{"matcher": "Write|Edit|NotebookEdit", "hookCallbackIds": [ON_EDIT], "timeout": 1200}]);
     }
-    if reviewed || hooks.iter().any(|hook| hook.when == HookWhen::End) {
+    if checked || hooks.iter().any(|hook| hook.when == HookWhen::End) {
         request["hooks"]["Stop"] = json!([{"hookCallbackIds": [ON_END], "timeout": 6000}]);
     }
     if hooks.iter().any(|hook| hook.when == HookWhen::Before) {

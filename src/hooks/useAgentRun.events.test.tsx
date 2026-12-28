@@ -59,14 +59,15 @@ test("progress and activity follow the steps and the tools of the run", async ()
   expect(result.current.activity).toBe("Résume la conversation");
 });
 
-test("a message received twice is listed once", async () => {
+test("a message received twice is listed once, as it was last told", async () => {
   const { result } = await shown();
   const answer = message("m2", "assistant", "Salut");
   act(() => {
     emit(event({ type: "message", message: answer }));
-    emit(event({ type: "message", message: answer }));
+    emit(event({ type: "message", message: { ...answer, meta: { proofs: [] } } }));
   });
   expect(result.current.messages.map((item) => item.id)).toEqual(["m1", "m2"]);
+  expect(result.current.messages[1].meta).toEqual({ proofs: [] });
 });
 
 test("the context gauge follows the run, and its warnings reach the user", async () => {

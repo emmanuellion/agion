@@ -273,6 +273,11 @@ export const SETTINGS: SettingEntry[] = [
   },
   {
     tab: "review",
+    label: "Demander la preuve de ce que dit l'agent",
+    keywords: "preuve vérifié testé tests passent mensonge faux journal contrôle",
+  },
+  {
+    tab: "review",
     label: "Faire relire le travail par un autre model",
     keywords: "modèle relecture reviewer review vérification second avis bugs",
   },

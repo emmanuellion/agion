@@ -69,6 +69,43 @@
   opacity: 1;
 }
 
+/* What an answer rests on: quiet when it holds, told apart by its icon and words too. */
+.proofs {
+  display: grid;
+  gap: var(--s1);
+  margin: var(--s3) 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-2);
+  font-size: var(--text-s);
+}
+
+.proofs__line {
+  display: flex;
+  gap: var(--s2);
+  overflow-wrap: anywhere;
+}
+
+.proofs__line svg {
+  flex: none;
+  margin-top: 0.2em;
+  color: var(--ok);
+}
+
+.proofs__line.is-doubt svg {
+  color: var(--warn);
+}
+
+.proofs__line strong {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.proofs__more {
+  display: block;
+  color: var(--text-3);
+}
+
 .reasoning {
   margin-bottom: var(--s2);
   color: var(--text-2);

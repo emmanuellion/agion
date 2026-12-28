@@ -560,6 +560,8 @@ pub struct AgentConfig {
     pub fallback: Option<crate::sessions::SessionModel>,
     /// Reads the changes of a request before the agent ends. None: nobody does.
     pub reviewer: Option<crate::sessions::SessionModel>,
+    /// Sends the agent back once when its answer claims a check the journal does not show.
+    pub prove_answers: bool,
     /// What the user wants every conversation to know: who they are, how to answer.
     pub custom_instructions: String,
 }
@@ -600,6 +602,7 @@ impl Default for AgentConfig {
             compact_without_model: false,
             fallback: None,
             reviewer: None,
+            prove_answers: true,
             custom_instructions: String::new(),
         }
     }
