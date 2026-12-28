@@ -511,11 +511,11 @@ async fn an_approval_logs_only_an_offered_choice() {
 
 #[test]
 fn approval_policy_respects_risk() {
-    assert!(should_ask(ApprovalMode::AutoSafe, Risk::Write));
-    assert!(should_ask(ApprovalMode::AutoSafe, Risk::Destructive));
-    assert!(!should_ask(ApprovalMode::AutoSafe, Risk::Read));
-    assert!(!should_ask(ApprovalMode::AutoAll, Risk::Destructive));
-    assert!(should_ask(ApprovalMode::AlwaysAsk, Risk::Read));
+    let call = |why: Option<&str>| crate::tools::Assessment { risk: Risk::Read, summary: String::new(), invalid: None, why: why.map(str::to_string) };
+    for (mode, alone, with_a_reason) in [(ApprovalMode::AlwaysAsk, true, true), (ApprovalMode::AutoSafe, false, true), (ApprovalMode::AutoAll, false, false)] {
+        assert_eq!(should_ask(mode, &call(None)), alone, "{mode:?}");
+        assert_eq!(should_ask(mode, &call(Some("elle supprime"))), with_a_reason, "{mode:?}");
+    }
 }
 
 #[test]
@@ -1728,7 +1728,7 @@ async fn a_sub_agent_is_denied_what_needs_approval() {
     server.await.unwrap();
     let requests = requests.lock().unwrap();
     let sub = requests[2]["messages"].to_string();
-    assert!(sub.contains("a refusé cet appel"), "{sub}");
+    assert!(sub.contains("ne peut pas faire cet appel"), "{sub}");
     assert!(!sub.contains("xyzzy"), "{sub}");
     assert!(tool_outputs(&session)[0].contains("Refusé."));
 }

@@ -14,7 +14,7 @@ const APPROVALS: Array<{
     id: "auto_safe",
     title: "Valider les modifications",
     description:
-      "L'agent lit et cherche librement. Il attend ton accord pour écrire, supprimer ou lancer une commande.",
+      "L'agent lit et cherche librement, et lance les tests du projet quand le sandbox les retient. Il attend ton accord pour le reste : écrire, supprimer, lancer une autre commande, ouvrir un fichier qui contient des clés.",
   },
   {
     id: "always_ask",
@@ -126,7 +126,7 @@ export function PermissionsTab({ draft, update, expert }: TabProps) {
           checked={agent.sandbox_enabled}
           onChange={(sandbox_enabled) => set({ sandbox_enabled })}
           label="Sandbox pour Python et le shell"
-          description="Écriture limitée au workspace et réseau coupé, sur macOS et Windows. Ne s'applique pas à Claude Code, Codex et aux autres agents."
+          description="Écriture limitée au workspace et réseau coupé, sur macOS et Windows. Les tests et le build du projet partent alors sans validation. Ne s'applique pas à Claude Code, Codex et aux autres agents."
         />
         <Toggle
           checked={agent.restrict_to_workspace}

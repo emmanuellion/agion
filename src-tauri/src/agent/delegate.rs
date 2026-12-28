@@ -112,6 +112,8 @@ impl<'a> Run<'a> {
         );
         // Its changes are undone with the conversation's.
         run.tools.session = session_id.to_string();
+        // What one read, another could send.
+        run.tools.ledger = self.tools.ledger.clone();
         let usage = run.drive(&mut sub_session).await.map_err(|error| error.to_string())?;
         // The model and the effort it really ran with: those of the conversation
         // when the call names none.

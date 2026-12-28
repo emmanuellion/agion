@@ -616,7 +616,7 @@ pub(super) static TOOLS: &[ToolSpec] = &[
         subject: Some("command"),
         also: CWD,
         paths: &["cwd"],
-        description: "Exécute une commande shell. Réservé à ce qu'aucun autre outil ne sait faire : ne l'utilise pas pour lire, écrire ou chercher des fichiers. Pour un serveur ou une commande qui ne s'arrête pas seule, passe background: true, puis suis-la avec command_status. Son adresse locale devient alors lisible avec fetch_url et browse, et sa sortie s'affiche dans le terminal d'Agion : n'ouvre jamais l'application Terminal.",
+        description: "Exécute une commande shell. Réservé à ce qu'aucun autre outil ne sait faire : ne l'utilise pas pour lire, écrire ou chercher des fichiers. Une commande simple qui lit ou qui lance les tests part sans attendre l'utilisateur ; un script, une variable ou une redirection le fait attendre. Pour un serveur ou une commande qui ne s'arrête pas seule, passe background: true, puis suis-la avec command_status. Son adresse locale devient alors lisible avec fetch_url et browse, et sa sortie s'affiche dans le terminal d'Agion : n'ouvre jamais l'application Terminal.",
         parameters: || {
             json!({
                 "type": "object",

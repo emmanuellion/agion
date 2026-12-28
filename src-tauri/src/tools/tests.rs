@@ -1,23 +1,25 @@
 use super::*;
 
+/// What the button would allow for a call.
+fn rules(ctx: &ToolContext, name: &str, args: Value) -> Option<Rules> {
+    let assessment = ToolRegistry::assess(ctx, name, &args);
+    ToolRegistry::rules(ctx, name, &args, &assessment)
+}
+
 #[test]
 fn always_allowing_covers_what_was_shown_and_nothing_more() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir(tmp.path().join("web")).unwrap();
     let ctx = test_context(tmp.path());
-    let rule = |name: &str, args: Value| {
-        let assessment = ToolRegistry::assess(&ctx, name, &args);
-        ToolRegistry::allow_rule(&ctx, name, &args, &assessment)
-    };
-    let command = |command: &str| rule("run_command", json!({"command": command})).unwrap();
-    let test = command("npm test");
-    assert!(test.covers(&command(" npm test ")));
-    assert!(test.covers(&rule("run_command", json!({"command": "npm test", "cwd": "."})).unwrap()));
-    for other in ["npm test && del a", "npm test\ndel a", "npm test -- x", "npm"] {
-        assert!(!test.covers(&command(other)), "{other}");
+    let rule = |name: &str, args: Value| rules(&ctx, name, args).map(|rules| rules.offered().clone());
+    let exact = |command: &str, cwd: &str| rules(&ctx, "run_command", json!({"command": command, "cwd": cwd})).unwrap().exact;
+    let push = exact("git push", ".");
+    assert!(push.covers(&exact(" git push ", ".")));
+    for other in ["git push && touch a", "git push\ntouch a", "git push x", "git"] {
+        assert!(!push.covers(&exact(other, ".")), "{other}");
     }
     // The same words in another folder run another project.
-    assert!(!test.covers(&rule("run_command", json!({"command": "npm test", "cwd": "web"})).unwrap()));
+    assert!(!push.covers(&exact("git push", "web")));
 
     let post = |url: &str, method: &str| rule("http_request", json!({"url": url, "method": method})).unwrap();
     let api = post("https://api.test/a?x=1", "post");
@@ -26,15 +28,68 @@ fn always_allowing_covers_what_was_shown_and_nothing_more() {
     assert!(!api.covers(&post("https://api.test.evil.com/a", "POST")));
     assert!(!api.covers(&post("http://api.test/a", "POST")));
 
-    let write = rule("write_file", json!({"path": "a.txt", "content": "x"})).unwrap();
-    assert!(write.covers(&rule("write_file", json!({"path": "b.txt", "content": "y"})).unwrap()));
-    // Asked each time: what deletes, what leaves the workspace, what holds a key.
+    let write = |path: &str| rule("write_file", json!({"path": path, "content": "x"})).unwrap();
+    assert!(write("a.txt").covers(&write("web/b.txt")));
+    // In this project only.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let there = rules(&test_context(elsewhere.path()), "write_file", json!({"path": "a.txt", "content": "x"})).unwrap();
+    assert!(!write("a.txt").covers(there.offered()));
+    // A file that holds keys, or that Git runs, is allowed alone.
+    for (path, other) in [(".env", ".env.local"), (".git/hooks/pre-commit", ".git/config")] {
+        assert!(!write("a.txt").covers(&write(path)), "{path}");
+        assert!(write(path).covers(&write(path)), "{path}");
+        assert!(!write(path).covers(&write(other)) && !write(path).covers(&write("a.txt")), "{path}");
+    }
+    // Asked each time: what deletes, what holds a key, what is refused anyway.
     for (name, args) in [
         ("delete_path", json!({"path": "a.txt"})),
         ("write_file", json!({"path": "../a.txt", "content": "x"})),
+        ("run_command", json!({"command": "rm a.txt"})),
         ("run_command", json!({"command": "curl -H 'Authorization: Bearer sk-abcdefghijklmnopqrstuvwxyz123456' x"})),
+        ("http_request", json!({"url": "https://a.fr", "headers": {"x": "ghp_9dK2mQ7rT4vW8yZ1bN6cX3fH5jL0pS2uA7eG"}})),
     ] {
         assert!(rule(name, args).is_none(), "{name}");
+    }
+}
+
+/// Allowing « cargo run » is worth for its arguments, not for what follows it.
+#[cfg(not(windows))]
+#[test]
+fn always_allowing_a_command_covers_its_kind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = test_context(tmp.path());
+    let of = |command: &str| rules(&ctx, "run_command", json!({ "command": command })).unwrap();
+    let run = of("cargo run -- --port 1");
+    let run = run.offered();
+    assert!(run.label.contains("cargo run"), "{}", run.label);
+    assert!(run.covers(of("cargo run -- --port 2 | head").offered()));
+    let chained = of("cargo run && git commit -m x");
+    assert_eq!(chained.kinds.len(), 2);
+    assert_eq!(chained.offered(), &chained.exact);
+    assert!(chained.kinds.iter().any(|kind| run.covers(kind)) && !chained.kinds.iter().all(|kind| run.covers(kind)));
+    // The kind is not the command of the same name.
+    assert!(!run.covers(&of("cargo run").exact));
+}
+
+/// Why each call asks, or does not.
+#[test]
+fn a_call_asks_with_a_reason_or_goes_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join(".env"), "x").unwrap();
+    let ctx = test_context(tmp.path());
+    for (name, args, word) in [
+        ("read_file", json!({"path": "a.txt"}), ""),
+        ("list_dir", json!({"path": "."}), ""),
+        ("fetch_url", json!({"url": "https://a.fr"}), ""),
+        ("read_file", json!({"path": ".env"}), ".env"),
+        ("write_file", json!({"path": "a.txt", "content": "x"}), "revenir en arrière"),
+        ("write_file", json!({"path": ".git/hooks/x", "content": "x"}), "Git"),
+        ("delete_path", json!({"path": "a.txt"}), "supprime"),
+        ("http_request", json!({"url": "https://a.fr", "method": "POST"}), "site"),
+        ("run_command", json!({"command": "rm a.txt"}), "rm"),
+    ] {
+        let why = ToolRegistry::assess(&ctx, name, &args).why;
+        assert!(if word.is_empty() { why.is_none() } else { why.as_ref().is_some_and(|why| why.contains(word)) }, "{name} {args}: {why:?}");
     }
 }
 

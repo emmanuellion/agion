@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-use super::{ask, finish, models, tell_hook, parse_tool_args, should_ask, AgentError, AgentHost, Done, Mode, Run, DELEGATE};
+use super::{ask, finish, models, tell_hook, covered, parse_tool_args, should_ask, AgentError, AgentHost, Done, Mode, Run, DELEGATE};
 use crate::commands::ApiProbe;
 use crate::config::{ApiProfile, ApprovalMode, Config, Hook, HookWhen, Program};
 use crate::events::AgentEvent;
@@ -121,7 +121,8 @@ fn assess(tools: &ToolContext, name: &str, args: &Value) -> Assessment {
     // One Agion does not know: its description, when it gives one.
     let about = args["description"].as_str().map(|text| format!("{name} : {text}"));
     let risk = if name.starts_with("mcp__") { Risk::Network } else { Risk::Read };
-    Assessment { risk, summary: about.unwrap_or_else(|| name.into()), invalid: None }
+    let why = Some(format!("Agion ne sait pas ce que fait « {name} »."));
+    Assessment { risk, summary: about.unwrap_or_else(|| name.into()), invalid: None, why }
 }
 
 /// The result of a call, with the fields the interface reads from Agion's tools.
@@ -392,10 +393,15 @@ fn call_answer(message: &Value, outcome: Result<Value, String>) -> Value {
     json!({"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text": text}], "isError": failed}})
 }
 
+/// Agion's sandbox does not hold what another agent runs.
+fn unheld(tools: &ToolContext) -> ToolContext {
+    ToolContext { sandbox_enabled: false, ..tools.clone() }
+}
+
 /// Starts a site, or follows one. Already approved, as any call it makes.
 async fn site(tools: &ToolContext, message: &Value) -> Value {
-    // The sandbox does not hold Claude Code, and would cut a site from the network.
-    let tools = ToolContext { sandbox_enabled: false, ..tools.clone() };
+    // It would cut a site from the network too.
+    let tools = unheld(tools);
     let there = format!("mcp__{SERVER}__{}", message["params"]["name"].as_str().unwrap_or_default());
     let (_, args) = translated(&there, &message["params"]["arguments"]);
     let outcome = match there.as_str() {
@@ -617,6 +623,11 @@ async fn attempt(
     let mut tools = ToolContext::from_config(cfg, data_dir, resource_dir);
     tools.session = session.id.clone();
     tools.output_cap = cfg.agent.max_tool_output_chars;
+    if let Some(crew) = crew {
+        // Its sub-agents know what it read.
+        tools.ledger = crew.run.tools.ledger.clone();
+    }
+    tools.recall(session);
     let from = session.claude.as_ref().map_or(0, |claude| claude.seen);
     let mut talk = Talk { host, crew, unread: Vec::new(), from, answered: false, limited: None, cfg, who, tools, turn: Turn::default(), started: Default::default(), commands: Default::default(), agents: Default::default(), steps: 0, context: 0, limits: Some(limits), live: Default::default() };
     let request = uuid::Uuid::new_v4().to_string();

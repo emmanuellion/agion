@@ -231,6 +231,7 @@ impl Talk<'_, '_> {
         self.flush(session).await;
         self.answered = false;
         if let Some(message) = message {
+            self.tools.ledger().hear(message.content.as_deref().unwrap_or_default());
             session.messages.push(message.clone());
             self.host.emit(AgentEvent::Message { session_id: session.id.clone(), message });
         }
@@ -431,6 +432,7 @@ impl Talk<'_, '_> {
 
     pub(super) async fn done(&mut self, session: &mut Session, call: ToolCall, args: Value, result: ToolResult) {
         let assessment = assess(&self.tools, &call.function.name, &args);
+        self.tools.ledger().note(&self.tools, &call.function.name, &args, &result.content);
         let started = self.started.remove(&call.id);
         let id = call.id.clone();
         let mission = self.crew.and_then(|crew| crew.run.missions.lock().unwrap_or_else(|e| e.into_inner()).remove(&id));
@@ -465,23 +467,24 @@ impl Talk<'_, '_> {
         let refused = |message: &str| json!({"behavior": "deny", "message": message});
         let (name, args) = translated(request["tool_name"].as_str().unwrap_or_default(), &request["input"]);
         let known = ToolRegistry::find(&name).is_some();
-        let assessment = assess(&self.tools, &name, &args);
+        let tools = unheld(&self.tools);
+        let assessment = assess(&tools, &name, &args);
         if let Some(reason) = &assessment.invalid {
             return Ok(refused(reason));
         }
         // It asks for what it does not know to be harmless.
-        let mutates = if known { ToolRegistry::mutates(&self.tools, &name, &args) } else { true };
+        let mutates = if known { ToolRegistry::mutates(&tools, &name, &args) } else { true };
         if self.cfg.agent.plan_mode && mutates {
             return Ok(refused("Mode plan actif : décris cette action dans le plan au lieu de l'exécuter."));
         }
         let agent = &self.cfg.agent;
         let risk = if known { assessment.risk } else { Risk::Write };
-        let mut asks = should_ask(agent.approval_mode, risk);
-        let rule = (asks && agent.approval_mode != ApprovalMode::AlwaysAsk)
-            .then(|| ToolRegistry::allow_rule(&self.tools, &name, &args, &assessment))
+        let mut asks = should_ask(agent.approval_mode, &assessment);
+        let rules = (asks && agent.approval_mode != ApprovalMode::AlwaysAsk)
+            .then(|| ToolRegistry::rules(&tools, &name, &args, &assessment))
             .flatten();
-        if let Some(rule) = &rule {
-            asks = !self.host.always_allowed(rule).await;
+        if let Some(rules) = &rules {
+            asks = !covered(self.host, rules).await;
         }
         if asks {
             let approval = ApprovalRequest {
@@ -491,8 +494,8 @@ impl Talk<'_, '_> {
                 args: args.clone(),
                 risk,
                 summary: assessment.summary.clone(),
-                reason: format!("{} attend ton accord.", self.who.name()),
-                always: rule,
+                reason: assessment.why.clone().unwrap_or_else(|| format!("{} attend ton accord : chaque action le demande dans ce mode.", self.who.name())),
+                always: rules.map(|rules| rules.offered().clone()),
             };
             let allowed = ask(self.host, approval, Vec::new()).await.is_some();
             if self.host.is_cancelled() {

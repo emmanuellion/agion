@@ -134,7 +134,8 @@ impl<'a> Run<'a> {
                 || LIVE.contains(&name)
                 || assessment.invalid.is_some()
                 || (ToolRegistry::mutates(&self.tools, name, &args) && (!agent || self.read_only()))
-                || should_ask(self.cfg.agent.approval_mode, assessment.risk)
+                || should_ask(self.cfg.agent.approval_mode, &assessment)
+                || self.hooked(name)
                 || self.seen.contains_key(&format!("{name}|{args}"))
                 // The second of two identical calls is answered by the first.
                 || batch.iter().any(|(other, known, _)| other.id == call.id || (other.function.name == name && *known == args));
@@ -282,7 +283,8 @@ impl<'a> Run<'a> {
         }
 
         let signature = format!("{name}|{args}");
-        let cacheable = !LIVE.contains(&name.as_str());
+        // The user may change a file between two `git status`.
+        let cacheable = !LIVE.contains(&name.as_str()) && name != "run_command";
         let policy = match self.writes.get(&signature) {
             Some(&runs) if runs >= MAX_SAME_WRITES => Repeat::Refused(runs),
             _ => repeat_policy(&self.seen, &self.mutations, &signature, cacheable, mutates),
@@ -324,7 +326,7 @@ impl<'a> Run<'a> {
         }
 
         // The missions act through calls of their own.
-        if mutates && name != DELEGATE && assessment.invalid.is_none() {
+        if (mutates || self.hooked(&name)) && name != DELEGATE && assessment.invalid.is_none() {
             let host = self.host;
             let blocked = tokio::select! {
                 blocked = crate::tools::hooks::before_action(&self.tools, &name, &args) => blocked,
@@ -339,15 +341,15 @@ impl<'a> Run<'a> {
         // ask_user is itself the question.
         let mut needs_approval = assessment.invalid.is_none()
             && name != "ask_user"
-            && should_ask(self.cfg.agent.approval_mode, assessment.risk);
+            && should_ask(self.cfg.agent.approval_mode, &assessment);
         // « Tout valider » keeps its word: the rules only lighten auto_safe.
-        let rule = if needs_approval && self.cfg.agent.approval_mode == ApprovalMode::AutoSafe {
-            ToolRegistry::allow_rule(&self.tools, &name, &args, &assessment)
+        let rules = if needs_approval && self.cfg.agent.approval_mode == ApprovalMode::AutoSafe {
+            ToolRegistry::rules(&self.tools, &name, &args, &assessment)
         } else {
             None
         };
-        if let Some(rule) = &rule {
-            needs_approval = !self.host.always_allowed(rule).await;
+        if let Some(rules) = &rules {
+            needs_approval = !covered(self.host, rules).await;
         }
         self.host.emit(AgentEvent::ToolStarted {
             session_id: session.id.clone(),
@@ -360,7 +362,7 @@ impl<'a> Run<'a> {
         });
 
         let denied = if needs_approval {
-            self.deny(session, &call, &args, &assessment, rule).await?
+            self.deny(session, &call, &args, &assessment, rules.map(|rules| rules.offered().clone())).await?
         } else {
             false
         };
@@ -539,7 +541,11 @@ impl<'a> Run<'a> {
         assessment: &crate::tools::Assessment,
         denied: bool,
     ) -> ToolResult {
-        if denied {
+        if denied && self.mode == Mode::SubAgent {
+            // Nobody was asked: it only reads.
+            let why = assessment.why.as_deref().unwrap_or("Cet appel demande l'accord de l'utilisateur.");
+            ToolResult::error(format!("un sous-agent en lecture seule ne peut pas faire cet appel. {why} Fais autrement, ou dis-le dans ta réponse."))
+        } else if denied {
             ToolResult::error(
                 "l'utilisateur a refusé cet appel. N'insiste pas : explique ce que tu voulais faire ou propose autre chose.",
             )
@@ -640,6 +646,8 @@ impl<'a> Run<'a> {
         if mutates {
             // The disk changed: earlier reads may be stale.
             self.seen.clear();
+        }
+        if mutates || signature.starts_with(COMMAND) {
             // Only back-to-back repeats count: edit, check, edit, check is work.
             self.mutations.retain(|key, _| *key == signature);
             *self.mutations.entry(signature).or_default() += 1;
@@ -649,7 +657,13 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// A command goes through the user's hooks even when it only reads.
+    fn hooked(&self, name: &str) -> bool {
+        name == "run_command" && self.tools.hooks.iter().any(|hook| hook.when == crate::config::HookWhen::Before)
+    }
+
     pub(super) async fn finish(&self, session: &mut Session, done: Done) {
+        self.tools.ledger().note(&self.tools, &done.name, &done.args, &done.result.content);
         finish(self.host, session, done).await;
     }
 }
@@ -733,13 +747,31 @@ pub(super) fn parse_tool_args(raw: &str) -> Result<Value, String> {
     })
 }
 
-pub(super) fn should_ask(mode: ApprovalMode, risk: Risk) -> bool {
+pub(super) fn should_ask(mode: ApprovalMode, assessment: &crate::tools::Assessment) -> bool {
     match mode {
         ApprovalMode::AlwaysAsk => true,
         ApprovalMode::AutoAll => false,
-        ApprovalMode::AutoSafe => risk.mutates(),
+        ApprovalMode::AutoSafe => assessment.why.is_some(),
     }
 }
+
+/// Whether the user said yes once and for all: to this call, or to each kind
+/// of command it is made of.
+pub(super) async fn covered(host: &dyn AgentHost, rules: &crate::tools::Rules) -> bool {
+    if host.always_allowed(&rules.exact).await {
+        return true;
+    }
+    for kind in &rules.kinds {
+        if !host.always_allowed(kind).await {
+            return false;
+        }
+    }
+    !rules.kinds.is_empty()
+}
+
+/// Signature of a command, whose answer may change: never served again, but
+/// the same one over and over is a loop, even when it only reads.
+const COMMAND: &str = "run_command|";
 
 /// What to do with a call: answer it from the cache, refuse it, or run it.
 pub(super) enum Repeat {
@@ -760,7 +792,7 @@ pub(super) fn repeat_policy(
         return Repeat::Cached(cached.clone());
     }
     let runs = mutations.get(signature).copied().unwrap_or(0);
-    if mutates && runs >= MAX_REPEATS {
+    if (mutates || signature.starts_with(COMMAND)) && runs >= MAX_REPEATS {
         Repeat::Refused(runs)
     } else {
         Repeat::Fresh

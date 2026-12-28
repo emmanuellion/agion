@@ -10,6 +10,7 @@ pub mod artifact;
 pub mod browser;
 pub mod browser_session;
 pub mod computer;
+pub mod consent;
 mod catalog;
 pub mod data;
 pub mod diagnostics;
@@ -23,6 +24,7 @@ pub mod navigation;
 pub mod office;
 pub mod outline;
 pub mod patch;
+pub mod private;
 pub mod project;
 pub mod python;
 pub mod schema;
@@ -149,6 +151,8 @@ pub struct ToolContext {
     pub hooks: Vec<crate::config::Hook>,
     /// Tools of the MCP servers, discovered at the start of a run.
     pub mcp: crate::mcp::Tools,
+    /// What the conversation read, for the requests that go out.
+    pub ledger: private::Shared,
 }
 
 impl ToolContext {
@@ -182,6 +186,7 @@ impl ToolContext {
             user: true,
             session: String::new(),
             mcp: Default::default(),
+            ledger: Default::default(),
         }
     }
 
@@ -203,6 +208,16 @@ impl ToolContext {
         crate::backup::watch(&self.data_dir, &self.session, &self.workspace, label)
             .inspect_err(|error| eprintln!("agion: sauvegarde impossible ({label}) : {error}"))
             .ok()
+    }
+
+    pub fn ledger(&self) -> std::sync::MutexGuard<'_, private::Ledger> {
+        self.ledger.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Notes what the messages of a conversation already hold.
+    pub fn recall(&self, session: &crate::sessions::Session) {
+        let read = private::Ledger::of(self, session);
+        *self.ledger() = read;
     }
 
     fn provides(&self, requirement: Requires) -> bool {
@@ -259,6 +274,27 @@ pub struct Assessment {
     pub risk: Risk,
     pub summary: String,
     pub invalid: Option<String>,
+    /// Why it needs the user, in their words. None for what goes alone.
+    pub why: Option<String>,
+}
+
+/// What « Toujours autoriser » may cover for a call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rules {
+    /// This very call.
+    pub exact: AllowRule,
+    /// The kinds of commands it is made of: together, they cover it too.
+    pub kinds: Vec<AllowRule>,
+}
+
+impl Rules {
+    /// The one the button gives: the kind when there is only one.
+    pub fn offered(&self) -> &AllowRule {
+        match self.kinds.as_slice() {
+            [kind] => kind,
+            _ => &self.exact,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -364,33 +400,37 @@ impl ToolRegistry {
     /// Resolves the paths of a call and describes it, before any approval.
     pub fn assess(ctx: &ToolContext, name: &str, args: &Value) -> Assessment {
         if let Some(tool) = ctx.mcp_tool(name) {
-            return assess_mcp(tool);
+            return assess_mcp(tool, args);
         }
         let Some(spec) = Self::find(name) else {
             return Assessment {
                 risk: Risk::Shell,
                 summary: name.to_string(),
                 invalid: Some(format!("outil inconnu : {name}")),
+                why: None,
             };
         };
         let paths = resolve_paths(ctx, spec, args);
+        let risk = html_page(spec, args, &paths, call_risk(ctx, spec, args));
         Assessment {
-            risk: html_page(spec, args, &paths, call_risk(ctx, spec, args)),
+            risk,
             summary: summarize(spec, args, &paths),
+            why: why(ctx, spec, args, risk),
             invalid: paths.invalid,
         }
     }
 
-    /// What « Toujours autoriser » would cover for this call: the command, the
+    /// What « Toujours autoriser » may cover for this call: the command, the
     /// site, or the tool. None for what is asked each time: a deletion,
-    /// a command that holds a key.
-    pub fn allow_rule(ctx: &ToolContext, name: &str, args: &Value, assessment: &Assessment) -> Option<AllowRule> {
-        if assessment.invalid.is_some() || assessment.risk == Risk::Destructive {
+    /// what holds a key.
+    pub fn rules(ctx: &ToolContext, name: &str, args: &Value, assessment: &Assessment) -> Option<Rules> {
+        if assessment.invalid.is_some() || assessment.risk == Risk::Destructive || private::has_key(&args.to_string()) {
             return None;
         }
-        let tool = name.to_string();
+        let rule = |target: String, folder: String, label: String| AllowRule { tool: name.to_string(), target, folder, label };
+        let alone = |exact: AllowRule| Some(Rules { exact, kinds: Vec::new() });
         if ctx.mcp_tool(name).is_some() {
-            return Some(AllowRule { tool, label: assessment.summary.clone(), ..Default::default() });
+            return alone(rule(String::new(), String::new(), assessment.summary.clone()));
         }
         let spec = Self::find(name)?;
         let action = args["action"].as_str().unwrap_or_default();
@@ -398,26 +438,38 @@ impl ToolRegistry {
             Ok(url) if matches!(url.scheme(), "http" | "https") => url.origin().ascii_serialization(),
             _ => "les fichiers locaux".to_string(),
         };
-        let mut folder = String::new();
-        if assessment.risk == Risk::Shell {
-            let cwd = ctx.guard.resolve(&str_or(args, "cwd", ".")).ok()?;
-            folder = cwd.path.to_string_lossy().to_string();
-        }
-        let (target, label) = match name {
-            "run_command" => {
-                // The whole command, never its beginning: « git push » must not
-                // open the way to « git push --force », nor to « && … ».
-                let command = args["command"].as_str()?.trim();
-                if command.is_empty() || crate::redact::secrets(command) != command {
-                    return None;
-                }
-                (command.to_string(), format!("la commande « {} »", truncate_chars(command, 80).0))
+        if name == "run_command" {
+            // The whole command, never its beginning: « git push » must not
+            // open the way to « git push --force », nor to « && … ».
+            let command = args["command"].as_str()?.trim();
+            if command.is_empty() || crate::redact::secrets(command) != command {
+                return None;
             }
+            let folder = command_folder(ctx, args)?.to_string_lossy().to_string();
+            // The ellipsis tells a kind from the command of the same name.
+            let kind = |(kind, folder): (String, PathBuf)| rule(format!("{kind} …"), folder.to_string_lossy().to_string(), format!("les commandes « {kind} … »"));
+            return Some(Rules {
+                exact: rule(command.to_string(), folder, format!("la commande « {} »", truncate_chars(command, 80).0)),
+                kinds: judged(ctx, args)?.families.unwrap_or_default().into_iter().map(kind).collect(),
+            });
+        }
+        if let Some((path, _)) = apart(ctx, name, args, assessment.risk) {
+            let label = format!("« {} » sur {}", spec.title, ctx.guard.pretty(&path));
+            // Two files, two questions: the rule would only name one.
+            return (action_paths(ctx, name, args).len() == 1).then(|| Rules { exact: rule(path.to_string_lossy().to_string(), String::new(), label), kinds: Vec::new() });
+        }
+        let folder = match assessment.risk {
+            Risk::Shell => command_folder(ctx, args)?.to_string_lossy().to_string(),
+            // What changes files is allowed for this project.
+            Risk::Write if !spec.paths.is_empty() => ctx.guard.workspace.to_string_lossy().to_string(),
+            _ => String::new(),
+        };
+        let (target, label) = match name {
             "http_request" => {
                 let target = format!("{} {}", str_or(args, "method", "GET").to_uppercase(), site(args["url"].as_str()?));
                 (target.clone(), format!("les requêtes {target}"))
             }
-            "browse" | "download_file" => {
+            "browse" | "download_file" | "fetch_url" => {
                 let target = site(args["url"].as_str()?);
                 (target.clone(), format!("« {} » sur {target}", spec.title))
             }
@@ -432,7 +484,7 @@ impl ToolRegistry {
             _ if !action.is_empty() => (action.to_string(), format!("« {} : {action} »", spec.title)),
             _ => (String::new(), format!("le tool « {} » ({name})", spec.title)),
         };
-        Some(AllowRule { tool, target, folder, label })
+        alone(rule(target, folder, label))
     }
 
     pub async fn execute(
@@ -479,6 +531,11 @@ fn call_risk(ctx: &ToolContext, spec: &ToolSpec, args: &Value) -> Risk {
         "mcp_manage" if action == "test" => Risk::Network,
         "http_request" if matches!(str_or(args, "method", "GET").to_uppercase().as_str(), "GET" | "HEAD") => Risk::Network,
         "browser_session" if browser_session::looks(action) => Risk::Read,
+        "run_command" => match judged(ctx, args).map(|verdict| verdict.level) {
+            Some(consent::Level::Reads) => Risk::Read,
+            Some(consent::Level::Destroys) => Risk::Destructive,
+            _ => Risk::Shell,
+        },
         // A picture of whatever is open: ask first, as screenshot does.
         "computer" if computer::looks(action) => Risk::Write,
         "code_navigation" if action == "rename" => Risk::Write,
@@ -498,12 +555,78 @@ fn lsp_to_start(ctx: &ToolContext, path: &std::path::Path) -> bool {
 
 /// Configured by the user, but its effects are unknown: anything not
 /// declared read-only is treated as a write.
-fn assess_mcp(tool: &crate::mcp::McpTool) -> Assessment {
+fn assess_mcp(tool: &crate::mcp::McpTool, args: &Value) -> Assessment {
+    let why = if private::has_key(&args.to_string()) {
+        Some("Cet appel contient ce qui ressemble à une clé.".into())
+    } else {
+        (!tool.read_only).then(|| format!("« {} » n'est pas annoncé comme une simple lecture par son serveur.", tool.tool))
+    };
     Assessment {
         risk: if tool.read_only { Risk::Network } else { Risk::Write },
         summary: format!("{} › {}", tool.server, tool.tool),
         invalid: None,
+        why,
     }
+}
+
+/// The folder a command runs in; None when the guard refuses it.
+fn command_folder(ctx: &ToolContext, args: &Value) -> Option<PathBuf> {
+    ctx.guard.resolve(&str_or(args, "cwd", ".")).ok().map(|cwd| cwd.path)
+}
+
+fn judged(ctx: &ToolContext, args: &Value) -> Option<consent::Verdict> {
+    Some(consent::judge(ctx, args["command"].as_str()?, &command_folder(ctx, args)?))
+}
+
+/// The file among those a call names that a rule for the whole project does
+/// not cover, and why.
+fn apart(ctx: &ToolContext, name: &str, args: &Value, risk: Risk) -> Option<(PathBuf, String)> {
+    action_paths(ctx, name, args).into_iter().find_map(|path| {
+        let inside = path.strip_prefix(&ctx.guard.workspace).ok();
+        let why = if private::holds_keys(&path) {
+            private::reason(&ctx.guard.pretty(&path))
+        } else if !risk.mutates() {
+            return None;
+        } else if inside.is_none() {
+            "Ce fichier est en dehors du projet.".to_string()
+        } else if inside.is_some_and(|path| path.components().any(|part| part.as_os_str() == ".git")) {
+            "Git peut exécuter ce qui est écrit dans ce dossier.".to_string()
+        } else {
+            return None;
+        };
+        Some((path, why))
+    })
+}
+
+/// Why a call needs the user in the default mode. None for what goes alone.
+fn why(ctx: &ToolContext, spec: &ToolSpec, args: &Value, risk: Risk) -> Option<String> {
+    if spec.name == "run_command" {
+        return match judged(ctx, args) {
+            Some(verdict) => verdict.why,
+            None => Some("Agion n'a pas pu lire cette commande.".into()),
+        };
+    }
+    if matches!(spec.name, "web_search" | "fetch_url" | "http_request" | "browse" | "download_file" | "browser_session") {
+        if let Some(why) = private::leaves(ctx, args) {
+            return Some(why);
+        }
+    }
+    if let Some((_, why)) = apart(ctx, spec.name, args, risk) {
+        return Some(why);
+    }
+    let why = match (spec.name, risk) {
+        (_, Risk::Read | Risk::Network) => return None,
+        (_, Risk::Destructive) => "Elle supprime des fichiers.",
+        ("run_python", _) if ctx.sandbox_enabled && crate::sandbox::available() => "Ce script peut modifier les fichiers du projet.",
+        ("run_python", _) => "Ce script peut lire et modifier tes fichiers, sans bac à sable pour le retenir.",
+        ("diagnostics" | "code_navigation" | "inspect_artifact", _) => "Cela exécute du code du projet.",
+        ("write_file" | "edit_file" | "apply_patch" | "make_dir" | "move_path" | "office_create" | "office_edit", _) => "Elle modifie le projet. Tu pourras revenir en arrière.",
+        ("browse" | "browser_session", _) => "Cette page s'ouvre et agit dans un navigateur, sur ton ordinateur.",
+        ("http_request", _) => "Cette requête peut modifier des données sur ce site.",
+        ("computer" | "screenshot", _) => "L'agent voit tout ce qui est ouvert à l'écran.",
+        _ => "Cette action change quelque chose sur ton ordinateur.",
+    };
+    Some(why.into())
 }
 
 /// Path arguments of a call, as the guard sees them.
@@ -784,6 +907,7 @@ pub(crate) fn test_context(dir: &std::path::Path) -> ToolContext {
         user: true,
         session: String::new(),
         mcp: Default::default(),
+        ledger: Default::default(),
     }
 }
 

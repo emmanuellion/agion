@@ -224,6 +224,7 @@ pub async fn run_agent(
     let (background, started) = background::Background::new();
     let mut run = Run::new(host, client, &alone, data_dir, resource_dir, mode, mcp);
     run.tools.session = session.id.clone();
+    run.tools.recall(session);
     let current = cfg.model.active().filter(|_| cfg.model.provider == ModelProvider::Api);
     let current = current.map_or("le modèle local", |profile| &profile.model);
     // In what is checked, then in what is sent.
@@ -661,6 +662,7 @@ impl<'a> Run<'a> {
             return false;
         }
         for message in messages {
+            self.tools.ledger().hear(message.content.as_deref().unwrap_or_default());
             session.messages.push(message.clone());
             self.host.emit(AgentEvent::Message {
                 session_id: session.id.clone(),

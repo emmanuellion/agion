@@ -57,11 +57,7 @@ impl<'a> Run<'a> {
             args: args.clone(),
             risk: assessment.risk,
             summary: assessment.summary.clone(),
-            reason: format!(
-                "L'outil {} ({}) attend ton accord.",
-                call.function.name,
-                assessment.risk.label()
-            ),
+            reason: assessment.why.clone().unwrap_or_else(|| "Chaque action attend ton accord dans ce mode.".into()),
             always,
         }, Vec::new())
         .await

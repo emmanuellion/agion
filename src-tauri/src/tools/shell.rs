@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
-use super::{str_arg, str_or, u64_or, ToolContext};
+use super::{consent, str_arg, str_or, u64_or, ToolContext};
 use crate::context::cut_middle;
 
 /// A batch reads `%` its own way: `git log --format="%H %s"` would lose its
@@ -92,9 +92,10 @@ fn process(ctx: &ToolContext, command: &str, cwd: &std::path::Path, bash: bool) 
     if let Some(program) = crate::sandbox::git_bash().filter(|_| bash) {
         return crate::sandbox::bash_command(program, command);
     }
-    let _ = bash;
     let writable = crate::sandbox::writable(cwd, &ctx.guard.workspace);
-    crate::sandbox::shell_command(command, writable, &ctx.data_dir, ctx.sandbox_enabled)
+    // What the user did not have to approve is held tighter.
+    let strict = bash && consent::judge(ctx, command, cwd).level <= consent::Level::Checks;
+    crate::sandbox::shell_command(command, writable, &ctx.data_dir, ctx.sandbox_enabled, strict)
 }
 
 pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
@@ -118,7 +119,8 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
 
     // A shell command can modify many files; snapshot the workspace so the
     // global undo can restore the whole operation (bounded by backup limits).
-    let _watched = ctx.watch(crate::backup::SHELL);
+    let reads = consent::judge(ctx, &command, &cwd.path).level == consent::Level::Reads;
+    let _watched = if reads { None } else { ctx.watch(crate::backup::SHELL) };
 
     execute(ctx, &command, &cwd.path, timeout_secs, true).await
 }

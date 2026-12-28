@@ -416,8 +416,12 @@ async fn the_users_rules_hold_for_claude_code() {
         cfg
     };
     let is = |(behavior, shown): (String, usize), expected: (&str, usize)| assert_eq!((behavior.as_str(), shown), expected);
-    is(decided(cfg.clone(), "Bash", command.clone(), true).await, ("allow", 1));
-    is(decided(cfg.clone(), "Bash", command.clone(), false).await, ("deny", 1));
+    // Agion's sandbox does not hold it: the checks of the project ask, on or off.
+    for sandbox in [true, false] {
+        let cfg = set(&|cfg| cfg.agent.sandbox_enabled = sandbox);
+        is(decided(cfg.clone(), "Bash", command.clone(), true).await, ("allow", 1));
+        is(decided(cfg, "Bash", command.clone(), false).await, ("deny", 1));
+    }
     let auto = set(&|cfg| (cfg.agent.approval_mode, cfg.agent.sandbox_enabled) = (ApprovalMode::AutoAll, false));
     is(decided(auto.clone(), "Bash", command.clone(), false).await, ("allow", 0));
     // The sandbox does not hold it, but « Sans validation » keeps its word.

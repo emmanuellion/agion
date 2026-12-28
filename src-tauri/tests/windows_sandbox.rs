@@ -26,6 +26,7 @@ fn ctx(workspace: &Path, data_dir: &Path, resource_dir: PathBuf) -> ToolContext 
         user: true,
         session: String::new(),
         mcp: Default::default(),
+        ledger: Default::default(),
     }
 }
 

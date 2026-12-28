@@ -442,7 +442,7 @@ pub struct AllowRule {
 impl AllowRule {
     /// Whether this rule was given for the same thing, however it is worded.
     pub fn covers(&self, other: &Self) -> bool {
-        (&self.tool, &self.target, &self.folder) == (&other.tool, &other.target, &other.folder)
+        (&self.tool, &self.target) == (&other.tool, &other.target) && (self.folder.is_empty() || self.folder == other.folder)
     }
 }
 

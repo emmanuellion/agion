@@ -113,6 +113,23 @@ test("the card takes the focus on Refuser, and Escape inside it refuses", () => 
   expect(onDecision).toHaveBeenCalledWith(false);
 });
 
+test("the reason is shown, in red only for what does not come back", () => {
+  const card = (risk: string, reason: string) => (
+    <ApprovalCard
+      request={{ ...request("run_command", { command: "x" }), risk, reason } as ApprovalRequest}
+      onDecision={() => {}}
+      onAlways={() => {}}
+    />
+  );
+  const { rerender } = render(card("shell", "Elle peut modifier des fichiers."));
+  expect(screen.getByText("Elle peut modifier des fichiers.").className).toBe("approval__note");
+  expect(screen.getByRole("button", { name: "Autoriser" }).className).toContain("primary");
+
+  rerender(card("destructive", "« rm » supprime."));
+  expect(screen.getByText("« rm » supprime.").className).toBe("approval__warning");
+  expect(screen.getByRole("button", { name: "Autoriser" }).className).toContain("danger");
+});
+
 test("Toujours autoriser says what it covers, and is absent when it is not offered", () => {
   const onAlways = vi.fn();
   const onDecision = vi.fn();

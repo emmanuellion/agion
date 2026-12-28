@@ -50,7 +50,7 @@ pub fn system_prompt(cfg: &Config, tools: &[Value], data_dir: &Path, mode: Mode)
     };
     let approval = match cfg.agent.approval_mode {
         ApprovalMode::AlwaysAsk => "l'utilisateur valide chaque appel d'outil",
-        ApprovalMode::AutoSafe => "l'utilisateur valide les écritures, suppressions et commandes",
+        ApprovalMode::AutoSafe => "l'utilisateur valide les écritures, les suppressions et les commandes qui changent quelque chose",
         ApprovalMode::AutoAll => "aucune validation, agis avec prudence",
     };
 

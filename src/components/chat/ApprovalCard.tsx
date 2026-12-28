@@ -182,7 +182,8 @@ function CallCard({
   onAlways: (rule: AllowRule) => void;
 }) {
   const always = request.always;
-  const sensitive = request.risk === "destructive" || request.risk === "shell";
+  // Red for what does not come back, and only for that: a colour seen on every call says nothing.
+  const sensitive = request.risk === "destructive";
   const refuse = useRef<HTMLButtonElement>(null);
   // Always Refuse: an Enter meant for the composer must not approve. Each new call takes it back.
   useEffect(() => refuse.current?.focus(), [request.call_id]);
@@ -193,6 +194,7 @@ function CallCard({
       role="alertdialog"
       aria-modal="false"
       aria-labelledby="approval-title"
+      aria-describedby={request.reason ? "approval-reason" : undefined}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.stopPropagation();
@@ -206,9 +208,9 @@ function CallCard({
         </p>
         <h2 id="approval-title">{request.summary}</h2>
         <Details request={request} />
-        {sensitive && (
-          <p className="approval__warning">
-            Cette action peut modifier ou supprimer des fichiers. Vérifie la cible avant d'accepter.
+        {request.reason && (
+          <p id="approval-reason" className={sensitive ? "approval__warning" : "approval__note"}>
+            {request.reason}
           </p>
         )}
         {always && (

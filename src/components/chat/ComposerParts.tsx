@@ -49,7 +49,7 @@ const APPROVALS: Array<MenuItem<ApprovalMode> & { short: string }> = [
     short: "Valider les modifs",
     label: "Valider les modifications",
     description:
-      "Lectures et recherches libres. Écritures, suppressions et commandes attendent ton accord.",
+      "Lectures, recherches et tests dans le sandbox partent seuls. Le reste attend ton accord.",
   },
   {
     id: "always_ask",

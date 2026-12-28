@@ -195,8 +195,11 @@ fn quote(path: &Path) -> String {
 /// folder and temporary directories. Network is denied for sandboxed Python/shell.
 /// The rest of data_dir (config.json, python-env, sessions) stays read-only:
 /// sandboxed code must not rewrite the settings; python_setup runs unsandboxed.
+///
+/// `strict` for what nobody approved: it cannot ask another program to act in
+/// its place, nor leave code for git to run later.
 #[cfg(target_os = "macos")]
-pub fn profile(workspace: &Path, data_dir: &Path) -> String {
+pub fn profile(workspace: &Path, data_dir: &Path, strict: bool) -> String {
     let mut writable: Vec<String> = vec![
         quote(workspace),
         quote(&scratch_dir(data_dir)),
@@ -218,8 +221,16 @@ pub fn profile(workspace: &Path, data_dir: &Path) -> String {
         .map(|path| format!("(subpath \"{path}\")"))
         .collect::<Vec<_>>()
         .join(" ");
+    let more = if strict {
+        let git = quote(&workspace.join(".git"));
+        format!(
+            "(deny lsopen)\n(deny appleevent-send)\n(deny job-creation)\n(deny user-preference-write)\n(deny file-write* (subpath \"{git}/hooks\") (literal \"{git}/config\"))\n"
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n(allow file-write* {allow})\n"
+        "(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n(allow file-write* {allow})\n{more}"
     )
 }
 
@@ -235,7 +246,7 @@ pub fn python_command(
         let mut command = tokio::process::Command::new("/usr/bin/sandbox-exec");
         command
             .arg("-p")
-            .arg(profile(workspace, data_dir))
+            .arg(profile(workspace, data_dir, false))
             .arg("--")
             .arg(program)
             .args(prefix);
@@ -266,11 +277,12 @@ pub fn shell_command(
     workspace: &Path,
     data_dir: &Path,
     enabled: bool,
+    strict: bool,
 ) -> tokio::process::Command {
     if enabled && available() {
         let mut cmd = tokio::process::Command::new("/usr/bin/sandbox-exec");
         cmd.arg("-p")
-            .arg(profile(workspace, data_dir))
+            .arg(profile(workspace, data_dir, strict))
             .arg("--")
             .arg("/bin/sh")
             .arg("-c")
@@ -289,6 +301,7 @@ pub fn shell_command(
     _workspace: &Path,
     _data_dir: &Path,
     _enabled: bool,
+    _strict: bool,
 ) -> tokio::process::Command {
     #[cfg(windows)]
     {
@@ -482,14 +495,14 @@ mod tests {
     #[tokio::test]
     async fn cmd_keeps_the_quotes_of_the_command() {
         let dir = std::env::temp_dir();
-        let output = shell_command(r#"echo "a b""#, &dir, &dir, false)
+        let output = shell_command(r#"echo "a b""#, &dir, &dir, false, false)
             .output()
             .await
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), r#""a b""#);
         // Starting with a quote too, as the path of a program does.
         let quoted = r#""%SystemRoot%\System32\cmd.exe" /C echo "c d""#;
-        let output = shell_command(quoted, &dir, &dir, false).output().await.unwrap();
+        let output = shell_command(quoted, &dir, &dir, false, false).output().await.unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), r#""c d""#);
     }
 
@@ -498,10 +511,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn profile_allows_workspace_and_denies_network() {
-        let text = profile(
-            Path::new("/tmp/agion-workspace"),
-            Path::new("/tmp/agion-data"),
-        );
+        let text = profile(Path::new("/tmp/agion-workspace"), Path::new("/tmp/agion-data"), false);
         assert!(text.contains("/tmp/agion-workspace"));
         assert!(text.contains("(subpath \"/tmp/agion-data/python-runs\")"));
         assert!(!text.contains("(subpath \"/tmp/agion-data\")"));
@@ -509,5 +519,26 @@ mod tests {
         assert!(text.contains(&quote(&tmp)));
         assert!(text.contains("(deny network*)"));
         assert!(text.contains("(deny file-write*)"));
+        assert!(!text.contains(".git/hooks"));
+    }
+
+    /// What nobody approved: it may write in the project, and nothing it
+    /// leaves there or asks of another program runs outside of the sandbox.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_strict_profile_keeps_a_command_from_reaching_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = crate::security::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(folder.join(".git/hooks")).unwrap();
+        let run = |command: &'static str| {
+            let folder = folder.clone();
+            async move { shell_command(command, &folder, &folder, true, true).current_dir(&folder).output().await.unwrap().status.success() }
+        };
+        assert!(run("echo x > a.txt && cat a.txt").await);
+        assert!(!run("echo x > .git/hooks/pre-commit").await);
+        assert!(!run("echo x > .git/config").await);
+        assert!(!run("mv .git/hooks .git/other").await);
+        assert!(!run("defaults write com.agion.test x 1").await);
+        assert!(!run("open -g -a Finder").await);
     }
 }
