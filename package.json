@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.3.0",
   "type": "module",
-  "description": "Agion — assistant local propulsé par Olala (llama.cpp)",
+  "description": "Agent de code et de bureau qui montre la preuve de ce qu'il dit",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

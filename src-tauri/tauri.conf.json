@@ -31,8 +31,8 @@
     "active": true,
     "targets": "all",
     "category": "Productivity",
-    "shortDescription": "Assistant local propulsé par Olala",
-    "longDescription": "Agion lance un modèle Olala en local (llama.cpp) et lui connecte des outils de fichiers, de recherche web et de commandes, avec un système d'approbation.",
+    "shortDescription": "Agent de code et de bureau qui montre la preuve de ce qu'il dit",
+    "longDescription": "Agion lit et modifie tes fichiers, lance des commandes et cherche sur le web avec le modèle de ton choix : sur ton ordinateur, par API ou avec Claude Code, Codex et d'autres agents. Il vérifie dans son journal ce que l'agent dit avoir testé, et demande ton accord pour ce qui compte.",
     "copyright": "MIT",
     "icon": [
       "icons/32x32.png",

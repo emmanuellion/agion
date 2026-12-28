@@ -13,7 +13,8 @@ use crate::sandbox::Tree;
 
 /// Output kept per job: the latest characters, enough for logs and errors.
 const KEEP: usize = 20_000;
-const MAX_RUNNING: usize = 6;
+/// The tests share one table.
+const MAX_RUNNING: usize = if cfg!(test) { 100 } else { 6 };
 /// Finished jobs kept for command_status; older ones are dropped.
 const KEEP_FINISHED: usize = 20;
 

@@ -187,12 +187,16 @@ Chacun se désactive dans **Réglages, Tools**. Ils sont déclarés dans
 
 ## Sécurité
 
-- **Trois modes de validation** : tout demander, valider les modifications ou tout
-  autoriser. « Toujours autoriser » retient une commande, un site ou un tool.
+- **Trois modes de validation** : tout valider, valider les modifications ou sans validation.
+  Par défaut, lire et chercher ne demandent rien, les tests du projet partent seuls quand la
+  sandbox les retient, et chaque demande dit pourquoi elle est là. Lire un fichier de clés
+  demande aussi, et une suppression demande à chaque fois.
 - **Portée** : l'agent part du dossier choisi et peut atteindre le reste de l'ordinateur.
   Le **Mode restreint** confine ses tools de fichiers au dossier.
-- **Sandbox** pour Python et le shell : Seatbelt sur macOS, AppContainer sur Windows (à
-  activer). Écritures limitées, réseau bloqué.
+- **Sandbox** pour Python, le shell et les hooks : Seatbelt sur macOS, AppContainer sur
+  Windows (à activer). Écritures limitées, réseau bloqué. Sur macOS, Claude Code et Codex
+  peuvent garder leurs commandes dans la leur (à activer).
+- **Clés et jetons chiffrés** par le trousseau de macOS ou la session Windows.
 - **Web** : les adresses locales et privées sont refusées, sauf un serveur que l'agent a
   lancé lui-même. Une liste de domaines permis est possible.
 - **Journaux locaux** : `audit.jsonl` pour les actions, `calls/` pour les appels au model,
@@ -200,10 +204,9 @@ Chacun se désactive dans **Réglages, Tools**. Ils sont déclarés dans
 
 À savoir avant de t'en servir :
 
-- Les clés d'API et les jetons MCP sont enregistrés **en clair** dans le dossier de l'app.
-  Utilise des clés dédiées.
-- Les serveurs MCP et les hooks tournent avec tes droits, hors sandbox.
-- En mode « tout autoriser », et pour une tâche planifiée réglée ainsi, l'agent agit seul.
+- Les serveurs MCP et les sites lancés par l'agent tournent avec tes droits, hors sandbox.
+- La sandbox limite l'écriture et le réseau, pas la lecture.
+- En mode « Sans validation », et pour une tâche planifiée réglée ainsi, l'agent agit seul.
 
 Détails : [SECURITY.md](SECURITY.md).
 

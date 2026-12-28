@@ -93,9 +93,11 @@ lancer l'application par défaut.
 
 ## Sécurité
 
-`run_python` exécute du code arbitraire. Chaque appel demande une approbation
-(sauf en mode **Tout autoriser**). Python n'est pas sandboxé : il peut accéder
-aux fichiers auxquels ton utilisateur a accès. Relis le code avant d'approuver.
+`run_python` exécute du code écrit par le modèle. Chaque appel demande ton accord, sauf en
+mode **Sans validation** ou si tu l'as toujours autorisé dans ce dossier. Avec le bac à
+sable (actif au départ sur macOS, à activer sur Windows), le script n'a pas de réseau et
+n'écrit que dans le dossier de travail et les dossiers temporaires, mais il peut lire tes
+autres fichiers. Sans lui, il a tous tes droits : relis le code avant d'accepter.
 
 ## Vérification
 

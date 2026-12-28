@@ -1,17 +1,17 @@
 # Sécurité d'Agion
 
-Cette page décrit le modèle de menace de la version 0.1 et les limites à connaître avant de laisser un modèle local agir sur ton ordinateur.
+Cette page décrit ce qu'Agion fait pour protéger ton ordinateur, et ses limites. Elle suit le code de la branche où elle se trouve. À lire avant de laisser un modèle agir seul.
 
 ## Modèle de confiance
 
 Agion relie quatre acteurs :
 
-1. **L'utilisateur** — décide du dossier de travail, des approbations et des réglages.
-2. **Le modèle Olala** — génère du texte et des appels d'outils ; il n'est pas digne de confiance.
-3. **Les contenus web** — pages et extraits de recherche ; hostiles par défaut (prompt injection).
-4. **Le système** — fichiers, processus, réseau local de l'utilisateur.
+1. **L'utilisateur** : décide du dossier de travail, des validations et des réglages.
+2. **Le modèle**, local ou en ligne, et l'agent de l'ordinateur qui le porte (Claude Code, Codex et les autres) : ils écrivent du texte et demandent des actions ; ils ne sont pas dignes de confiance.
+3. **Les contenus lus** : pages web, résultats de recherche, fichiers d'un projet, réponses d'un serveur MCP ; hostiles par défaut (prompt injection).
+4. **Le système** : fichiers, processus, réseau local de l'utilisateur.
 
-Le modèle et le web sont traités comme **non fiables**. Toutes les actions passent par le backend Rust, jamais directement par la WebView.
+Toutes les actions passent par le backend Rust, jamais directement par la WebView.
 
 ## Contrôles implémentés
 
@@ -29,25 +29,40 @@ Le modèle et le web sont traités comme **non fiables**. Toutes les actions pas
 
 ### Approbations
 
-Trois modes (`auto_safe` par défaut) :
+Trois modes. Le mode par défaut, « Valider les modifications », demande un accord là où il y a quelque chose à décider, et dit pourquoi.
 
-| Action | Tout demander | Sûr | Tout autoriser |
+| Action | Tout valider | Valider les modifications (défaut) | Sans validation |
 |---|---|---|---|
-| Lecture locale | demande | auto | auto |
-| Recherche / lecture web | demande | auto | auto |
-| Écriture, déplacement, création | demande | **demande** | auto |
-| Suppression | demande | **demande** | auto |
-| Commande shell | demande | **demande** | auto |
+| Lire un fichier, chercher | demande | seul | seul |
+| Lire un fichier qui contient d'habitude des clés (`.env`, `~/.ssh`…) | demande | **demande** | seul |
+| Recherche et lecture web | demande | seul, mais **demande** pour une nouvelle adresse si la conversation a lu des clés | seul |
+| Écrire, déplacer, créer | demande | **demande** | seul |
+| Commande qui ne fait que lire (`git log`, `ls`) | demande | seul | seul |
+| Tests, types et build du projet | demande | seul **si le bac à sable les retient**, sinon **demande** | seul |
+| Autre commande, Python | demande | **demande** | seul |
+| Suppression | demande | **demande à chaque fois** | seul |
 
-Une approbation vaut pour **un seul appel**, sauf « Toujours autoriser », qui enregistre une règle dans `config.json` :
+Une commande qu'Agion ne sait pas lire en entier demande toujours. Un accord vaut pour **un seul appel**, sauf « Toujours autoriser », qui enregistre une règle dans `config.json` :
 
-- une commande : son texte exact, dans le même dossier. Rien n'est accepté sur son début, donc ni `&& …` ni une option ajoutée ;
+- une commande : son genre (`npm install`) dans ce dossier quand Agion l'a lue en entier, sinon son texte exact ;
 - une requête ou une page : la méthode ou l'action, et l'origine exacte (schéma, domaine, port) ;
-- un autre outil : toutes ses actions du même genre.
+- un fichier de clés, ou hors du projet : ce fichier seulement ;
+- un autre outil : ses actions du même genre dans le projet.
 
-Un chemin hors de l'espace de travail suit les mêmes règles que les autres : en mode sûr, le lire ne demande rien. Une suppression et une commande qui contient une clé demandent un accord à chaque fois. Les règles ne servent qu'en mode sûr, tâches planifiées et sous-agents compris. Toujours autoriser Python revient à laisser l'agent exécuter tout code dans ce dossier, dans les limites du bac à sable s'il est actif.
+Aucune règle durable n'est proposée pour une suppression ni pour un appel qui contient une clé. Les règles ne servent que dans le mode par défaut, tâches planifiées et sous-agents compris. Une demande expire après 300 s et s'annule si l'utilisateur arrête l'agent.
 
-Une approbation expire après 300 s et est annulée si l'utilisateur arrête la génération.
+### Bac à sable
+
+Il retient ce que l'agent d'Agion lance : commandes, Python et hooks.
+
+| | macOS | Windows | Linux |
+|---|---|---|---|
+| Technique | Seatbelt | AppContainer | aucun |
+| Au départ | actif | coupé | |
+
+- Réseau coupé. Écriture limitée au dossier de travail, aux dossiers temporaires et aux caches des outils de build.
+- Hors du bac à sable : les serveurs MCP, les sites lancés par l'agent, le terminal, l'aperçu dans le navigateur et la fenêtre d'Agion elle-même.
+- **Claude Code, Codex et les autres agents de l'ordinateur ne sont pas dans ce bac à sable.** Sur macOS, un réglage de Permissions, coupé au départ, demande à Claude Code et à Codex d'utiliser le leur : leurs commandes n'écrivent alors que dans le dossier de travail et les dossiers temporaires. En sortir demande un accord à chaque fois, et c'est refusé en mode « Sans validation ». Command Code, Gemini CLI, OpenCode et Cursor n'en ont pas.
 
 ### Réseau
 
@@ -68,15 +83,9 @@ Une approbation expire après 300 s et est annulée si l'utilisateur arrête la 
 - Les liens externes sont ouverts par le plugin `opener`, pas dans la WebView.
 - Une CSP restrictive autorise uniquement les ressources locales, l'IPC Tauri et le HMR de développement ; aucun script distant n'est chargé.
 
-### Import du modèle
+### Import du modèle local
 
-- Le modèle trouvé à côté de l'installateur est importé par **lien physique**
-  (ou copie si le volume diffère) dans les données d'Agion.
-- Le chemin d'origine est remplacé par le chemin importé ; supprimer le dossier
-  de distribution ne casse pas l'app.
-- Les poids Olala ne sont pas inclus dans le dépôt source. Leur redistribution
-  est soumise à leur propre licence ; l'utilisateur qui construit le zip doit
-  vérifier qu'il a le droit de les partager.
+Un fichier `.gguf` trouvé à côté de l'installateur est relié (ou copié si le volume diffère) dans les données d'Agion. Les poids Olala ne sont pas dans le dépôt : leur redistribution suit leur propre licence.
 
 ### Journal d'audit
 
@@ -97,7 +106,13 @@ Les arguments complets ne sont pas journalisés (seulement le résumé et une so
 
 ### Secrets
 
-- Les clés Brave/Tavily sont stockées dans `config.json`, permissions `0600` sur Unix.
+- Les clés des providers, de la recherche web, du téléphone et des serveurs MCP sont chiffrées dans les fichiers d'Agion.
+  - macOS : AES-256-GCM, avec une clé tirée au hasard et gardée dans le trousseau de session.
+  - Windows : DPAPI, lié à la session Windows de l'utilisateur.
+  - Linux, et version de développement sur tous les systèmes : en clair, dans un fichier que seul l'utilisateur peut lire (`0600`).
+- Si le système refuse d'ouvrir une clé, elle reste chiffrée, la requête ne part pas et Agion le dit.
+- Limite : un programme lancé avec tes droits peut demander la même clé au système. Le chiffrement protège une copie, une sauvegarde ou un envoi par erreur du fichier, pas un ordinateur déjà compromis.
+- Une ancienne copie de `config.json`, d'avant le chiffrement, peut rester dans tes sauvegardes : change les clés qui comptent.
 - Aucun secret n'est transmis à la WebView au-delà du formulaire de réglages.
 - Aucune télémétrie. Hors des outils web, des serveurs MCP et du modèle en ligne que tu as configurés, le seul appel réseau est la recherche d'une nouvelle version sur GitHub (Réglages, Général pour la couper). Il n'envoie aucune donnée de l'utilisateur.
 
@@ -105,7 +120,7 @@ Les arguments complets ne sont pas journalisés (seulement le résumé et une so
 
 - Seules les commandes saisies dans les réglages sont lancées, jamais celles d'un plugin ou d'un fichier du projet.
 - Elles tournent sans accord, même si le shell de l'agent est désactivé, et dans le bac à sable quand il est actif. Un hook qui lance les tests ou les scripts du projet exécute donc du code que l'agent a pu écrire.
-- Un hook « Avant une action » passe avant la demande d'accord. S'il échoue, l'action n'a pas lieu, même en mode `auto_all`.
+- Un hook « Avant une action » passe avant la demande d'accord. S'il échoue, l'action n'a pas lieu, même en mode « Sans validation ».
 
 ### Téléphone
 
@@ -141,25 +156,25 @@ Les arguments complets ne sont pas journalisés (seulement le résumé et une so
 
 ## Limites connues
 
-- **Shell = privilèges utilisateur.** Si `run_command` est activé et approuvé, la commande peut tout faire (lire hors workspace, accéder au réseau, lancer un processus). Le « Mode restreint » ne s'applique qu'aux outils de fichiers.
-- **Prompt injection.** Une page web peut demander au modèle d'exécuter une action. Les approbations restent la dernière barrière ; en mode `auto_all`, il n'y en a plus.
+- **Shell = privilèges utilisateur.** Hors du bac à sable, une commande approuvée peut tout faire (lire hors du dossier, accéder au réseau, lancer un processus). Le « Mode restreint » ne s'applique qu'aux outils de fichiers.
+- **Prompt injection.** Une page web peut demander au modèle d'exécuter une action. Les approbations restent la dernière barrière ; en mode « Sans validation », il n'y en a plus.
 - **TOCTOU.** Un attaquant local pouvant modifier l'arborescence entre la validation et l'opération peut contourner le confinement. Ce n'est pas le modèle de menace principal (utilisateur unique).
 - **DNS rebinding.** La résolution est vérifiée avant la requête, mais une attaque DNS sophistiquée reste possible ; le résolveur du système n'est pas épinglé.
 - **Liens symboliques.** Les opérations de lecture/écriture suivent les liens (comportement POSIX) ; seules les suppressions agissent sur le lien.
 - **Fichiers binaires / encodages.** La lecture s'arrête sur les fichiers contenant des octets NUL ; les fichiers non UTF-8 sont lus en lossy.
-- **Clés API en clair.** Pas d'intégration trousseau macOS / Windows Credential Manager dans cette version.
-- **Applications non signées.** Les builds locaux ne sont ni signés ni notarisés ; Gatekeeper et SmartScreen peuvent avertir.
-- **Pas de bac à sable OS.** L'application tourne avec les droits de l'utilisateur, sans sandbox macOS ni AppContainer Windows.
+- **Clés au premier lancement d'une version non signée.** macOS demande à nouveau l'accès au trousseau après chaque nouvelle version tant que l'app n'a pas de certificat d'éditeur.
+- **Fichiers de clés reconnus à leur nom.** `cat *` peut en ouvrir un sans que son nom apparaisse ; la forme d'une clé dans le résultat est alors remarquée après coup, pas avant.
+- **Applications non signées.** Les installateurs n'ont pas de certificat d'éditeur : Gatekeeper et SmartScreen avertissent.
+- **Bac à sable partiel.** Il limite l'écriture et le réseau, pas la lecture : une commande retenue peut lire tes fichiers. Il ne couvre ni la fenêtre d'Agion, ni les serveurs MCP, ni, sauf réglage, les agents de l'ordinateur.
 - **Modèle non fiable.** Un petit modèle peut boucler, inventer des chemins ou mal interpréter une demande. Les garde-fous (cache d'appels identiques, répétition de réponse, dernière étape sans outils, nombre d'étapes) limitent les dégâts, mais ne remplacent pas la relecture des approbations.
 
 ## Recommandations
 
-1. Garde le mode **Sûr**, et active le **Mode restreint** si l'ordinateur contient des fichiers que le modèle ne doit pas lire.
-2. N'active **Tout autoriser** qu'avec le **Mode restreint** ou sur un ordinateur sans secret.
-3. N'active `run_command` que si tu as besoin de commandes, et relis chaque commande.
-4. Ne mets pas de clés API dans un dossier accessible à l'agent.
-5. Signe et notarise l'application avant de la distribuer.
+1. Garde **Valider les modifications**, et active le **Mode restreint** si l'ordinateur contient des fichiers que le modèle ne doit pas lire.
+2. Réserve **Sans validation** à un dossier que tu peux perdre, avec le bac à sable, sur un ordinateur sans secret.
+3. Lis la raison affichée dans chaque demande : c'est elle qui dit ce qui sort de l'ordinaire.
+4. Utilise des clés d'API dédiées à Agion, avec un plafond de dépense chez le provider.
 
 ## Signaler une vulnérabilité
 
-Ouvre une issue privée ou contacte le mainteneur du dépôt. Merci de ne pas publier de détails exploitables avant correction.
+Sur GitHub, onglet **Security**, bouton **Report a vulnerability** : le message reste privé. S'il n'est pas proposé, ouvre une issue qui demande un contact, sans donner de détail exploitable.
