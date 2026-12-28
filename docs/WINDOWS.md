@@ -113,8 +113,10 @@ npm run app:build
   Conséquences : syntaxe batch (`for %%i`), et `dir` / `cd` échouent
   (« Accès refusé ») car cmd interroge les dossiers parents. Utiliser
   `list_dir`, `for %%f in (*) do @echo %%f` ou Python.
-- L'installateur et l'application ne sont **pas signés**. SmartScreen peut
-  afficher un avertissement.
+- L'installateur et l'application ne sont **pas signés** tant que le secret
+  `WINDOWS_SIGN_COMMAND` n'est pas défini (voir « Signature des installateurs »
+  dans [ARCHITECTURE.md](ARCHITECTURE.md)). SmartScreen peut afficher un
+  avertissement.
 - Le build natif a été exécuté sur Windows 11 (installateurs NSIS et MSI,
   `llama-server.exe` statique, tests Rust dont le sandbox). Le cross-build
   Docker n'a pas été relancé après ces changements.

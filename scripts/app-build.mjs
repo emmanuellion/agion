@@ -24,8 +24,11 @@ if (process.platform === "darwin") {
 run(process.execPath, ["scripts/stage-python.mjs"]);
 // The files of the automatic update need the signing key: a build without it
 // makes the installers only.
-const update = process.env.TAURI_SIGNING_PRIVATE_KEY
-  ? ["--config", JSON.stringify({ bundle: { createUpdaterArtifacts: true } })]
-  : [];
-run(process.execPath, [tauri, "build", ...update, ...process.argv.slice(2)]);
+const bundle = {};
+if (process.env.TAURI_SIGNING_PRIVATE_KEY) bundle.createUpdaterArtifacts = true;
+// Any tool that signs a Windows program, « %1 » standing for the file.
+const signCommand = process.env.WINDOWS_SIGN_COMMAND;
+if (signCommand && process.platform === "win32") bundle.windows = { signCommand };
+const config = Object.keys(bundle).length > 0 ? ["--config", JSON.stringify({ bundle })] : [];
+run(process.execPath, [tauri, "build", ...config, ...process.argv.slice(2)]);
 if (process.platform === "darwin") run("sh", ["scripts/finalize-macos.sh"]);

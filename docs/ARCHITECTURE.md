@@ -336,6 +336,21 @@ Les mises à jour automatiques demandent le secret GitHub `TAURI_SIGNING_PRIVATE
 
 `scripts/app-build.mjs` ne crée les fichiers signés que si la clé est là. Sur macOS, `finalize-macos.sh` refait l'archive après la signature de l'app. Le travail `update` de `build.yml` réunit ensuite les signatures dans `latest.json` (`scripts/latest-json.mjs`).
 
+#### Signature des installateurs
+
+Cette clé-là prouve à Agion qu'une mise à jour vient bien de nous. Elle ne dit rien au système : pour que macOS et Windows ouvrent l'app sans avertissement, il faut en plus un certificat de chacun. Sans les secrets ci-dessous, la version sort quand même, avec une signature ad hoc sur macOS et aucune sous Windows.
+
+| Secret GitHub | Contenu |
+|---|---|
+| `MACOS_SIGN_IDENTITY` | Le nom du certificat : `Developer ID Application: Nom (ÉQUIPE)` |
+| `MACOS_CERTIFICATE`, `MACOS_CERTIFICATE_PASSWORD` | Ce certificat exporté en `.p12`, puis encodé en base64, et son mot de passe |
+| `MACOS_NOTARY_KEY`, `MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_ISSUER` | La clé App Store Connect (`.p8`) qui sert à la notarisation, son identifiant et celui de l'émetteur |
+| `WINDOWS_SIGN_COMMAND` | La commande qui signe un fichier, `%1` à la place de son chemin. `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` et `AZURE_TENANT_ID` lui sont transmis s'ils existent |
+
+Le certificat « Developer ID Application » demande un compte Apple Developer payant. Sur un Mac où il est déjà dans le trousseau, `MACOS_SIGN_IDENTITY="…" npm run app:build` suffit pour signer ; `MACOS_NOTARY_KEY` est alors le chemin du fichier `.p8`.
+
+`finalize-macos.sh` signe chaque programme de l'intérieur vers l'extérieur avec le hardened runtime, puis fait notariser l'app et le DMG. `Agion.entitlements` donne à l'app le micro et le pilotage d'autres apps par les commandes de l'agent. `Python.entitlements` laisse le Python embarqué charger les paquets que l'utilisateur ajoute, qui ne portent pas notre signature.
+
 ## Cross-build Windows
 
 Le `.exe` et l'installateur Windows sont produits depuis macOS sans machine
