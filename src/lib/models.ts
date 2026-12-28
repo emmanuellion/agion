@@ -24,6 +24,15 @@ export function isLocalUrl(url: string): boolean {
   }
 }
 
+/** Whether earlier thinking goes back to the model: same rule as Config::preserve_reasoning. */
+export const keepsReasoning = (profile: ApiProfile, agent: Config["agent"]): boolean =>
+  isLocalUrl(profile.base_url)
+    ? profile.keep_reasoning
+    : !profile.drop_reasoning &&
+      (agent.preserve_reasoning ||
+        profile.keep_reasoning ||
+        profile.model.toLowerCase().includes("deepseek"));
+
 /** Claude Code holds whole conversations: it does not serve the sub-agents. */
 export const isClaudeCode = (config: Config, id: string): boolean =>
   config.model.profiles.some((profile) => profile.id === id && profile.base_url === CLAUDE_CODE);

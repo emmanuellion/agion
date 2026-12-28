@@ -170,6 +170,12 @@ fn without_images(message: &Value) -> Value {
     message
 }
 
+fn without_reasoning(message: &Value) -> Value {
+    let mut message = message.clone();
+    message.as_object_mut().map(|fields| fields.remove("reasoning_content"));
+    message
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct AssistantTurn {
     pub content: Option<String>,
@@ -568,9 +574,21 @@ impl ChatClient {
         let images = !overflows(body) && !matches!(status, 401 | 402 | 403 | 408 | 429) && messages.iter().any(has_image);
         let leave_out = || self.rejected.lock().unwrap_or_else(|e| e.into_inner()).insert("images");
         images && body.to_lowercase().contains("image") && leave_out()
+            || self.drop_reasoning(status, body, messages)
             || self.drop_rejected(status, body, effort)
             // Refused without a reason: the images are the likeliest one left.
             || images && matches!(status, 400 | 404 | 415 | 422) && leave_out()
+    }
+
+    /// The service does not know the field. DeepSeek also names it, to ask for it.
+    fn drop_reasoning(&self, status: u16, body: &str, messages: &[Value]) -> bool {
+        matches!(status, 400 | 422)
+            && !self.local
+            && !self.messages
+            && body.contains("reasoning_content")
+            && !body.contains("passed back")
+            && messages.iter().any(|message| message.get("reasoning_content").is_some())
+            && self.rejected.lock().unwrap_or_else(|e| e.into_inner()).insert("reasoning_content")
     }
 
     fn drop_rejected_message(&self, body: &str) -> bool {
@@ -600,6 +618,9 @@ impl ChatClient {
             return messages::request(self.model.as_deref(), messages, tools, params, &rejected, &kept);
         }
         let mut body = json!({"messages": messages, "stream": true});
+        if rejected.contains("reasoning_content") {
+            body["messages"] = messages.iter().map(without_reasoning).collect();
+        }
         if !rejected.contains("stream_options") {
             body["stream_options"] = json!({"include_usage": true});
         }
@@ -733,6 +754,10 @@ impl ChatClient {
                 resp = send => resp.map_err(|e| LlmError::Http(e.to_string()))?,
                 _ = cancelled(cancel) => return Err(LlmError::Cancelled),
             };
+            if let Some(meter) = &self.meter {
+                let told = |at| crate::usage::quota::of_headers(resp.headers(), at);
+                crate::usage::quota::note(&meter.data_dir, &meter.profile, told);
+            }
             if resp.status().is_success() {
                 return Ok(resp);
             }

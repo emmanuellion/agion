@@ -139,7 +139,7 @@ export function AgentTab({
             checked={agent.preserve_reasoning}
             onChange={(preserve_reasoning) => set({ preserve_reasoning })}
             label="Renvoyer le thinking au model"
-            description="Le model relit son thinking précédent. Meilleure continuité, context rempli plus vite. Un model local a son propre réglage, dans Models."
+            description="Le model relit son thinking précédent. Meilleure continuité, context rempli plus vite. Un model local a son propre réglage, dans Models, et un model DeepSeek le relit d'office."
           />
           <Toggle
             checked={agent.structured_tools}

@@ -70,6 +70,8 @@ Les fichiers publiés sont dans les [releases](https://github.com/emmanuellion/a
 - **En local** avec llama.cpp, **par API** compatible OpenAI ou au format Messages
   d'Anthropic (OpenRouter, DeepSeek, OpenAI, Anthropic, Mistral, Ollama, LM Studio…), ou
   avec **Claude Code** et ton abonnement.
+- **Reprendre une session Claude Code** commencée dans le terminal, avec Claude ou un autre
+  model : Agion continue sur une copie, l'original ne change pas.
 - **Model, effort et validation par conversation**, sous la zone de saisie. Les efforts
   proposés suivent le model choisi.
 - **Changer de model en route** : « Compact » résume la conversation, puis la continue
@@ -86,7 +88,7 @@ Les fichiers publiés sont dans les [releases](https://github.com/emmanuellion/a
 - **Panneau de code** : arborescence, coloration syntaxique, modifications en direct et
   notes ligne par ligne à envoyer à l'agent.
 - **Aperçu en direct** de la page ou du site que l'agent construit.
-- **Terminal** intégré, ouvert dans le dossier de la conversation.
+- **Terminal** intégré, ouvert dans le dossier de la conversation, avec la sortie des sites lancés par l'agent.
 - **Serveurs de langage** : erreurs, définitions, usages et renommage avec
   rust-analyzer, typescript-language-server, pyright, gopls et clangd.
 - **Git** : une conversation peut travailler dans sa propre copie du dépôt, sur sa branche.
@@ -143,15 +145,16 @@ Les fichiers publiés sont dans les [releases](https://github.com/emmanuellion/a
 
 ### Raccourcis et commandes
 
-Sur Mac, `Ctrl` devient `⌘`.
+Sur Mac, `Ctrl` devient `⌘`, sauf pour `Ctrl+Tab`.
 
 | Raccourci | Action | Commande | Action |
 |---|---|---|---|
 | `Ctrl+K` | Palette de commandes | `/goal` | Donner un objectif |
 | `Ctrl+N` | Nouvelle conversation | `/compact` | Résumer la conversation |
 | `Ctrl+J` | Terminal | `/model`, `/effort` | Changer de model ou d'effort |
-| `Ctrl+B` | Liste des conversations | `/stats` | Voir les tokens et le coût |
+| `Ctrl+B` | Liste des conversations | `/usage` | Voir les tokens, le coût et le quota |
 | `Ctrl+,` | Réglages | `/help` | Voir les commandes |
+| `Ctrl+Tab` | Conversation suivante (`Maj` : précédente) | | |
 
 ## Tools de l'agent
 

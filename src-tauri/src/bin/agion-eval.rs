@@ -1,22 +1,46 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
 use async_trait::async_trait;
+use serde::Deserialize;
 use serde_json::Value;
 
-use agion_lib::agent::{run_agent, AgentHost};
+use agion_lib::agent::{claude_code, run_agent, AgentError, AgentHost};
 use agion_lib::config::{ApprovalMode, Config};
 use agion_lib::events::AgentEvent;
 use agion_lib::llm::ChatClient;
 use agion_lib::sessions::{Message, Session};
 use agion_lib::tools::ApprovalRequest;
 
+/// What happens to a run on its way, counted in calls to tools: a message of the
+/// user, then a cut the work resumes from. AGION_EVAL_SCRIPT names its JSON file.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Script {
+    message: Option<String>,
+    after: u64,
+    /// 0: never. It waits for the message to be read.
+    cut: u64,
+    /// The next requests of the same conversation, one after the other's answer.
+    /// `/compact` is the button that summarizes it.
+    then: Vec<String>,
+    /// Asks before a write or a command, as the app does by default. The answer is yes...
+    ask: bool,
+    /// ...but for a call one of these patterns finds, in its name followed by its arguments.
+    refuse: Vec<String>,
+}
+
 struct EvalHost {
     events: Mutex<Vec<AgentEvent>>,
     cancel: AtomicBool,
+    calls: AtomicU64,
+    script: Mutex<Script>,
+    /// Where the conversation is written at each step: a run killed on its way
+    /// leaves what it did, and its tokens.
+    trace: Option<PathBuf>,
 }
 
 impl EvalHost {
@@ -24,17 +48,59 @@ impl EvalHost {
         Self {
             events: Mutex::new(Vec::new()),
             cancel: AtomicBool::new(false),
+            calls: AtomicU64::new(0),
+            script: Mutex::default(),
+            trace: None,
         }
+    }
+
+    /// Takes from the script what a saved conversation already went through.
+    fn resume(&self, session: &Session) {
+        let calls = session.messages.iter().filter(|message| message.role == "tool").count() as u64;
+        self.calls.store(calls, Ordering::Relaxed);
+        let mut script = self.script.lock().unwrap();
+        script.message.take_if(|text| session.messages.iter().any(|message| message.role == "user" && message.content.as_ref() == Some(text)));
+        if script.message.is_none() && calls >= script.cut {
+            script.cut = 0;
+        }
+        let sent = script.then.iter().rposition(|text| session.messages.iter().any(|message| message.role == "user" && message.content.as_ref() == Some(text)));
+        script.then.drain(..sent.map_or(0, |last| last + 1));
+    }
+
+    /// The user's message, once it is time, or at the end of a shorter run.
+    fn message(&self, ended: bool) -> Option<Message> {
+        let mut script = self.script.lock().unwrap();
+        let due = ended || self.calls.load(Ordering::Relaxed) >= script.after;
+        let message = script.message.take_if(|_| due);
+        message.or_else(|| (ended && !script.then.is_empty()).then(|| script.then.remove(0))).map(Message::user)
     }
 }
 
 #[async_trait]
 impl AgentHost for EvalHost {
     fn emit(&self, event: AgentEvent) {
+        if matches!(event, AgentEvent::ToolFinished { .. }) {
+            let calls = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
+            let mut script = self.script.lock().unwrap();
+            if script.cut > 0 && calls >= script.cut && script.message.is_none() {
+                script.cut = 0;
+                self.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+        // Told at once: a run resumed later has lost its events, not its output.
+        if matches!(event, AgentEvent::ContextCompacted { .. }) {
+            println!("COMPACTED");
+        }
+        if let AgentEvent::Warning { message, .. } = &event {
+            println!("WARNING {}", message.replace('\n', " "));
+        }
         self.events.lock().unwrap().push(event);
     }
-    async fn approve(&self, _request: ApprovalRequest) -> bool {
-        true
+    async fn approve(&self, request: ApprovalRequest) -> bool {
+        let call = format!("{} {}", request.name, request.args);
+        let refused = self.script.lock().unwrap().refuse.iter().any(|pattern| regex::Regex::new(pattern).expect("refuse").is_match(&call));
+        println!("{} {}", if refused { "REFUSED" } else { "ALLOWED" }, call.replace('\n', " "));
+        !refused
     }
     fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
@@ -42,7 +108,21 @@ impl AgentHost for EvalHost {
     fn cancel_token(&self) -> &AtomicBool {
         &self.cancel
     }
-    async fn persist(&self, _session: &Session) {}
+    fn take_messages(&self) -> Vec<Message> {
+        self.message(false).into_iter().collect()
+    }
+    async fn persist(&self, session: &Session) {
+        let Some(path) = &self.trace else { return };
+        // Through another file: a kill in the middle would leave half a trace.
+        let part = path.with_extension("part");
+        let written = serde_json::to_string_pretty(session)
+            .map_err(std::io::Error::other)
+            .and_then(|text| std::fs::write(&part, text))
+            .and_then(|()| std::fs::rename(&part, path));
+        if let Err(error) = written {
+            eprintln!("{} : {error}", path.display());
+        }
+    }
 }
 
 fn arg(args: &[String], name: &str) -> Option<String> {
@@ -129,6 +209,8 @@ fn apply_env_options(cfg: &mut Config, data_dir: &Path, resource_dir: &Path) {
             cfg.agent.python_enabled = user.agent.python_enabled;
             cfg.agent.subagents_enabled = user.agent.subagents_enabled;
             cfg.agent.reasoning_effort = user.agent.reasoning_effort;
+            cfg.agent.reviewer = user.agent.reviewer;
+            cfg.agent.subagent_models = user.agent.subagent_models;
             cfg.tools = user.tools;
         }
     }
@@ -151,6 +233,7 @@ fn apply_env_options(cfg: &mut Config, data_dir: &Path, resource_dir: &Path) {
         cfg.agent.temperature = user.agent.temperature;
         cfg.agent.top_p = user.agent.top_p;
         cfg.agent.preserve_reasoning = user.agent.preserve_reasoning;
+        cfg.agent.context_limit = user.agent.context_limit;
         // A long task gets its own step count, over the profile's.
         if steps != 18 {
             if let Some(profile) = cfg.model.profiles.iter_mut().find(|p| p.id == cfg.model.active_profile) {
@@ -379,6 +462,10 @@ async fn run_once(client: &ChatClient, workspace: &str, prompt_file: &str, resou
     let prompt = std::fs::read_to_string(prompt_file).map_err(|e| format!("{prompt_file} : {e}"))?;
     let data_dir = std::env::temp_dir().join(format!("agion-once-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
+    // Else the run would go to the local server, without a word.
+    if std::env::var_os("AGION_EVAL_PROFILE").is_some() && user_profile().is_none() {
+        return Err("AGION_EVAL_USER_CONFIG est illisible ou n'a pas la connexion AGION_EVAL_PROFILE.".into());
+    }
     let mut cfg = Config::default();
     apply_env_options(&mut cfg, &data_dir, resource_dir);
     cfg.agent.workspace = workspace.to_string();
@@ -387,33 +474,91 @@ async fn run_once(client: &ChatClient, workspace: &str, prompt_file: &str, resou
     cfg.agent.shell_enabled = true;
     let mut session = Session::new(Some("eval".into()));
     session.messages.push(Message::user(prompt));
-    let host = EvalHost::new();
-    let outcome = run_agent(&host, client, &cfg, &mut session, &data_dir, resource_dir).await;
+    let mut host = EvalHost::new();
+    host.trace = std::env::var_os("AGION_EVAL_TRACE").map(PathBuf::from);
+    if let Ok(path) = std::env::var("AGION_EVAL_SCRIPT") {
+        let raw = std::fs::read_to_string(&path).map_err(|e| format!("{path} : {e}"))?;
+        let script: Script = serde_json::from_str(&raw).map_err(|e| format!("{path} : {e}"))?;
+        if script.ask {
+            cfg.agent.approval_mode = ApprovalMode::AutoSafe;
+        }
+        host.script = Mutex::new(script);
+    }
+    // The trace of a run that was stopped: it goes on from there.
+    let saved = host.trace.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
+    if let Some(saved) = saved {
+        session = serde_json::from_str(&saved).map_err(|e| format!("AGION_EVAL_TRACE : {e}"))?;
+        host.resume(&session);
+    }
+    let done = session.messages.len();
+    let claude = cfg.model.active().is_some_and(|profile| profile.is_claude_code());
+    let mut cuts = 0;
+    let outcome = loop {
+        host.persist(&session).await;
+        let outcome = if claude {
+            claude_code::run(&host, &cfg, &mut session, client.http(), &data_dir, resource_dir).await
+        } else {
+            run_agent(&host, client, &cfg, &mut session, &data_dir, resource_dir).await
+        };
+        host.persist(&session).await;
+        // The cut of the script: the conversation goes on from what was saved, as in the app.
+        if matches!(outcome, Err(AgentError::Cancelled)) && host.cancel.swap(false, Ordering::Relaxed) {
+            cuts += 1;
+            let saved = serde_json::to_string(&session).map_err(|e| e.to_string())?;
+            session = serde_json::from_str(&saved).map_err(|e| e.to_string())?;
+            continue;
+        }
+        let mut next = host.message(true);
+        while outcome.is_ok() && next.as_ref().is_some_and(|message| message.content.as_deref() == Some("/compact")) {
+            let compacted = agion_lib::context::compact(client, &cfg, &mut session, &host.cancel).await.map_err(|e| e.to_string())?;
+            if compacted.summarized_messages > 0 {
+                println!("COMPACTED");
+            }
+            next = host.message(true);
+        }
+        match next {
+            Some(message) if outcome.is_ok() => session.messages.push(message),
+            _ => break outcome,
+        }
+    };
     std::fs::remove_dir_all(&data_dir).ok();
-    let mut report = serde_json::json!({"stop": "error", "error": outcome.err().map(|e| e.to_string())});
+    let mut report = serde_json::json!({"stop": "error", "error": outcome.err().map(|e| e.to_string()), "cuts": cuts});
     let mut calls: Vec<Value> = Vec::new();
-    let mut errors = 0;
+    let (mut errors, mut asked, mut told) = (0u32, 0u32, 0u32);
     for event in host.events.lock().unwrap().iter() {
         match event {
             AgentEvent::ToolFinished { name, ok, .. } => {
                 calls.push(name.clone().into());
                 errors += u32::from(!*ok);
             }
+            AgentEvent::Step { .. } => asked += 1,
             AgentEvent::Error { message, .. } => report["error"] = message.clone().into(),
-            AgentEvent::RunFinished { steps, usage, stop, .. } => {
+            AgentEvent::RunFinished { steps, stop, .. } => {
                 report["stop"] = (*stop).into();
-                report["steps"] = (*steps).into();
-                report["prompt"] = usage.prompt_tokens.into();
-                report["cached"] = usage.cached_tokens.into();
-                report["output"] = usage.completion_tokens.into();
+                told += steps;
             }
             _ => {}
         }
     }
-    // The whole conversation, to see why a run was slow or wrong.
-    if let Ok(path) = std::env::var("AGION_EVAL_TRACE") {
-        std::fs::write(&path, serde_json::to_string_pretty(&session.messages).unwrap_or_default()).map_err(|e| format!("{path} : {e}"))?;
+    // What was done before the stop has no event here.
+    let mut before = 0;
+    for message in session.messages.iter().take(done) {
+        match message.role.as_str() {
+            "tool" => {
+                calls.push(message.name.clone().into());
+                errors += u32::from(message.content.as_deref().is_some_and(|text| text.starts_with("{\"ok\":false")));
+            }
+            "assistant" => before += 1,
+            _ => {}
+        }
     }
+    // Claude Code tells its steps at the end only.
+    report["steps"] = (before + asked.max(told)).into();
+    report["resumed"] = (done > 1).into();
+    // Of the whole conversation: a run that was cut tells no total.
+    report["prompt"] = session.usage.prompt_tokens.into();
+    report["cached"] = session.usage.cached_tokens.into();
+    report["output"] = session.usage.completion_tokens.into();
     report["tools"] = calls.into();
     report["tool_errors"] = errors.into();
     report["answer"] = session.messages.iter().rev().find(|m| m.role == "assistant").and_then(|m| m.content.clone()).into();

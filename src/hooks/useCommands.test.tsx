@@ -2,12 +2,9 @@
 import { renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import type { Config } from "../lib/types";
-import { api } from "../lib/api";
 import { BLANK } from "../lib/services";
 import { testConfig } from "../lib/testConfig";
 import { useCommands } from "./useCommands";
-
-vi.mock("../lib/api", () => ({ api: { getSessionCost: vi.fn(async () => null) } }));
 
 const config: Config = {
   ...testConfig,
@@ -36,6 +33,7 @@ function setup({ running = false, goal = "" } = {}) {
     selectModel: vi.fn(async () => true),
     keepModel: vi.fn(async () => true),
     showHelp: vi.fn(),
+    showUsage: vi.fn(),
   };
   const { result } = renderHook(() =>
     useCommands({
@@ -68,12 +66,11 @@ test("/help and /goal answer at once", () => {
   expect(other.toast).toHaveBeenCalledWith("info", "Objectif : finir le site");
 });
 
-test("/stats says what the conversation consumed", async () => {
-  const { command, toast } = setup();
-  command("a", "/stats");
-  await waitFor(() => expect(toast).toHaveBeenCalled());
-  expect(api.getSessionCost).toHaveBeenCalledWith("a");
-  expect(toast.mock.calls[0][1]).toMatch(/2 messages.*75 en cache, 75 %.*20 sortie/);
+test("/usage and /stats show the usage in the conversation", () => {
+  const { command, showUsage, toast } = setup();
+  expect(command("a", "/usage") && command("a", "/stats")).toBe(true);
+  expect(showUsage.mock.calls).toEqual([["a"], ["a"]]);
+  expect(toast).not.toHaveBeenCalled();
 });
 
 test("/compact keeps the focus given, and waits for the end of a run", async () => {

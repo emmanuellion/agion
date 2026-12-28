@@ -15,6 +15,7 @@ function setup(change: Partial<Parameters<typeof paletteActions>[0]> = {}) {
     terminal: false,
     sidebarHidden: false,
     newChat: vi.fn(),
+    resumeClaude: vi.fn(),
     applyConfig: vi.fn(),
     duplicate: vi.fn(),
     toggleWorktree: vi.fn(),
@@ -43,6 +44,7 @@ test("every action does what it says", () => {
     expect(options.setPanel).toHaveBeenLastCalledWith(panel);
   }
   for (const [id, called] of [
+    ["claude", options.resumeClaude],
     ["duplicate", options.duplicate],
     ["worktree", options.toggleWorktree],
     ["undo", options.undo],

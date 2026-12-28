@@ -313,7 +313,7 @@ pub struct Compacted {
 #[derive(Clone, Copy)]
 pub enum Writer<'a> {
     Client(&'a ChatClient),
-    ClaudeCode(&'a str),
+    ClaudeCode(&'a crate::config::ApiProfile),
 }
 
 /// Summarises all but the latest exchanges, for the model of `client` to go on
@@ -581,8 +581,8 @@ async fn summarize_apart(
     }
     let client = match writer {
         Writer::Client(client) => client,
-        Writer::ClaudeCode(model) => {
-            let answer = crate::agent::claude_code::ask_apart(model, &rules, &input, cancel).await?;
+        Writer::ClaudeCode(profile) => {
+            let answer = crate::agent::claude_code::ask_apart(profile, &rules, &input, cancel).await?;
             return Ok(checked((answer, false), messages, limit));
         }
     };

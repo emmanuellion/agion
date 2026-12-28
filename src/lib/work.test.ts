@@ -62,6 +62,7 @@ test("the page to show first is a site that runs, then the latest file", () => {
   expect(pagesOf(messages)).toEqual(["a.html", "b.html"]);
   const running = call("run_command", {
     output: "Local: http://0.0.0.0:5173/\nserveur prêt sur http://localhost:3000.",
+    running: true,
   });
   expect(pagesOf([...messages, running])).toEqual([
     "http://localhost:3000/",
@@ -72,6 +73,9 @@ test("the page to show first is a site that runs, then the latest file", () => {
   const silent = { command: "python -m http.server 8123", running: true, output: "" };
   expect(pagesOf([call("run_command", silent)])).toEqual(["http://localhost:8123/"]);
   expect(pagesOf([call("run_command", { ...silent, running: false })])).toEqual([]);
+  // Started by Claude Code's own Bash: Agion cannot show it.
+  const foreign = { command: "npm run dev &", output: "http://localhost:5179/" };
+  expect(pagesOf([call("run_command", foreign)])).toEqual([]);
   // An address found while reading a file is not a site of the agent.
   expect(pagesOf([call("read_file", { content: "http://localhost:8080" })])).toEqual([]);
   expect(changesIn([...messages, call("read_file", {}, { risk: "read" })])).toBe(5);

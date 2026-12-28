@@ -29,7 +29,14 @@ import {
   plural,
 } from "../../lib/format";
 import { EFFORTS } from "../../lib/efforts";
-import { LOCAL, choiceLabel, modelGroups, modelsTab, type ModelChoice } from "../../lib/models";
+import {
+  CLAUDE_CODE,
+  LOCAL,
+  choiceLabel,
+  modelGroups,
+  modelsTab,
+  type ModelChoice,
+} from "../../lib/models";
 import { api } from "../../lib/api";
 import { formatTokens } from "../../lib/usage";
 import { useEvery } from "../../hooks/useEvery";
@@ -235,6 +242,12 @@ export function ModelMenu({
   disabled: boolean;
 }) {
   const { choices, items, selection } = modelMenu(config, apiModels, localModels);
+  // Two accounts of Claude Code have the same models: the name tells which one answers.
+  const accounts = config.model.profiles.filter((item) => item.base_url === CLAUDE_CODE);
+  const account =
+    config.model.provider === "api" && accounts.length > 1
+      ? accounts.find((item) => item.id === config.model.active_profile)
+      : undefined;
   return (
     <Menu
       label="Model"
@@ -258,7 +271,9 @@ export function ModelMenu({
       )}
     >
       <Hexagon size={13} aria-hidden />
-      <span className="composer__model">{activeModelName(config)}</span>
+      <span className="composer__model">
+        {[activeModelName(config), account?.name].filter(Boolean).join(", ")}
+      </span>
     </Menu>
   );
 }

@@ -118,3 +118,33 @@ test("a long conversation shows its end, and the messages before it when asked",
   rerender(at("b", 10));
   expect(screen.getByText("message 0")).toBeTruthy();
 });
+
+test("a note stays where it was asked for, after what the request before it gave", () => {
+  const message = (id: string, role: "user" | "assistant", created_at: number) => ({
+    id,
+    role,
+    content: id,
+    created_at,
+  });
+  const show = (messages: ReturnType<typeof message>[]) => (
+    <Thread
+      sessionId="s"
+      messages={messages as never}
+      live={null}
+      running={false}
+      activity={null}
+      error={null}
+      empty={null}
+      note={{ at: 15, content: <p>usage</p> }}
+      onOpenPath={() => {}}
+      onRegenerate={() => {}}
+      onDismissError={() => {}}
+    />
+  );
+  const before = [message("un", "user", 1), message("deux", "assistant", 10)];
+  const { rerender } = render(show(before));
+  const text = () => document.querySelector(".thread__column")!.textContent!;
+  expect(text()).toMatch(/un.*deux.*usage/);
+  rerender(show([...before, message("trois", "user", 20)]));
+  expect(text()).toMatch(/un.*deux.*usage.*trois/);
+});

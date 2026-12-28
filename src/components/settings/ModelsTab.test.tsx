@@ -10,7 +10,9 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("../../lib/api", () => ({
   api: {
     testApiConnection: vi.fn(),
+    claudeCodeAccounts: vi.fn(async (): Promise<ClaudeStatus[] | null> => null),
     claudeCodeStatus: vi.fn(async (): Promise<ClaudeStatus | null> => null),
+    pickFolder: vi.fn(async () => null),
     claudeCodeModels: vi.fn(async () => ({ models: ["opus", "sonnet"] })),
     // The usage section under each API connection loads these on mount.
     getApiUsage: vi.fn(async () => ({ models: [], reference: null })),
@@ -179,6 +181,47 @@ test("a model served on this computer gets its own limits", () => {
   expect(change(local).model.profiles[0].max_steps).toBe(250);
 });
 
+test("a DeepSeek model reads its thinking again until the user says no", () => {
+  // As saved before that choice could be told apart.
+  const reseller = {
+    ...deepseek,
+    base_url: "https://api.commandcode.ai/provider/v1",
+    model: "deepseek/deepseek-v4.1-flash",
+    keep_reasoning: false,
+  };
+  const shown = (profile: object) => {
+    const config = {
+      ...draft,
+      model: { provider: "api", profiles: [profile], active_profile: "p1" },
+    } as unknown as Config;
+    const update = vi.fn();
+    const view = render(
+      <ModelsTab
+        draft={config}
+        update={update}
+        expert
+        models={[]}
+        onRefreshModels={async () => {}}
+        onOpenServer={() => {}}
+      />,
+    );
+    openPage();
+    const toggle = screen.getByLabelText(/Renvoyer le thinking/) as HTMLInputElement;
+    const on = toggle.checked;
+    fireEvent.click(toggle);
+    const change = update.mock.calls.at(-1)![0] as (config: Config) => Config;
+    view.unmount();
+    return { on, after: change(config).model.profiles[0] };
+  };
+  const first = shown(reseller);
+  expect(first.on).toBe(true);
+  expect(first.after).toMatchObject({ keep_reasoning: false, drop_reasoning: true });
+  const second = shown(first.after);
+  expect(second.on).toBe(false);
+  expect(second.after).toMatchObject({ keep_reasoning: true, drop_reasoning: false });
+  expect(shown({ ...reseller, model: "z-ai/glm-5.3-flash" }).on).toBe(false);
+});
+
 test("a remote service has its own limits, following the Agent tab until changed", () => {
   const update = vi.fn();
   const config = { ...draft, agent: { ...draft.agent, max_steps: 10 } } as unknown as Config;
@@ -337,15 +380,14 @@ test("a provider whose list cannot be read says so, and still takes a model by n
   expect(screen.getByRole("button", { name: "Retirer a/b" })).toBeTruthy();
 });
 
-test("proposes the Claude Code of this computer, and connects it in a click", async () => {
-  vi.mocked(api.claudeCodeStatus).mockResolvedValue({
-    signed_in: true,
-    account: "abonnement Max",
-  });
-  let config = draft;
+const perso = { config_dir: "/moi/.claude-perso", signed_in: true, account: "abonnement Max" };
+
+/** The providers page, with what it saves. */
+function providersPage() {
+  const saved = { config: draft };
   function Stateful() {
     const [state, setState] = useState(draft);
-    config = state;
+    saved.config = state;
     return (
       <ModelsTab
         providers
@@ -359,25 +401,57 @@ test("proposes the Claude Code of this computer, and connects it in a click", as
     );
   }
   render(<Stateful />);
-  fireEvent.click(await screen.findByRole("button", { name: "Utiliser Claude Code dans Agion" }));
+  return saved;
+}
+
+test("proposes each account of Claude Code, and connects them side by side", async () => {
+  const pro = { config_dir: "", signed_in: true, account: "abonnement Team" };
+  vi.mocked(api.claudeCodeAccounts).mockResolvedValue([pro, perso]);
+  vi.mocked(api.claudeCodeStatus).mockImplementation(async (dir) => (dir ? perso : pro));
+  const saved = providersPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Utiliser Claude Code" }));
   // Its page opens, with the models of the account and no key to fill.
   const model = await screen.findByLabelText<HTMLSelectElement>(/Model/);
   await screen.findByRole("option", { name: "sonnet" });
   expect(model.value).toBe("opus");
   expect(screen.queryByLabelText(/API key/)).toBeNull();
-  expect(config.model.profiles.at(-1)).toMatchObject({
-    name: "Claude Code",
-    base_url: "claude-code:",
-    model: "opus",
-    api_key: "",
-  });
-  // Connected once: the list does not propose it again.
+  fireEvent.change(screen.getByLabelText(/^Nom/), { target: { value: "Claude Pro" } });
+
+  // Connected once: only the other one is still proposed.
   fireEvent.click(screen.getByRole("button", { name: "Tous les providers" }));
-  expect(screen.queryByText("Claude Code est sur cet ordinateur")).toBeNull();
+  const other = await screen.findByRole("button", { name: "Utiliser Claude Code perso" });
+  expect(screen.queryByRole("button", { name: "Utiliser Claude Code" })).toBeNull();
+  fireEvent.click(other);
+  await screen.findByText(/abonnement Max, \/moi\/.claude-perso/);
+  expect(api.claudeCodeModels).toHaveBeenLastCalledWith("/moi/.claude-perso");
+  expect(saved.config.model.profiles.slice(-2)).toMatchObject([
+    { name: "Claude Pro", base_url: "claude-code:", config_dir: "", model: "opus", api_key: "" },
+    { name: "Claude Code perso", base_url: "claude-code:", config_dir: "/moi/.claude-perso" },
+  ]);
+});
+
+test("takes the folder of an account it did not find, and says why it cannot", async () => {
+  vi.mocked(api.claudeCodeAccounts).mockResolvedValue([]);
+  vi.mocked(api.claudeCodeStatus).mockRejectedValueOnce("pas un dossier de Claude Code");
+  const saved = providersPage();
+  const folder = await screen.findByLabelText(/Dossier d'un autre compte/);
+  fireEvent.change(folder, { target: { value: "~/Documents" } });
+  fireEvent.click(screen.getByRole("button", { name: "Connecter" }));
+  expect(await screen.findByText("pas un dossier de Claude Code")).toBeTruthy();
+  expect(saved.config.model.profiles).toHaveLength(1);
+
+  vi.mocked(api.claudeCodeStatus).mockResolvedValue(perso);
+  fireEvent.change(folder, { target: { value: "~/.claude-perso" } });
+  fireEvent.click(screen.getByRole("button", { name: "Connecter" }));
+  await screen.findByText(/abonnement Max/);
+  // The folder as Agion reads it, not as it was typed.
+  expect(saved.config.model.profiles.at(-1)).toMatchObject({ config_dir: "/moi/.claude-perso" });
 });
 
 test("tells how to sign in when Claude Code has no account", async () => {
-  vi.mocked(api.claudeCodeStatus).mockResolvedValue({ signed_in: false, account: "clé d'API" });
+  vi.mocked(api.claudeCodeAccounts).mockResolvedValue([
+    { config_dir: "", signed_in: false, account: "clé d'API" },
+  ]);
   render(<Connected profile={{ models: [] }} seen={vi.fn()} />);
   expect(await screen.findByRole("button", { name: "Vérifier à nouveau" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Utiliser Claude Code/ })).toBeNull();

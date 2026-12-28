@@ -204,6 +204,11 @@
   z-index: 1;
 }
 
+/* An open menu goes over the parts next to its own. */
+.main.is-empty > :has(.menu__popover) {
+  z-index: 2;
+}
+
 /* The colours of each season, read by the canvas. */
 .season--winter {
   --season-a: #6fa8dc;
@@ -605,4 +610,65 @@ button.work__file:hover {
   border-color: var(--line-strong);
   background: var(--surface);
   color: var(--text);
+}
+
+/* What /usage shows, among the messages. */
+.usage-card {
+  display: grid;
+  gap: var(--s3);
+  padding: var(--s4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  font-size: var(--text-s);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-card header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* Its cross, not its hover area, lines up with the figures. */
+.usage-card header .icon-button {
+  margin: -7px -7px -7px 0;
+}
+
+.usage-card h3 {
+  font-size: var(--text-s);
+  font-weight: 600;
+}
+
+.usage-card > h3 {
+  padding-top: var(--s3);
+  border-top: 1px solid var(--line);
+}
+
+.gauge {
+  display: grid;
+  gap: 6px;
+}
+
+.gauge__line {
+  display: flex;
+  gap: var(--s4);
+  justify-content: space-between;
+}
+
+.gauge__bar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--line);
+}
+
+.gauge__bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--text-2);
+}
+
+.gauge__bar[data-high] span {
+  background: var(--warn);
 }

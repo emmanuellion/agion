@@ -581,6 +581,47 @@
   padding: 0 0 var(--s2) var(--s4);
 }
 
+/* The user's shell, then each command the agent left running. */
+.terminal__tabs {
+  display: flex;
+  gap: var(--s1);
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.terminal__tabs button {
+  flex: none;
+  overflow: hidden;
+  max-width: 28ch;
+  padding: 3px var(--s2);
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-2);
+  font: var(--text-xs) var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal__tabs button:hover,
+.terminal__tabs button.is-on {
+  background: var(--surface-strong);
+  color: var(--text);
+}
+
+.terminal__output {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0 var(--s4) var(--s2);
+  overflow: auto;
+  font: 13px/1.4 var(--mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
 .terminal__box {
   height: 100%;
 }

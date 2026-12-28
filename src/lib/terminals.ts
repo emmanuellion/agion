@@ -61,6 +61,8 @@ export function showTerminal(sessionId: string, host: HTMLElement): OpenTerminal
     const key = event.key.toLowerCase();
     // Shows or hides the terminal: left to the app.
     if (key === "j") return false;
+    // Goes to the next conversation: left to the app.
+    if (key === "tab") return false;
     // Left to the browser, which pastes.
     if (key === "v") return false;
     if (key === "c" && term.hasSelection()) {

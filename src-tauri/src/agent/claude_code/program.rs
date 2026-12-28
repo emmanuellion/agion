@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Names the folder of an account to Claude Code.
+pub(super) const CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
+
 /// The program, where its installers put it: an application started from the
 /// desktop does not always get the PATH of the terminal.
 pub(super) fn program() -> Option<PathBuf> {
@@ -19,10 +22,26 @@ pub(super) fn program() -> Option<PathBuf> {
     folders.into_iter().map(|folder| folder.join(name)).find(|path| path.is_file())
 }
 
-pub(super) fn command(program: &Path, args: &[String]) -> Command {
+/// The folder of an account as it is kept: empty for the default one. A slash at
+/// its end would name another account to Claude Code.
+pub(super) fn kept(config_dir: &str) -> String {
+    let folder: PathBuf = crate::config::expand_tilde(config_dir).components().collect();
+    let default = dirs::home_dir().is_some_and(|home| folder == home.join(".claude"));
+    if default { String::new() } else { folder.to_string_lossy().into() }
+}
+
+/// `config_dir` is the folder of the account, empty for the default one.
+pub(super) fn command(program: &Path, args: &[String], config_dir: &str) -> Command {
     let mut command = Command::new(program);
+    match kept(config_dir).as_str() {
+        // Not named: Claude Code finds no sign-in in its default folder when it is.
+        "" => command.env_remove(CONFIG_DIR),
+        folder => command.env(CONFIG_DIR, folder),
+    };
     // Its own key and sign-in stay as the user set them: only Agion's key is not for it.
     command.args(args).env_remove("AGION_API_KEY").kill_on_drop(true);
+    // The telemetry the user may have turned on there says who asked: Agion, not their terminal.
+    command.env("OTEL_SERVICE_NAME", "agion");
     #[cfg(windows)]
     command.creation_flags(crate::server::CREATE_NO_WINDOW);
     #[cfg(unix)]
@@ -32,21 +51,73 @@ pub(super) fn command(program: &Path, args: &[String]) -> Command {
 
 #[derive(Debug, Serialize)]
 pub struct Status {
+    /// Folder of the account, empty for the default one.
+    pub config_dir: String,
     pub signed_in: bool,
     /// What pays for it, in words: a plan or a key.
     pub account: String,
 }
 
-/// Whether Claude Code is on this computer, and signed in. None: not installed.
-pub async fn status() -> Result<Option<Status>, String> {
+/// Claude Code writes this file in each folder it was given for an account.
+fn holds_account(folder: &Path) -> bool {
+    folder.join(".claude.json").is_file()
+}
+
+/// The folders of accounts found on this computer, the default one first: the one
+/// the environment names, then `~/.claude-*` and `~/.config/claude*`.
+pub(super) fn folders(home: &Path, named: Option<PathBuf>) -> Vec<String> {
+    let inside = |folder: PathBuf, start: &str| {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(start))
+            .map(|entry| entry.path())
+            .collect();
+        found.sort();
+        found
+    };
+    let mut found = vec![String::new()];
+    let others = named.into_iter().chain(inside(home.to_path_buf(), ".claude")).chain(inside(home.join(".config"), "claude"));
+    for folder in others.filter(|folder| *folder != home.join(".claude") && holds_account(folder)) {
+        let folder = kept(&folder.to_string_lossy());
+        if !found.contains(&folder) {
+            found.push(folder);
+        }
+    }
+    found
+}
+
+/// The accounts of Claude Code on this computer, signed in or not. None: it is
+/// not installed.
+pub async fn accounts() -> Result<Option<Vec<Status>>, String> {
+    let (Some(_), Some(home)) = (program(), dirs::home_dir()) else { return Ok(None) };
+    let folders = folders(&home, std::env::var_os(CONFIG_DIR).map(PathBuf::from));
+    let answers = futures_util::future::join_all(folders.iter().map(|folder| status(folder))).await;
+    // One folder that cannot be read does not hide the others.
+    let (known, failed): (Vec<_>, Vec<_>) = answers.into_iter().partition(Result::is_ok);
+    let known: Vec<Status> = known.into_iter().flatten().flatten().collect();
+    match failed.into_iter().find_map(Result::err) {
+        Some(error) if known.is_empty() => Err(error),
+        _ => Ok(Some(known)),
+    }
+}
+
+/// Whether the account of a folder is signed in. None: Claude Code is not installed.
+pub async fn status(config_dir: &str) -> Result<Option<Status>, String> {
     let Some(program) = program() else { return Ok(None) };
-    let command = command(&program, &["auth", "status"].map(String::from));
+    let config_dir = kept(config_dir);
+    // Claude Code would make it one.
+    if !config_dir.is_empty() && !holds_account(Path::new(&config_dir)) {
+        return Err(format!("{config_dir} n'est pas un dossier de configuration de Claude Code."));
+    }
+    let command = command(&program, &["auth", "status"].map(String::from), &config_dir);
     let output = crate::sandbox::output_within(command, Duration::from_secs(15))
         .await
         .map_err(|error| format!("Claude Code ne démarre pas : {error}"))?;
     let value: Value = serde_json::from_slice(&output.stdout)
         .map_err(|_| "Claude Code n'a pas dit s'il est connecté. Mets-le à jour, puis réessaie.".to_string())?;
-    Ok(Some(read_status(&value)))
+    Ok(Some(Status { config_dir, ..read_status(&value) }))
 }
 
 /// Keeps nothing of the account but its kind: no name, no address.
@@ -55,6 +126,7 @@ pub(super) fn read_status(value: &Value) -> Status {
     let mut letters = plan.chars();
     let plan = letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>());
     Status {
+        config_dir: String::new(),
         signed_in: value["loggedIn"] == true,
         account: match (value["authMethod"].as_str(), plan) {
             (Some("claude.ai"), Some(plan)) => format!("abonnement {plan}"),
@@ -74,14 +146,14 @@ pub(super) async fn send(input: &mut (impl AsyncWrite + Unpin), value: Value) ->
 }
 
 /// The models of the account. Asks the program, not a model: nothing is spent.
-pub async fn models() -> Result<ApiProbe, String> {
+pub async fn models(config_dir: &str) -> Result<ApiProbe, String> {
     let program = program().ok_or("Claude Code n'est pas installé sur cet ordinateur.")?;
     let started = Instant::now();
     let mut args = stream_args();
     // Without the user's hooks and servers, which a question should not start.
     args.extend(["--safe-mode", "--no-session-persistence"].map(String::from));
     let answer = async {
-        let mut child = command(&program, &args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let mut child = command(&program, &args, config_dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
         let _tree = crate::sandbox::Unfinished::of(&child);
         let (mut input, output) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
         send(&mut input, hello(false, &[], false)).await?;
@@ -111,11 +183,11 @@ pub(super) const APART: Duration = Duration::from_secs(300);
 
 /// One question to a model of the account, answered from this text alone:
 /// without tools, the user's settings, or a conversation kept there.
-pub async fn ask_apart(model: &str, rules: &str, text: &str, cancel: &AtomicBool) -> Result<String, LlmError> {
+pub async fn ask_apart(profile: &ApiProfile, rules: &str, text: &str, cancel: &AtomicBool) -> Result<String, LlmError> {
     let broken = |error: std::io::Error| LlmError::ClaudeCode(format!("il ne répond pas : {error}"));
     let program = program().ok_or_else(|| LlmError::ClaudeCode("le programme n'est pas installé sur cet ordinateur.".into()))?;
     let answer = async {
-        let mut child = command(&program, &apart_args(model, rules))
+        let mut child = command(&program, &apart_args(&profile.model, rules), &profile.config_dir)
             // No project there: it would read its files for context.
             .current_dir(std::env::temp_dir())
             .stdin(Stdio::piped())

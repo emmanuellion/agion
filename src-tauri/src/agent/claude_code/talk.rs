@@ -19,6 +19,8 @@ pub(super) struct Talk<'a, 'c> {
     pub(super) turn: Turn,
     /// When each call started.
     pub(super) started: std::collections::HashMap<String, Instant>,
+    /// Its commands at work, by call: what each changed is noted when it leaves.
+    pub(super) commands: std::collections::HashMap<String, crate::backup::Watched>,
     /// What its sub-agents do, by the call that started each.
     pub(super) agents: std::collections::HashMap<String, Vec<Value>>,
     pub(super) steps: u32,
@@ -39,10 +41,10 @@ impl Talk<'_, '_> {
         let gone = |error: std::io::Error| AgentError::Llm(LlmError::Stream(error.to_string()));
         let reviewer = super::super::reviewer::Reviewer::new(self.cfg, session);
         // A closed input is told better by the output, or by its absence.
-        let _ = send(&mut input, hello(self.crew.is_some(), &self.tools.hooks, reviewer.is_some())).await;
+        let _ = send(&mut input, hello(self.crew.is_some() || launches(self.cfg), &self.tools.hooks, reviewer.is_some())).await;
         let _ = send(&mut input, user_line(request, text)).await;
         self.unread.push((request.into(), None));
-        let crew = self.crew;
+        let (crew, launches) = (self.crew, launches(self.cfg));
         let session_id = session.id.clone();
         let ctx = Arc::new(self.tools.clone());
         let end_hooks = Arc::new(tokio::sync::Mutex::new(AtEnd::new(reviewer)));
@@ -81,6 +83,11 @@ impl Talk<'_, '_> {
             let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
             lost = None;
             let main = event["parent_tool_use_id"].is_null();
+            if event["type"] == "user" {
+                for block in event["message"]["content"].as_array().into_iter().flatten() {
+                    self.commands.remove(block["tool_use_id"].as_str().unwrap_or_default());
+                }
+            }
             match event["type"].as_str().unwrap_or_default() {
                 "system" => self.system(session, &event),
                 "stream_event" if main => self.stream(session, &event["event"]).await,
@@ -96,17 +103,19 @@ impl Talk<'_, '_> {
                     let _ = send(&mut input, answer_line(&event["request_id"], answer)).await;
                 }
                 "control_request" if event["request"]["subtype"] == "mcp_message" => {
-                    let Some(crew) = crew else { continue };
                     let (id, message) = (event["request_id"].clone(), event["request"]["message"].clone());
                     if message["method"] == "tools/call" {
                         self.flush(session).await;
-                        let session_id = session_id.clone();
+                        let (session_id, ctx) = (session_id.clone(), ctx.clone());
                         missions.push(Box::pin(async move {
-                            let answer = crew.mission(&session_id, &message).await;
+                            let answer = match crew.filter(|_| message["params"]["name"] == DELEGATE) {
+                                Some(crew) => crew.mission(&session_id, &message).await,
+                                None => site(&ctx, &message).await,
+                            };
                             (id, json!({"mcp_response": answer}), None)
                         }));
                     } else {
-                        let _ = send(&mut input, answer_line(&id, json!({"mcp_response": crew.answer(&message)}))).await;
+                        let _ = send(&mut input, answer_line(&id, json!({"mcp_response": tool_server(crew, launches, &message)}))).await;
                     }
                 }
                 "control_request" if event["request"]["subtype"] == "hook_callback" => {
@@ -149,8 +158,13 @@ impl Talk<'_, '_> {
                     }
                 }
                 "assistant" | "user" if !main => self.sub_agent(session, &event),
-                "rate_limit_event" if event["rate_limit_info"]["status"] == "rejected" => {
-                    self.limited = event["rate_limit_info"]["resetsAt"].as_i64();
+                "rate_limit_event" => {
+                    let info = &event["rate_limit_info"];
+                    if info["status"] == "rejected" {
+                        self.limited = info["resetsAt"].as_i64();
+                    }
+                    let told = |at| crate::usage::quota::of_claude(info, at);
+                    crate::usage::quota::note(&self.tools.data_dir, &self.cfg.model.active_profile, told);
                 }
                 "result" => {
                     self.flush(session).await;
@@ -202,7 +216,7 @@ impl Talk<'_, '_> {
                 if let Some(id) = event["session_id"].as_str() {
                     let seen = self.seen(session);
                     let tokens = session.claude.as_ref().map_or(0, |claude| claude.tokens);
-                    session.claude = Some(ClaudeSession { id: id.into(), seen, folder: self.cfg.agent.workspace.clone(), tokens });
+                    session.claude = Some(ClaudeSession { id: id.into(), seen, folder: self.cfg.agent.workspace.clone(), tokens, fork: false });
                 }
                 return;
             }
@@ -403,9 +417,7 @@ impl Talk<'_, '_> {
         }
         let agent = &self.cfg.agent;
         let risk = if known { assessment.risk } else { Risk::Write };
-        // The sandbox stood for the user's approval, and it does not hold Claude Code.
-        let uncontained = agent.sandbox_enabled && risk == Risk::Shell;
-        let mut asks = should_ask(agent.approval_mode, risk) || uncontained;
+        let mut asks = should_ask(agent.approval_mode, risk);
         let rule = (asks && agent.approval_mode != ApprovalMode::AlwaysAsk)
             .then(|| ToolRegistry::allow_rule(&self.tools, &name, &args, &assessment))
             .flatten();
@@ -434,20 +446,22 @@ impl Talk<'_, '_> {
                 return Ok(refused("L'utilisateur a refusé cette action. N'insiste pas : explique ce que tu voulais faire ou propose autre chose."));
             }
         }
-        self.keep_copy(&name, &args);
+        self.keep_copy(request["tool_use_id"].as_str().unwrap_or_default(), &name, &args);
         Ok(json!({"behavior": "allow", "updatedInput": request["input"]}))
     }
 
     /// Saves what the call is about to change, as Agion's own tools do.
-    pub(super) fn keep_copy(&self, name: &str, args: &Value) {
+    pub(super) fn keep_copy(&mut self, call: &str, name: &str, args: &Value) {
         match name {
             "write_file" | "edit_file" => {
                 if let Some(path) = args["path"].as_str() {
                     self.tools.backup(&[Path::new(path)], "modification par Claude Code");
                 }
             }
-            "run_command" if !self.tools.data_dir.starts_with(&self.tools.workspace) => {
-                self.tools.backup(&[&self.tools.workspace], crate::backup::SHELL);
+            "run_command" => {
+                if let Some(watched) = self.tools.watch(crate::backup::SHELL) {
+                    self.commands.insert(call.into(), watched);
+                }
             }
             _ => {}
         }
@@ -465,6 +479,10 @@ impl Talk<'_, '_> {
             cache_write_tokens: written,
         };
         session.usage.add(usage);
+        // For the account and its day only: the conversation has its own count, just above.
+        if let Some(profile) = self.cfg.model.active().filter(|_| usage.total_tokens > 0) {
+            crate::usage::record(&self.tools.data_dir, &profile.id, &profile.model, None, usage);
+        }
         if event["is_error"] == true || event["subtype"] != "success" {
             let errors = event["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n");
             let why = event["result"].as_str().filter(|text| !text.is_empty()).unwrap_or(&errors);

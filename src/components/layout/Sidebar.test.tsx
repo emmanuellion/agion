@@ -330,6 +330,21 @@ test("Ctrl and Shift clicks pick several conversations to act on together", () =
   expect(screen.queryByRole("toolbar")).toBeNull();
 });
 
+test("Ctrl+Tab opens the next conversation of the list, Shift the previous one", () => {
+  const { onSelect } = setup(
+    {},
+    [],
+    [session("c", "C"), session("a", "A", "Web"), session("b", "B")],
+  );
+  // Shown in this order: a (its project comes first), c, b.
+  fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
+  expect(onSelect).toHaveBeenLastCalledWith("c");
+  fireEvent.keyDown(window, { key: "Tab", ctrlKey: true, shiftKey: true });
+  expect(onSelect).toHaveBeenLastCalledWith("b");
+  fireEvent.keyDown(window, { key: "Tab" });
+  expect(onSelect).toHaveBeenCalledTimes(2);
+});
+
 test("a right click deletes the conversation, or the whole selection it is part of", () => {
   const list = ["a", "b", "c"].map((id) => session(id, `Titre ${id}`));
   const { onDelete } = setup({}, [], list);

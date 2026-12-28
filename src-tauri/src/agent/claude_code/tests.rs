@@ -4,7 +4,7 @@ use super::*;
 fn talk<'a>(host: &'a TestHost, cfg: &'a Config, dir: &Path) -> Talk<'a, 'a> {
     let mut tools = ToolContext::from_config(cfg, &dir.join("data"), dir);
     tools.session = "s".into();
-    Talk { host, crew: None, unread: Vec::new(), from: 0, answered: false, limited: None, cfg, tools, turn: Turn::default(), started: Default::default(), agents: Default::default(), steps: 0, context: 0 }
+    Talk { host, crew: None, unread: Vec::new(), from: 0, answered: false, limited: None, cfg, tools, turn: Turn::default(), started: Default::default(), commands: Default::default(), agents: Default::default(), steps: 0, context: 0 }
 }
 
 /// Plays `lines` as Claude Code's output; gives the conversation and what Agion sent.
@@ -129,7 +129,7 @@ async fn its_sub_agents_run_only_on_the_models_the_user_allows() {
     let args = run_args(&cfg, None, Some(&crew)).join(" ");
     assert!(args.contains("--autocompact=200000"), "{args}");
     assert!(args.contains("Agent,Task,Workflow") && args.contains("ces modèles : petit."), "{args}");
-    let schema = crew.answer(&json!({"id": 1, "method": "tools/list"}))["result"]["tools"][0]["inputSchema"].clone();
+    let schema = tool_server(Some(&crew), false, &json!({"id": 1, "method": "tools/list"}))["result"]["tools"][0]["inputSchema"].clone();
     assert_eq!(schema["properties"]["model"]["enum"], json!(["petit"]));
     for asked in [json!({"task": "x"}), json!({"task": "x", "model": "opus"})] {
         let answer = crew.mission("s", &json!({"id": 2, "params": {"arguments": asked}})).await;
@@ -191,6 +191,53 @@ async fn missions_that_write_do_not_wait_for_each_other() {
     }
 }
 
+/// Without any sub-agent, and with the sandbox on, which does not hold Claude Code.
+#[tokio::test]
+async fn a_site_it_starts_is_known_to_agion_and_outlives_the_answer() {
+    use crate::tools::shell::jobs;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = settings(dir.path());
+    cfg.agent.approval_mode = ApprovalMode::AutoAll;
+    cfg.agent.shell_enabled = true;
+    cfg.agent.sandbox_enabled = true;
+    let args = run_args(&cfg, None, None).join(" ");
+    assert!(args.contains("--mcp-config") && args.contains(LAUNCH_THERE), "{args}");
+    let names = |launches| tool_server(None, launches, &json!({"id": 1, "method": "tools/list"}))["result"]["tools"].as_array().unwrap().len();
+    assert_eq!((names(true), names(false)), (2, 0));
+
+    let command = if cfg!(windows) { "ping -n 60 127.0.0.1 --port 48731" } else { "echo http://localhost:48731/; sleep 60" };
+    let input = json!({"command": command, "wait_secs": 1});
+    let tools = ToolContext::from_config(&cfg, &dir.path().join("data"), dir.path());
+    let started = site(&tools, &json!({"id": 1, "params": {"name": LAUNCH, "arguments": input}})).await;
+    let told = started["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(started["result"]["isError"], false, "{told}");
+
+    let host = TestHost::new(false);
+    let (session, outcome, sent) = play(&host, &cfg, dir.path(), &[
+        call("1", LAUNCH_THERE, input.clone()),
+        asked("r", LAUNCH_THERE, input),
+        result("1", told, json!({})),
+        text("Il tourne."),
+        end(),
+    ]).await;
+    outcome.unwrap();
+    assert_eq!(sent[0]["request"]["sdkMcpServers"], json!([SERVER]));
+    assert!(sent.iter().any(|line| line["response"]["response"]["behavior"] == "allow"));
+    // What the interface reads to show the page.
+    let shown = session.messages.iter().find(|message| message.role == "tool").unwrap();
+    assert!(shown.content.as_deref().unwrap().contains("\"running\":true"), "{shown:?}");
+    assert_eq!(jobs::local_ports().get(&48731), Some(&false));
+    assert!(jobs::of_session("autre").is_empty());
+
+    let job = serde_json::from_str::<Value>(told).unwrap()["job_id"].clone();
+    let stop = json!({"id": 2, "params": {"name": FOLLOW, "arguments": {"job_id": job, "action": "stop"}}});
+    assert_eq!(site(&tools, &stop).await["result"]["isError"], false);
+    assert!(!jobs::is_running(job.as_u64().unwrap() as u32));
+
+    cfg.agent.plan_mode = true;
+    assert!(!launches(&cfg));
+}
+
 fn end() -> Value {
     json!({"type": "result", "subtype": "success", "is_error": false, "result": "Fini.", "usage": {"input_tokens": 2, "cache_read_input_tokens": 10, "output_tokens": 5}})
 }
@@ -230,6 +277,30 @@ async fn a_file_is_saved_before_it_changes_and_shown_as_agions_own() {
     let claude = session.claude.unwrap();
     assert_eq!((claude.id.as_str(), claude.seen), ("abc", 6));
     assert_eq!(session.usage.prompt_tokens, 12);
+}
+
+#[tokio::test]
+async fn a_command_of_claude_code_is_watched_until_its_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = settings(dir.path());
+    cfg.agent.approval_mode = ApprovalMode::AutoAll;
+    cfg.agent.sandbox_enabled = false;
+    let input = json!({"command": "echo a"});
+    let mut request = asked("r", "Bash", input.clone());
+    request["request"]["tool_use_id"] = json!("1");
+    let (_, outcome, _) = play(&TestHost::new(false), &cfg, dir.path(), &[
+        call("1", "Bash", input),
+        request,
+        result("1", "a", json!({})),
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Fini."}]}, "parent_tool_use_id": null}),
+        end(),
+    ]).await;
+    outcome.unwrap();
+    let saved = crate::backup::list(&dir.path().join("data"));
+    assert!(saved.len() == 1 && saved[0].command, "{saved:?}");
+    let manifest = std::fs::read(dir.path().join("data/backups").join(&saved[0].id).join("manifest.json")).unwrap();
+    // Known, and nothing: null would mean it was not looked for.
+    assert_eq!(serde_json::from_slice::<Value>(&manifest).unwrap()["changed"], json!([]));
 }
 
 #[tokio::test]
@@ -309,9 +380,9 @@ async fn the_users_rules_hold_for_claude_code() {
     is(decided(cfg.clone(), "Bash", command.clone(), false).await, ("deny", 1));
     let auto = set(&|cfg| (cfg.agent.approval_mode, cfg.agent.sandbox_enabled) = (ApprovalMode::AutoAll, false));
     is(decided(auto.clone(), "Bash", command.clone(), false).await, ("allow", 0));
-    // The sandbox does not hold it: its commands are asked for.
-    let held = set(&|cfg| (cfg.agent.approval_mode, cfg.agent.sandbox_enabled) = (ApprovalMode::AutoAll, true));
-    is(decided(held, "Bash", command.clone(), false).await, ("deny", 1));
+    // The sandbox does not hold it, but « Sans validation » keeps its word.
+    let unheld = set(&|cfg| (cfg.agent.approval_mode, cfg.agent.sandbox_enabled) = (ApprovalMode::AutoAll, true));
+    is(decided(unheld, "Bash", command.clone(), false).await, ("allow", 0));
     // Outside the folder, only the restricted mode refuses; in plan mode: no question.
     let outside = json!({"file_path": dir.path().join("ailleurs.txt"), "content": ""});
     is(decided(auto.clone(), "Write", outside.clone(), false).await, ("allow", 0));
@@ -365,18 +436,41 @@ async fn a_work_that_breaks_off_leaves_a_whole_conversation() {
 #[tokio::test]
 async fn a_limit_of_the_account_says_when_to_try_again() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg = settings(dir.path());
+    let mut cfg = settings(dir.path());
+    cfg.model.active_profile = "perso".into();
     let host = TestHost::new(true);
     let text = "You've hit your 5-hour limit · resets 7:30pm (Europe/Paris)";
     let (session, outcome, _) = play(&host, &cfg, dir.path(), &[
         json!({"type": "system", "subtype": "init", "session_id": "abc"}),
-        json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1_798_050_600}}),
+        json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1_798_050_600, "rateLimitType": "five_hour"}}),
         json!({"type": "result", "subtype": "success", "is_error": true, "result": text}),
     ]).await;
     assert!(matches!(outcome, Err(AgentError::Llm(LlmError::Limit { until: Some(1_798_050_600), .. }))));
+    // `/usage` shows it, for this account only.
+    let known = |profile| crate::usage::summary(&dir.path().join("data"), profile).windows;
+    assert_eq!(known("perso")["five_hour"].resets_at, Some(1_798_050_600));
+    assert!(known("pro").is_empty());
     // Read already: the next try asks to go on, not the same thing twice.
     assert!(request_text(&session, true, "", Path::new(""), &[]).starts_with("Reprends"));
     assert!(!is_limit("You've hit your monthly spend limit") && !is_limit("context limit"));
+}
+
+#[tokio::test]
+async fn an_answer_counts_in_the_day_of_its_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = settings(dir.path());
+    cfg.model.provider = crate::config::ModelProvider::Api;
+    cfg.model.active_profile = "perso".into();
+    cfg.model.profiles = vec![ApiProfile { id: "perso".into(), base_url: crate::config::CLAUDE_CODE.into(), model: "opus".into(), ..Default::default() }];
+    let (session, outcome, _) = play(&TestHost::new(true), &cfg, dir.path(), &[end()]).await;
+    outcome.unwrap();
+    let data = dir.path().join("data");
+    let known = crate::usage::summary(&data, "perso");
+    assert_eq!(known.models[0].model, "opus");
+    assert_eq!(known.models[0].today, crate::usage::Counters { requests: 1, input: 2, cached: 10, output: 5 });
+    // The conversation keeps its own count, which the ledger would replace.
+    assert_eq!(session.usage.total_tokens, 17);
+    assert!(!crate::usage::session_cost(&data, &session.id).counted);
 }
 
 #[test]
@@ -389,7 +483,7 @@ fn it_reads_only_what_it_missed() {
     ];
     let first = request_text(&session, false, "Sois bref", Path::new(""), &[]);
     assert!(first.contains("Sois bref") && first.contains("Assistant : Salut") && first.ends_with("Continue"), "{first}");
-    session.claude = Some(ClaudeSession { id: "a".into(), seen: 2, folder: String::new(), tokens: 0 });
+    session.claude = Some(ClaudeSession { id: "a".into(), seen: 2, folder: String::new(), tokens: 0, fork: false });
     assert_eq!(request_text(&session, true, "Sois bref", Path::new(""), &[]), "Continue");
     // Several messages in a row are all to answer.
     session.messages.push(Message::user("Et vite"));
@@ -399,10 +493,75 @@ fn it_reads_only_what_it_missed() {
 }
 
 #[test]
+fn it_goes_on_with_what_another_model_left_in_the_middle() {
+    let action = |summary: &str, failed: bool| {
+        Message::tool("c".into(), "run_command".into(), "{}".into()).with_meta(json!({"summary": summary, "is_error": failed}))
+    };
+    let mut session = Session::new(None);
+    session.messages = vec![
+        Message::user("Crée a et b"),
+        Message::assistant(Some("Je commence.".into()), None, Vec::new()),
+        action("Créer a", false),
+        action("Créer b", true),
+    ];
+    // New to it: the request, then what was done since.
+    let first = request_text(&session, false, "", Path::new(""), &[]);
+    assert!(first.starts_with("Crée a et b\n\n# Déjà fait pour cette demande\nAssistant : Je commence."), "{first}");
+    assert!(first.contains("(action faite : Créer a)") && first.contains("(action échouée : Créer b)"), "{first}");
+    // It knew the request and left before the last action.
+    session.claude = Some(ClaudeSession { id: "a".into(), seen: 3, folder: String::new(), tokens: 0, fork: false });
+    let back = request_text(&session, true, "", Path::new(""), &[]);
+    assert!(back.starts_with("Reprends") && back.contains("Créer b") && !back.contains("Créer a"), "{back}");
+    // Already in the summary: not told twice.
+    session.claude = None;
+    (session.compacted_summary, session.summary_through) = (Some("a est créé".into()), 3);
+    let short = request_text(&session, false, "", Path::new(""), &[]);
+    assert!(short.contains("Résumé du début : a est créé") && !short.contains("Créer a)") && short.contains("Créer b"), "{short}");
+}
+
+#[test]
 fn the_account_is_told_without_its_owner() {
     let status = read_status(&json!({"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "max", "email": "a@b.c"}));
     assert_eq!((status.signed_in, status.account.as_str()), (true, "abonnement Max"));
     assert!(!read_status(&json!({"loggedIn": false})).signed_in);
+}
+
+#[test]
+fn each_account_runs_in_its_folder() {
+    let named = |config_dir: &str| {
+        let command = command(Path::new("claude"), &[], config_dir);
+        let found = command.as_std().get_envs().find(|(name, _)| *name == "CLAUDE_CONFIG_DIR");
+        found.expect("set or removed").1.map(PathBuf::from)
+    };
+    let home = dirs::home_dir().unwrap();
+    // Named, the default folder would look signed out.
+    assert_eq!((named(""), named("~/.claude/")), (None, None));
+    assert_eq!(named("~/.claude-perso/"), Some(home.join(".claude-perso")));
+}
+
+#[test]
+fn its_telemetry_is_named_after_agion() {
+    let command = command(Path::new("claude"), &[], "");
+    let name = command.as_std().get_envs().find(|(name, _)| *name == "OTEL_SERVICE_NAME");
+    assert_eq!(name.and_then(|(_, value)| value), Some("agion".as_ref()));
+}
+
+#[test]
+fn the_folders_of_accounts_are_found() {
+    let home = tempfile::tempdir().unwrap();
+    let account = |name: &str| {
+        let folder = home.path().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(".claude.json"), "{}").unwrap();
+        folder.to_string_lossy().to_string()
+    };
+    account(".claude");
+    let (perso, config, elsewhere) = (account(".claude-perso"), account(".config/claude-pro"), account("ailleurs"));
+    // Of another program: nothing of Claude Code in it.
+    std::fs::create_dir(home.path().join(".claude-autre")).unwrap();
+    assert_eq!(folders(home.path(), None), ["", &perso, &config]);
+    assert_eq!(folders(home.path(), Some(PathBuf::from(&elsewhere))), ["", &elsewhere, &perso, &config]);
+    assert_eq!(folders(home.path(), Some(PathBuf::from(&perso))), ["", &perso, &config]);
 }
 
 #[test]
@@ -425,4 +584,75 @@ fn the_accounts_own_model_comes_first() {
     ]);
     assert_eq!(read_models(&list), ["sonnet", "opus"]);
     assert!(read_models(&Value::Null).is_empty());
+}
+
+#[test]
+fn a_session_of_claude_code_is_read_as_it_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let work = work.to_string_lossy().to_string();
+    let filed: String = work.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let account = dir.path().join("account");
+    let project = account.join("projects").join(filed);
+    std::fs::create_dir_all(&project).unwrap();
+    let row = |kind: &str, id: &str, parent: Value, message: Value| {
+        json!({"type": kind, "uuid": id, "parentUuid": parent, "cwd": work, "entrypoint": "cli", "timestamp": "2026-03-04T10:00:00.000Z", "message": message})
+    };
+    let says = |answer: &str, block: Value| json!({"id": answer, "content": [block], "usage": {"input_tokens": 7}});
+    let user = |content: Value| json!({"role": "user", "content": content});
+    let tool = |id: &str, command: &str| json!({"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}});
+    let given = |id: &str, failed: bool| user(json!([{"type": "tool_result", "tool_use_id": id, "content": "sortie", "is_error": failed}]));
+    let mut compact = row("user", "s", Value::Null, user(json!("Résumé du début")));
+    compact["logicalParentUuid"] = json!("a0");
+    compact["isCompactSummary"] = json!(true);
+    let mut hidden = row("user", "m", json!("s"), user(json!("caché")));
+    hidden["isMeta"] = json!(true);
+    let rows = [
+        row("user", "u0", Value::Null, user(json!("Avant"))),
+        row("assistant", "a0", json!("u0"), says("r0", json!({"type": "text", "text": "Fait"}))),
+        compact,
+        hidden,
+        row("user", "old", json!("m"), user(json!("Demande remplacée"))),
+        row("user", "u1", json!("m"), user(json!("<command-name>/revue</command-name><command-args>tout</command-args>"))),
+        // Two calls of one answer: the result of the first is on a branch of its own.
+        row("assistant", "a1", json!("u1"), says("r1", tool("t1", "ls"))),
+        row("assistant", "a2", json!("a1"), says("r1", tool("t2", "false"))),
+        row("user", "x1", json!("a1"), given("t1", false)),
+        row("user", "x2", json!("a2"), given("t2", true)),
+        row("assistant", "a3", json!("x2"), says("r2", tool("t3", "sleep 9"))),
+        json!({"type": "ai-title", "aiTitle": "Revue du projet"}),
+    ];
+    let path = project.join("5e551015.jsonl");
+    let write = |rows: &[Value], end: &str| {
+        std::fs::write(&path, rows.iter().map(|row| format!("{row}\n")).collect::<String>() + end).unwrap();
+    };
+    write(&rows, "{\"type\":\"us");
+    let account = account.to_string_lossy().to_string();
+    let mut cfg = Config::default();
+    cfg.model.profiles = vec![ApiProfile { id: "p".into(), base_url: crate::config::CLAUDE_CODE.into(), model: "opus".into(), config_dir: account.clone(), ..Default::default() }];
+
+    let found = import::in_account(&account);
+    assert_eq!((found.len(), found[0].title.as_str(), found[0].folder.as_str()), (1, "Revue du projet", work.as_str()));
+    let read = || import::read_file(&cfg, &path, &account, dir.path(), dir.path());
+    let session = read().unwrap();
+    let told: Vec<_> = session.messages.iter().map(|m| (m.role.as_str(), m.content.as_deref().unwrap_or_default())).collect();
+    assert_eq!(told[..3], [("user", "Avant"), ("assistant", "Fait"), ("user", "/revue tout")]);
+    let failed: Vec<_> = session.messages.iter().filter_map(|m| Some((m.tool_call_id.as_deref()?, m.meta.as_ref()?["is_error"] == true))).collect();
+    // The last one was cut: it still has its answer, which other models want.
+    assert_eq!(failed, [("t1", false), ("t2", true), ("t3", true)]);
+    assert_eq!(session.messages[3].tool_calls.as_ref().unwrap().len(), 2);
+    assert_eq!((session.compacted_summary.as_deref(), session.summary_through), (Some("Résumé du début"), 2));
+    assert_eq!((session.title.as_str(), session.workspace.as_deref()), ("Revue du projet", Some(work.as_str())));
+    assert_eq!(session.choice.as_ref().unwrap().profile, "p");
+    let claude = session.claude.as_ref().unwrap();
+    assert_eq!((claude.id.as_str(), claude.seen, claude.tokens), ("5e551015", session.messages.len(), 7));
+    let args = run_args(&cfg, Some(claude), None);
+    assert!(args.contains(&"--resume=5e551015".into()) && args.contains(&"--fork-session".into()));
+
+    // What does not hold together is refused, not half shown.
+    write(&rows[4..], "");
+    assert!(read().unwrap_err().contains("Rien n'a été importé"));
+    write(&rows, "abîmé\n{}\n");
+    assert!(read().is_err());
 }

@@ -4,7 +4,7 @@ import type { ApiProfile, ModelCandidate } from "../../lib/types";
 import { CLAUDE_CODE } from "../../lib/models";
 import { cn, modelDisplayName } from "../../lib/format";
 import { Section, type TabProps } from "./fields";
-import { ClaudeCodeForm, ClaudeCodeOffer } from "./ClaudeCode";
+import { ClaudeCodeForm, ClaudeCodeOffer, accountName } from "./ClaudeCode";
 import { UsageSection } from "./UsageSection";
 import { BLANK, BLANK_PROVIDER, host } from "../../lib/services";
 import { ApiProfileForm } from "./ApiProfileForm";
@@ -131,7 +131,7 @@ export function ModelsTab({
       meta: [
         profile.model || "Model à choisir",
         profile.base_url === CLAUDE_CODE
-          ? "avec le programme de cet ordinateur"
+          ? profile.config_dir || "avec le programme de cet ordinateur"
           : profile.base_url && host(profile.base_url),
       ]
         .filter(Boolean)
@@ -270,13 +270,17 @@ export function ModelsTab({
   return (
     <>
       {list}
-      {providers && !profiles.some((profile) => profile.base_url === CLAUDE_CODE) && (
+      {providers && (
         <ClaudeCodeOffer
-          onConnect={(model) =>
+          connected={profiles
+            .filter((profile) => profile.base_url === CLAUDE_CODE)
+            .map((profile) => profile.config_dir ?? "")}
+          onConnect={(config_dir, model) =>
             add({
               ...BLANK_PROVIDER,
-              name: "Claude Code",
+              name: accountName(config_dir),
               base_url: CLAUDE_CODE,
+              config_dir,
               model,
               context_window: 200_000,
             })

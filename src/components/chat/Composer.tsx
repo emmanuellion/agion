@@ -245,9 +245,9 @@ export function Composer({
       kind: "command",
     },
     {
-      id: "cmd:stats",
-      label: "/stats",
-      description: "Tokens, coût et context de la conversation",
+      id: "cmd:usage",
+      label: "/usage",
+      description: "Tokens et coût de la conversation, quota ou crédit du compte",
       source: "Agent",
       kind: "command",
     },
@@ -537,7 +537,7 @@ export function Composer({
                 setSlashIndex((index) => (index - 1 + menuItems.length) % menuItems.length);
                 return;
               }
-              if (event.key === "Enter" || event.key === "Tab") {
+              if (event.key === "Enter" || (event.key === "Tab" && !event.ctrlKey)) {
                 event.preventDefault();
                 pickItem(menuItems[Math.min(slashIndex, menuItems.length - 1)]);
                 return;

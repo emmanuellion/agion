@@ -243,6 +243,8 @@ fn spawn(
         .current_dir(cwd)
         .env_remove("AGION_API_KEY")
         .envs(super::environment(ctx, None)?)
+        // Else Python keeps the address of its server to itself.
+        .env("PYTHONUNBUFFERED", "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -359,6 +361,21 @@ pub fn list() -> Vec<Value> {
     ids.sort();
     ids.into_iter()
         .filter_map(|id| jobs.get_mut(&id).map(|job| describe(id, job, false)))
+        .collect()
+}
+
+/// The commands of a conversation with their output, for the user: the agent
+/// is still told of their end.
+pub fn of_session(session: &str) -> Vec<Value> {
+    let mut jobs = table().lock().unwrap();
+    let mut own: Vec<(&u32, &mut Job)> = jobs.iter_mut().filter(|(_, job)| job.session == session).collect();
+    own.sort_by_key(|(id, _)| **id);
+    own.into_iter()
+        .map(|(id, job)| {
+            let mut value = describe(*id, job, false);
+            value["output"] = json!(tail(&job.output.lock().unwrap(), KEEP).0);
+            value
+        })
         .collect()
 }
 

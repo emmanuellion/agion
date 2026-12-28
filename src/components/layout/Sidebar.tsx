@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import type { ServerStatus, SessionSummary } from "../../lib/types";
+import { useShortcuts } from "../../hooks/useShortcuts";
 import { api } from "../../lib/api";
 import type { RunMark } from "../../hooks/useAgentRun";
 import type { CreditBadge } from "../../hooks/useCredit";
@@ -107,6 +108,7 @@ export function Sidebar({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   /** Where a Shift + click starts from: the last one clicked. */
   const anchor = useRef<string | null>(null);
+  const list = useRef<HTMLElement>(null);
   /** The name of a new project for the selection is being typed. */
   const [naming, setNaming] = useState(false);
   const [folded, setFolded] = useState<Set<string>>(new Set());
@@ -227,6 +229,21 @@ export function Sidebar({
     unselect();
     onSelect(id);
   };
+  // Follows the list as it is shown, and comes back to the other end.
+  useShortcuts({
+    tab: ({ shiftKey }) => {
+      if (listed.length === 0) return;
+      const at = listed.findIndex((session) => session.id === currentId);
+      const from = at < 0 && shiftKey ? 0 : at;
+      const next = (from + (shiftKey ? -1 : 1) + listed.length) % listed.length;
+      unselect();
+      anchor.current = listed[next].id;
+      onSelect(listed[next].id);
+      list.current
+        ?.querySelectorAll(".session__open")
+        [next]?.scrollIntoView?.({ block: "nearest" });
+    },
+  });
   const actOnAll = (action: (ids: string[]) => void) => {
     action(chosenIds);
     unselect();
@@ -309,6 +326,7 @@ export function Sidebar({
       </label>
 
       <nav
+        ref={list}
         className="sidebar__sessions"
         aria-label="Conversations"
         onKeyDown={(event) => {

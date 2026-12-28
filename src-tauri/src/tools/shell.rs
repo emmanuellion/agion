@@ -118,9 +118,7 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
 
     // A shell command can modify many files; snapshot the workspace so the
     // global undo can restore the whole operation (bounded by backup limits).
-    if !ctx.data_dir.starts_with(&ctx.workspace) {
-        ctx.backup(&[&ctx.workspace], crate::backup::SHELL);
-    }
+    let _watched = ctx.watch(crate::backup::SHELL);
 
     execute(ctx, &command, &cwd.path, timeout_secs, true).await
 }

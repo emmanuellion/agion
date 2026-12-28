@@ -193,6 +193,17 @@ impl ToolContext {
         }
     }
 
+    /// Saves the workspace before a command. What the command changed is noted
+    /// when the value given back is dropped: keep it until the command ends.
+    pub fn watch(&self, label: &str) -> Option<crate::backup::Watched> {
+        if self.data_dir.starts_with(&self.workspace) {
+            return None;
+        }
+        crate::backup::watch(&self.data_dir, &self.session, &self.workspace, label)
+            .inspect_err(|error| eprintln!("agion: sauvegarde impossible ({label}) : {error}"))
+            .ok()
+    }
+
     fn provides(&self, requirement: Requires) -> bool {
         match requirement {
             Requires::Nothing => true,

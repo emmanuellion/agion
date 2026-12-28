@@ -163,6 +163,20 @@ export interface UsageSummary {
   reference: CreditReference | null;
   /** Credit under which the user is warned; null uses the default. */
   alert_below?: number | null;
+  /** How full its windows of usage are, by the name the service gives them. */
+  windows?: Record<string, UsageWindow>;
+}
+
+/** A window a service counts usage in, as it last told. */
+export interface UsageWindow {
+  /** Share used, from 0 to 1. */
+  used: number | null;
+  left: number | null;
+  limit: number | null;
+  /** Seconds since the epoch. */
+  resets_at: number | null;
+  /** When the service said so, in milliseconds. */
+  at: number;
 }
 
 /** One file operation of the agent that was saved before it ran. */
@@ -372,7 +386,10 @@ export interface ApiProfile {
   api_key: string;
   model: string;
   context_window: number;
+  /** False is also what an untouched connection holds: see `keepsReasoning`. */
   keep_reasoning: boolean;
+  /** The user turned that off, whatever the model asks for. */
+  drop_reasoning: boolean;
   /** The service publishes that the model in use reads no images. Else they are sent, and left out if refused. */
   text_only: boolean;
   /** Steps per message for this profile; 0 follows the Agent tab. */
@@ -385,10 +402,24 @@ export interface ApiProfile {
   messages_api: boolean;
   /** A provider, and the models the user changed something of there. Null for an API. */
   models: ProviderModel[] | null;
+  /** Claude Code: the folder of the account. Empty: its default one. */
+  config_dir: string;
 }
 
-/** The Claude Code of this computer. */
+/** An account of the Claude Code of this computer. */
+/** A conversation started in Claude Code, outside Agion. */
+export interface ClaudeFound {
+  id: string;
+  /** Folder of its account, empty for the default one. */
+  config_dir: string;
+  title: string;
+  folder: string;
+  updated_at: number;
+}
+
 export interface ClaudeStatus {
+  /** Its folder, empty for the default one. */
+  config_dir: string;
   signed_in: boolean;
   /** What pays for it, in words: a plan or a key. */
   account: string;
@@ -583,6 +614,15 @@ export interface SessionSummary {
   /** Colour of its row, "#rrggbb". */
   color?: string | null;
   choice?: SessionModel | null;
+}
+
+/** A command the agent left running for a conversation. */
+export interface AgentCommand {
+  job_id: number;
+  command: string;
+  running: boolean;
+  exit_code: number | null;
+  output: string;
 }
 
 export interface ServerStatus {

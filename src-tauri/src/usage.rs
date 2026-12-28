@@ -11,6 +11,8 @@ use std::sync::Mutex;
 
 use crate::sessions::Usage;
 
+pub mod quota;
+
 /// Days counted as "the last 30 days", today included.
 const MONTH_DAYS: i64 = 30;
 
@@ -82,6 +84,8 @@ struct Profile {
     currency: Option<String>,
     /// The user is warned when the credit goes under this; None uses the default.
     alert_below: Option<f64>,
+    /// How full its windows of usage are, as the service last told.
+    windows: quota::Windows,
 }
 
 impl Profile {
@@ -161,6 +165,7 @@ pub struct Summary {
     pub models: Vec<ModelUsage>,
     pub reference: Option<Reference>,
     pub alert_below: Option<f64>,
+    pub windows: quota::Windows,
 }
 
 fn file(data_dir: &Path) -> PathBuf {
@@ -337,7 +342,12 @@ fn summarize(profile: Option<&Profile>, today: jiff::civil::Date) -> Summary {
             usage
         })
         .collect();
-    Summary { models, reference: profile.reference.clone(), alert_below: profile.alert_below }
+    Summary {
+        models,
+        reference: profile.reference.clone(),
+        alert_below: profile.alert_below,
+        windows: profile.windows.clone(),
+    }
 }
 
 /// Credit under which the user is warned; None goes back to the default.

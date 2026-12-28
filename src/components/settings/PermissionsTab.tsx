@@ -126,7 +126,7 @@ export function PermissionsTab({ draft, update, expert }: TabProps) {
           checked={agent.sandbox_enabled}
           onChange={(sandbox_enabled) => set({ sandbox_enabled })}
           label="Sandbox pour Python et le shell"
-          description="Écriture limitée au workspace et réseau coupé, sur macOS et Windows."
+          description="Écriture limitée au workspace et réseau coupé, sur macOS et Windows. Ne s'applique pas à Claude Code."
         />
         <Toggle
           checked={agent.restrict_to_workspace}

@@ -7,6 +7,9 @@ pub const PYTHON: &str = "exécution Python";
 
 const MAX_BACKUP_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_BACKUPS_BYTES: u64 = 512 * 1024 * 1024;
+/// Longest look for what a command changed, and the most files kept of it.
+const LOOK: std::time::Duration = std::time::Duration::from_secs(1);
+const MAX_CHANGED: usize = 1_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry {
@@ -27,6 +30,9 @@ struct Manifest {
     #[serde(default)]
     session: String,
     entries: Vec<Entry>,
+    /// Files a command changed, known once it ended. None: not known.
+    #[serde(default)]
+    changed: Option<Vec<PathBuf>>,
 }
 
 /// The time in milliseconds, never twice the same in this process: undo sorts
@@ -125,7 +131,7 @@ fn read_manifest(dir: &Path) -> Option<Manifest> {
 /// them all back. Paths too large or impossible to copy are recorded without
 /// content: undo then reports the operation as not undoable instead of
 /// skipping it and reverting an older one.
-pub fn snapshot(data_dir: &Path, session: &str, paths: &[&Path], label: &str) -> std::io::Result<()> {
+pub fn snapshot(data_dir: &Path, session: &str, paths: &[&Path], label: &str) -> std::io::Result<String> {
     let too_large = paths.iter().fold(0u64, |total, path| {
         total.saturating_add(dir_size(path, MAX_BACKUP_BYTES.saturating_sub(total)))
     }) > MAX_BACKUP_BYTES;
@@ -155,19 +161,98 @@ pub fn snapshot(data_dir: &Path, session: &str, paths: &[&Path], label: &str) ->
     }
 
     let manifest = Manifest {
-        id,
+        id: id.clone(),
         label: label.to_string(),
         created_at: next_stamp(),
         restored: false,
         session: session.to_string(),
         entries,
+        changed: None,
     };
     std::fs::write(
         root.join("manifest.json"),
         serde_json::to_vec_pretty(&manifest).map_err(std::io::Error::other)?,
     )?;
     prune(data_dir, MAX_BACKUPS_BYTES);
-    Ok(())
+    Ok(id)
+}
+
+/// A command at work: when this is dropped, however the command ended, what it
+/// changed in the workspace is written with the copy made before it.
+pub struct Watched {
+    dir: PathBuf,
+}
+
+/// Saves `workspace` before a command and watches what the command changes.
+pub fn watch(data_dir: &Path, session: &str, workspace: &Path, label: &str) -> std::io::Result<Watched> {
+    let id = snapshot(data_dir, session, &[workspace], label)?;
+    Ok(Watched { dir: backups_dir(data_dir).join(id) })
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        let Some(mut manifest) = read_manifest(&self.dir) else { return };
+        manifest.changed = manifest.entries.first().and_then(|entry| changes(entry, manifest.created_at));
+        if manifest.changed.is_none() {
+            return;
+        }
+        let written = serde_json::to_vec_pretty(&manifest).map_err(std::io::Error::other).and_then(|text| std::fs::write(self.dir.join("manifest.json"), text));
+        if let Err(error) = written {
+            eprintln!("agion: changements d'une commande non enregistrés : {error}");
+        }
+    }
+}
+
+/// Files of a saved folder that are no longer as they were: created, changed or
+/// deleted. Generated folders (node_modules, target...) are left out. None when
+/// it cannot be known in time.
+// shortcut: what someone else changes in the folder while the command runs is counted too; follow the process if that matters.
+fn changes(entry: &Entry, since: i64) -> Option<Vec<PathBuf>> {
+    let saved = entry.backup.as_deref();
+    // Too large to be saved: the dates tell, but not in the personal folder, too wide to look through.
+    if saved.is_none() && dirs::home_dir().is_some_and(|home| home == entry.original) {
+        return None;
+    }
+    let until = std::time::Instant::now() + LOOK;
+    let mut late = false;
+    let mut found = Vec::new();
+    crate::tools::files::walk_entries(&entry.original, usize::MAX, |item| {
+        late = std::time::Instant::now() > until;
+        if item.file_type().is_file() {
+            let path = item.path();
+            let changed = match (saved, path.strip_prefix(&entry.original)) {
+                (Some(saved), Ok(inside)) => !same(&saved.join(inside), path),
+                _ => modified_since(path, since),
+            };
+            if changed {
+                found.push(path.to_path_buf());
+            }
+        }
+        !late && found.len() < MAX_CHANGED
+    });
+    if let Some(saved) = saved {
+        crate::tools::files::walk_entries(saved, usize::MAX, |item| {
+            late = late || std::time::Instant::now() > until;
+            if let Ok(inside) = item.path().strip_prefix(saved) {
+                let path = entry.original.join(inside);
+                if item.file_type().is_file() && !path.exists() {
+                    found.push(path);
+                }
+            }
+            !late && found.len() < MAX_CHANGED
+        });
+    }
+    (!late).then_some(found)
+}
+
+fn same(a: &Path, b: &Path) -> bool {
+    let size = |path: &Path| std::fs::metadata(path).ok().map(|metadata| metadata.len());
+    size(a) == size(b) && matches!((std::fs::read(a), std::fs::read(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+fn modified_since(path: &Path, since: i64) -> bool {
+    let modified = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
+    modified.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).is_some_and(|at| at.as_millis() as i64 >= since)
 }
 
 /// Undo the most recent operation not undone yet.
@@ -214,6 +299,7 @@ pub struct BackupInfo {
     pub command: bool,
     /// False when its files were too large to save: nothing to go back to.
     pub undoable: bool,
+    /// For a command, the folder: undoing it puts all of it back.
     pub paths: Vec<String>,
     /// Later operations, not undone, on the same files: undoing this one
     /// writes over what they did.
@@ -270,19 +356,22 @@ pub fn list(data_dir: &Path) -> Vec<BackupInfo> {
 }
 
 /// Files changed for a conversation since `since`, the last changed first.
-/// The commands are left out: what they changed is not known.
+/// A command counts for the files it changed, or for none when they are not known.
 pub fn changed_since(data_dir: &Path, session: &str, since: i64) -> Vec<(i64, PathBuf)> {
     let Ok(read) = std::fs::read_dir(backups_dir(data_dir)) else { return Vec::new() };
     let mut manifests: Vec<Manifest> = read
         .flatten()
         .filter_map(|entry| read_manifest(&entry.path()))
         .filter(|manifest| manifest.session == session && manifest.created_at >= since && !manifest.restored)
-        .filter(|manifest| !matches!(manifest.label.as_str(), SHELL | PYTHON))
+        .filter(|manifest| manifest.changed.is_some() || !matches!(manifest.label.as_str(), SHELL | PYTHON))
         .collect();
     manifests.sort_by_key(|manifest| std::cmp::Reverse(manifest.created_at));
     manifests
         .into_iter()
-        .flat_map(|manifest| manifest.entries.into_iter().map(move |entry| (manifest.created_at, entry.original)))
+        .flat_map(|manifest| {
+            let paths = manifest.changed.unwrap_or_else(|| manifest.entries.into_iter().map(|entry| entry.original).collect());
+            paths.into_iter().map(move |path| (manifest.created_at, path))
+        })
         .collect()
 }
 

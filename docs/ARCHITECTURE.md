@@ -104,7 +104,8 @@ Run::drive
 | `plugins.rs` | plugins : lecture des formats, installation, ajout de leurs skills et serveurs MCP à la configuration d'une exécution |
 | `agent/prompt.rs` | prompt système, assemblé selon les outils offerts |
 | `context.rs` | comptage de tokens, compaction, écartement des vieux tours |
-| `agent/claude_code.rs` | conversations tenues par le programme Claude Code de l'utilisateur, lancé tel quel : échange en JSON par lignes, validations et copies de fichiers d'Agion, messages lus en cours de travail, `delegate` d'Agion à la place de ses propres agents, reprise |
+| `agent/claude_code.rs` | conversations tenues par le programme Claude Code de l'utilisateur, lancé tel quel : échange en JSON par lignes, validations et copies de fichiers d'Agion, messages lus en cours de travail, `delegate` d'Agion à la place de ses propres agents, `launch_site` et `command_status` pour que ses sites tournent dans `tools/shell/jobs.rs`, reprise |
+| `agent/claude_code/import.rs` | sessions commencées dans Claude Code : liste par compte, lecture de la dernière branche (un fichier qui ne se tient pas est refusé), reprise par `--resume --fork-session` pour laisser l'original intact |
 | `agent/claude_code/` | `program` (trouver et lancer le programme), `talk` (échange avec lui) |
 | `llm/stream.rs` | lecture du flux de réponse |
 | `mcp/transport.rs` | échange avec un serveur MCP, stdio ou HTTP |
@@ -114,7 +115,7 @@ Run::drive
 | `llm/messages.rs` | même client au format Messages d'Anthropic, pour les modèles servis seulement ainsi (`ApiProfile.messages_api`) |
 | `sessions.rs` | messages, budget de contexte, persistance atomique |
 | `tools/lean.rs` | ce que le modèle lit d'un résultat d'outil ; la conversation garde le JSON complet pour l'interface |
-| `tools/hooks.rs` | hooks de l'utilisateur, après une modification (`edit`) ou avant la fin (`end`, trois relances au plus), ou avant une action qu'une erreur bloque (`before`) ; Claude Code les appelle par `hook_callback`. Les fichiers changés par une commande shell ne sont pas vus |
+| `tools/hooks.rs` | hooks de l'utilisateur, après une modification (`edit`) ou avant la fin (`end`, trois relances au plus), ou avant une action qu'une erreur bloque (`before`) ; Claude Code les appelle par `hook_callback`. Les fichiers changés par une commande ou par Python comptent pour ceux de la fin, sauf ceux d'une commande laissée en arrière-plan |
 | `tools/computer.rs` | souris et clavier, par l'API de Windows |
 | `phone.rs`, `phone.html` | page pour le téléphone, servie sur le réseau local |
 | `mentions.rs` | fichiers cités par `@` dans un message |

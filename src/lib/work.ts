@@ -24,13 +24,22 @@ interface Facts {
   /** What the pictures show: a newer look at it replaces them. */
   subject: string;
   addresses: string[];
+  /** The command that serves them, while it runs. */
+  job: number | null;
   steps: Work["steps"];
 }
 
 const WRITERS = ["write_file", "edit_file", "office_create", "office_edit", "download_file"];
 const SERVERS = ["run_command", "command_status", "browse", "browser_session"];
 const ADDRESS = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):\d{2,5}[^\s"'`<>()\\]*/g;
-const NOTHING: Facts = { files: [], pictures: [], subject: "", addresses: [], steps: null };
+const NOTHING: Facts = {
+  files: [],
+  pictures: [],
+  subject: "",
+  addresses: [],
+  job: null,
+  steps: null,
+};
 
 /** One name per file, whatever the slashes. */
 const nameOf = (path: string) => path.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -66,7 +75,9 @@ function filesOf(tool: string, result: Record<string, unknown>): WorkFile[] {
 }
 
 /** Sites of this computer named by the result of a call. */
-function addressesOf(result: Record<string, unknown>): string[] {
+function addressesOf(result: Record<string, unknown>, tool: string): string[] {
+  // Claude Code's own Bash tells neither: Agion did not start that site and cannot show it.
+  if (tool === "run_command" && !("running" in result) && !("exit_code" in result)) return [];
   const found = (JSON.stringify(result).match(ADDRESS) ?? []).map((text) => {
     const address = text.replace(/0\.0\.0\.0|\[::1?\]/, "localhost").replace(/[.,;:]+$/, "");
     return /:\d+$/.test(address) ? `${address}/` : address;
@@ -88,6 +99,8 @@ function read(message: Message): Facts {
   }
   if (!result || typeof result !== "object") return NOTHING;
   const { previews, items } = result;
+  const addresses = SERVERS.includes(tool) ? addressesOf(result, tool) : [];
+  const serves = addresses.length > 0 && result.running === true;
   return {
     files: filesOf(tool, result),
     // An image the model only looked at is not a result.
@@ -96,7 +109,8 @@ function read(message: Message): Facts {
         ? previews.filter((item) => typeof item?.path === "string")
         : [],
     subject: String(result.url ?? result.path ?? tool),
-    addresses: SERVERS.includes(tool) ? addressesOf(result) : [],
+    addresses,
+    job: serves && typeof result.job_id === "number" ? result.job_id : null,
     steps:
       tool === "update_plan" && Array.isArray(items)
         ? { done: items.filter((item) => item?.status === "done").length, total: items.length }
@@ -141,6 +155,11 @@ export function workOf(messages: Message[]): Work | null {
     pictures: [...pictures.values()].flat().slice(-SHOWN_PICTURES),
     steps,
   };
+}
+
+/** The last site the agent started, by the number of its command. */
+export function siteOf(messages: Message[]): number | null {
+  return messages.reduce<number | null>((last, message) => factsOf(message).job ?? last, null);
 }
 
 /** Pages the agent works on, the best one to show first: a site that runs, then the latest file. */

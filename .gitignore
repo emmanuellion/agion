@@ -19,5 +19,5 @@ src-tauri/resources/python/
 models/
 __pycache__/
 # Whole transcripts of the comparisons: heavy, and they hold paths of the computer.
-evals/results/*/traces/
+evals/results/**/traces/
 evals/results/*-essai/

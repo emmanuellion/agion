@@ -78,7 +78,7 @@ impl Reviewer {
         if profile.is_claude_code() {
             // Dropped with this future: the program stops with it.
             let cancel = AtomicBool::new(false);
-            return super::claude_code::ask_apart(&profile.model, RULES, text, &cancel).await.map_err(|error| error.to_string());
+            return super::claude_code::ask_apart(profile, RULES, text, &cancel).await.map_err(|error| error.to_string());
         }
         let client = ChatClient::for_profile(profile, reqwest::Client::new(), data_dir, session)?
             .with_log(CallLog::new(&cfg, data_dir, session, "subagent"));
@@ -108,7 +108,8 @@ fn says_nothing(answer: &str) -> bool {
 fn changes(data_dir: &Path, session: &str, since: i64, files: &BTreeSet<PathBuf>) -> String {
     let mut told = String::new();
     for path in files {
-        let before = match backup::before(data_dir, session, path, since) {
+        let was = backup::before(data_dir, session, path, since);
+        let before = match &was {
             Some(Before::Saved(saved)) => std::fs::read_to_string(saved),
             _ => Ok(String::new()),
         };
@@ -130,7 +131,7 @@ fn changes(data_dir: &Path, session: &str, since: i64, files: &BTreeSet<PathBuf>
         told.push_str(&format!(
             "## {} (ligne {line})\n\n<avant>\n{}\n</avant>\n<après>\n{}\n</après>\n\n",
             path.display(),
-            part(before),
+            if was.is_some() { part(before) } else { "(inconnu : le fichier a pu exister, ne le crois pas nouveau)".into() },
             part(after)
         ));
     }

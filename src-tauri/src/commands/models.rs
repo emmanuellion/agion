@@ -31,11 +31,14 @@ pub async fn test_api_connection(
     base_url: String,
     api_key: String,
     headers: BTreeMap<String, String>,
+    config_dir: Option<String>,
 ) -> Result<ApiProbe, String> {
+    if base_url.trim() == config::CLAUDE_CODE {
+        return crate::agent::claude_code::models(&config_dir.unwrap_or_default()).await;
+    }
     let mut probe =
         fetch_models(&state.http, &base_url, &api_key, &headers, std::time::Duration::from_secs(20)).await?;
-    let outside = base_url.trim() != config::CLAUDE_CODE && !config::is_loopback(base_url.trim());
-    if outside && probe.models.iter().any(|model| !probe.efforts.contains_key(model)) {
+    if !config::is_loopback(base_url.trim()) && probe.models.iter().any(|model| !probe.efforts.contains_key(model)) {
         if let Some(known) = public_efforts(&state.http).await {
             fill_efforts(&mut probe, &known);
         }
@@ -119,9 +122,6 @@ pub(crate) async fn fetch_models(
     if base.is_empty() {
         return Err("URL de base vide".into());
     }
-    if base == config::CLAUDE_CODE {
-        return crate::agent::claude_code::models().await;
-    }
     let key = if api_key.trim().is_empty() {
         std::env::var("AGION_API_KEY").unwrap_or_default()
     } else {
@@ -198,10 +198,15 @@ pub(crate) fn parse_models(value: &Value) -> ApiProbe {
     probe
 }
 
-/// Whether Claude Code can be proposed. None: it is not on this computer.
+/// The accounts of Claude Code that can be proposed. None: it is not on this computer.
 #[tauri::command]
-pub async fn claude_code_status() -> Result<Option<crate::agent::claude_code::Status>, String> {
-    crate::agent::claude_code::status().await
+pub async fn claude_code_accounts() -> Result<Option<Vec<crate::agent::claude_code::Status>>, String> {
+    crate::agent::claude_code::accounts().await
+}
+
+#[tauri::command]
+pub async fn claude_code_status(config_dir: String) -> Result<Option<crate::agent::claude_code::Status>, String> {
+    crate::agent::claude_code::status(&config_dir).await
 }
 
 #[tauri::command]

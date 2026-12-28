@@ -37,7 +37,7 @@ fn going_back_removes_the_message_and_all_that_knew_it() {
     session.compacted_summary = Some("un".into());
     session.summary_through = 2;
     session.shortened_through = 6;
-    session.claude = Some(crate::sessions::ClaudeSession { id: "c".into(), seen: 6, folder: String::new(), tokens: 9 });
+    session.claude = Some(crate::sessions::ClaudeSession { id: "c".into(), seen: 6, folder: String::new(), tokens: 9, fork: false });
     let ids: Vec<String> = session.messages.iter().map(|message| message.id.clone()).collect();
 
     assert!(rewind(&mut session, &ids[3]).is_err(), "only a message of the user");

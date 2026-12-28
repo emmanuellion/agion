@@ -458,7 +458,7 @@ pub async fn compact_session(
         fit_local_context(&mut cfg, &state.http).await;
         let client;
         let writer = match cfg.model.active().filter(|_| claude_code(&cfg)) {
-            Some(profile) => Writer::ClaudeCode(&profile.model),
+            Some(profile) => Writer::ClaudeCode(profile),
             None => {
                 client = chat_client(&app, state, &cfg, &session_id).await?;
                 Writer::Client(&client)

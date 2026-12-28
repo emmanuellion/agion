@@ -2,6 +2,7 @@ import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useS
 import { listen } from "@tauri-apps/api/event";
 import type { Message, Config, Attachment, ProjectConfig, Session, SettingsTab } from "./lib/types";
 import { api, errorMessage } from "./lib/api";
+import { CLAUDE_CODE } from "./lib/models";
 import { activeProfile, cn, formatNumber } from "./lib/format";
 import { effortsOf, fitEffort } from "./lib/efforts";
 import {
@@ -18,7 +19,7 @@ import { blockingRun, cacheLife, coldTokens, lastRead } from "./lib/runs";
 import { enumeration } from "./lib/schedule";
 import { isModelMissing, readiness } from "./lib/readiness";
 import { languageOf } from "./lib/lines";
-import { changesIn, isMedia, isPage, pagesOf } from "./lib/work";
+import { changesIn, isMedia, isPage, pagesOf, siteOf } from "./lib/work";
 import { useApiModels } from "./hooks/useApiModels";
 import { useFileDrop } from "./hooks/useFileDrop";
 import { useRunNotifications } from "./hooks/useRunNotifications";
@@ -35,6 +36,7 @@ import { useUndo } from "./hooks/useUndo";
 import { useToasts } from "./hooks/useToasts";
 import { Composer } from "./components/chat/Composer";
 import { MediaSession } from "./components/chat/Media";
+import { claudeActions } from "./components/overlays/claudeActions";
 import { EmptyState, Starters } from "./components/chat/EmptyState";
 import { Season } from "./components/chat/Season";
 import { Home } from "./components/chat/Home";
@@ -47,7 +49,7 @@ import { SidePanel, type ConversationStats } from "./components/layout/SidePanel
 import { CacheMeter } from "./components/layout/CacheMeter";
 import { TokenCounter } from "./components/layout/TokenCounter";
 import { Topbar, type SidePanelKind } from "./components/layout/Topbar";
-import { CommandPalette } from "./components/overlays/CommandPalette";
+import { CommandPalette, type PaletteAction } from "./components/overlays/CommandPalette";
 import { paletteActions } from "./components/overlays/paletteActions";
 import { Onboarding } from "./components/overlays/Onboarding";
 import { ServerPanel } from "./components/overlays/ServerPanel";
@@ -55,6 +57,7 @@ import { ToastStack } from "./components/overlays/Toast";
 import { SettingsDialog } from "./components/settings/SettingsDialog";
 import { ConfirmDialog, type Confirmation } from "./components/ui/ConfirmDialog";
 import { Dialog } from "./components/ui/Dialog";
+import { UsageCard } from "./components/chat/UsageCard";
 import { ProjectDialog } from "./components/overlays/ProjectDialog";
 
 type AgentRun = ReturnType<typeof useSessions>["run"];
@@ -66,7 +69,7 @@ const COMMANDS: Array<[string, string]> = [
   ["/model <nom>", "Change le model de cette conversation."],
   ["/effort <niveau>", "Change l'effort (low, medium, high, max…)."],
   ["/plan <demande>", "Lance la demande en plan mode, sans rien modifier."],
-  ["/stats", "Tokens, cache, coût et context de la conversation."],
+  ["/usage", "Tokens, coût et context de la conversation, quota ou crédit du compte (ou /stats)."],
   ["/help", "Cette liste."],
   ["@<fichier>", "Joint un fichier du projet à ton message."],
   ["/<skill>", "Charge un skill activé (ex. /blender)."],
@@ -93,6 +96,16 @@ function conversationStats(run: ReturnType<AgentRun["view"]>): ConversationStats
 /** Loaded at the first terminal: most conversations never open one. */
 const TerminalPanel = lazy(() => import("./components/chat/TerminalPanel"));
 
+/** The panel on the right of a conversation: each one has its own. */
+interface Side {
+  panel: SidePanelKind | null;
+  /** File to show in the files panel, and its conversation. */
+  opened: { path: string; sessionId: string | null } | null;
+  /** Page picked for the live panel; without it, the best one of the conversation. */
+  page: string | null;
+}
+const NO_SIDE: Side = { panel: null, opened: null, page: null };
+
 export default function App() {
   const [fatal, setFatal] = useState<string | null>(null);
 
@@ -102,23 +115,28 @@ export default function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [serverOpen, setServerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  /** Conversations of Claude Code to pick from, while their list is open. */
+  const [claudeFound, setClaudeFound] = useState<PaletteAction[] | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [onboardingSkipped, setOnboardingSkipped] = useState(false);
   const [sidebarHidden, setSidebarHidden] = useState(false);
-  const [panel, setPanel] = useState<SidePanelKind | null>(null);
+  /** When `/usage` was last asked for, by conversation. */
+  const [usageAt, setUsageAt] = useState<Record<string, number | null>>({});
   /** Conversations showing their terminal. */
   const [terminals, setTerminals] = useState<string[]>([]);
-  const toggleTerminal = (id: string) =>
+  /** The site its terminal shows, by conversation; without it, the user's shell. */
+  const [sites, setSites] = useState<Record<string, number | null>>({});
+  const hideTerminal = (id: string) => {
+    setTerminals((shown) => shown.filter((other) => other !== id));
+    setSites((all) => ({ ...all, [id]: null }));
+  };
+  const toggleTerminal = (id: string) => {
+    setSites((all) => ({ ...all, [id]: null }));
     setTerminals((shown) =>
       shown.includes(id) ? shown.filter((other) => other !== id) : [...shown, id],
     );
-  /** File to show in the files panel, and its conversation. */
-  const [opened, setOpened] = useState<{ path: string; sessionId: string | null } | null>(null);
-  useEffect(() => {
-    if (panel !== "files") setOpened(null);
-  }, [panel]);
-  /** Page picked for the live panel; without it, the best one of the conversation. */
-  const [page, setPage] = useState<string | null>(null);
+  };
+  const [sides, setSides] = useState<Record<string, Side>>({});
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   /** Name of the project whose settings are open. */
   const [projectOpen, setProjectOpen] = useState<string | null>(null);
@@ -148,6 +166,7 @@ export default function App() {
     focus,
     openBeside,
     duplicate,
+    importClaude,
     separate,
     revision,
     setRevision,
@@ -162,6 +181,19 @@ export default function App() {
   } = useSessions(toast, config?.agent.workspace);
   const { session, running } = run;
   const stats = conversationStats(run);
+  const { panel, opened, page } = sides[currentId ?? ""] ?? NO_SIDE;
+  const setSide = useCallback(
+    (change: Partial<Side>) =>
+      setSides((all) => {
+        const key = currentId ?? "";
+        return { ...all, [key]: { ...(all[key] ?? NO_SIDE), ...change } };
+      }),
+    [currentId],
+  );
+  const setPanel = useCallback(
+    (panel: SidePanelKind | null) => setSide({ panel, opened: null }),
+    [setSide],
+  );
 
   // The window tells the backend it is alive; if it stops, the backend reloads
   // it. On load, the runs that kept going are shown as still running.
@@ -225,7 +257,18 @@ export default function App() {
     if (panel || panes.length > 1 || window.innerWidth < 1100) return;
     last.shown.add(currentId);
     setPanel("page");
-  }, [currentId, pages, running, panel, panes.length]);
+  }, [currentId, pages, running, panel, panes.length, setPanel]);
+  // The output of a site the agent starts shows in the terminal, once for each.
+  const site = useMemo(() => siteOf(run.messages), [run.messages]);
+  const lastSite = useRef<{ id: string | null; site: number | null }>({ id: null, site: null });
+  useEffect(() => {
+    const last = lastSite.current;
+    lastSite.current = { id: currentId, site };
+    if (!currentId || !running || site === null) return;
+    if (last.id !== currentId || last.site === site) return;
+    setSites((all) => ({ ...all, [currentId]: site }));
+    setTerminals((shown) => (shown.includes(currentId) ? shown : [...shown, currentId]));
+  }, [currentId, site, running]);
   const panesRef = useRef<HTMLDivElement>(null);
   const dropped = useRef(false);
   const {
@@ -325,10 +368,9 @@ export default function App() {
     (path: string, id: string | null) => {
       const here = isMedia(path) || (languageOf(path) !== null && !isPage(path));
       if (!here) return void openPath(path, id);
-      setOpened({ path, sessionId: id });
-      setPanel("files");
+      setSide({ panel: "files", opened: { path, sessionId: id } });
     },
-    [openPath],
+    [openPath, setSide],
   );
   // One function per conversation, the same at each render: the messages already
   // on screen are drawn again when it changes.
@@ -413,10 +455,10 @@ export default function App() {
     });
   };
 
-  const showPage = useCallback((next: string) => {
-    setPage(next);
-    setPanel("page");
-  }, []);
+  const showPage = useCallback(
+    (next: string) => setSide({ panel: "page", opened: null, page: next }),
+    [setSide],
+  );
 
   const startServer = useCallback(() => {
     api.serverStart().catch((cause) => {
@@ -435,6 +477,7 @@ export default function App() {
     selectModel,
     keepModel,
     showHelp: () => setHelpOpen(true),
+    showUsage: (id) => setUsageAt((all) => ({ ...all, [id]: Date.now() })),
   });
 
   const send = (id: string) => {
@@ -529,6 +572,20 @@ export default function App() {
     const project = config.projects.find((item) => item.name === session?.collection);
     return session?.workspace ?? (project?.workspace || config.agent.workspace);
   };
+  const resumeClaude = async () => {
+    try {
+      const found = await api.listClaudeSessions();
+      setClaudeFound(
+        claudeActions(
+          found,
+          workspaceOf(session),
+          (item) => void importClaude(item.id, item.config_dir),
+        ),
+      );
+    } catch (cause) {
+      toast("error", errorMessage(cause));
+    }
+  };
   const actions = paletteActions({
     config,
     session,
@@ -539,6 +596,7 @@ export default function App() {
     terminal: currentId !== null && terminals.includes(currentId),
     sidebarHidden,
     newChat: (free) => void newChat(undefined, free || undefined),
+    resumeClaude: () => void resumeClaude(),
     applyConfig,
     duplicate: () => currentId && void duplicate(currentId),
     toggleWorktree: () => currentId && toggleWorktree(currentId, session?.worktree),
@@ -582,7 +640,8 @@ export default function App() {
             run: () => void compactTo(id, { profile: own.model.active_profile, model }),
           }
         : null);
-    const empty = run.messages.length === 0 && !running && !run.error;
+    const asked = id ? (usageAt[id] ?? null) : null;
+    const empty = run.messages.length === 0 && !running && !run.error && asked === null;
     // An empty conversation centres the greeting and the composer.
     return (
       <main
@@ -654,6 +713,25 @@ export default function App() {
             onRegenerate={run.regenerate}
             onDismissError={() => run.setError(null)}
             empty={<EmptyState chat={session?.chat} />}
+            note={
+              asked !== null && id
+                ? {
+                    at: asked,
+                    content: (
+                      <UsageCard
+                        key={asked}
+                        sessionId={id}
+                        usage={session?.usage}
+                        turns={run.messages.filter((message) => message.role === "user").length}
+                        context={run.context}
+                        profile={own.model.provider === "api" ? activeProfile(own) : undefined}
+                        revision={`${run.messages.length} ${session?.updated_at} ${running}`}
+                        onClose={() => setUsageAt((all) => ({ ...all, [id]: null }))}
+                      />
+                    ),
+                  }
+                : null
+            }
           />
         </MediaSession.Provider>
 
@@ -732,6 +810,17 @@ export default function App() {
               starters={session?.chat ? [] : config.ui.starters}
               onPick={(text) => id && setDrafts((previous) => ({ ...previous, [id]: text }))}
             />
+            {config.model.profiles.some((profile) => profile.base_url === CLAUDE_CODE) && (
+              <div className="starters">
+                <ul>
+                  <li>
+                    <button type="button" onClick={() => void resumeClaude()}>
+                      Reprendre une session Claude Code
+                    </button>
+                  </li>
+                </ul>
+              </div>
+            )}
             <Home sessions={sessions} runs={runs} currentId={id} onOpen={selectSession} />
           </div>
         )}
@@ -741,7 +830,8 @@ export default function App() {
               key={id}
               sessionId={id}
               folder={session?.chat ? "Ton dossier personnel" : workspaceOf(session)}
-              onHide={() => setTerminals((shown) => shown.filter((other) => other !== id))}
+              site={sites[id] ?? null}
+              onHide={() => hideTerminal(id)}
             />
           </Suspense>
         )}
@@ -855,7 +945,7 @@ export default function App() {
         <LivePanel
           pages={pages}
           page={page && pages.includes(page) ? page : pages[0]}
-          onPage={setPage}
+          onPage={(page) => setSide({ page })}
           sessionId={currentId}
           changes={`${changesIn(run.messages)} ${revision}`}
           running={running}
@@ -940,6 +1030,14 @@ export default function App() {
         )}
 
       {paletteOpen && <CommandPalette actions={actions} onClose={() => setPaletteOpen(false)} />}
+      {claudeFound && (
+        <CommandPalette
+          label="Sessions Claude Code"
+          placeholder="Chercher une session Claude Code"
+          actions={claudeFound}
+          onClose={() => setClaudeFound(null)}
+        />
+      )}
       {projectOpen && (
         <ProjectDialog
           project={

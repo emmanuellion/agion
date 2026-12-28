@@ -215,7 +215,7 @@ pub async fn live_page(
     match port.and_then(|port| crate::tools::shell::jobs::local_ports().get(&port).copied()) {
         Some(false) => Ok(url.to_string()),
         Some(true) => Err("Ce site tourne dans le bac à sable, qui l'isole du réseau : Agion ne peut pas l'afficher. Le réglage est dans Réglages, Dossiers et autorisations, Isolation.".into()),
-        None => Err("Ce site ne tourne plus. Demande à l'agent de le relancer.".into()),
+        None => Err("Ce site ne tourne plus, ou n'a pas été lancé par Agion. Demande à l'agent de le relancer.".into()),
     }
 }
 

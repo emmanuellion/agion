@@ -115,12 +115,14 @@ export const BLANK: ApiProfile = {
   model: "",
   context_window: 128_000,
   keep_reasoning: false,
+  drop_reasoning: false,
   text_only: false,
   max_steps: 0,
   max_tokens: 0,
   headers: {},
   messages_api: false,
   models: null,
+  config_dir: "",
 };
 
 export const BLANK_PROVIDER: ApiProfile = { ...BLANK, name: "Nouveau provider", models: [] };

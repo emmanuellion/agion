@@ -204,7 +204,7 @@ export function LocalLimits({
     >
       <Toggle
         checked={profile.keep_reasoning}
-        onChange={(keep_reasoning) => onChange({ keep_reasoning })}
+        onChange={(keep) => onChange({ keep_reasoning: keep, drop_reasoning: !keep })}
         label="Renvoyer le thinking au model"
         description="Déconseillé en local : un vieux thinking peut citer une instruction qui ne vaut plus (plan mode), et il empêche le serveur de réutiliser son cache."
       />

@@ -18,12 +18,14 @@ function profile(base_url: string): ApiProfile {
     model: "",
     context_window: 0,
     keep_reasoning: false,
+    drop_reasoning: false,
     text_only: false,
     max_steps: 0,
     max_tokens: 0,
     headers: {},
     messages_api: false,
     models: null,
+    config_dir: "",
   };
 }
 

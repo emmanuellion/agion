@@ -345,9 +345,7 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let timeout_secs = u64_or(args, "timeout_secs", 120).clamp(1, 300);
 
     // Python can modify many files; snapshot the workspace for undo.
-    if !ctx.data_dir.starts_with(&ctx.workspace) {
-        ctx.backup(&[&ctx.workspace], crate::backup::PYTHON);
-    }
+    let _watched = ctx.watch(crate::backup::PYTHON);
 
     let (program, prefix, environment) = interpreter(ctx).await?;
 

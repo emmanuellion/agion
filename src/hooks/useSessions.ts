@@ -134,6 +134,17 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
     }
   };
 
+  /** Opens a conversation of Claude Code as one of Agion. */
+  const importClaude = async (id: string, configDir: string) => {
+    try {
+      const session = await api.importClaudeSession(id, configDir);
+      setSessions(await api.listSessions());
+      await openSession(session.id, splits);
+    } catch (cause) {
+      toast("error", errorMessage(cause));
+    }
+  };
+
   /** Shows a conversation among those on screen, at place `at` from the left. */
   const openBeside = async (id: string, at: number) => {
     const next = placeBeside(splits, panes, id, at);
@@ -256,6 +267,7 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
     focus,
     openBeside,
     duplicate,
+    importClaude,
     separate,
     revision,
     setRevision,

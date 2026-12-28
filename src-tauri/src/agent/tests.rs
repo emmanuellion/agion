@@ -1748,3 +1748,93 @@ async fn live_agent_reads_a_file() {
     assert!(answered, "l'agent n'a pas répondu avec le code");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// One call to a tool, after some thinking.
+fn thought_call(thought: &str, name: &str, args: Value) -> String {
+    let delta = json!({"choices": [{"delta": {"reasoning_content": thought}}]});
+    format!("data: {delta}\n\n{}", tool_call(name, args))
+}
+
+/// A connection as config.json holds it, with what the user set of its reasoning.
+fn connection(url: &str, model: &str, set: Value) -> crate::config::ApiProfile {
+    let mut saved = json!({"id": "c", "base_url": url, "model": model, "context_window": 1_000_000});
+    saved.as_object_mut().unwrap().extend(set.as_object().unwrap().clone());
+    serde_json::from_value(saved).unwrap()
+}
+
+/// The reasoning of each answer the model reads again, in the last request.
+fn reread(requests: &std::sync::Mutex<Vec<Value>>) -> Vec<Option<String>> {
+    let requests = requests.lock().unwrap();
+    let messages = requests.last().unwrap()["messages"].as_array().unwrap().clone();
+    let answers = messages.iter().filter(|message| message["role"] == "assistant");
+    answers.map(|message| message["reasoning_content"].as_str().map(str::to_string)).collect()
+}
+
+#[tokio::test]
+async fn a_deepseek_model_reads_its_reasoning_again_unless_the_user_said_no() {
+    let (direct, reseller, here) = ("https://api.deepseek.com", "https://api.commandcode.ai/provider/v1", "http://127.0.0.1:8000/v1");
+    let (never, saved_before) = (json!({}), json!({"keep_reasoning": false}));
+    let (on, off) = (json!({"keep_reasoning": true}), json!({"keep_reasoning": false, "drop_reasoning": true}));
+    let cases = [
+        (direct, "deepseek-flash", &never, false, true),
+        (direct, "deepseek-flash", &saved_before, false, true),
+        (direct, "deepseek-flash", &on, false, true),
+        (direct, "deepseek-flash", &off, false, false),
+        (reseller, "deepseek/deepseek-v4.1-flash", &never, false, true),
+        (reseller, "deepseek/deepseek-v4.1-flash", &saved_before, false, true),
+        (reseller, "deepseek/deepseek-v4.1-flash", &on, false, true),
+        (reseller, "deepseek/deepseek-v4.1-flash", &off, false, false),
+        // The switch of the Agent tab does not win over a "no" said here.
+        (reseller, "deepseek/deepseek-v4.1-flash", &off, true, false),
+        (reseller, "z-ai/glm-5.3-flash", &saved_before, false, false),
+        (reseller, "z-ai/glm-5.3-flash", &saved_before, true, true),
+        (reseller, "z-ai/glm-5.3-flash", &on, false, true),
+        (reseller, "z-ai/glm-5.3-flash", &off, false, false),
+        (here, "deepseek-r1", &never, false, false),
+        (here, "deepseek-r1", &saved_before, true, false),
+        (here, "deepseek-r1", &on, false, true),
+        (here, "deepseek-r1", &off, false, false),
+    ];
+    for (url, model, set, everywhere, wanted) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "contenu").unwrap();
+        let (client, server, requests) =
+            recording_model(vec![thought_call("je pense", "read_file", json!({"path": "a.txt"})), answer("fini")]).await;
+        let mut cfg = config(dir.path());
+        cfg.model.provider = crate::config::ModelProvider::Api;
+        cfg.model.profiles = vec![connection(url, model, set.clone())];
+        cfg.model.active_profile = "c".into();
+        cfg.agent.preserve_reasoning = everywhere;
+        let mut session = Session::new(None);
+        session.messages.push(Message::user("Lis a.txt"));
+        run_agent(&TestHost::new(true), &client, &cfg, &mut session, dir.path(), dir.path()).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(reread(&requests), [wanted.then(|| "je pense".to_string())], "{url} {model} {set} {everywhere}");
+    }
+}
+
+/// Stopped, saved, opened again, with old results long enough to be shortened.
+#[tokio::test]
+async fn the_reasoning_survives_a_stop_and_shortened_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let (client, server, requests) = recording_model(vec![answer("fini")]).await;
+    let mut cfg = config(dir.path());
+    cfg.model.provider = crate::config::ModelProvider::Api;
+    cfg.model.profiles = vec![connection("https://api.commandcode.ai/provider/v1", "deepseek/deepseek-v4.1-flash", json!({"keep_reasoning": false}))];
+    cfg.model.active_profile = "c".into();
+    cfg.agent.context_limit = 0;
+    let mut session = Session::new(None);
+    session.messages.push(Message::user("Lis tout"));
+    for step in 0..3 {
+        let id = format!("call_{step}");
+        let call: crate::sessions::ToolCall =
+            serde_json::from_value(json!({"id": id, "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"a.txt\"}"}})).unwrap();
+        session.messages.push(Message::assistant(None, Some(format!("pensée {step}")), vec![call]));
+        session.messages.push(Message::tool(id, "read_file".into(), format!("{{\"ok\":true,\"result\":\"{}\"}}", "mot ".repeat(40_000))));
+    }
+    let mut session: Session = serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+    run_agent(&TestHost::new(true), &client, &cfg, &mut session, dir.path(), dir.path()).await.unwrap();
+    server.await.unwrap();
+    assert!(session.shortened_through > 0);
+    assert_eq!(reread(&requests), [0, 1, 2].map(|step| Some(format!("pensée {step}"))));
+}

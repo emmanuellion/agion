@@ -240,6 +240,9 @@ pub struct ClaudeSession {
     /// How much its last request held.
     #[serde(default)]
     pub tokens: usize,
+    /// Started outside Agion: the first answer goes to a copy, and leaves it as it is.
+    #[serde(default)]
+    pub fork: bool,
 }
 
 /// The model a conversation runs on, and its effort. Kept with it: what is

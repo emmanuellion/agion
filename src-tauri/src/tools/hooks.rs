@@ -161,7 +161,7 @@ impl AtEnd {
 
     /// Called each time the agent is about to end. Nothing runs when no file
     /// changed since the last time: the same failure would come back.
-    // shortcut: what a command of the agent changed is not known, only its file tools are followed.
+    // shortcut: what a command left running in the background changed is not known.
     pub async fn run(&mut self, ctx: &ToolContext) -> Option<Failure> {
         let hooks: Vec<&Hook> = ctx.hooks.iter().filter(|hook| hook.when == HookWhen::End).collect();
         if hooks.is_empty() && self.reviewer.is_none() {
@@ -270,5 +270,19 @@ mod tests {
             assert_eq!(end.run(&ctx).await.unwrap().again, again);
             assert!(end.run(&ctx).await.is_none(), "nothing changed since");
         }
+    }
+
+    #[tokio::test]
+    async fn the_end_is_checked_after_a_command_that_changed_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = context(dir.path(), &[("exit 1", "*.txt", HookWhen::End)]);
+        ctx.shell_enabled = true;
+        let mut end = AtEnd::new(None);
+        let run = |command: &str| serde_json::json!({"command": command});
+        crate::tools::shell::run(&ctx, &run("echo rien")).await.unwrap();
+        assert!(end.run(&ctx).await.is_none(), "it changed nothing");
+        crate::tools::shell::run(&ctx, &run("echo a> a.txt")).await.unwrap();
+        assert!(end.run(&ctx).await.unwrap().again);
+        assert!(end.run(&ctx).await.is_none(), "nothing changed since");
     }
 }

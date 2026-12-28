@@ -147,9 +147,11 @@ pub struct ApiProfile {
     pub model: String,
     /// Context window of the remote model, in tokens. Drives compaction.
     pub context_window: u32,
-    /// Sends earlier reasoning back with the history. Some APIs (DeepSeek)
-    /// reject a tool conversation without it.
+    /// Sends earlier reasoning back with the history. False is also what an
+    /// untouched connection holds: the model then decides, see `preserve_reasoning`.
     pub keep_reasoning: bool,
+    /// The user turned that off, whatever the model asks for.
+    pub drop_reasoning: bool,
     /// The service publishes that the model in use reads no images. Else they are
     /// sent, and left out if it refuses them.
     pub text_only: bool,
@@ -166,6 +168,9 @@ pub struct ApiProfile {
     /// A provider, and the models the user changed something of there. The
     /// fields above are those of the one in use. None: an API.
     pub models: Option<Vec<ProviderModel>>,
+    /// Claude Code: the folder of the account, its `CLAUDE_CONFIG_DIR`. Empty: its
+    /// default one.
+    pub config_dir: String,
 }
 
 /// Stands for an address in the connection of Claude Code, which is a program.
@@ -233,12 +238,14 @@ impl Default for ApiProfile {
             model: String::new(),
             context_window: 128_000,
             keep_reasoning: false,
+            drop_reasoning: false,
             text_only: false,
             max_steps: 0,
             max_tokens: 0,
             headers: Default::default(),
             messages_api: false,
             models: None,
+            config_dir: String::new(),
         }
     }
 }
@@ -736,10 +743,15 @@ impl Config {
     /// Whether earlier reasoning goes back to the model with the history.
     /// A local profile decides alone: old reasoning can quote instructions that
     /// no longer apply (plan mode), and it breaks the server's prompt cache.
+    /// DeepSeek asks for it as soon as there are tools. Its own API refuses the
+    /// request without it; resellers say nothing, and the model plans in circles.
     pub fn preserve_reasoning(&self) -> bool {
         match self.active_api_profile() {
             Some(profile) if profile.is_local() => profile.keep_reasoning,
-            Some(profile) => self.agent.preserve_reasoning || profile.keep_reasoning,
+            Some(profile) => {
+                let asked = profile.model.to_lowercase().contains("deepseek");
+                !profile.drop_reasoning && (self.agent.preserve_reasoning || profile.keep_reasoning || asked)
+            }
             None => self.agent.preserve_reasoning,
         }
     }

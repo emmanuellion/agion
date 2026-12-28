@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   Check,
@@ -25,16 +25,22 @@ type Block =
   | { kind: "tools"; key: string; messages: Message[]; told?: boolean }
   | { kind: "told"; key: string; text: string }
   | { kind: "agents"; key: string; agents: SubAgent[] }
+  | { kind: "note"; key: string }
   | { kind: "work"; key: string; work: Work; from: number; to: number };
 
 /**
  * Consecutive tool results are shown as one group under the turn that called them.
  * What a request gave is told after its answer, once it is over.
  */
-function toBlocks(messages: Message[], running: boolean): Block[] {
+function toBlocks(messages: Message[], running: boolean, noted: number | null): Block[] {
   const blocks: Block[] = [];
   let first = 0;
   let begins = 0;
+  const placeNote = (before: number) => {
+    if (noted === null || noted >= before) return;
+    blocks.push({ kind: "note", key: `note-${noted}` });
+    noted = null;
+  };
   const endWork = (at: number) => {
     const work = workOf(messages.slice(first, at));
     if (work) {
@@ -53,12 +59,13 @@ function toBlocks(messages: Message[], running: boolean): Block[] {
     begins = blocks.length;
   };
   for (const [index, message] of messages.entries()) {
+    if (message.role === "user" && index > 0 && !toldByAgion(message)) endWork(index);
+    placeNote(message.created_at);
     if (toldByAgion(message)) {
       // The same request goes on.
       blocks.push({ kind: "told", key: message.id, text: message.content ?? "" });
       continue;
     }
-    if (message.role === "user" && index > 0) endWork(index);
     if (message.role === "tool") {
       const last = blocks[blocks.length - 1];
       if (isAgentCall(message.meta?.tool ?? message.name)) {
@@ -75,6 +82,7 @@ function toBlocks(messages: Message[], running: boolean): Block[] {
     }
   }
   if (!running && messages.length > 0) endWork(messages.length);
+  placeNote(Infinity);
   return blocks;
 }
 
@@ -110,6 +118,8 @@ interface Props {
   activity: string | null;
   error: string | null;
   empty: React.ReactNode;
+  /** Shown among the messages, at the time it was asked for. The model never sees it. */
+  note?: { at: number; content: React.ReactNode } | null;
   /** Changes when files may have changed. */
   revision?: number;
   onOpenPath: (path: string) => void;
@@ -133,6 +143,7 @@ export function Thread({
   activity,
   error,
   empty,
+  note = null,
   revision = 0,
   onOpenPath,
   onShowPage = () => {},
@@ -146,13 +157,14 @@ export function Thread({
   const [pinned, setPinned] = useState(true);
   // Those in the background have their result only once the run ends.
   const apart = agents.map((agent) => agent.id).join("\n");
+  const noted = note?.at ?? null;
   const stored = useMemo(() => {
     const live = apart.split("\n");
     const kept = messages.filter(
       (message) => !live.includes(message.tool_call_id ?? "") || !inBackground(message),
     );
-    return toBlocks(kept, running);
-  }, [messages, running, apart]);
+    return toBlocks(kept, running, noted);
+  }, [messages, running, apart, noted]);
   const blocks = withLive(stored, messages, agents);
   // Only the end is drawn. The start holds still while the user reads higher up,
   // and catches up once they are back at the end.
@@ -223,6 +235,11 @@ export function Thread({
     if (pinned) toBottom();
   }, [pinned, messages, live, agents, activity, error]);
 
+  // What was just asked for comes in at the end: go and see it.
+  useEffect(() => {
+    if (noted !== null) setPinned(true);
+  }, [noted]);
+
   // A resized window or an opened side panel reflows the text: stay at the end.
   const pinnedRef = useRef(pinned);
   pinnedRef.current = pinned;
@@ -265,6 +282,7 @@ export function Thread({
 
         {blocks.slice(from.at).map((block, position) => {
           const index = from.at + position;
+          if (block.kind === "note") return <Fragment key={block.key}>{note?.content}</Fragment>;
           if (block.kind === "work") {
             const latest = index === blocks.length - 1;
             return (

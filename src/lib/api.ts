@@ -3,6 +3,7 @@ import type {
   ApiCredit,
   ApiProbe,
   ApiProfile,
+  ClaudeFound,
   ClaudeStatus,
   AppInfo,
   Attachment,
@@ -22,6 +23,7 @@ import type {
   ScheduledTask,
   SearchHit,
   ServerStatus,
+  AgentCommand,
   Session,
   PullDetail,
   PullList,
@@ -88,21 +90,37 @@ export const api = {
   terminalResize: (sessionId: string, cols: number, rows: number) =>
     invoke<void>("terminal_resize", { sessionId, cols, rows }),
   terminalClose: (sessionId: string) => invoke<void>("terminal_close", { sessionId }),
+  agentCommands: (sessionId: string) => invoke<AgentCommand[]>("agent_commands", { sessionId }),
+  stopAgentCommand: (jobId: number) => invoke<void>("stop_agent_command", { jobId }),
   voiceStatus: () => invoke<VoiceStatus>("voice_status"),
   voiceStart: () => invoke<VoiceStatus>("voice_start"),
   /** Adds a chunk of recorded audio (base64 f32le, 16 kHz mono); `last` transcribes all of it. */
   voiceTranscribe: (session: number, chunk: string, language: string, last: boolean) =>
     invoke<VoiceResult>("voice_transcribe", { session, chunk, language, last }),
   voiceCancel: (session: number) => invoke<void>("voice_cancel", { session }),
-  /** The Claude Code of this computer; null when there is none. */
-  claudeCodeStatus: () => invoke<ClaudeStatus | null>("claude_code_status"),
-  claudeCodeModels: () =>
-    invoke<ApiProbe>("test_api_connection", { baseUrl: CLAUDE_CODE, apiKey: "", headers: {} }),
-  testApiConnection: ({ base_url, api_key, headers }: ApiProfile) =>
+  /** The accounts of Claude Code found on this computer; null when it is not installed. */
+  claudeCodeAccounts: () => invoke<ClaudeStatus[] | null>("claude_code_accounts"),
+  /** The account of a folder; null when Claude Code is not installed. */
+  claudeCodeStatus: (configDir: string) =>
+    invoke<ClaudeStatus | null>("claude_code_status", { configDir }),
+  /** The conversations of Claude Code on this computer, the latest first. */
+  listClaudeSessions: () => invoke<ClaudeFound[]>("list_claude_sessions"),
+  /** Goes on with one of them in Agion; the original stays as it is. */
+  importClaudeSession: (id: string, configDir: string) =>
+    invoke<Session>("import_claude_session", { id, configDir }),
+  claudeCodeModels: (configDir: string) =>
+    invoke<ApiProbe>("test_api_connection", {
+      baseUrl: CLAUDE_CODE,
+      apiKey: "",
+      headers: {},
+      configDir,
+    }),
+  testApiConnection: ({ base_url, api_key, headers, config_dir }: ApiProfile) =>
     invoke<ApiProbe>("test_api_connection", {
       baseUrl: base_url,
       apiKey: api_key,
       headers: headers ?? {},
+      configDir: config_dir,
     }),
   listTools: () => invoke<ToolInfo[]>("list_tools"),
   mcpListTools: (server: McpServer) => invoke<McpTool[]>("mcp_list_tools", { server }),

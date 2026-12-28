@@ -144,6 +144,30 @@ fn parses_streamed_tool_calls() {
     assert_eq!(deltas, "list_dir");
 }
 
+/// A service that does not know the field: the conversation goes on without it.
+#[tokio::test]
+async fn refused_reasoning_is_left_out_and_the_request_sent_again() {
+    let done = r#"{"choices":[{"message":{"content":"ok"}}]}"#;
+    let messages = [json!({"role": "user", "content": "x"}), json!({"role": "assistant", "content": "y", "reasoning_content": "PENSEE"})];
+    let params = ChatParams { temperature: 0.3, top_p: 0.9, max_tokens: 10, reasoning_effort: "medium".into(), grammar: None };
+    let refusal = r#"{"error":"messages.1.reasoning_content: Extra inputs are not permitted"}"#;
+    let (url, server) = serve(vec![("400 Bad Request", refusal), ("200 OK", done), ("200 OK", done)]).await;
+    let client = ChatClient::from_url(url, reqwest::Client::new());
+    for _ in 0..2 {
+        assert_eq!(client.complete(&messages, &[], &params).await.unwrap().0, "ok");
+    }
+    let bodies = server.await.unwrap();
+    assert_eq!(bodies[0]["messages"][1]["reasoning_content"], "PENSEE");
+    for body in &bodies[1..] {
+        assert_eq!(body["messages"][1], json!({"role": "assistant", "content": "y"}));
+        assert_eq!(body["reasoning_effort"], "medium");
+    }
+    // Asked for, not refused; and nothing to leave out when none was sent.
+    let client = ChatClient::from_url("http://x".into(), reqwest::Client::new());
+    assert!(!client.drop_refused(400, "The `reasoning_content` must be passed back to the API", &messages, "medium"));
+    assert!(!client.drop_refused(400, refusal, &messages[..1], "medium"));
+}
+
 #[test]
 fn no_reasoning_is_asked_for_and_left_out_once_refused() {
     let params = ChatParams {

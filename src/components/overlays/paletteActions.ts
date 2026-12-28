@@ -14,6 +14,7 @@ interface Options {
   terminal: boolean;
   sidebarHidden: boolean;
   newChat: (free: boolean) => void;
+  resumeClaude: () => void;
   applyConfig: (change: (current: Config) => Config) => unknown;
   duplicate: () => void;
   toggleWorktree: () => void;
@@ -38,6 +39,7 @@ export function paletteActions({
   terminal,
   sidebarHidden,
   newChat,
+  resumeClaude,
   applyConfig,
   duplicate,
   toggleWorktree,
@@ -64,6 +66,12 @@ export function paletteActions({
       group: "Conversation",
       label: "Discuter librement, sans dossier",
       run: () => newChat(true),
+    },
+    {
+      id: "claude",
+      group: "Conversation",
+      label: "Reprendre une session Claude Code",
+      run: resumeClaude,
     },
     // A run keeps the settings it started with: switching plan mode mid-run would only look applied.
     ...(running

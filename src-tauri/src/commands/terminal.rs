@@ -37,3 +37,16 @@ pub async fn terminal_resize(session_id: String, cols: u16, rows: u16) {
 pub async fn terminal_close(session_id: String) {
     crate::terminal::close(&session_id);
 }
+
+/// What the agent left running for a conversation, with its output.
+#[tauri::command]
+pub async fn agent_commands(session_id: String) -> Vec<serde_json::Value> {
+    crate::tools::shell::jobs::of_session(&session_id)
+}
+
+#[tauri::command]
+pub async fn stop_agent_command(job_id: u32) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || crate::tools::shell::jobs::stop(job_id).map(drop))
+        .await
+        .map_err(|e| format!("arrêt interrompu : {e}"))?
+}

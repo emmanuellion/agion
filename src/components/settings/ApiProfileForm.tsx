@@ -2,7 +2,7 @@ import { useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ApiProbe, ApiProfile } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
-import { choiceOf, inUse, isLocalUrl } from "../../lib/models";
+import { choiceOf, inUse, isLocalUrl, keepsReasoning } from "../../lib/models";
 import { Field, NumberField, Section, Toggle, type TabProps } from "./fields";
 import { pairsText, parsePairs } from "./McpServerForm";
 import { ProviderModels } from "./ProviderModels";
@@ -47,6 +47,7 @@ export function ApiProfileForm({
       name: renamed ? preset.name : profile.name,
       model: preset.model ?? "",
       keep_reasoning: preset.keep_reasoning ?? false,
+      drop_reasoning: false,
       headers: preset.headers ?? {},
       messages_api: false,
       // What was set at another provider has other names here.
@@ -231,10 +232,10 @@ export function ApiProfileForm({
         <Section title="Fonctionnement">
           {!local && expert && (
             <Toggle
-              checked={profile.keep_reasoning}
-              onChange={(keep_reasoning) => onChange({ keep_reasoning })}
+              checked={keepsReasoning(profile, draft.agent)}
+              onChange={(keep) => onChange({ keep_reasoning: keep, drop_reasoning: !keep })}
               label="Renvoyer le thinking au model"
-              description="Certains services, dont DeepSeek, refusent une conversation avec tools si le model ne retrouve pas son thinking précédent."
+              description="Activé d'office pour les models DeepSeek : sans leur thinking précédent, ils tournent en rond, ou le service refuse la conversation."
             />
           )}
           {local ? (

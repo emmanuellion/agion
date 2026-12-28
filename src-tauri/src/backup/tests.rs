@@ -23,7 +23,57 @@ fn a_file_is_compared_with_its_state_before_the_conversation() {
 }
 
 fn snapshot(data_dir: &Path, paths: &[&Path], label: &str) -> std::io::Result<()> {
-    super::snapshot(data_dir, "conversation", paths, label)
+    super::snapshot(data_dir, "conversation", paths, label).map(|_| ())
+}
+
+#[test]
+fn a_command_counts_for_the_files_it_changed() {
+    let data = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let at = |name: &str| ws.path().join(name);
+    let changed = || {
+        let mut paths: Vec<_> = changed_since(data.path(), "s", 0).into_iter().map(|(_, path)| path).collect();
+        paths.sort();
+        paths
+    };
+    std::fs::create_dir(at("node_modules")).unwrap();
+    for name in ["change.txt", "deleted.txt", "kept.txt"] {
+        std::fs::write(at(name), "avant").unwrap();
+    }
+    let command = watch(data.path(), "s", ws.path(), PYTHON).unwrap();
+    // Same length: the size alone would not tell.
+    std::fs::write(at("change.txt"), "apres").unwrap();
+    std::fs::write(at("kept.txt"), "avant").unwrap();
+    std::fs::write(at("new.txt"), "neuf").unwrap();
+    std::fs::write(at("node_modules/x.js"), "x").unwrap();
+    std::fs::remove_file(at("deleted.txt")).unwrap();
+    assert!(changed().is_empty(), "not known while it runs");
+    drop(command);
+    assert_eq!(changed(), [at("change.txt"), at("deleted.txt"), at("new.txt")]);
+    // Undoing it puts the whole folder back: the list says so.
+    assert_eq!(list(data.path())[0].paths, [ws.path().to_string_lossy()]);
+
+    // One that only reads counts for nothing.
+    drop(watch(data.path(), "s", ws.path(), SHELL).unwrap());
+    assert_eq!(changed().len(), 3);
+}
+
+#[test]
+fn a_command_in_a_folder_too_large_to_save_is_told_by_the_dates() {
+    let data = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let old = ws.path().join("old.bin");
+    let file = std::fs::File::create(&old).unwrap();
+    file.set_len(MAX_BACKUP_BYTES + 1).unwrap();
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+    let command = watch(data.path(), "s", ws.path(), SHELL).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let new = ws.path().join("new.txt");
+    std::fs::write(&new, "neuf").unwrap();
+    drop(command);
+    let changed: Vec<_> = changed_since(data.path(), "s", 0).into_iter().map(|(_, path)| path).collect();
+    assert_eq!(changed, std::slice::from_ref(&new));
+    assert_eq!(before(data.path(), "s", &new, 0), None, "what it was is not known");
 }
 
 #[test]

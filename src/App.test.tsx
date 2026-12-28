@@ -427,12 +427,14 @@ test("Compact lists every connection, and switches only once the summary is writ
     model,
     context_window: 100_000,
     keep_reasoning: false,
+    drop_reasoning: false,
     text_only: false,
     max_steps: 0,
     max_tokens: 0,
     headers: {},
     messages_api: false,
     models: null,
+    config_dir: "",
   });
   const model: Config["model"] = {
     provider: "api",
@@ -663,4 +665,67 @@ test("a conversation moves to its own git copy once confirmed", async () => {
   fireEvent.click(within(dialog).getByRole("button", { name: "Créer la copie" }));
   await screen.findByText("La conversation travaille dans sa copie.");
   expect(called("start_worktree")[0][1]).toEqual({ id: "a" });
+});
+
+test("each conversation keeps its own side panel, and shows the output of its site once started", async () => {
+  backend.list_sessions = () =>
+    ["a", "b"].map((id) => ({
+      id,
+      title: id === "a" ? "Site perso" : "Budget",
+      created_at: 0,
+      updated_at: id === "a" ? 2 : 1,
+      message_count: 1,
+      preview: "",
+    }));
+  backend.get_session = ({ id }) => ({ ...(id === "a" ? withPage() : SESSION), id: id as string });
+  backend.list_backups = () => [];
+  backend.live_page = () => "http://127.0.0.1:5000/site/index.html";
+  backend.agent_commands = ({ sessionId }) =>
+    sessionId === "a"
+      ? [
+          {
+            job_id: 7,
+            command: "npm run dev",
+            running: true,
+            exit_code: null,
+            output: "\x1b[32mprêt\x1b[0m",
+          },
+        ]
+      : [];
+  backend.stop_agent_command = () => undefined;
+  await opened();
+  fireEvent.click(await screen.findByRole("button", { name: "Voir la page" }));
+  await screen.findByTitle("Aperçu de site/index.html");
+
+  emit("agion://agent", { type: "run_started", session_id: "a", messages: [] });
+  const result = {
+    job_id: 7,
+    command: "npm run dev",
+    running: true,
+    output: "http://localhost:5173/",
+  };
+  emit("agion://agent", {
+    type: "message",
+    session_id: "a",
+    message: {
+      id: "t2",
+      role: "tool",
+      content: JSON.stringify({ ok: true, result }),
+      created_at: 40,
+      meta: { tool: "run_command", risk: "shell", summary: "npm run dev" },
+    },
+  });
+  const terminal = await screen.findByRole("region", { name: "Terminal" });
+  expect((await within(terminal).findByText(/prêt/)).textContent).toBe("$ npm run dev\nprêt");
+  expect(called("terminal_open")).toHaveLength(0);
+
+  const list = screen.getByRole("navigation", { name: "Conversations" });
+  const row = (title: string) => within(list).getByText(title);
+  fireEvent.click(row("Budget"));
+  await waitFor(() => expect(screen.queryByTitle(/^Aperçu de/)).toBeNull());
+  expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull();
+  fireEvent.click(row("Site perso"));
+  await screen.findByTitle(/^Aperçu de/);
+  fireEvent.click(await screen.findByRole("button", { name: "Fermer le terminal" }));
+  await waitFor(() => expect(called("stop_agent_command")[0][1]).toEqual({ jobId: 7 }));
 });

@@ -2,6 +2,7 @@
 
 use tauri::State;
 
+use crate::agent::claude_code::import;
 use crate::config::{self, Config, ModelProvider};
 use crate::sessions::{self, Session, SessionSummary};
 use crate::state::AppState;
@@ -154,6 +155,25 @@ async fn duplicate(state: &AppState, id: &str, before: Option<&str>) -> Result<S
     sessions::save(&state.paths.sessions_dir, &copy).await.map_err(|e| format!("création de la session : {e}"))?;
     state.sessions.write().await.insert(copy.id.clone(), copy.clone());
     Ok(copy)
+}
+
+/// The conversations of Claude Code on this computer, for the user to pick one.
+#[tauri::command]
+pub async fn list_claude_sessions() -> Result<Vec<import::Found>, String> {
+    tokio::task::spawn_blocking(import::list).await.map_err(|e| e.to_string())
+}
+
+/// Goes on in Agion with a conversation of Claude Code, which stays as it is.
+#[tauri::command]
+pub async fn import_claude_session(state: State<'_, AppState>, id: String, config_dir: String) -> Result<Session, String> {
+    let cfg = state.config.read().await.clone();
+    let (data, resources) = (state.paths.data_dir.clone(), state.paths.resource_dir.clone());
+    let session = tokio::task::spawn_blocking(move || import::read(&cfg, &id, &config_dir, &data, &resources))
+        .await
+        .map_err(|e| e.to_string())??;
+    sessions::save(&state.paths.sessions_dir, &session).await.map_err(|e| format!("création de la session : {e}"))?;
+    state.sessions.write().await.insert(session.id.clone(), session.clone());
+    Ok(session)
 }
 
 /// Applies `change` to a stored session and saves it.

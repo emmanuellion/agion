@@ -4,13 +4,49 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ## [Unreleased]
 
+### Ajouté
+
+- Plusieurs comptes Claude Code : Agion trouve leurs dossiers de configuration
+  (`~/.claude`, `~/.claude-perso`…) ou prend celui que tu lui donnes. Chacun a son nom,
+  affiché avec le model sous la zone de saisie.
+- Reprendre dans Agion une session commencée dans Claude Code : depuis une nouvelle conversation ou
+  la palette de commandes, pour tous les comptes de l'ordinateur. Agion continue sur une copie, la
+  session d'origine ne change pas.
+- `Ctrl+Tab` ouvre la conversation suivante de la liste, `Ctrl+Maj+Tab` la précédente.
+- `/usage` montre dans la conversation ses tokens, son coût et son context, puis le quota du compte
+  (part utilisée, heure de remise à zéro) ou le crédit restant, selon ce que le service communique.
+  `/stats` ouvre la même carte, qui remplace le message passager.
+- Terminal intégré : un onglet montre la sortie de chaque site ou commande que l'agent laisse tourner,
+  avec de quoi l'arrêter. Il s'ouvre seul quand l'agent lance un site, et l'agent n'ouvre plus
+  l'application Terminal.
+
 ### Modifié
 
+- Panneau de droite (page, fichiers, activité, historique) : chaque conversation a le sien, il ne
+  reste plus ouvert en passant à une autre.
+- Télémétrie de Claude Code, si tu l'as activée : ce qu'Agion lui demande y porte le nom `agion`
+  (`service.name`), au lieu de se confondre avec tes sessions du terminal.
 - Liste des conversations : les dates (« Aujourd'hui », « Hier ») se distinguent nettement des
   noms de conversations.
 
 ### Corrigé
 
+- « Aucun usage aujourd'hui » ne bougeait jamais avec un compte Claude Code : ses réponses comptent
+  maintenant dans les tokens du jour.
+- Fichiers changés par une commande ou par Python : ils apparaissent dans le panneau de
+  fichiers comme modifiés par l'agent, et déclenchent les hooks de fin et la relecture, comme les autres.
+- Models DeepSeek : leur réflexion leur est renvoyée d'office, quel que soit le service, y compris
+  sur les connexions déjà créées. Sans elle, l'agent pouvait refaire son plan sans fin sur une
+  longue tâche. Le réglage de la connexion permet toujours de la couper.
+- Un service qui refuse la réflexion renvoyée n'arrête plus la conversation : elle continue sans.
+- Passage à Claude Code, ou d'un compte Claude à l'autre, au milieu d'un travail : il reçoit aussi ce
+  qui a été fait depuis la dernière demande, au lieu de tout recommencer. Une action qui a échoué lui
+  est signalée comme telle.
+- « Sans validation » vaut aussi pour les commandes de Claude Code quand le sandbox est activé :
+  elles ne demandent plus ton accord. Le sandbox ne s'applique pas à Claude Code.
+- Site lancé par Claude Code : il s'affiche dans la page en direct et continue de tourner après la
+  réponse, jusqu'à la fermeture d'Agion. Avant, le panneau annonçait toujours « Ce site ne tourne plus ».
+- Menu des models : plus grand, et ouvert vers le bas quand la place manque au-dessus.
 - Menu des efforts : la description de « Max » passe à la ligne, sans barre de défilement.
 
 ## [0.3.0] - 2026-12-24

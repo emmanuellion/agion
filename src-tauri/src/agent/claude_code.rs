@@ -21,13 +21,14 @@ use tokio::process::Command;
 
 use super::{ask, finish, models, tell_hook, parse_tool_args, should_ask, AgentError, AgentHost, Done, Mode, Run, DELEGATE};
 use crate::commands::ApiProbe;
-use crate::config::{ApprovalMode, Config, Hook, HookWhen};
+use crate::config::{ApiProfile, ApprovalMode, Config, Hook, HookWhen};
 use crate::events::AgentEvent;
 use crate::llm::{ChatClient, LlmError};
 use crate::sessions::{ClaudeSession, Message, Session, ToolCall, Usage};
 use crate::tools::hooks::{self, AtEnd, Failure};
 use crate::tools::{ApprovalRequest, Assessment, Risk, ToolContext, ToolRegistry, ToolResult};
 
+pub mod import;
 mod program;
 mod talk;
 use talk::*;
@@ -35,9 +36,15 @@ pub use program::*;
 
 /// Text of another model's conversation handed to Claude Code, at most.
 const MAX_HANDOVER: usize = 100_000;
-/// Agion's sub-agents, as a tool server it holds itself on the same exchange.
+/// What Agion lends it, as a tool server it holds itself on the same exchange.
 const SERVER: &str = "agion";
 const DELEGATE_THERE: &str = "mcp__agion__delegate";
+/// Starts a site as a command of Agion: known to the live page, and still there
+/// after the answer, while what its own Bash starts ends with it.
+const LAUNCH: &str = "launch_site";
+const LAUNCH_THERE: &str = "mcp__agion__launch_site";
+const FOLLOW: &str = "command_status";
+const FOLLOW_THERE: &str = "mcp__agion__command_status";
 /// Names of the user's hooks on this exchange.
 const ON_EDIT: &str = "edit";
 const ON_END: &str = "end";
@@ -73,6 +80,8 @@ fn translated(name: &str, input: &Value) -> (String, Value) {
         "WebSearch" => ("web_search", &[]),
         "WebFetch" => ("fetch_url", &[]),
         DELEGATE_THERE => (DELEGATE, &[]),
+        LAUNCH_THERE => ("run_command", &[]),
+        FOLLOW_THERE => (FOLLOW, &[]),
         _ => return (name.to_string(), input.clone()),
     };
     let mut args = input.clone();
@@ -81,6 +90,9 @@ fn translated(name: &str, input: &Value) -> (String, Value) {
             if let Some(value) = fields.remove(*from) {
                 fields.insert((*to).into(), value);
             }
+        }
+        if name == LAUNCH_THERE {
+            fields.insert("background".into(), json!(true));
         }
     }
     (tool.into(), args)
@@ -119,7 +131,11 @@ fn result_of(tools: &ToolContext, name: &str, args: &Value, block: &Value, detai
         Ok(match name {
             "write_file" => json!({"path": path(), "created": details["type"] == "create"}),
             "edit_file" => json!({"path": path(), "created": false}),
-            "run_command" => json!({"command": args["command"], "output": text}),
+            FOLLOW => serde_json::from_str(&text).unwrap_or_else(|_| json!({"output": text})),
+            "run_command" => serde_json::from_str(&text)
+                .ok()
+                .filter(|_| args["background"] == true)
+                .unwrap_or_else(|| json!({"command": args["command"], "output": text})),
             DELEGATE => serde_json::from_str(&text).unwrap_or_else(|_| json!({"answer": text})),
             _ => json!({"text": text}),
         })
@@ -131,39 +147,54 @@ fn result_of(tools: &ToolContext, name: &str, args: &Value, block: &Value, detai
 fn request_text(session: &Session, resumed: bool, instructions: &str, data_dir: &Path, ids: &[String]) -> String {
     let seen = session.claude.as_ref().filter(|_| resumed).map_or(0, |claude| claude.seen);
     let new = session.messages.get(seen..).unwrap_or_default();
+    let summary = session.compacted_summary.as_deref().filter(|_| session.summary_through > seen);
+    let skipped = summary.map_or(0, |_| session.summary_through.saturating_sub(seen));
+    let told = |from: usize, to: usize| {
+        let mut told = String::new();
+        for message in new.get(from.max(skipped)..to).unwrap_or_default() {
+            let summary = message.meta.as_ref().and_then(|meta| meta["summary"].as_str());
+            let line = match (message.role.as_str(), message.content.as_deref().unwrap_or_default(), summary) {
+                ("user", text, _) => format!(
+                    "Utilisateur : {}",
+                    crate::skills::expand_command(data_dir, ids, text).unwrap_or_else(|| text.to_string())
+                ),
+                ("assistant", text, _) if !text.is_empty() => format!("Assistant : {text}"),
+                ("tool", _, Some(summary)) if message.meta.as_ref().is_some_and(|meta| meta["is_error"] == true) => format!("(action échouée : {summary})"),
+                ("tool", _, Some(summary)) => format!("(action faite : {summary})"),
+                _ => continue,
+            };
+            told += &line;
+            told += "\n\n";
+        }
+        told
+    };
+    let recent = |text: String| -> String {
+        let length = text.chars().count();
+        text.chars().skip(length.saturating_sub(MAX_HANDOVER)).collect()
+    };
+    let start = summary.map_or(String::new(), |summary| format!("Résumé du début : {summary}\n\n"));
     let Some(end) = new.iter().rposition(|message| message.role == "user") else {
         // An answer to write again, or a work that broke off.
-        return "Reprends ma dernière demande : continue ce qui n'est pas fini, ou réponds de nouveau si tout était fait. Ne refais pas une action déjà faite.".into();
+        let mut text = String::from("Reprends ma dernière demande : continue ce qui n'est pas fini, ou réponds de nouveau si tout était fait. Ne refais pas une action déjà faite.");
+        let since = recent(start + &told(0, new.len()));
+        if !since.is_empty() {
+            text += &format!("\n\n# Fait depuis par un autre model\n{since}");
+        }
+        return text;
     };
     // Several in a row are all to answer: they were written while it worked, or
     // the first ones got nothing.
     let last = new[..end].iter().rposition(|message| message.role != "user").map_or(0, |at| at + 1);
-    let mut before = String::new();
-    let summary = session.compacted_summary.as_deref().filter(|_| session.summary_through > seen);
-    if let Some(summary) = summary {
-        before = format!("Résumé du début : {summary}\n\n");
-    }
-    let skipped = summary.map_or(0, |_| session.summary_through.saturating_sub(seen)).min(last);
-    for message in &new[skipped..last] {
-        let summary = message.meta.as_ref().and_then(|meta| meta["summary"].as_str());
-        let line = match (message.role.as_str(), message.content.as_deref().unwrap_or_default(), summary) {
-            ("user", text, _) => format!(
-                "Utilisateur : {}",
-                crate::skills::expand_command(data_dir, ids, text).unwrap_or_else(|| text.to_string())
-            ),
-            ("assistant", text, _) if !text.is_empty() => format!("Assistant : {text}"),
-            ("tool", _, Some(summary)) => format!("(action faite : {summary})"),
-            _ => continue,
-        };
-        before += &line;
-        before += "\n\n";
-    }
-    let length = before.chars().count();
-    let before: String = before.chars().skip(length.saturating_sub(MAX_HANDOVER)).collect();
+    let before = recent(start + &told(0, last));
 
     let mut text = new[last..=end].iter().map(|message| said(message, data_dir, ids)).collect::<Vec<_>>().join("\n\n");
     if !before.is_empty() {
         text = format!("# Conversation jusqu'ici\n{before}\n# Ma demande\n{text}");
+    }
+    // Another model, or another account, stopped in the middle of this request.
+    let since = recent(told(end + 1, new.len()));
+    if !since.is_empty() {
+        text += &format!("\n\n# Déjà fait pour cette demande\n{since}Continue ce qui n'est pas fini. Ne refais pas une action déjà faite.");
     }
     if !resumed && !instructions.is_empty() {
         text = format!("# Mes consignes pour cette conversation\n{instructions}\n\n{text}");
@@ -196,14 +227,14 @@ fn user_line(id: &str, text: &str) -> Value {
 }
 
 /// Rights of one run, as options of the program.
-fn run_args(cfg: &Config, resume: Option<&str>, crew: Option<&Crew>) -> Vec<String> {
+fn run_args(cfg: &Config, resume: Option<&ClaudeSession>, crew: Option<&Crew>) -> Vec<String> {
     let mut args = stream_args();
     let mut add = |option: &str, value: String| args.push(format!("{option}={value}"));
     add("--permission-prompt-tool", "stdio".into());
     add("--permission-mode", if cfg.agent.plan_mode { "plan" } else { "default" }.into());
     // Agion decides: what the user already allowed in Claude Code comes to it too,
     // else a file would change without its copy.
-    let mut asked = vec!["Write", "Edit", "NotebookEdit", "Bash", "PowerShell"];
+    let mut asked = vec!["Write", "Edit", "NotebookEdit", "Bash", "PowerShell", LAUNCH_THERE];
     if cfg.agent.approval_mode == ApprovalMode::AlwaysAsk {
         asked.extend(["Read", "Glob", "Grep", "WebSearch", "WebFetch"]);
     }
@@ -236,8 +267,8 @@ fn run_args(cfg: &Config, resume: Option<&str>, crew: Option<&Crew>) -> Vec<Stri
     for folder in &cfg.agent.extra_allowed_paths {
         add("--add-dir", folder.clone());
     }
-    if let Some(id) = resume {
-        add("--resume", id.into());
+    if let Some(claude) = resume {
+        add("--resume", claude.id.clone());
     }
     let mut told = "Cette conversation s'affiche dans Agion. À la fin de ta réponse, ce qui tourne encore en arrière-plan est arrêté : attends la fin de ce que tu lances, et ne promets pas de revenir plus tard. ".to_string();
     told += super::prompt::SHOW_MEDIA;
@@ -246,8 +277,13 @@ fn run_args(cfg: &Config, resume: Option<&str>, crew: Option<&Crew>) -> Vec<Stri
     } else if !cfg.agent.restrict_to_workspace {
         told += "Le dossier de travail est seulement ton point de départ : tu peux lire et modifier des fichiers ailleurs sur l'ordinateur, même si cela t'a été refusé plus tôt. ";
     }
-    if let Some(crew) = crew {
+    if crew.is_some() || launches(cfg) {
         add("--mcp-config", json!({"mcpServers": {SERVER: {"type": "sdk", "name": SERVER}}}).to_string());
+    }
+    if launches(cfg) {
+        told += &format!("Pour un site ou un serveur, passe toujours par {LAUNCH_THERE} : il continue après ta réponse et l'utilisateur le voit dans Agion. Lancé par une autre commande, il s'arrête avec ta réponse et ne s'affiche pas. N'ouvre jamais l'application Terminal (open, fichier .command, osascript) : sa sortie s'affiche déjà dans le terminal d'Agion. ");
+    }
+    if let Some(crew) = crew {
         let names: Vec<&str> = crew.run.models.iter().map(|choice| choice.key.as_str()).collect();
         told += &format!(
             "Sous-agents : l'utilisateur n'autorise que ces modèles : {}. Passe toujours par l'outil {DELEGATE_THERE}, un appel par mission, plusieurs dans la même réponse pour qu'ils travaillent en même temps, avec write: true aussi : donne alors à chacun ses propres fichiers. Ne lance aucun autre agent ni modèle, même par une commande.",
@@ -257,8 +293,77 @@ fn run_args(cfg: &Config, resume: Option<&str>, crew: Option<&Crew>) -> Vec<Stri
         told += "L'utilisateur n'autorise aucun sous-agent : travaille seul, sans lancer d'agent ni de modèle, même par une commande.";
     }
     add("--append-system-prompt", told);
+    if resume.is_some_and(|claude| claude.fork) {
+        args.push("--fork-session".into());
+    }
     args.extend(["--include-partial-messages", "--replay-user-messages"].map(String::from));
     args
+}
+
+/// Whether it may start sites through Agion.
+fn launches(cfg: &Config) -> bool {
+    cfg.agent.shell_enabled && !cfg.agent.plan_mode
+}
+
+/// Answers a message to the tool server, except a call.
+fn tool_server(crew: Option<&Crew>, launches: bool, message: &Value) -> Value {
+    let result = match message["method"].as_str().unwrap_or_default() {
+        "initialize" => json!({
+            "protocolVersion": message["params"]["protocolVersion"],
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": SERVER, "version": env!("CARGO_PKG_VERSION")},
+        }),
+        "tools/list" => {
+            let mut tools: Vec<Value> = crew.map(Crew::tool).into_iter().collect();
+            if launches {
+                tools.push(json!({
+                    "name": LAUNCH,
+                    "description": "Lance un site, un serveur ou une autre commande qui ne s'arrête pas seule, et rend la main avec sa première sortie et un job_id. Il tourne jusqu'à la fermeture d'Agion ou jusqu'à ce que tu l'arrêtes avec command_status. N'ajoute ni & ni nohup. Écris le port dans la commande si le serveur n'affiche pas son adresse.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "command": {"type": "string", "description": "Commande à exécuter"},
+                            "cwd": {"type": "string", "description": "Dossier d'exécution. Défaut : le dossier de travail."},
+                            "wait_secs": {"type": "integer", "description": "Secondes à attendre avant de rendre la première sortie, 3 par défaut", "minimum": 0, "maximum": 30},
+                        },
+                        "required": ["command"],
+                    },
+                    "_meta": {"anthropic/alwaysLoad": true},
+                }));
+                if let Some(spec) = ToolRegistry::find(FOLLOW) {
+                    tools.push(json!({
+                        "name": FOLLOW,
+                        "description": format!("Suit une commande lancée avec {LAUNCH} : renvoie sa sortie récente et si elle tourne encore, ou l'arrête avec action stop. Sans job_id, liste ces commandes."),
+                        "inputSchema": (spec.parameters)(),
+                        "_meta": {"anthropic/alwaysLoad": true},
+                    }));
+                }
+            }
+            json!({"tools": tools})
+        }
+        _ => json!({}),
+    };
+    json!({"jsonrpc": "2.0", "id": message.get("id").unwrap_or(&json!(0)), "result": result})
+}
+
+fn call_answer(message: &Value, outcome: Result<Value, String>) -> Value {
+    let failed = outcome.is_err();
+    let text = outcome.map_or_else(|error| error, |value| value.to_string());
+    json!({"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text": text}], "isError": failed}})
+}
+
+/// Starts a site, or follows one. Already approved, as any call it makes.
+async fn site(tools: &ToolContext, message: &Value) -> Value {
+    // The sandbox does not hold Claude Code, and would cut a site from the network.
+    let tools = ToolContext { sandbox_enabled: false, ..tools.clone() };
+    let there = format!("mcp__{SERVER}__{}", message["params"]["name"].as_str().unwrap_or_default());
+    let (_, args) = translated(&there, &message["params"]["arguments"]);
+    let outcome = match there.as_str() {
+        LAUNCH_THERE => crate::tools::shell::run(&tools, &args).await,
+        FOLLOW_THERE => crate::tools::shell::status(&tools, &args).await,
+        _ => Err("outil inconnu".into()),
+    };
+    call_answer(message, outcome)
 }
 
 /// The answer being written.
@@ -305,29 +410,17 @@ impl<'a> Crew<'a> {
         offered.then(|| Self { run, turn: Default::default() })
     }
 
-    /// Answers a message to the tool server, except the call itself.
-    fn answer(&self, message: &Value) -> Value {
-        let result = match message["method"].as_str().unwrap_or_default() {
-            "initialize" => json!({
-                "protocolVersion": message["params"]["protocolVersion"],
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": SERVER, "version": env!("CARGO_PKG_VERSION")},
-            }),
-            "tools/list" => {
-                let tool = self.run.definitions.iter().find(|tool| tool["function"]["name"] == DELEGATE);
-                let tool = tool.map(|tool| &tool["function"]).unwrap_or(&Value::Null);
-                json!({"tools": [{
-                    "name": DELEGATE,
-                    "description": tool["description"],
-                    "inputSchema": tool["parameters"],
-                    // Lets it start several at once; those on the local model wait for their turn here.
-                    "annotations": {"readOnlyHint": true},
-                    "_meta": {"anthropic/alwaysLoad": true},
-                }]})
-            }
-            _ => json!({}),
-        };
-        json!({"jsonrpc": "2.0", "id": message.get("id").unwrap_or(&json!(0)), "result": result})
+    fn tool(&self) -> Value {
+        let tool = self.run.definitions.iter().find(|tool| tool["function"]["name"] == DELEGATE);
+        let tool = tool.map(|tool| &tool["function"]).unwrap_or(&Value::Null);
+        json!({
+            "name": DELEGATE,
+            "description": tool["description"],
+            "inputSchema": tool["parameters"],
+            // Lets it start several at once; those on the local model wait for their turn here.
+            "annotations": {"readOnlyHint": true},
+            "_meta": {"anthropic/alwaysLoad": true},
+        })
     }
 
     async fn mission(&self, session_id: &str, message: &Value) -> Value {
@@ -345,9 +438,7 @@ impl<'a> Crew<'a> {
             }
             Err(error) => Err(error),
         };
-        let failed = outcome.is_err();
-        let text = outcome.map_or_else(|error| error, |value| value.to_string());
-        json!({"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text": text}], "isError": failed}})
+        call_answer(message, outcome)
     }
 }
 
@@ -431,12 +522,13 @@ async fn attempt(
     data_dir: &Path,
     resource_dir: &Path,
 ) -> Result<(Usage, u32), AgentError> {
-    let resume = session.claude.as_ref().map(|claude| claude.id.clone());
+    let resume = session.claude.clone();
     let project = cfg.run_project.as_ref().map_or("", |project| project.instructions.trim());
     let instructions = [cfg.agent.custom_instructions.trim(), project].join("\n\n");
     let text = request_text(session, resume.is_some(), instructions.trim(), data_dir, &cfg.agent.enabled_skills);
 
-    let mut child = command(program, &run_args(cfg, resume.as_deref(), crew))
+    let account = cfg.model.active().map_or("", |profile| &profile.config_dir);
+    let mut child = command(program, &run_args(cfg, resume.as_ref(), crew), account)
         .current_dir(&cfg.agent.workspace)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -463,7 +555,7 @@ async fn attempt(
     tools.session = session.id.clone();
     tools.output_cap = cfg.agent.max_tool_output_chars;
     let from = session.claude.as_ref().map_or(0, |claude| claude.seen);
-    let mut talk = Talk { host, crew, unread: Vec::new(), from, answered: false, limited: None, cfg, tools, turn: Turn::default(), started: Default::default(), agents: Default::default(), steps: 0, context: 0 };
+    let mut talk = Talk { host, crew, unread: Vec::new(), from, answered: false, limited: None, cfg, tools, turn: Turn::default(), started: Default::default(), commands: Default::default(), agents: Default::default(), steps: 0, context: 0 };
     let request = uuid::Uuid::new_v4().to_string();
     let mut outcome = tokio::select! {
         outcome = talk.hold(session, &request, &text, input, output) => outcome,

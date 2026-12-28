@@ -1,9 +1,7 @@
 import type { Config, ModelCandidate, Session } from "../lib/types";
-import { api } from "../lib/api";
 import { EFFORTS, effortsOf } from "../lib/efforts";
 import { activeModelName, formatNumber } from "../lib/format";
 import { choiceLabel, modelGroups, type ModelChoice } from "../lib/models";
-import { sessionCostFigure, sessionTokens } from "../lib/usage";
 import type { useApiModels } from "./useApiModels";
 import type { useSessions } from "./useSessions";
 
@@ -17,6 +15,8 @@ interface Options {
   selectModel: (id: string, choice: ModelChoice) => Promise<boolean>;
   keepModel: (id: string, next: Config) => Promise<boolean>;
   showHelp: () => void;
+  /** Shows the usage in the conversation itself. */
+  showUsage: (id: string) => void;
 }
 
 /** The slash commands that act on a conversation without sending a message. */
@@ -30,26 +30,8 @@ export function useCommands({
   selectModel,
   keepModel,
   showHelp,
+  showUsage,
 }: Options) {
-  /** Shows what the conversation consumed: tokens, cache, cost. */
-  const showStats = async (id: string) => {
-    const { session } = run.view(id);
-    if (!session) return;
-    const cost = await api.getSessionCost(id).catch(() => null);
-    const tokens = sessionTokens(cost, session.usage);
-    const sent = tokens.input + tokens.cached;
-    const share = sent > 0 ? Math.round((tokens.cached / sent) * 100) : 0;
-    const spent = sessionCostFigure(cost);
-    const turns = session.messages.filter((message) => message.role === "user").length;
-    const parts = [
-      `${turns} ${turns > 1 ? "messages" : "message"}`,
-      `${formatNumber(sent)} entrée (dont ${formatNumber(tokens.cached)} en cache, ${share} %)`,
-      `${formatNumber(tokens.output)} sortie`,
-    ];
-    if (spent) parts.push(spent.value);
-    toast("info", `Conversation : ${parts.join(" · ")}`);
-  };
-
   /** Summarises the conversation now, with the model it uses. */
   const compactNow = async (id: string, focus: string) => {
     if (!config) return;
@@ -129,8 +111,8 @@ export function useCommands({
       showHelp();
       return true;
     }
-    if (command === "/stats") {
-      void showStats(id);
+    if (command === "/usage" || command === "/stats") {
+      showUsage(id);
       return true;
     }
     if (command === "/compact") {

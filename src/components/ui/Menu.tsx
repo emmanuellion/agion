@@ -47,7 +47,7 @@ interface Props<T extends string> {
   search?: string;
 }
 
-/** Button that opens a list above itself: one choice among several, or actions. */
+/** Button that opens a list above itself, or below when there is more room: one choice among several, or actions. */
 export function Menu<T extends string>({
   label,
   value,
@@ -80,8 +80,13 @@ export function Menu<T extends string>({
     const anchor = popover?.offsetParent;
     if (!open || !popover || !anchor || popover.offsetTop >= 0) return;
     const edge = popover.closest(".main")?.getBoundingClientRect().top ?? 0;
-    const room = anchor.getBoundingClientRect().top - edge - 14;
-    popover.style.setProperty("--menu-room", `${Math.max(room, 160)}px`);
+    const box = anchor.getBoundingClientRect();
+    const above = box.top - edge - 14;
+    const below = window.innerHeight - box.bottom - 14;
+    // On the home screen the composer is in the middle: the larger side is often below.
+    const down = above < popover.offsetHeight && below > above;
+    popover.classList.toggle("is-down", down);
+    popover.style.setProperty("--menu-room", `${Math.max(down ? below : above, 160)}px`);
   }, [open]);
 
   const move = (event: KeyboardEvent<HTMLDivElement>) => {

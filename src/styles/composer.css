@@ -633,7 +633,7 @@
   display: flex;
   flex-direction: column;
   width: 300px;
-  max-height: min(420px, 60vh, var(--menu-room, 100vh));
+  max-height: min(600px, 75vh, var(--menu-room, 100vh));
   padding: var(--s1);
   border: 1px solid var(--line);
   border-radius: var(--radius-l);
@@ -643,6 +643,18 @@
   white-space: normal;
   transform-origin: bottom left;
   animation: pop var(--dur-base) var(--ease-out);
+}
+
+/* A long list, with the names of the models in full. */
+.menu__popover:has(.menu__search) {
+  width: 360px;
+}
+
+.menu__popover.is-down {
+  top: calc(100% + 6px);
+  bottom: auto;
+  transform-origin: top left;
+  animation-name: drop;
 }
 
 @keyframes pop {

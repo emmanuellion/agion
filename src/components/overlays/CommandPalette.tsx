@@ -18,8 +18,12 @@ export interface PaletteAction {
 export function CommandPalette({
   actions,
   onClose,
+  label = "Commandes",
+  placeholder = "Chercher une commande ou une conversation",
 }: {
   actions: PaletteAction[];
+  label?: string;
+  placeholder?: string;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -38,14 +42,14 @@ export function CommandPalette({
   };
 
   return (
-    <Dialog label="Commandes" onClose={onClose} placement="top" className="palette">
+    <Dialog label={label} onClose={onClose} placement="top" className="palette">
       <label className="palette__search">
         <Search size={15} aria-hidden />
         <input
           value={query}
           data-autofocus
-          placeholder="Chercher une commande ou une conversation"
-          aria-label="Chercher une commande ou une conversation"
+          placeholder={placeholder}
+          aria-label={placeholder}
           onChange={(event) => {
             setQuery(event.target.value);
             setIndex(0);
