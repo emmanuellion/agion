@@ -54,7 +54,7 @@ export function GeneralTab({
 
       <MeaningSearch />
 
-      <Phone draft={draft} update={update} />
+      {(expert || draft.phone.enabled) && <Phone draft={draft} update={update} />}
 
       <Section title="Mises à jour">
         <Toggle

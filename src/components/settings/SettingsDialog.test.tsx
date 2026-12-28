@@ -118,3 +118,37 @@ test("Ctrl+S saves", async () => {
   expect(workspace().value).toBe("/a");
   expect(saveButton().disabled).toBe(true);
 });
+
+test("the advanced pages wait behind the switch, except the ones in use", () => {
+  const tool = { ...CONFIG.tools, mcp_servers: [{ name: "github" }] };
+  render(
+    <SettingsDialog
+      config={{ ...CONFIG, tools: tool } as unknown as typeof CONFIG}
+      initialTab="general"
+      models={[]}
+      apiModels={{}}
+      appInfo={null}
+      onClose={() => {}}
+      onSave={async (config) => ({ config, restart: false })}
+      onRefreshModels={async () => {}}
+      onOpenServer={() => {}}
+      onRestartServer={async () => {}}
+    />,
+  );
+  const page = (name: string) => screen.queryByRole("button", { name });
+  expect(page("Models")).toBeTruthy();
+  expect(page("Dossiers et autorisations")).toBeTruthy();
+  // In use: seen without asking.
+  expect(page("Serveurs MCP")).toBeTruthy();
+  for (const name of ["Subagents", "Relecture", "Tools", "Web", "Plugins", "Hooks"])
+    expect(page(name), name).toBeNull();
+  expect(screen.getByText("7 pages de plus")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("switch", { name: /^Réglages avancés/ }));
+  expect(page("Hooks")).toBeTruthy();
+  // Leaving the advanced settings never takes away the page being read.
+  fireEvent.click(page("Hooks")!);
+  fireEvent.click(screen.getByRole("switch", { name: /^Réglages avancés/ }));
+  expect(page("Hooks")).toBeTruthy();
+  expect(page("Plugins")).toBeNull();
+});

@@ -156,6 +156,21 @@ const GROUPS: Array<{ title: string; tabs: Array<[SettingsTab, string, LucideIco
 ];
 const TABS = GROUPS.flatMap((group) => group.tabs);
 
+/**
+ * The pages that wait behind "Réglages avancés", each with what tells it is in
+ * use: such a page stays in the nav, so what runs can always be seen and stopped.
+ */
+const ADVANCED: Partial<Record<SettingsTab, (config: Config) => boolean>> = {
+  subagents: ({ agent }) => agent.custom_agents.length > 0 || agent.subagent_models.length > 0,
+  review: ({ agent }) => Boolean(agent.reviewer) || agent.prove_answers === false,
+  tools: ({ agent, tools }) => agent.computer_enabled || tools.disabled.length > 0,
+  web: ({ tools }) => tools.web_provider !== "duckduckgo" || tools.allowed_domains.length > 0,
+  plugins: ({ plugins }) => plugins.length > 0,
+  mcp: ({ tools }) => tools.mcp_servers.length > 0,
+  hooks: ({ agent }) => agent.hooks.length > 0,
+  tasks: (config) => config.scheduled_tasks.length > 0,
+};
+
 interface Props {
   config: Config;
   initialTab: SettingsTab;
@@ -193,6 +208,12 @@ export function SettingsDialog({
   const [confirmClose, setConfirmClose] = useState(false);
   const [query, setQuery] = useState("");
   const results = searchSettings(query);
+  const shown = (id: SettingsTab) => expert || id === tab || (ADVANCED[id]?.(draft) ?? true);
+  const groups = GROUPS.map((group) => ({
+    ...group,
+    tabs: group.tabs.filter(([id]) => shown(id)),
+  })).filter((group) => group.tabs.length > 0);
+  const hidden = TABS.filter(([id]) => !shown(id));
   /** The setting just picked in the search, to show once its tab is on screen. */
   const [sought, setSought] = useState<SettingEntry | null>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -296,7 +317,7 @@ export function SettingsDialog({
               ))}
             </div>
           ) : (
-            GROUPS.map((group) => (
+            groups.map((group) => (
               <div
                 className="settings__group"
                 role="group"
@@ -329,6 +350,7 @@ export function SettingsDialog({
                 }))
               }
               label="Réglages avancés"
+              description={hidden.length > 0 ? `${hidden.length} pages de plus` : undefined}
             />
           </div>
         </nav>

@@ -138,7 +138,7 @@ test("what a provider has is found in the page of the providers", async () => {
 
 test("an advanced setting turns the advanced settings on", async () => {
   open(false);
-  const advanced = screen.getByRole<HTMLInputElement>("switch", { name: "Réglages avancés" });
+  const advanced = screen.getByRole<HTMLInputElement>("switch", { name: /^Réglages avancés/ });
   expect(advanced.checked).toBe(false);
   type("temperature");
   expect(found().map((button) => button.textContent)).toEqual([

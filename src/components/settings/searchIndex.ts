@@ -60,6 +60,7 @@ export const SETTINGS: SettingEntry[] = [
   {
     tab: "general",
     label: "Suivre l'agent depuis mon téléphone",
+    expert: true,
     keywords: "mobile smartphone distance qr code réseau wifi",
   },
   {
