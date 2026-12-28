@@ -282,6 +282,9 @@ pub fn connection_headers(
     key: &str,
     conversation: &str,
 ) -> Result<HeaderMap, String> {
+    if own.values().map(String::as_str).chain([key]).any(crate::vault::is_closed) {
+        return Err(format!("Connexion impossible : {}", crate::vault::LOCKED));
+    }
     let mut headers = HeaderMap::new();
     let mut add = |name: &str, value: String| {
         let invalid = || format!("En-tête « {name} » invalide : vérifie son nom et sa valeur dans la connexion.");

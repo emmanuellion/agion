@@ -91,6 +91,10 @@ pub(super) fn server_command(server: &McpServer) -> tokio::process::Command {
 }
 
 pub(super) async fn open(server: &McpServer) -> Result<Connection, String> {
+    let secrets = server.headers.values().chain(server.env.values()).chain([&server.auth.token, &server.auth.client_secret]);
+    if secrets.into_iter().any(|value| crate::vault::is_closed(value)) {
+        return Err(crate::vault::LOCKED.into());
+    }
     if server.is_http() {
         return open_http(server).await;
     }

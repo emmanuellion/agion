@@ -80,7 +80,17 @@ fn load() -> HashMap<String, Tokens> {
         .ok()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|raw| serde_json::from_str(&raw).ok())
+        .map(|all| with_secrets(all, crate::vault::reveal))
         .unwrap_or_default()
+}
+
+/// The tokens with their secrets closed for the file, or opened from it.
+fn with_secrets(mut all: HashMap<String, Tokens>, change: fn(&str) -> String) -> HashMap<String, Tokens> {
+    for tokens in all.values_mut() {
+        let secrets = [Some(&mut tokens.access_token), tokens.refresh_token.as_mut(), tokens.client_secret.as_mut()];
+        secrets.into_iter().flatten().for_each(|value| *value = change(value));
+    }
+    all
 }
 
 fn update(change: impl FnOnce(&mut HashMap<String, Tokens>)) -> Result<(), String> {
@@ -88,7 +98,7 @@ fn update(change: impl FnOnce(&mut HashMap<String, Tokens>)) -> Result<(), Strin
     let path = store()?;
     let mut all = load();
     change(&mut all);
-    let data = serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?;
+    let data = serde_json::to_vec_pretty(&with_secrets(all, crate::vault::close)).map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     std::fs::write(&tmp, data).map_err(|e| format!("enregistrement des jetons : {e}"))?;
     #[cfg(unix)]
@@ -151,6 +161,9 @@ pub async fn access_token(server: &McpServer, http: &reqwest::Client) -> Result<
     let Some(mut tokens) = tokens(server) else {
         return Ok(None);
     };
+    if crate::vault::is_closed(&tokens.access_token) {
+        return Err(format!("connexion à {} : {}", server.name, crate::vault::LOCKED));
+    }
     let fresh = tokens.expires_at.is_none_or(|at| at > now() + 60);
     let Some(refresh) = tokens.refresh_token.clone().filter(|_| !fresh) else {
         // Expired with nothing to renew it: the server will ask to sign in again.

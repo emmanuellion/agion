@@ -591,6 +591,9 @@ pub async fn fetch_credit(
         Service::DeepSeek => ("https://api.deepseek.com/user/balance", parse_deepseek),
         Service::OpenRouter => ("https://openrouter.ai/api/v1/key", parse_openrouter),
     };
+    if crate::vault::is_closed(api_key) {
+        return Err(crate::vault::LOCKED.into());
+    }
     let response = http
         .get(endpoint)
         .bearer_auth(api_key)

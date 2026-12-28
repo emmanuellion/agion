@@ -35,6 +35,7 @@ pub mod tools;
 pub mod ui;
 pub mod update;
 pub mod usage;
+pub mod vault;
 pub mod voice;
 
 use tauri::menu::{Menu, MenuItem};

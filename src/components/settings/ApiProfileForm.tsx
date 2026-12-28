@@ -145,6 +145,13 @@ export function ApiProfileForm({
               autoComplete="off"
               onChange={(event) => onChange({ api_key: event.target.value })}
             />
+            {/* The mark of vault.rs: the system refused to open the key. */}
+            {profile.api_key.startsWith("agion-enc:") && (
+              <span className="hint" role="alert">
+                Le trousseau de l'ordinateur n'a pas laissé Agion ouvrir cette clé. Redémarre Agion
+                et accepte sa demande, ou saisis la clé à nouveau.
+              </span>
+            )}
             <span className="hint">
               {keyHint}
               {expert && " Vide : la variable d'environnement AGION_API_KEY est utilisée."}

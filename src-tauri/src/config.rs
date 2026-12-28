@@ -911,6 +911,22 @@ impl Config {
             || self.active_api_profile().is_some_and(ApiProfile::is_local)
     }
 
+    /// Every value that may be a key or a token: closed in the file (vault.rs).
+    fn secrets(&mut self) -> Vec<&mut String> {
+        let Self { model, tools, phone, plugins, .. } = self;
+        let mut all = vec![&mut tools.brave_api_key, &mut tools.tavily_api_key, &mut phone.token];
+        for profile in &mut model.profiles {
+            all.push(&mut profile.api_key);
+            all.extend(profile.headers.values_mut());
+        }
+        for server in &mut tools.mcp_servers {
+            all.extend([&mut server.auth.token, &mut server.auth.client_secret]);
+            all.extend(server.env.values_mut().chain(server.headers.values_mut()));
+        }
+        all.extend(plugins.iter_mut().flat_map(|plugin| plugin.variables.values_mut()));
+        all
+    }
+
     fn active_api_profile(&self) -> Option<&ApiProfile> {
         (self.model.provider == ModelProvider::Api)
             .then(|| self.model.active())
@@ -968,6 +984,14 @@ impl Config {
     }
 }
 
+/// The settings in the text of a file, their keys opened. None: not readable.
+pub fn parse(data: &[u8]) -> Option<Config> {
+    // Notepad and PowerShell 5.1 write a UTF-8 BOM that serde_json rejects.
+    let mut cfg: Config = serde_json::from_slice(data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data)).ok()?;
+    cfg.secrets().into_iter().for_each(|value| *value = crate::vault::reveal(value));
+    Some(cfg)
+}
+
 /// Loads the configuration, falling back to defaults on error. The flag is
 /// false when the file exists but could not be read (sharing violation,
 /// rights): saving the defaults then would erase the user's settings.
@@ -986,9 +1010,7 @@ pub fn load(path: &std::path::Path) -> (Config, bool) {
     }
     let mut cfg = match read {
         Ok(data) => {
-            // Notepad and PowerShell 5.1 write a UTF-8 BOM that serde_json rejects.
-            let json = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&data);
-            serde_json::from_slice::<Config>(json).unwrap_or_else(|_| {
+            parse(&data).unwrap_or_else(|| {
                 // Defaults get saved over the file later: keep the user's copy.
                 let _ = std::fs::copy(path, path.with_extension("json.invalid"));
                 Config::default()
@@ -1008,8 +1030,10 @@ pub fn save(path: &std::path::Path, cfg: &Config) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    let mut cfg = cfg.clone();
+    cfg.secrets().into_iter().for_each(|value| *value = crate::vault::close(value));
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(cfg)?)?;
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&cfg)?)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

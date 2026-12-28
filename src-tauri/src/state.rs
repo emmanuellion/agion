@@ -125,6 +125,7 @@ impl AppState {
     pub fn new(app: &AppHandle) -> Self {
         let paths = AppPaths::from_app(app);
         let _ = paths.ensure();
+        crate::vault::open();
         crate::mcp_oauth::init(&paths.data_dir);
         paths.remove_old_files();
 

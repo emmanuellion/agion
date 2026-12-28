@@ -32,6 +32,23 @@ fn loads_a_bom_config_and_keeps_an_unreadable_one() {
 }
 
 #[test]
+fn every_key_is_closed_in_the_file() {
+    let map = |name: &str| std::collections::BTreeMap::from([("A".to_string(), format!("SECRET {name}"))]);
+    let mut cfg = Config::default();
+    cfg.phone.token = "SECRET phone".into();
+    cfg.tools.brave_api_key = "SECRET brave".into();
+    cfg.tools.tavily_api_key = "SECRET tavily".into();
+    cfg.model.profiles = vec![ApiProfile { api_key: "SECRET api".into(), headers: map("header"), ..Default::default() }];
+    let auth = McpAuth { token: "SECRET bearer".into(), client_secret: "SECRET client".into(), ..Default::default() };
+    cfg.tools.mcp_servers = vec![McpServer { env: map("env"), headers: map("header"), auth, ..Default::default() }];
+    cfg.plugins = vec![crate::plugins::PluginSettings { variables: map("plugin"), ..Default::default() }];
+    let written = serde_json::to_string(&cfg).unwrap().matches("SECRET").count();
+    assert_eq!((written, cfg.secrets().len()), (10, 10));
+    cfg.secrets().into_iter().for_each(|value| *value = String::new());
+    assert!(!serde_json::to_string(&cfg).unwrap().contains("SECRET"));
+}
+
+#[test]
 fn only_a_missing_config_may_be_overwritten() {
     let dir = tempfile::tempdir().unwrap();
     assert!(load(&dir.path().join("absent.json")).1);

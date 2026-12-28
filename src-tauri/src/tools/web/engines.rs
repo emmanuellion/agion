@@ -181,6 +181,9 @@ pub(super) async fn search_brave(ctx: &ToolContext, query: &str, max: usize) -> 
     if ctx.tools.brave_api_key.trim().is_empty() {
         return Err("clé API Brave manquante dans les réglages".into());
     }
+    if crate::vault::is_closed(&ctx.tools.brave_api_key) {
+        return Err(crate::vault::LOCKED.into());
+    }
     let client = http_client()?;
     let resp = client
         .get("https://api.search.brave.com/res/v1/web/search")
@@ -211,6 +214,9 @@ pub(super) async fn search_tavily(
 ) -> Result<(Vec<Value>, Option<String>), String> {
     if ctx.tools.tavily_api_key.trim().is_empty() {
         return Err("clé API Tavily manquante dans les réglages".into());
+    }
+    if crate::vault::is_closed(&ctx.tools.tavily_api_key) {
+        return Err(crate::vault::LOCKED.into());
     }
     let client = http_client()?;
     let resp = client

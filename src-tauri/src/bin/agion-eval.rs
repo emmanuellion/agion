@@ -200,10 +200,7 @@ fn prepare_fixture(workspace: &Path, fixture: Option<&str>) {
 /// - AGION_EVAL_DUMP_TOOLS: write the tool definitions sent to the model.
 fn apply_env_options(cfg: &mut Config, data_dir: &Path, resource_dir: &Path) {
     if let Ok(path) = std::env::var("AGION_EVAL_USER_CONFIG") {
-        if let Some(user) = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Config>(raw.trim_start_matches('\u{feff}')).ok())
-        {
+        if let Some(user) = user_config(&path) {
             cfg.agent.shell_enabled = user.agent.shell_enabled;
             cfg.agent.sandbox_enabled = user.agent.sandbox_enabled;
             cfg.agent.python_enabled = user.agent.python_enabled;
@@ -256,11 +253,17 @@ fn apply_env_options(cfg: &mut Config, data_dir: &Path, resource_dir: &Path) {
     }
 }
 
+/// The user's settings. Their keys may be closed by the keychain, which then
+/// asks the user before this program can read them.
+fn user_config(path: &str) -> Option<Config> {
+    agion_lib::vault::open();
+    agion_lib::config::parse(&std::fs::read(path).ok()?)
+}
+
 /// The user's config and the profile AGION_EVAL_PROFILE names in it.
 fn user_profile() -> Option<(Config, String)> {
     let id = std::env::var("AGION_EVAL_PROFILE").ok()?;
-    let raw = std::fs::read_to_string(std::env::var("AGION_EVAL_USER_CONFIG").ok()?).ok()?;
-    let user: Config = serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
+    let user = user_config(&std::env::var("AGION_EVAL_USER_CONFIG").ok()?)?;
     user.model.profiles.iter().any(|p| p.id == id).then_some((user, id))
 }
 
