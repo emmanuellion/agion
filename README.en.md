@@ -1,0 +1,127 @@
+<div align="center">
+
+<img src="public/icon.png" width="112" alt="Agion logo" />
+
+# Agion
+
+**The desktop AI agent that shows its evidence, with the model of your choice: on your computer, through an API, or with Claude Code, Codex and other agents.**
+
+[![Version](https://img.shields.io/badge/version-0.3.0-orange)](https://github.com/emmanuellion/agion/releases/latest)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS-lightgrey)](#download)
+[![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB)](https://tauri.app)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+**[Download](https://github.com/emmanuellion/agion/releases/latest)** ·
+[Features](#features) ·
+[Build](#build-from-source) ·
+[Français](README.md)
+
+<br />
+
+![A conversation on the left, the page the agent is building on the right](docs/screenshots/apercu.webp)
+
+</div>
+
+Agion reads and edits your files, runs commands, searches the web, creates Office documents
+and hands work to other agents. You see what it does, you approve what matters, and you can
+undo its changes to files.
+
+An agent easily writes “the tests pass” without having run them. Under each answer that claims
+a check, Agion therefore shows the command behind it, or says there is none.
+
+No Agion account, no telemetry. Conversations, settings and history stay on your computer. With
+a local model, so do your messages; with an online model, they go to the provider you chose.
+
+The app speaks French and English. The other documents of this repository are in French.
+
+## Download
+
+| System | File |
+|---|---|
+| Windows 10 / 11 (x64) | `Agion_<version>_x64-setup.exe` |
+| macOS 14+ (Apple Silicon) | `Agion_<version>_aarch64.dmg` |
+
+The installers do not have a publisher certificate yet, so both systems warn you:
+
+- **Windows**: run the `.exe`. If SmartScreen appears, choose **More info → Run anyway**.
+- **macOS**: drag Agion to Applications and open it once, then go to **System Settings → Privacy
+  & Security → Open Anyway**.
+
+### First launch
+
+1. Choose a model:
+   - **online**: paste a provider's key in **Settings, Models**;
+   - **Claude Code, Codex, Command Code, Gemini CLI, OpenCode or Cursor**: if it is installed and
+     signed in, Agion offers to use it;
+   - **local**: put a `.gguf` file in Downloads, Desktop, Documents or `~/Models`, and Agion finds it.
+2. Open a folder, or chat without one.
+3. Ask: “Find out why the tests fail and fix it”, “Make a spreadsheet of these expenses”,
+   “Compare these three PDFs”.
+
+## Features
+
+- **Answers with evidence.** Each “tested” or “checked” is compared with what actually ran: the command
+  succeeded and nothing changed since, it failed, it is older than the last change, or it does not
+  exist. When the evidence is missing, the agent is asked once to check or to correct itself. It works
+  with every model and agent. It shows what ran, not that the answer is true: a test can pass without
+  covering the claim.
+- **Any model.** Local with llama.cpp, any API in the OpenAI or Anthropic Messages format, or the
+  subscription you have with Claude Code, Codex, Command Code, Gemini CLI, OpenCode or Cursor. Each
+  conversation has its own, and you can change it along the way.
+- **Files and code.** Read, edit, search, language servers, live preview, built-in terminal, git
+  copies and pull requests. Every change is listed and can be undone on its own.
+- **Documents and data.** Word, Excel, PowerPoint, PDF, images, CSV and SQLite, with Python included.
+- **Web.** Search, page reading, downloads, and a real browser where the agent clicks and types.
+- **Work on its own.** Subagents, plan mode, `/goal`, scheduled tasks, and limits in money, tokens or
+  minutes.
+- **Extensions.** Skills, plugins, MCP servers, hooks and memory.
+- **Comparison.** The same request to 2, 3 or 4 models, side by side.
+
+## Security
+
+- **Three approval modes.** By default, reading and searching ask nothing, the project's tests run on
+  their own when the sandbox holds them, and each request says why it is there. Reading a file
+  of keys asks too, and a deletion asks every time.
+- **Sandbox** for Python, the shell and hooks: Seatbelt on macOS, AppContainer on Windows (off by
+  default). It limits writing and the network, not reading.
+- **Keys and tokens are encrypted** by the macOS keychain or the Windows session.
+- MCP servers and the sites the agent starts run with your rights, outside the sandbox.
+- In “No approval” mode, the agent acts alone.
+
+Details, in French: [SECURITY.md](SECURITY.md).
+
+## Build from source
+
+You need Node.js 22.22.2+ or 24.15+, stable Rust ≥ 1.92, CMake 3.20+ and Git, plus
+`xcode-select --install` on macOS, or Visual Studio 2022 with C++ on Windows.
+
+macOS:
+
+```bash
+git clone https://github.com/emmanuellion/agion && cd agion
+npm ci
+npm run app:build
+```
+
+Windows:
+
+```powershell
+git clone https://github.com/OVHai-LLM/llama.cpp llama.cpp-olala
+git clone https://github.com/emmanuellion/agion; cd agion
+npm ci
+.\scripts\build-llama.ps1 -LlamaRepo ..\llama.cpp-olala   # only once
+npm run app:build
+```
+
+`npm test` runs the tests of the interface, `npm run test:rust` those of the engine.
+
+## Scope
+
+One person maintains Agion. To keep the rest solid, three parts are frozen: computer control, the
+phone page, and support for new agents. They stay in the app and their bugs get fixed, but they
+gain no new features.
+
+## License
+
+[MIT](LICENSE). Third-party components and the Olala weights keep their own licenses:
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

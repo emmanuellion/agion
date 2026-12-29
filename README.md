@@ -4,7 +4,7 @@
 
 # Agion
 
-**L'agent IA de bureau qui marche avec le modèle de ton choix : sur ton ordinateur, par API ou avec Claude Code, Codex et d'autres agents.**
+**L'agent IA de bureau qui montre ses preuves, avec le modèle de ton choix : sur ton ordinateur, par API ou avec Claude Code, Codex et d'autres agents.**
 
 [![Version](https://img.shields.io/badge/version-0.3.0-orange)](https://github.com/emmanuellion/agion/releases/latest)
 [![Plateformes](https://img.shields.io/badge/plateformes-Windows%20%7C%20macOS-lightgrey)](#téléchargement)
@@ -15,7 +15,8 @@
 [Fonctionnalités](#fonctionnalités) ·
 [Construire](#construire-depuis-les-sources) ·
 [Architecture](docs/ARCHITECTURE.md) ·
-[Sécurité](SECURITY.md)
+[Sécurité](SECURITY.md) ·
+[English](README.en.md)
 
 <br />
 
@@ -26,6 +27,9 @@
 Agion lit et modifie tes fichiers, lance des commandes, cherche sur le web, crée des
 documents Office et confie du travail à d'autres agents. Tu vois ce qu'il fait, tu
 valides ce qui compte et tu peux annuler ses modifications de fichiers.
+
+Un agent écrit facilement « les tests passent » sans les avoir lancés. Sous chaque réponse qui
+affirme une vérification, Agion met donc la commande qui le montre, ou dit qu'il n'y en a pas.
 
 Pas de compte Agion, pas de télémétrie. Conversations, réglages et historique restent
 sur ton ordinateur. Avec un modèle local, tes messages aussi ; avec un modèle en ligne,
@@ -65,6 +69,17 @@ Les fichiers publiés sont dans les [releases](https://github.com/emmanuellion/a
    de ces dépenses », « Compare ces trois PDF ».
 
 ## Fonctionnalités
+
+### Réponses prouvées
+
+- **Chaque « testé » ou « vérifié » est comparé à ce qui a tourné** : la commande a réussi et rien
+  n'a changé depuis, elle a échoué, elle date d'avant la dernière modification, ou elle n'existe pas.
+- **Avec tous les models** : local, par API, Claude Code, Codex et les autres agents. Agion lit
+  son propre journal, sans demander à un model.
+- **Renvoyé à l'agent** : si la preuve manque, il est prié une fois de vérifier ou de corriger sa
+  phrase avant de te répondre. Ça se coupe dans Réglages, Relecture.
+- **Une preuve dit ce qui a tourné, pas que la réponse est vraie** : un test peut réussir et ne
+  pas couvrir le point affirmé.
 
 ### Models
 
@@ -152,6 +167,7 @@ Les fichiers publiés sont dans les [releases](https://github.com/emmanuellion/a
   QR code (désactivé par défaut).
 - **Contrôle de l'ordinateur** : l'agent voit l'écran, clique et tape (Windows, désactivé
   par défaut).
+- **En français ou en anglais**, au choix dans Réglages, Général.
 - **Apparence** : clair, sombre ou système, huit palettes, couleur principale au choix et
   scène de saison en 3D à l'accueil.
 - **Mises à jour** vérifiées en arrière-plan, installées quand tu cliques.
@@ -276,8 +292,24 @@ Pour aller plus loin : [Architecture](docs/ARCHITECTURE.md) ·
 [Python et Office](docs/PYTHON.md) · [Windows](docs/WINDOWS.md) ·
 [Changelog](CHANGELOG.md)
 
+## Périmètre
+
+Agion est tenu par une seule personne. Pour que le reste soit solide, trois parties sont gelées :
+elles restent dans l'app et leurs bugs se corrigent, mais elles ne gagnent plus de fonctions.
+
+- Le **contrôle de l'ordinateur** (souris et clavier).
+- Le **téléphone**.
+- L'ajout de **nouveaux agents** : Claude Code, Codex, Command Code, Gemini CLI, OpenCode et
+  Cursor restent pris en charge.
+
+Le travail va d'abord à trois choses : des réponses prouvées qui voient plus de cas, des
+validations qui demandent au bon moment, et des installateurs signés.
+
 ## Limites connues
 
+- Les réponses prouvées reconnaissent les phrases courantes, en français et en anglais, pas toutes.
+  Un fichier changé par une commande lancée hors d'Agion leur échappe.
+- En anglais, la page du téléphone, le menu de la barre des menus et le journal restent en français.
 - Les installateurs n'ont pas de certificat d'éditeur, d'où les avertissements au premier
   lancement.
 - La sandbox Windows est désactivée par défaut ; `dir` et `cd` y échouent

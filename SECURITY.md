@@ -62,7 +62,7 @@ Il retient ce que l'agent d'Agion lance : commandes, Python et hooks.
 
 - Réseau coupé. Écriture limitée au dossier de travail, aux dossiers temporaires et aux caches des outils de build.
 - Hors du bac à sable : les serveurs MCP, les sites lancés par l'agent, le terminal, l'aperçu dans le navigateur et la fenêtre d'Agion elle-même.
-- **Claude Code, Codex et les autres agents de l'ordinateur ne sont pas dans ce bac à sable.** Sur macOS, un réglage de Permissions, coupé au départ, demande à Claude Code et à Codex d'utiliser le leur : leurs commandes n'écrivent alors que dans le dossier de travail et les dossiers temporaires. En sortir demande un accord à chaque fois, et c'est refusé en mode « Sans validation ». Command Code, Gemini CLI, OpenCode et Cursor n'en ont pas.
+- **Claude Code, Codex et les autres agents de l'ordinateur ne sont pas dans ce bac à sable.** Sur macOS, un réglage de « Dossiers et autorisations », coupé au départ, demande à Claude Code et à Codex d'utiliser le leur : leurs commandes n'écrivent alors que dans le dossier de travail et les dossiers temporaires. En sortir demande un accord à chaque fois, et c'est refusé en mode « Sans validation ». Command Code, Gemini CLI, OpenCode et Cursor n'en ont pas.
 
 ### Réseau
 

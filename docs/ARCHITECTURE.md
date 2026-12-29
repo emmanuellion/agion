@@ -108,11 +108,12 @@ Run::drive
 | `agent/on_demand.rs` | outils courants envoyés en entier, les autres en une ligne avec `use_tool` ; la liste ne change pas pendant une exécution, pour garder le cache du modèle |
 | `skills.rs`, `skills/import.rs` | skills de l'utilisateur ; recherche de ceux des autres agents (`~/.<agent>/skills`, `~/.config/<agent>/skills`, comptes et plugins de Claude Code) et copie avec leurs fichiers |
 | `plugins.rs` | plugins : lecture des formats, installation, ajout de leurs skills et serveurs MCP à la configuration d'une exécution |
+| `agent/proofs.rs`, `proofs/` | réponses prouvées : `claims` trouve ce que la réponse dit avoir vérifié, `runs` ce que le journal en montre (commande, résultat, fichiers changés depuis). Aucune requête au modèle pour comparer ; si la preuve manque, l'affirmation lui est renvoyée une fois (`agent.prove_answers`) |
 | `agent/prompt.rs` | prompt système, assemblé selon les outils offerts |
 | `context.rs` | comptage de tokens, allègement des vieux messages (`context/cuts.rs`), compaction, écartement des vieux tours |
 | `agent/claude_code.rs` | conversations tenues par le programme Claude Code de l'utilisateur, lancé tel quel : échange en JSON par lignes, validations et copies de fichiers d'Agion, messages lus en cours de travail, `delegate` d'Agion à la place de ses propres agents, `launch_site` et `command_status` pour que ses sites tournent dans `tools/shell/jobs.rs`, `other_sessions` et `tell_session`, reprise |
 | `agent/claude_code/import.rs` | sessions commencées dans Claude Code : liste par compte, lecture de la dernière branche (un fichier qui ne se tient pas est refusé), reprise par `--resume --fork-session` pour laisser l'original intact |
-| `agent/claude_code/` | `program` (trouver et lancer le programme), `talk` (échange avec lui) |
+| `agent/claude_code/` | `program` (trouver et lancer le programme ; chaque commande part du dossier de la conversation, là où Agion la juge), `talk` (échange avec lui). Consignes et outils ajoutés : moins de 5 000 caractères, un test y veille |
 | `agent/claude_code/others.rs` | les autres agents (`config::Program`) : où est chacun, comment il démarre, ses comptes, models et sessions, questions à part |
 | `agent/claude_code/bridge.rs`, `bridge/` | traduit leur protocole dans les lignes de Claude Code, que `talk` lit sans savoir qui parle : `codex` (`codex app-server`), `acp` (Agent Client Protocol : Command Code, Gemini CLI, OpenCode, Cursor), `lent` (outils d'Agion servis en MCP sur 127.0.0.1, derrière un chemin secret, le temps d'une réponse) |
 | `llm/stream.rs` | lecture du flux de réponse |
@@ -130,8 +131,11 @@ Run::drive
 | `mentions.rs` | fichiers cités par `@` dans un message |
 | `tools/mod.rs` | types `ToolSpec`, `ToolRegistry`, plafonnement des sorties |
 | `tools/catalog.rs` | la table des outils : une entrée par outil |
+| `tools/consent.rs`, `consent/` | ce qui part seul et ce qui demande un accord, avec la raison affichée : `words` découpe une commande, `programs` dit ce que fait chaque programme. Une commande mal comprise demande |
+| `tools/private.rs` | fichiers de clés et forme d'une clé : les lire demande un accord, et une nouvelle adresse web aussi ensuite |
 | `tools/*.rs` | implémentations |
 | `security.rs` | `PathGuard` et confinement |
+| `vault.rs` | clés chiffrées dans les fichiers : trousseau de macOS et AES-256-GCM, DPAPI sous Windows, en clair sous Linux et en développement |
 | `server.rs` | `ServerManager`, arguments, health-check, logs |
 | `events.rs` | types d'événements et statut serveur |
 | `audit.rs` | écriture JSONL |
@@ -173,7 +177,7 @@ Les arguments Rust `snake_case` sont exposés en `camelCase` côté JavaScript p
 
 ## Boucle agent et garde-fous
 
-Le modèle Olala 7A1B est petit et peut :
+Un modèle, surtout un petit comme Olala 7A1B, peut :
 
 - produire un contenu final **et** un `tool_call` dans le même message ;
 - répéter des appels identiques ;
@@ -320,6 +324,17 @@ Les conversations sont découpées en passages de 700 caractères au plus. `sear
 - Les polices de KaTeX ne sont jamais intégrées en `data:` (`vite.config.ts`) : la CSP les refuserait.
 - `lib/speech.ts` lit une réponse avec la synthèse vocale de la WebView, et seulement les voix installées sur l'ordinateur : une voix en ligne enverrait le texte ailleurs.
 
+## Langues
+
+Le français écrit dans les composants est la clé de sa traduction : il n'y a pas d'identifiant à inventer.
+
+- `scripts/i18n.mjs`, un plugin Vite, remplace à la compilation chaque texte présent dans `src/locales/en.json` par un appel qui choisit la langue. Une phrase coupée par des valeurs est un seul texte : « {0} fichiers modifiés ».
+- Les phrases du backend arrivent en français et passent par `told()` à l'affichage, avec `src/locales/en.backend.json`. Une phrase inconnue reste en français.
+- La langue est choisie au lancement (`ui.language`). Les dictionnaires ne sont chargés qu'en anglais.
+- Restent en français : les prompts et les descriptions d'outils lus par le modèle, `audit.jsonl`, la page du téléphone, le menu de la barre et les notifications du système.
+
+Après un nouveau texte dans l'interface, ajouter son anglais dans `en.json` : `i18n.test.ts` échoue tant qu'il manque.
+
 ## Empaquetage
 
 - Tauri `externalBin` déclare `binaries/llama-server` : le binaire doit être nommé `llama-server-<triple>` (`.exe` sous Windows).
@@ -369,6 +384,7 @@ WebView2, `agion.exe` et `llama-server.exe`.
 
 ## Tests
 
-- unités Rust : chemins, symlinks, outils, SSE, trimming, arguments serveur, politiques d'approbation ;
-- frontend : `tsc --noEmit` + build Vite ;
+- unités Rust (`npm run test:rust`) : chemins, symlinks, outils, SSE, trimming, arguments serveur, approbations, coffre des clés, réponses prouvées, dialogue avec les autres agents ;
+- frontend (`npm test`) : composants avec Vitest, dictionnaires compris, puis `tsc --noEmit` et build Vite ;
+- `evals/` : l'agent sur de vraies tâches, seul ou comparé à d'autres ;
 - end-to-end manuel/CI optionnel : `AGION_TEST_SERVER` + test `live_agent_reads_a_file`, qui appelle réellement Olala et vérifie l'utilisation de `read_file`.

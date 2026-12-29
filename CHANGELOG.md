@@ -6,6 +6,18 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ### Ajouté
 
+- Réponses prouvées : sous une réponse qui dit « testé », « vérifié » ou « le build passe », Agion
+  affiche la commande qui le montre, ou signale qu'elle a échoué, qu'elle date d'avant la dernière
+  modification ou qu'elle n'existe pas. Dans ces cas, l'agent est prié une fois de vérifier ou de
+  corriger sa phrase (Réglages, « Relecture », pour le couper). Vaut pour tous les models et tous les
+  agents. Une preuve dit ce qui a tourné, pas que la réponse est vraie.
+- Interface en anglais, au choix dans les réglages, « Général ». Une nouvelle installation suit la langue
+  de l'ordinateur ; une installation existante reste en français.
+- Claude Code et Codex peuvent garder leurs commandes dans leur propre sandbox (macOS, désactivé
+  de base, Réglages, « Dossiers et autorisations »).
+- Bouton « Tout copier » sur les blocs de texte et de code.
+- Les installateurs peuvent être signés pour macOS et Windows dès que les certificats sont donnés à
+  GitHub (`docs/ARCHITECTURE.md`).
 - Alertes et arrêts (Réglages) : un montant qui te prévient et un autre qui arrête l'agent, en
   argent, en tokens ou en minutes. Ils se règlent pour une conversation, une journée, un subagent,
   un objectif `/goal` et une tâche planifiée.
@@ -51,6 +63,15 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ### Modifié
 
+- Validations : Agion lit la commande et ne demande plus pour ce qui ne fait que lire, ni pour les
+  tests et le build du projet quand le sandbox les retient. Chaque demande dit pourquoi elle est là.
+  Lire un fichier de clés demande un accord, et une suppression le demande à chaque fois. « Toujours
+  autoriser » retient le genre de la commande dans ce dossier, et non plus son texte exact.
+- Clés et jetons chiffrés : par le trousseau de macOS, par la session sous Windows. Une version plus
+  ancienne d'Agion ne sait pas les relire.
+- Réglages : huit pages passent derrière « Réglages avancés ». Une page déjà utilisée reste visible, et la
+  recherche les trouve toutes.
+- Dictée : une nouvelle installation reconnaît seule la langue parlée.
 - Cache des prompts : chaque service reçoit ce qu'il lui faut pour ne pas relire toute la
   conversation à chaque étape. Claude avec une clé Anthropic, par OpenRouter ou un autre service n'en
   profitait pas ; Qwen et MiniMax non plus là où il faut le demander. Les tokens écrits dans ce cache
@@ -69,6 +90,9 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 - `/skill` avec un compte Claude Code : le skill lui est envoyé en entier, au lieu de lui demander
   d'appeler un tool qu'il n'a pas.
+- Claude Code restait dans un sous-dossier après un `cd` : ses commandes suivantes échouaient, et
+  Agion les jugeait depuis le mauvais dossier. Chaque commande part maintenant du dossier de la
+  conversation.
 - « Aucun usage aujourd'hui » ne bougeait jamais avec un compte Claude Code : ses réponses comptent
   maintenant dans les tokens du jour.
 - Fichiers changés par une commande ou par Python : ils apparaissent dans le panneau de
@@ -83,7 +107,7 @@ Toutes les évolutions notables d'Agion sont documentées ici.
   qui a été fait depuis la dernière demande, au lieu de tout recommencer. Une action qui a échoué lui
   est signalée comme telle.
 - « Sans validation » vaut aussi pour les commandes de Claude Code quand le sandbox est activé :
-  elles ne demandent plus ton accord. Le sandbox ne s'applique pas à Claude Code.
+  elles ne demandent plus ton accord.
 - Site lancé par Claude Code : il s'affiche dans la page en direct et continue de tourner après la
   réponse, jusqu'à la fermeture d'Agion. Avant, le panneau annonçait toujours « Ce site ne tourne plus ».
 - Menu des models : plus grand, et ouvert vers le bas quand la place manque au-dessus.
