@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { AppWindow, Check, FileText, Undo2 } from "lucide-react";
 import { api } from "../../lib/api";
 import { cn, plural } from "../../lib/format";
+import { told } from "../../lib/i18n";
 import { isImage, isPage, undoOf, type Undo, type Work, type WorkFile } from "../../lib/work";
 
 const CHANGES: Record<WorkFile["change"], [one: string, many: string]> = {
@@ -93,7 +94,7 @@ export function WorkCard({
           {pictures.map((picture) => (
             <Thumb
               key={picture.path}
-              label={picture.label ?? "Aperçu"}
+              label={picture.label ? told(picture.label) : "Aperçu"}
               load={() => api.readPreview(picture.path)}
               path={picture.path}
               onOpen={onOpenPath}

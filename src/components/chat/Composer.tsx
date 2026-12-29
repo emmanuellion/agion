@@ -12,6 +12,7 @@ import type {
 } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
 import { cn } from "../../lib/format";
+import { told } from "../../lib/i18n";
 import { effortsOf } from "../../lib/efforts";
 import { useDictation } from "../../hooks/useDictation";
 import type { ModelChoice } from "../../lib/models";
@@ -281,7 +282,7 @@ export function Composer({
     ...enabledSkills.map((skill): SlashItem => ({
       id: `skill:${skill.id}`,
       label: `/${skill.id}`,
-      description: skill.description,
+      description: told(skill.description),
       source: "Agent",
       kind: "skill",
       skill,

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../../lib/api";
+import { told } from "../../lib/i18n";
 import { Section, Toggle, type TabProps } from "./fields";
 
 type Status = Awaited<ReturnType<typeof api.phoneStatus>>;
@@ -31,7 +32,7 @@ export function Phone({ draft, update }: Pick<TabProps, "draft" | "update">) {
     };
   }, [enabled]);
 
-  const problem = error ?? status?.error;
+  const problem = error ?? (status?.error ? told(status.error) : null);
   const set = (phone: Partial<typeof draft.phone>) =>
     update((config) => ({ ...config, phone: { ...config.phone, ...phone } }));
 

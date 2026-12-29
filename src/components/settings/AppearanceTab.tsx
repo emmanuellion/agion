@@ -1,5 +1,6 @@
 import { Trash2 } from "lucide-react";
 import type { ChatWidth, Palette, Starter, Theme } from "../../lib/types";
+import { told } from "../../lib/i18n";
 import { COLORS, PALETTES } from "../../lib/look";
 import { Section, Segmented, type TabProps } from "./fields";
 
@@ -157,14 +158,14 @@ function StartersEditor({
           {starters.map((starter, index) => (
             <li key={index} className="starter-edit">
               <input
-                value={starter.label}
+                value={told(starter.label)}
                 maxLength={40}
                 placeholder="Texte du bouton"
                 aria-label={`Bouton de la suggestion ${index + 1}`}
                 onChange={(event) => patch(index, { label: event.target.value })}
               />
               <input
-                value={starter.text}
+                value={told(starter.text)}
                 maxLength={2000}
                 placeholder="Demande écrite dans la zone de saisie"
                 aria-label={`Demande de la suggestion ${index + 1}`}

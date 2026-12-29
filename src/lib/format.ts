@@ -1,3 +1,4 @@
+import { language } from "./i18n";
 import type { ApiProfile, Config } from "./types";
 
 export function cn(...values: Array<string | false | null | undefined>): string {
@@ -6,7 +7,7 @@ export function cn(...values: Array<string | false | null | undefined>): string 
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 o";
-  const units = ["o", "Ko", "Mo", "Go", "To"];
+  const units = "o Ko Mo Go To".split(" ");
   let value = bytes;
   let unit = 0;
   while (value >= 1024 && unit < units.length - 1) {
@@ -26,9 +27,12 @@ export function shortcut(key: string): string {
   return MAC ? `⌘${key}` : `Ctrl+${key}`;
 }
 
-/** « 1 étape », « 3 étapes ». */
+/** « 1 étape », « 3 étapes ». A word with its own plural gives both: "reply|replies". */
 export function plural(count: number, word: string): string {
-  return `${count} ${word}${count > 1 ? "s" : ""}`;
+  const [one, many = `${one}s`] = word.split("|");
+  // « 0 étape » in French, "0 steps" in English.
+  const single = language === "en" ? count === 1 : count <= 1;
+  return `${count} ${single ? one : many}`;
 }
 
 export function formatNumber(value: number): string {

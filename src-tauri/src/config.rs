@@ -690,6 +690,9 @@ const MAX_STARTERS: usize = 6;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
+    /// system | fr | en. The settings written before this choice were read in French.
+    #[serde(default = "french")]
+    pub language: String,
     /// system | dark | light
     pub theme: String,
     /// Shows advanced model, server and agent controls.
@@ -723,10 +726,15 @@ pub struct UiConfig {
     pub speech_rate: f64,
 }
 
+fn french() -> String {
+    "fr".to_string()
+}
+
 impl Default for UiConfig {
     fn default() -> Self {
         let starter = |label: &str, text: &str| Starter { label: label.into(), text: text.into() };
         Self {
+            language: "system".to_string(),
             theme: "system".to_string(),
             expert_mode: false,
             chat_width: "medium".to_string(),
@@ -738,7 +746,7 @@ impl Default for UiConfig {
             accent: String::new(),
             sounds: false,
             voice: true,
-            voice_language: "fr".to_string(),
+            voice_language: "auto".to_string(),
             speech_voice: String::new(),
             speech_rate: 1.0,
             starters: vec![

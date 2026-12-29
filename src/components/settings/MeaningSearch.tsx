@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "../../lib/api";
+import { told } from "../../lib/i18n";
 import { formatBytes } from "../../lib/format";
 import type { MeaningStatus } from "../../lib/types";
 import { Section } from "./fields";
@@ -47,7 +48,7 @@ export function MeaningSearch() {
       setError(errorMessage(cause));
     }
   };
-  const problem = error ?? status?.error;
+  const problem = error ?? (status?.error ? told(status.error) : null);
 
   return (
     <Section

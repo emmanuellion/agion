@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { ApiProbe, Comparison, Config, ModelCandidate, SessionModel } from "../../lib/types";
 import type { RunMark } from "../../hooks/useAgentRun";
 import { api, errorMessage } from "../../lib/api";
+import { told } from "../../lib/i18n";
 import { effortsOf, fitEffort } from "../../lib/efforts";
 import { cn, formatDuration, modelDisplayName, plural } from "../../lib/format";
 import { LOCAL, modelGroups, sessionModel, withModel, type ModelChoice } from "../../lib/models";
@@ -91,7 +92,7 @@ export function CompareForm({
     setError(null);
     try {
       const { id, errors } = await api.startComparison(sessionId, prompt.trim(), picked, write);
-      onStarted(id, errors);
+      onStarted(id, errors.map(told));
     } catch (cause) {
       setError(errorMessage(cause));
       setBusy(false);
@@ -366,7 +367,7 @@ function Column({
           </p>
         )}
       </div>
-      {entry.error && <p className="form-error">{entry.error}</p>}
+      {entry.error && <p className="form-error">{told(entry.error)}</p>}
       {files.map((file) => (
         <FileDiff key={file.path} file={file} closed />
       ))}

@@ -3,6 +3,7 @@ import { Check, ChevronRight, X } from "lucide-react";
 import type { AgentStep, SubAgent } from "../../lib/agents";
 import { EFFORTS } from "../../lib/efforts";
 import { cn, formatDuration, formatNumber, plural } from "../../lib/format";
+import { told } from "../../lib/i18n";
 import { Markdown } from "./Markdown";
 
 /** Lengths of the time scale, in seconds: it holds still, then makes room at once. */
@@ -39,12 +40,12 @@ function useNow(moving: boolean): number {
 function doing(agent: SubAgent, waiting: boolean) {
   const open = [...agent.steps].reverse().find((step) => step.duration === null);
   if (agent.state === "queued") return { look: "queued", words: "Attend son tour" };
-  if (agent.state === "failed") return { look: "failed", words: agent.answer || "Échec" };
+  if (agent.state === "failed") return { look: "failed", words: told(agent.answer) || "Échec" };
   if (agent.state === "done") return { look: "done", words: agent.answer };
   if (open?.asks && waiting) {
-    return { look: "waiting", words: `Attend ton accord : ${open.summary}` };
+    return { look: "waiting", words: `Attend ton accord : ${told(open.summary)}` };
   }
-  if (open) return { look: "acting", risk: open.risk, words: open.summary };
+  if (open) return { look: "acting", risk: open.risk, words: told(open.summary) };
   if (agent.text) return { look: "writing", words: "Rédige" };
   return { look: "thinking", words: "Réfléchit" };
 }
@@ -176,7 +177,7 @@ function Lane({
                 step.failed && "is-failed",
                 step.duration === null && "is-open",
               )}
-              title={`${step.summary}${step.duration === null ? "" : `, ${formatDuration(step.duration)}`}`}
+              title={`${told(step.summary)}${step.duration === null ? "" : `, ${formatDuration(step.duration)}`}`}
               style={{ left: at(step.at), width: wide(step.duration ?? end - step.at) }}
             />
           ))}
@@ -230,8 +231,8 @@ function LaneDetail({
             {agent.steps.map((step) => (
               <li key={step.id}>
                 <span className={cn("lane__mark", `risk-${step.risk}`)} aria-hidden />
-                <span className="lane__summary" title={step.summary}>
-                  {step.summary}
+                <span className="lane__summary" title={told(step.summary)}>
+                  {told(step.summary)}
                 </span>
                 {step.failed && <span className="tool__failed">Échec</span>}
                 <span className="lane__time">

@@ -13,6 +13,7 @@ import {
 import type { Message, MessageMeta, Risk } from "../../lib/types";
 import { api } from "../../lib/api";
 import { cn, formatDuration, plural, prettyJson } from "../../lib/format";
+import { told as inWords } from "../../lib/i18n";
 
 const RISK_ICONS: Record<Risk, typeof Globe> = {
   read: FileSearch,
@@ -67,9 +68,9 @@ function outcome(result: Record<string, unknown> | null): string | null {
 
 function errorOf(output: unknown): string {
   if (output && typeof output === "object" && "error" in output) {
-    return String((output as { error: unknown }).error);
+    return inWords(String((output as { error: unknown }).error));
   }
-  return typeof output === "string" ? output : "Erreur inconnue";
+  return typeof output === "string" ? inWords(output) : "Erreur inconnue";
 }
 
 /**
@@ -156,7 +157,7 @@ export const ToolRow = memo(function ToolRow({
     <div className={cn("tool", failed && "is-failed")}>
       <ToolHead
         meta={meta}
-        summary={meta.summary ?? name ?? "Tool"}
+        summary={meta.summary ? inWords(meta.summary) : (name ?? "Tool")}
         count={failed ? null : outcome(result)}
         open={open}
         onToggle={() => setOpen((value) => !value)}
@@ -272,8 +273,8 @@ function Artifact({
           {checks.map((check, index) => (
             <li key={`${check.label}-${index}`} className={check.ok ? "is-ok" : "is-failed"}>
               {check.ok ? <Check size={13} aria-hidden /> : <X size={13} aria-hidden />}
-              <span>{check.label}</span>
-              {check.detail && <span className="artifact__detail">{check.detail}</span>}
+              <span>{inWords(check.label)}</span>
+              {check.detail && <span className="artifact__detail">{inWords(check.detail)}</span>}
             </li>
           ))}
         </ul>
@@ -291,14 +292,14 @@ function Artifact({
                     onClick={() => onOpenPath(item.path)}
                     title="Ouvrir l'aperçu en grand"
                   >
-                    <img src={image} alt={item.label ?? "Aperçu du fichier"} />
+                    <img src={image} alt={item.label ? inWords(item.label) : "Aperçu du fichier"} />
                   </button>
                 ) : (
                   <div className="artifact__placeholder">
                     {image === null ? "Aperçu indisponible" : "Chargement de l'aperçu"}
                   </div>
                 )}
-                {item.label && <figcaption>{item.label}</figcaption>}
+                {item.label && <figcaption>{inWords(item.label)}</figcaption>}
               </figure>
             );
           })}

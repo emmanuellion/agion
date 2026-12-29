@@ -1,10 +1,11 @@
+import { told } from "./i18n";
 import type { ScheduledTask, TaskRun } from "./types";
 
 /** Most scheduled tasks the settings keep. */
 export const MAX_TASKS = 20;
 
 const DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
-export const enumeration = new Intl.ListFormat("fr", { style: "long", type: "conjunction" });
+export const enumeration = new Intl.ListFormat("fr-FR", { style: "long", type: "conjunction" });
 const moment = new Intl.DateTimeFormat("fr-FR", {
   day: "numeric",
   month: "short",
@@ -64,11 +65,11 @@ export function describeRun(run: TaskRun | undefined): { text: string; failed: b
       return { text: `Terminée, lancée le ${when}`, failed: false };
     case "blocked":
       return {
-        text: `En attente de ton accord, lancée le ${when} : ${run.error}. Ouvre sa conversation et relance.`,
+        text: `En attente de ton accord, lancée le ${when} : ${told(run.error ?? "")}. Ouvre sa conversation et relance.`,
         failed: true,
       };
     case "failed":
-      return { text: `Échec, lancée le ${when} : ${run.error}`, failed: true };
+      return { text: `Échec, lancée le ${when} : ${told(run.error ?? "")}`, failed: true };
     default:
       return { text: `Dernier lancement le ${when}`, failed: false };
   }

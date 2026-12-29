@@ -4,6 +4,7 @@ import type { Message, Config, Attachment, ProjectConfig, Session, SettingsTab }
 import { configureSpeech } from "./lib/speech";
 import { api, errorMessage } from "./lib/api";
 import { activeProfile, cn, formatNumber } from "./lib/format";
+import { told } from "./lib/i18n";
 import { effortsOf, fitEffort } from "./lib/efforts";
 import {
   LOCAL,
@@ -307,7 +308,7 @@ export default function App() {
     const subscription = listen<{ name: string; error: string }>("agion://task", (event) =>
       toast(
         "error",
-        `La tâche planifiée « ${event.payload.name} » n'a pas pu démarrer : ${event.payload.error}`,
+        `La tâche planifiée « ${event.payload.name} » n'a pas pu démarrer : ${told(event.payload.error)}`,
       ),
     );
     return () => void subscription.then((unlisten) => unlisten());
@@ -662,7 +663,7 @@ export default function App() {
       >
         {empty && <Season />}
         <Topbar
-          title={session?.title ?? "Agion"}
+          title={session ? told(session.title) : "Agion"}
           renameDisabled={running}
           onRename={(title) => id && void editSessions(api.renameSession(id, title))}
           onToggleSidebar={index === 0 ? () => setSidebarHidden((value) => !value) : undefined}

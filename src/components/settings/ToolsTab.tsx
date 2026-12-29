@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Config, ToolGroup, ToolInfo } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
 import { riskLabel } from "../../lib/format";
+import { toolDescription } from "../../lib/i18n";
 import { Section, Toggle, patchAgent, patchTools, type TabProps } from "./fields";
 
 const GROUPS: Array<[ToolGroup, string]> = [
@@ -92,7 +93,7 @@ export function ToolsTab({ draft, update, expert }: TabProps) {
           checked={agent.shell_enabled}
           onChange={(shell_enabled) => patchAgent(update, { shell_enabled })}
           label="Commandes shell"
-          description="Commandes libres, tests et compilation du projet. Chaque commande demande ton accord, sauf sans validation."
+          description="Commandes libres, tests et compilation du projet. Les lectures et les tests du projet partent seuls, le reste demande ton accord selon le mode de validation choisi."
         />
         <Toggle
           checked={agent.computer_enabled}
@@ -130,7 +131,7 @@ export function ToolsTab({ draft, update, expert }: TabProps) {
                     }
                     description={
                       provided(tool, draft)
-                        ? tool.description
+                        ? toolDescription(tool)
                         : tool.requires === "vision"
                           ? "Indisponible : le model choisi ne lit pas les images (Réglages > Models)."
                           : tool.requires === "skills"

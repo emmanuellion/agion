@@ -344,6 +344,8 @@ export interface Starter {
 }
 
 interface UiConfig {
+  /** The one of the computer, French or English. */
+  language: "system" | "fr" | "en";
   theme: Theme;
   expert_mode: boolean;
   chat_width: ChatWidth;

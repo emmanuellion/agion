@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import type { BackupInfo, Message, Session } from "../lib/types";
 import { api, errorMessage } from "../lib/api";
+import { told } from "../lib/i18n";
 import { undoOf, type Undo } from "../lib/work";
 import type { Confirmation } from "../components/ui/ConfirmDialog";
 
@@ -26,14 +27,14 @@ export function useUndo(
         api
           .undoBackup(entry.id)
           .then((message) => {
-            toast("success", message);
+            toast("success", told(message));
             changed();
           })
           .catch((cause) => toast("error", errorMessage(cause)));
       if (entry.later.length === 0) return void run();
       confirm({
         title: "Annuler cette modification ?",
-        body: `Des modifications plus récentes touchent les mêmes fichiers : ${entry.later.join(", ")}. Annuler « ${entry.label} » écrasera ce qu'elles ont fait.`,
+        body: `Des modifications plus récentes touchent les mêmes fichiers : ${entry.later.join(", ")}. Annuler « ${told(entry.label)} » écrasera ce qu'elles ont fait.`,
         confirmLabel: "Annuler quand même",
         danger: true,
         onConfirm: () => void run(),

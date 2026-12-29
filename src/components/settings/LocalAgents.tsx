@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { AgentStatus, ApiProbe, ApiProfile, LocalAgent } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
+import { told } from "../../lib/i18n";
 import { PROGRAMS, choiceOf, inUse, programUrl, type Program } from "../../lib/models";
 import { Field, Section } from "./fields";
 
@@ -116,7 +117,9 @@ export function AgentsOffer({
               <span>
                 {accountName(program, config_dir)}
                 <span className="hint">
-                  {FOLDERS[program] ? `${account}, ${config_dir || "dossier par défaut"}` : account}
+                  {FOLDERS[program]
+                    ? `${told(account)}, ${config_dir || "dossier par défaut"}`
+                    : told(account)}
                 </span>
               </span>
               <button
@@ -137,7 +140,7 @@ export function AgentsOffer({
       ))}
       {unread.map(({ program, error: why }) => (
         <p key={program} className="form-error">
-          {PROGRAMS[program].name} : {why}
+          {PROGRAMS[program].name} : {told(why ?? "")}
         </p>
       ))}
       {(signedOut.length > 0 || unread.length > 0 || agents.length === 0) && (
@@ -253,7 +256,7 @@ export function AgentForm({
       )}
       {status?.signed_in && (
         <p className="hint">
-          Connecté : {status.account}
+          Connecté : {told(status.account)}
           {FOLDERS[program] && `, ${configDir || "dossier par défaut"}`}.
         </p>
       )}
@@ -278,7 +281,8 @@ export function AgentForm({
       <p className="hint">
         {name} travaille avec ses propres tools, sa mémoire et ses réglages. Agion garde tes
         validations et la copie des fichiers avant chaque modification. Le sandbox d'Agion ne le
-        contient pas. Sur macOS, Claude Code et Codex ont le leur, à activer dans Permissions.
+        contient pas. Sur macOS, Claude Code et Codex ont le leur, à activer dans Dossiers et
+        autorisations.
       </p>
     </Section>
   );

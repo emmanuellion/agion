@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AllowRule, ApprovalRequest } from "../../lib/types";
 import { cn, prettyJson, riskLabel } from "../../lib/format";
+import { told } from "../../lib/i18n";
 
 function DiffLines({ text, sign }: { text: string; sign: "+" | "-" }) {
   return (
@@ -128,7 +129,7 @@ function QuestionCard({
               className="button"
               onClick={() => onDecision(choice.value)}
             >
-              {choice.label}
+              {told(choice.label)}
             </button>
           ))}
         </div>
@@ -206,17 +207,17 @@ function CallCard({
         <p className={cn("approval__kind", `risk-${request.risk}`)}>
           {riskLabel(request.risk)}, tool {request.name}
         </p>
-        <h2 id="approval-title">{request.summary}</h2>
+        <h2 id="approval-title">{told(request.summary)}</h2>
         <Details request={request} />
         {request.reason && (
           <p id="approval-reason" className={sensitive ? "approval__warning" : "approval__note"}>
-            {request.reason}
+            {told(request.reason)}
           </p>
         )}
         {always && (
           <p className="approval__note" id="approval-always">
-            « Toujours autoriser » ne demandera plus pour {always.label}
-            {always.folder && <>, dans {always.folder}</>}.
+            « Toujours autoriser » ne demandera plus pour {told(always.label)}
+            {always.folder && <>, dans {told(always.folder)}</>}.
           </p>
         )}
         <div className="approval__actions">
@@ -232,7 +233,7 @@ function CallCard({
                 className="button"
                 onClick={() => onDecision(choice.value)}
               >
-                {choice.label}
+                {told(choice.label)}
               </button>
             ))
           ) : (

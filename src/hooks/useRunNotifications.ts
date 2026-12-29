@@ -9,6 +9,7 @@ import {
 import type { SessionSummary } from "../lib/types";
 import { api } from "../lib/api";
 import { chime } from "../lib/chime";
+import { told } from "../lib/i18n";
 import type { RunMark } from "./useAgentRun";
 
 /**
@@ -45,7 +46,7 @@ export function useRunNotifications(
     for (const [id, mark] of Object.entries(runs)) {
       const old = before[id];
       if (mark.approval && mark.approval.call_id !== old?.approval?.call_id) {
-        notes.push([id, `Attend ta validation : ${mark.approval.summary}`]);
+        notes.push([id, `Attend ta validation : ${told(mark.approval.summary)}`]);
       } else if (mark.state !== "running" && old?.state === "running") {
         notes.push([id, ended(mark.state === "failed")]);
       }

@@ -31,6 +31,7 @@ export const SETTINGS: SettingEntry[] = [
       "apparence palette couleurs sable ardoise mousse encre lagon lavande pivoine miel contraste noir",
   },
   { tab: "appearance", label: "Couleur principale", keywords: "apparence accent personnaliser" },
+  { tab: "general", label: "Langue de l'interface", keywords: "français anglais english language" },
   {
     tab: "general",
     label: "Jouer un son à la fin d'une réponse",

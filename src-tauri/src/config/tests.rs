@@ -380,3 +380,16 @@ fn a_fallback_is_off_by_default_and_never_the_model_in_use() {
     cfg.agent.fallback = Some(SessionModel { profile: "autre".into(), ..current });
     assert!(cfg.takes_over().is_some());
 }
+
+#[test]
+fn the_interface_stays_in_french_for_settings_written_before_the_choice() {
+    let language = |json: serde_json::Value| {
+        let mut cfg: Config = serde_json::from_value(json).unwrap();
+        cfg.normalize();
+        cfg.ui.language
+    };
+    assert_eq!(Config::default().ui.language, "system");
+    assert_eq!(language(serde_json::json!({ "ui": { "theme": "dark" } })), "fr");
+    assert_eq!(language(serde_json::json!({ "ui": { "language": "en" } })), "en");
+    assert_eq!(language(serde_json::json!({ "ui": { "language": "klingon" } })), "system");
+}

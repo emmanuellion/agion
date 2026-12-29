@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../../lib/api";
+import { told } from "../../lib/i18n";
 import type { VoiceStatus } from "../../lib/types";
 import { localVoices, onVoices, speak, stopSpeaking, useSpeaking } from "../../lib/speech";
 import { Field, Section, Toggle, type TabProps } from "./fields";
@@ -32,7 +33,10 @@ function describe(
         tone: "bad",
       };
     case "error":
-      return { text: status.error ?? "Le moteur n'a pas pu démarrer.", tone: "bad" };
+      return {
+        text: status.error ? told(status.error) : "Le moteur n'a pas pu démarrer.",
+        tone: "bad",
+      };
     default:
       return wanted
         ? { text: "Désactivé. Enregistre pour démarrer le moteur.", tone: "wait" }
@@ -47,7 +51,7 @@ const SPEEDS: Array<{ rate: number; label: string }> = [
   { rate: 1.5, label: "Très rapide" },
 ];
 const SAMPLE = "settings-sample";
-const languages = new Intl.DisplayNames(["fr"], { type: "language" });
+const languages = new Intl.DisplayNames(["fr-FR"], { type: "language" });
 
 /** The voice that reads the answers, one of those of the computer. */
 function Reading({ draft, update }: Pick<TabProps, "draft" | "update">) {
@@ -93,7 +97,7 @@ function Reading({ draft, update }: Pick<TabProps, "draft" | "update">) {
           onChange={(event) => change({ speech_rate: Number(event.target.value) })}
         >
           {!SPEEDS.some(({ rate }) => rate === speech_rate) && (
-            <option value={speech_rate}>{speech_rate.toLocaleString("fr")}</option>
+            <option value={speech_rate}>{speech_rate.toLocaleString("fr-FR")}</option>
           )}
           {SPEEDS.map(({ rate, label }) => (
             <option key={rate} value={rate}>

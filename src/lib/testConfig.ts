@@ -68,6 +68,7 @@ export const testConfig: Config = {
     mcp_servers: [],
   },
   ui: {
+    language: "fr",
     theme: "system",
     expert_mode: false,
     chat_width: "medium",

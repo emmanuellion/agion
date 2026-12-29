@@ -4,6 +4,7 @@ import { FilesPanel } from "./FilesPanel";
 import { HistoryList } from "./HistoryList";
 import { PullsPanel } from "./PullsPanel";
 import { sessionCostFigure } from "../../lib/usage";
+import { told } from "../../lib/i18n";
 import { useSessionCost } from "../../hooks/useSessionCost";
 import { cn, formatDuration, formatNumber, formatTime, plural } from "../../lib/format";
 import type { SidePanelKind } from "./Topbar";
@@ -146,7 +147,7 @@ function ActivityLog({ messages }: { messages: Message[] }) {
         return (
           <li key={message.id} className={cn(meta.is_error && "is-failed")}>
             <time>{formatTime(message.created_at, true)}</time>
-            <span className="log__summary">{meta.summary ?? message.name}</span>
+            <span className="log__summary">{meta.summary ? told(meta.summary) : message.name}</span>
             <span className="log__meta">
               {meta.is_error ? "Échec" : formatDuration(meta.duration_ms ?? 0)}
             </span>

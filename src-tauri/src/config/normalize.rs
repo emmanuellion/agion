@@ -196,6 +196,9 @@ impl Config {
             .filter(|starter| !starter.label.is_empty() && !starter.text.is_empty())
             .take(MAX_STARTERS)
             .collect();
+        if !matches!(ui.language.as_str(), "system" | "fr" | "en") {
+            ui.language = "system".to_string();
+        }
         if !matches!(ui.theme.as_str(), "system" | "dark" | "light") {
             ui.theme = "system".to_string();
         }

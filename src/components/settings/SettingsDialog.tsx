@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import type { ApiProbe, AppInfo, Config, ModelCandidate, SettingsTab } from "../../lib/types";
 import { cn } from "../../lib/format";
+import { chosenLanguage, language } from "../../lib/i18n";
 import { modelsTab } from "../../lib/models";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
@@ -53,7 +54,12 @@ const GROUPS: Array<{ title: string; tabs: Array<[SettingsTab, string, LucideIco
   {
     title: "Application",
     tabs: [
-      ["general", "Général", Settings2, "Le démarrage d'Agion, ses sons et ses mises à jour."],
+      [
+        "general",
+        "Général",
+        Settings2,
+        "La langue, le démarrage d'Agion, ses sons et ses mises à jour.",
+      ],
       [
         "appearance",
         "Apparence",
@@ -201,6 +207,8 @@ export function SettingsDialog({
 }: Props) {
   const settings = useSettingsDraft(config, onSave, onRestartServer);
   const { draft, setDraft, dirty, saving, error, restart, restarting } = settings;
+  // The texts are chosen at launch: a language saved since waits for a reload.
+  const reload = !dirty && chosenLanguage(config.ui.language) !== language;
   const [tab, setTab] = useState(initialTab);
   const current = TABS.find(([id]) => id === tab);
   const expert = draft.ui.expert_mode;
@@ -384,8 +392,16 @@ export function SettingsDialog({
               </span>
             ) : (
               <span className="settings__notice" role="status">
-                {restart && "Redémarre le serveur local pour appliquer ces réglages."}
+                {restart
+                  ? "Redémarre le serveur local pour appliquer ces réglages."
+                  : reload &&
+                    "Recharge Agion pour changer de langue. Les messages pas encore envoyés seront perdus."}
               </span>
+            )}
+            {reload && (
+              <button type="button" className="button" onClick={() => window.location.reload()}>
+                Recharger
+              </button>
             )}
             {restart && (
               <button

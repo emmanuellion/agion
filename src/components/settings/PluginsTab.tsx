@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { FolderOpen } from "lucide-react";
 import type { FoundPlugin, Plugin, PluginSettings } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
+import { told } from "../../lib/i18n";
 import { Field, Section, Toggle, type TabProps } from "./fields";
 
 /** "3 skills, 1 serveur MCP" */
@@ -163,7 +164,7 @@ export function PluginsTab({ draft, update }: TabProps) {
                 </ul>
                 {plugin.ignored.length > 0 && (
                   <p className="hint">
-                    Non pris en charge par Agion : {plugin.ignored.join(", ")}.
+                    Non pris en charge par Agion : {plugin.ignored.map(told).join(", ")}.
                   </p>
                 )}
                 <p className="hint">Source : {plugin.source}</p>

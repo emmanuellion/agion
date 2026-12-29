@@ -3,6 +3,7 @@ import { Check } from "lucide-react";
 import type { ModelCandidate, ServerConfig } from "../../lib/types";
 import { api } from "../../lib/api";
 import { cn, formatBytes } from "../../lib/format";
+import { told } from "../../lib/i18n";
 import { Field, LinesField, NumberField, Section, Toggle, type TabProps } from "./fields";
 import { LimitsFields } from "./Limits";
 
@@ -63,7 +64,7 @@ export function LocalModel({
                 >
                   <span className="choice__name">{model.name}</span>
                   <span className="choice__meta">
-                    {formatBytes(model.size)}, {model.source}
+                    {formatBytes(model.size)}, {told(model.source)}
                   </span>
                   {draft.model_path === model.path && <Check size={14} aria-hidden />}
                 </button>

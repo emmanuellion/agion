@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BackupInfo } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
+import { told } from "../../lib/i18n";
 
 const moment = new Intl.DateTimeFormat("fr-FR", {
   day: "numeric",
@@ -59,7 +60,7 @@ export function HistoryList({ revision, onUndo }: Props) {
       {entries.map((entry) => (
         <li key={entry.id} className="history__item">
           <span className="history__text">
-            <span className="history__label">{entry.label}</span>
+            <span className="history__label">{told(entry.label)}</span>
             <span className="history__meta" title={entry.paths.join("\n")}>
               {moment.format(entry.created_at)}
               {entry.paths.length > 0 && `, ${filesOf(entry)}`}
@@ -72,7 +73,7 @@ export function HistoryList({ revision, onUndo }: Props) {
               type="button"
               className="button button--small"
               onClick={() => onUndo(entry)}
-              aria-label={`Annuler « ${entry.label} »`}
+              aria-label={`Annuler « ${told(entry.label)} »`}
             >
               Annuler
             </button>

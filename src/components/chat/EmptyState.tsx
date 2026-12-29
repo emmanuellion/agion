@@ -1,3 +1,4 @@
+import { told } from "../../lib/i18n";
 import type { Starter } from "../../lib/types";
 
 function greeting(hour = new Date().getHours()): string {
@@ -29,8 +30,12 @@ export function Starters({
       <ul>
         {starters.map((starter, index) => (
           <li key={`${index}-${starter.label}`}>
-            <button type="button" onClick={() => onPick(starter.text)} title={starter.text}>
-              {starter.label}
+            <button
+              type="button"
+              onClick={() => onPick(told(starter.text))}
+              title={told(starter.text)}
+            >
+              {told(starter.label)}
             </button>
           </li>
         ))}

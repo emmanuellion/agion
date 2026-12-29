@@ -169,7 +169,7 @@ export function Sidebar({
     () =>
       [
         ...new Set(sessions.flatMap((session) => (session.collection ? [session.collection] : []))),
-      ].sort((a, b) => a.localeCompare(b, "fr")),
+      ].sort((a, b) => a.localeCompare(b, "fr-FR")),
     [sessions],
   );
 

@@ -1,12 +1,19 @@
 import { useEffect, useState } from "react";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import type { AppInfo } from "../../lib/types";
+import type { AppInfo, Config } from "../../lib/types";
 import { errorMessage } from "../../lib/api";
 import { chime } from "../../lib/chime";
 import { MeaningSearch } from "./MeaningSearch";
 import { Phone } from "./Phone";
-import { Section, Toggle, type TabProps } from "./fields";
+import { Section, Segmented, Toggle, type TabProps } from "./fields";
+
+const LANGUAGES: Array<{ id: Config["ui"]["language"]; label: string }> = [
+  { id: "system", label: "Comme le système" },
+  // Each in its own language: found by someone who does not read the other one.
+  { id: "fr", label: "Français" },
+  { id: "en", label: "English" },
+];
 
 export function GeneralTab({
   draft,
@@ -24,6 +31,20 @@ export function GeneralTab({
 
   return (
     <>
+      <Section
+        title="Langue de l'interface"
+        description="L'agent, lui, répond dans la langue de tes messages."
+      >
+        <Segmented
+          label="Langue de l'interface"
+          value={draft.ui.language}
+          options={LANGUAGES}
+          onChange={(language) =>
+            update((config) => ({ ...config, ui: { ...config.ui, language } }))
+          }
+        />
+      </Section>
+
       <Section
         title="Démarrage et arrière-plan"
         description="Pour que les tâches planifiées partent à leur heure sans avoir à garder la fenêtre ouverte."

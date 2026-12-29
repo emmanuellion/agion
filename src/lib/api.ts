@@ -1,4 +1,5 @@
 import { invoke, type Channel } from "@tauri-apps/api/core";
+import { told } from "./i18n";
 import type {
   ApiCredit,
   ApiProbe,
@@ -161,7 +162,11 @@ export const api = {
   serverStop: () => invoke<ServerStatus>("server_stop"),
   serverRestart: () => invoke<ServerStatus>("server_restart"),
 
-  listSessions: () => invoke<SessionSummary[]>("list_sessions"),
+  /** A conversation without a title yet has the backend's: « Nouvelle conversation ». */
+  listSessions: () =>
+    invoke<SessionSummary[]>("list_sessions").then((sessions) =>
+      sessions.map((session) => ({ ...session, title: told(session.title) })),
+    ),
   createSession: (chat = false) => invoke<Session>("create_session", { chat }),
   getSession: (id: string) => invoke<Session>("get_session", { id }),
   /** With `before`, only what came before this message of the user. */
@@ -286,10 +291,10 @@ export const api = {
 };
 
 export function errorMessage(error: unknown): string {
-  if (typeof error === "string") return error;
-  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return told(error);
+  if (error instanceof Error) return told(error.message);
   if (error && typeof error === "object" && "message" in error) {
-    return String((error as { message: unknown }).message);
+    return told(String((error as { message: unknown }).message));
   }
-  return String(error);
+  return told(String(error));
 }

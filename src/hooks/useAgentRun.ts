@@ -11,6 +11,7 @@ import type {
   Session,
 } from "../lib/types";
 import { follow, toldByAgion, type SubAgent } from "../lib/agents";
+import { told } from "../lib/i18n";
 import type { PushToast } from "./useToasts";
 
 export interface LiveTurn {
@@ -252,7 +253,7 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
           clearLive(id);
           setMark(
             id,
-            shown || event.cancelled ? null : { state: "failed", message: event.message },
+            shown || event.cancelled ? null : { state: "failed", message: told(event.message) },
           );
           settledRef.current();
           break;
@@ -295,10 +296,10 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
           }));
           break;
         case "tool_started":
-          patch(id, { activity: event.summary });
+          patch(id, { activity: told(event.summary) });
           break;
         case "activity":
-          patch(id, { activity: event.text });
+          patch(id, { activity: told(event.text) });
           break;
         case "context":
           patch(id, { context: { tokens: event.tokens, budget: event.budget } });
@@ -328,12 +329,12 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
             .catch(() => undefined);
           break;
         case "warning":
-          toast("error", event.message);
+          toast("error", told(event.message));
           break;
         case "error":
           patch(id, IDLE);
-          if (event.cancelled) toast("info", event.message);
-          else patch(id, { error: event.message });
+          if (event.cancelled) toast("info", told(event.message));
+          else patch(id, { error: told(event.message) });
           break;
       }
     };

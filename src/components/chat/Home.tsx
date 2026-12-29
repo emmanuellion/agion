@@ -3,6 +3,7 @@ import { ChevronRight } from "lucide-react";
 import type { RunMark } from "../../hooks/useAgentRun";
 import { api } from "../../lib/api";
 import { cn } from "../../lib/format";
+import { told } from "../../lib/i18n";
 import type { SessionSummary } from "../../lib/types";
 import { Thumb } from "./WorkCard";
 
@@ -22,7 +23,11 @@ function since(time: number, now = Date.now()): string {
 /** What a conversation is at, the one that waits for the user first. */
 function stateOf(mark: RunMark): { rank: number; text: string; dot: string } {
   if (mark.approval) {
-    return { rank: 0, text: `Attend ta validation : ${mark.approval.summary}`, dot: "is-starting" };
+    return {
+      rank: 0,
+      text: `Attend ta validation : ${told(mark.approval.summary)}`,
+      dot: "is-starting",
+    };
   }
   if (mark.state === "failed") return { rank: 1, text: "Arrêtée sur une erreur", dot: "is-error" };
   if (mark.state === "done") return { rank: 2, text: "Réponse prête", dot: "is-running" };

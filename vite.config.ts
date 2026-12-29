@@ -1,9 +1,11 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { translated } from "./scripts/i18n.mjs";
 
 // Tauri expects a fixed port and does not want Vite to clear the terminal.
 export default defineConfig({
-  plugins: [react()],
+  // The texts first: React turns the JSX they sit in into calls.
+  plugins: [translated(), react()],
   clearScreen: false,
   server: {
     port: 1420,

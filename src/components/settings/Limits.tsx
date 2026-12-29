@@ -44,7 +44,7 @@ export function RemoteLimits({
             label="Étapes par message"
             hint={
               ownSteps
-                ? `Propre à ${whose}. Onglet Agent : ${agent.max_steps}.`
+                ? `Propre à ${whose}. Page « Réponses et limites » : ${agent.max_steps}.`
                 : "Allers-retours entre le model et ses tools. Un site ou une refonte en demande des dizaines."
             }
             value={profile.max_steps || agent.max_steps}

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Check, CircleAlert, CircleHelp } from "lucide-react";
 import type { Proof } from "../../lib/types";
 import { cn } from "../../lib/format";
+import { told } from "../../lib/i18n";
 
 const NAMES: Record<Proof["kind"], string> = {
   tests: "Tests",
@@ -13,7 +14,7 @@ const NAMES: Record<Proof["kind"], string> = {
 };
 
 /** What the journal shows, never that the claim is true: a test may look at something else. */
-function told({ kind, state, command, changed = [] }: Proof): ReactNode {
+function shown({ kind, state, command, changed = [] }: Proof): ReactNode {
   const files = changed.join(", ");
   const vague = kind === "look" || kind === "tried";
   switch (state) {
@@ -62,11 +63,11 @@ export function Proofs({ proofs }: { proofs: Proof[] }) {
           <li key={index} className={cn("proofs__line", doubt && "is-doubt")} title={claim}>
             <Icon size={14} aria-hidden />
             <div>
-              <strong>{NAMES[kind]}</strong> : {told(proof)}
+              <strong>{NAMES[kind]}</strong> : {shown(proof)}
               {state !== "held" && (
                 <span className="proofs__more">La réponse dit : « {claim} »</span>
               )}
-              {said && <span className="proofs__more">{said}</span>}
+              {said && <span className="proofs__more">{told(said)}</span>}
               {unseen.length > 0 && (
                 <span className="proofs__more">
                   {unseen.join(", ")} : ce nombre n'apparaît dans aucun résultat de la conversation

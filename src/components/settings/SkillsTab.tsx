@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Skill, SkillSource } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
+import { told } from "../../lib/i18n";
 import { Field, Section, Toggle, patchAgent, type TabProps } from "./fields";
 
 export function SkillsTab({ draft, update }: TabProps) {
@@ -91,8 +92,8 @@ export function SkillsTab({ draft, update }: TabProps) {
               onChange={(on) =>
                 setEnabled(on ? [...enabled, skill.id] : enabled.filter((id) => id !== skill.id))
               }
-              label={skill.name}
-              description={skill.description}
+              label={told(skill.name)}
+              description={told(skill.description)}
             />
             <button type="button" className="link" onClick={() => setEditing({ ...skill })}>
               {skill.builtin ? "Personnaliser" : "Modifier"}

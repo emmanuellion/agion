@@ -3,6 +3,7 @@ import { Check } from "lucide-react";
 import type { Config, ModelCandidate } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
 import { cn, formatBytes } from "../../lib/format";
+import { told } from "../../lib/i18n";
 import { Dialog } from "../ui/Dialog";
 
 interface Props {
@@ -72,7 +73,7 @@ export function Onboarding({
                 >
                   <span className="choice__name">{model.name}</span>
                   <span className="choice__meta">
-                    {formatBytes(model.size)}, {model.source}
+                    {formatBytes(model.size)}, {told(model.source)}
                   </span>
                   {modelPath === model.path && <Check size={14} aria-hidden />}
                 </button>

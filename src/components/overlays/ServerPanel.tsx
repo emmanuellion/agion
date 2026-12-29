@@ -4,6 +4,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { Config, ServerStatus } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
 import { cn, formatNumber, modelDisplayName } from "../../lib/format";
+import { told } from "../../lib/i18n";
 import { Dialog } from "../ui/Dialog";
 
 const STATE_LABELS: Record<string, string> = {
@@ -59,7 +60,7 @@ export function ServerPanel({ status, config, onClose, onOpenSettings }: Props) 
   };
 
   const active = status.state === "running" || status.state === "starting";
-  const failure = error ?? status.error;
+  const failure = error ?? (status.error ? told(status.error) : null);
   const facts: Array<[string, string]> = [
     ["Model", modelDisplayName(config.model_path)],
     ["Adresse", status.port ? `127.0.0.1:${status.port}` : "Aucune"],

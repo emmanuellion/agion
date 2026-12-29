@@ -2,6 +2,7 @@ import { useState } from "react";
 import { BookOpen } from "lucide-react";
 import type { McpPrompt, McpResource } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
+import { told } from "../../lib/i18n";
 import { Dialog } from "../ui/Dialog";
 import { Menu } from "../ui/Menu";
 
@@ -39,7 +40,7 @@ export function PromptPicker({ onInsert, onAttach, onError }: Props) {
           prompts: prompts.prompts,
           resources: resources.resources,
           // A server that fails says so to both questions: once is enough.
-          errors: [...new Set([...prompts.errors, ...resources.errors])],
+          errors: [...new Set([...prompts.errors, ...resources.errors])].map(told),
         }),
       )
       .catch((cause) => setFound({ prompts: [], resources: [], errors: [errorMessage(cause)] }));
