@@ -404,6 +404,8 @@ mod tests {
         std::fs::write(repo.join("a.txt"), "un\n").unwrap();
         for args in [
             &["init", "-q"][..],
+            // Git for Windows rewrites line endings unless the project says otherwise.
+            &["config", "core.autocrlf", "false"],
             &["add", "."],
             &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "un"],
         ] {
