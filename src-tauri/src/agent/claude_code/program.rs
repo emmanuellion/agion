@@ -42,6 +42,9 @@ pub(super) fn command(program: &Path, args: &[String], config_dir: &str) -> Comm
     command.args(args).env_remove("AGION_API_KEY").kill_on_drop(true);
     // The telemetry the user may have turned on there says who asked: Agion, not their terminal.
     command.env("OTEL_SERVICE_NAME", "agion");
+    // Each command starts in the folder of the conversation, where Agion judges it and
+    // saves the files it changes. It also ends the failed calls that follow a `cd`.
+    command.env("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1");
     #[cfg(windows)]
     command.creation_flags(crate::server::CREATE_NO_WINDOW);
     #[cfg(unix)]

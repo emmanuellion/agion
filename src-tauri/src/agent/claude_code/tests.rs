@@ -665,10 +665,21 @@ fn each_account_runs_in_its_folder() {
 }
 
 #[test]
-fn its_telemetry_is_named_after_agion() {
+fn it_says_it_is_agion_and_starts_each_command_in_the_same_folder() {
     let command = command(Path::new("claude"), &[], "");
-    let name = command.as_std().get_envs().find(|(name, _)| *name == "OTEL_SERVICE_NAME");
-    assert_eq!(name.and_then(|(_, value)| value), Some("agion".as_ref()));
+    let set = |wanted: &str| command.as_std().get_envs().find(|(name, _)| *name == wanted).and_then(|(_, value)| value);
+    assert_eq!(set("OTEL_SERVICE_NAME"), Some("agion".as_ref()));
+    assert_eq!(set("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"), Some("1".as_ref()));
+}
+
+/// It rides on every request of the agent: what Agion adds must stay small.
+#[test]
+fn what_agion_adds_to_an_agent_stays_small() {
+    let mut cfg = Config::default();
+    cfg.agent.shell_enabled = true;
+    let listed = tool_server(None, true, &[], &json!({"id": 1, "method": "tools/list"}))["result"]["tools"].to_string();
+    let (told, tools) = (rules(&cfg, None, true).chars().count(), listed.chars().count());
+    assert!(told + tools < 5_000, "consignes {told}, outils {tools}");
 }
 
 #[test]
