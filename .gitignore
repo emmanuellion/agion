@@ -3,6 +3,7 @@ dist/
 src-tauri/target/
 src-tauri/gen/
 src-tauri/binaries/llama-server-*
+src-tauri/binaries/whisper-worker-*
 src-tauri/binaries/*.exe
 .DS_Store
 *.log
@@ -14,6 +15,7 @@ release/*.exe
 release/*.dmg
 release/Agion-*/
 vendor/python/
+vendor/whisper.cpp/
 src-tauri/resources/python/
 *.gguf
 models/

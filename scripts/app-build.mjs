@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // `npm run app:build` on every OS: stage Python, build Tauri, then re-sign and
-// repack the DMG on macOS only. A Mac also builds its llama-server when missing.
+// repack the DMG on macOS only. A Mac also builds its llama-server and its
+// dictation engine when missing.
 // Extra arguments are passed to `tauri build`.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -19,6 +20,9 @@ if (process.platform === "darwin") {
   const target = /^host: (.+)$/m.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))[1];
   if (!existsSync(`src-tauri/binaries/llama-server-${target}`)) {
     run("bash", ["scripts/build-llama.sh"]);
+  }
+  if (!existsSync(`src-tauri/binaries/whisper-worker-${target}`)) {
+    run("bash", ["scripts/build-whisper.sh"]);
   }
 }
 run(process.execPath, ["scripts/stage-python.mjs"]);

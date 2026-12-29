@@ -1,4 +1,5 @@
 import { api, errorMessage } from "./api";
+import { MAC } from "./format";
 
 export type DictationPhase = "idle" | "starting" | "recording" | "transcribing";
 
@@ -69,6 +70,15 @@ export class Dictation {
     const run = ++this.run;
     this.setPhase("starting");
     try {
+      // Said before the user speaks for nothing. A status that fails says nothing.
+      const engine = await api.voiceStatus().catch(() => null);
+      if (this.run !== run) return;
+      if (engine?.size && engine.state === "missing") {
+        throw new Error("Télécharge d'abord le model de la dictée dans Réglages, « Voix ».");
+      }
+      if (engine?.state === "downloading") {
+        throw new Error("Le model de la dictée se télécharge encore. Réessaie dans un moment.");
+      }
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error("Ce système ne donne pas accès au microphone.");
       }
@@ -225,7 +235,9 @@ export class Dictation {
 function describe(cause: unknown): string {
   if (cause instanceof DOMException) {
     if (cause.name === "NotAllowedError" || cause.name === "SecurityError") {
-      return "Agion n'a pas accès au microphone. Autorise-le dans les réglages de Windows, puis réessaie.";
+      return MAC
+        ? "Agion n'a pas accès au microphone. Autorise-le dans Réglages Système, Confidentialité et sécurité, Microphone, puis réessaie."
+        : "Agion n'a pas accès au microphone. Autorise-le dans les réglages de Windows, puis réessaie.";
     }
     if (cause.name === "NotFoundError" || cause.name === "OverconstrainedError") {
       return "Aucun microphone trouvé sur cet ordinateur.";

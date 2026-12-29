@@ -374,13 +374,17 @@ interface UiConfig {
 
 /** State of the dictation engine: off, missing, loading, ready or error. */
 export interface VoiceStatus {
-  state: "off" | "missing" | "loading" | "ready" | "error";
+  state: "off" | "missing" | "downloading" | "loading" | "ready" | "error";
   model: string;
   device: string | null;
   compute_type: string | null;
   error: string | null;
   /** Where the engine comes from: "Agion" or "Swarm". */
   source: string | null;
+  /** Bytes of the model Agion downloads itself; null where the engine is installed by hand. */
+  size: number | null;
+  /** Bytes received, while downloading. */
+  done: number;
 }
 
 export interface VoiceResult {

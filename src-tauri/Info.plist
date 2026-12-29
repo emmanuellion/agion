@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Without it, macOS hides the microphone from the page: navigator.mediaDevices does not exist. -->
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Agion écoute le micro quand tu dictes une demande. Ta voix est transcrite sur ce Mac et n'est envoyée nulle part.</string>
+  <!-- Without it, macOS refuses every osascript command that drives another app. -->
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Une commande lancée par l'agent veut piloter cette application.</string>
+</dict>
+</plist>

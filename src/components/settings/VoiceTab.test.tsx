@@ -7,7 +7,7 @@ import type { VoiceStatus } from "../../lib/types";
 import { VoiceTab } from "./VoiceTab";
 
 vi.mock("../../lib/api", () => ({
-  api: { voiceStatus: vi.fn() },
+  api: { voiceStatus: vi.fn(), voiceInstall: vi.fn(), voiceRemove: vi.fn() },
   errorMessage: String,
 }));
 
@@ -22,7 +22,11 @@ const READY: VoiceStatus = {
   compute_type: "float16",
   error: null,
   source: "Swarm",
+  size: null,
+  done: 0,
 };
+/** The same tab on a Mac, where Agion downloads the model. */
+const ON_MAC: VoiceStatus = { ...READY, device: "metal", source: "Agion", size: 574_041_195 };
 
 test("the engine says it is ready, and where it comes from", async () => {
   status.mockResolvedValue(READY);
@@ -54,4 +58,38 @@ test("the switch turns dictation off, and the language is kept", async () => {
   expect(draft.ui.voice_language).toBe("en");
   // Off, the language has nothing to say.
   expect(language().disabled).toBe(true);
+});
+
+test("on a Mac, the missing model is downloaded from here, and the download can be given up", async () => {
+  status.mockResolvedValue({ ...ON_MAC, state: "missing", device: null, source: null });
+  vi.mocked(api.voiceInstall).mockImplementation(async () => {
+    status.mockResolvedValue({ ...ON_MAC, state: "downloading", done: 100 * 1024 * 1024 });
+  });
+  vi.mocked(api.voiceRemove).mockImplementation(async () => {
+    status.mockResolvedValue({ ...ON_MAC, state: "missing" });
+  });
+  render(<VoiceTab draft={testConfig} update={() => {}} expert={false} />);
+  await screen.findByText(/Il faut télécharger un model de 547 Mo/);
+
+  fireEvent.click(screen.getByRole("button", { name: "Télécharger le model" }));
+  await screen.findByText(/Téléchargement : 100 Mo sur 547 Mo/);
+  expect(screen.getByRole("progressbar")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Annuler le téléchargement" }));
+  await screen.findByRole("button", { name: "Télécharger le model" });
+});
+
+test("a failed download says why and can be tried again", async () => {
+  status.mockResolvedValue({ ...ON_MAC, state: "missing", error: "Téléchargement interrompu" });
+  render(<VoiceTab draft={testConfig} update={() => {}} expert={false} />);
+  expect((await screen.findByRole("alert")).textContent).toBe("Téléchargement interrompu");
+  expect(screen.getByRole("button", { name: "Télécharger le model" })).toBeTruthy();
+});
+
+test("once ready, the model can be removed", async () => {
+  status.mockResolvedValue(ON_MAC);
+  render(<VoiceTab draft={testConfig} update={() => {}} expert={false} />);
+  await screen.findByText(/puce graphique du Mac · prêt/);
+  expect(screen.getByRole("button", { name: "Supprimer le model" })).toBeTruthy();
+  expect(screen.queryByText(/Installation trouvée/)).toBeNull();
 });

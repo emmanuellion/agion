@@ -59,6 +59,10 @@ jobs:
         if: runner.os == 'macOS'
         run: LLAMA_REPO="$GITHUB_WORKSPACE/llama.cpp-olala" bash scripts/build-llama.sh
 
+      - name: Build whisper-worker (macOS)
+        if: runner.os == 'macOS'
+        run: bash scripts/build-whisper.sh
+
       - name: Build static llama-server (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

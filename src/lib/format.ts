@@ -20,7 +20,7 @@ export function formatBytes(bytes: number): string {
   return `${formatted} ${units[unit]}`;
 }
 
-const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
+export const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
 
 /** Shortcut as the platform writes it: ⌘N on a Mac, Ctrl+N elsewhere. */
 export function shortcut(key: string): string {

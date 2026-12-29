@@ -31,6 +31,9 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 - Recherche par le sens dans les conversations : « papiers pour partir à l'étranger » trouve celle
   sur ton passeport. Un petit model de 115 Mo se télécharge depuis les réglages, puis tout est
   calculé sur l'ordinateur.
+- Dictée vocale sur Mac : le model Whisper large-v3 turbo (547 Mo) se télécharge dans les réglages,
+  onglet « Voix », puis tourne sur la puce graphique. Ta voix ne quitte pas l'ordinateur. Avant,
+  le bouton micro répondait « Ce système ne donne pas accès au microphone. ».
 - Lire une réponse à voix haute, avec les voix installées sur l'ordinateur. La voix et la vitesse se
   choisissent dans les réglages.
 - Plusieurs comptes Claude Code : Agion trouve leurs dossiers de configuration

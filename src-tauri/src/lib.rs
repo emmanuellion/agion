@@ -8,6 +8,7 @@ pub mod calls;
 pub mod commands;
 pub mod config;
 pub mod context;
+pub mod download;
 pub mod events;
 pub mod grammar;
 pub mod llm;
@@ -181,6 +182,8 @@ pub fn run() {
 
             // Whisper is loaded in the background so the first dictation is
             // answered at once. It stays loaded until Agion closes.
+            #[cfg(target_os = "macos")]
+            crate::voice::use_program(crate::server::find_sidecar(&handle, "whisper-worker").ok());
             let voice_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 let state = voice_handle.state::<AppState>();
@@ -361,6 +364,8 @@ pub fn run() {
             commands::meaning_remove,
             commands::search_by_meaning,
             commands::voice_start,
+            commands::voice_install,
+            commands::voice_remove,
             commands::voice_transcribe,
             commands::voice_cancel,
             commands::test_api_connection,

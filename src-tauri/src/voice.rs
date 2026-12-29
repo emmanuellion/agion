@@ -1,8 +1,11 @@
 //! Dictation: the microphone's voice becomes text with Whisper large-v3,
 //! loaded once and kept ready while Agion runs. The heavy lifting happens in
-//! a Python worker (faster-whisper / CTranslate2 on the GPU) that speaks
-//! newline-delimited JSON. The installation of Swarm is reused when Agion
-//! has none of its own.
+//! a worker that speaks newline-delimited JSON.
+//!
+//! On Windows it is a Python script (faster-whisper / CTranslate2 on the GPU),
+//! and the installation of Swarm is reused when Agion has none of its own. On
+//! macOS it is a program bundled with Agion (whisper.cpp, on the graphics chip),
+//! whose model is downloaded from the settings.
 
 use base64::Engine as _;
 use serde::Serialize;
@@ -11,15 +14,35 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
+use crate::download::ModelFile;
+use crate::state::AppState;
+
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+#[cfg(not(target_os = "macos"))]
 pub const MODEL_ID: &str = "faster-whisper-large-v3";
+#[cfg(not(target_os = "macos"))]
 pub const MODEL_TITLE: &str = "Whisper large-v3";
+#[cfg(target_os = "macos")]
+pub const MODEL_TITLE: &str = "Whisper large-v3 turbo";
+/// The model of macOS, by OpenAI, MIT, converted by the authors of whisper.cpp.
+/// None where the engine is installed by hand.
+const DOWNLOAD: Option<ModelFile> = if cfg!(target_os = "macos") {
+    Some(ModelFile {
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin",
+        sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+        size: 574_041_195,
+    })
+} else {
+    None
+};
+#[cfg(not(target_os = "macos"))]
 const WORKER_SCRIPT: &str = include_str!("../worker/whisper_worker.py");
 const SAMPLE_RATE: usize = 16_000;
 /// Audio read again for the live text: beyond, only the end is transcribed.
@@ -27,12 +50,16 @@ const LIVE_SECONDS: usize = 20;
 /// The model loads in a few seconds; a worker silent for longer is given up.
 const LOAD_PATIENCE: Duration = Duration::from_secs(180);
 const ANSWER_PATIENCE: Duration = Duration::from_secs(120);
-const MISSING: &str = "Whisper n'est pas installé sur cet ordinateur.";
+const MISSING: &str = if cfg!(target_os = "macos") {
+    "Le model de la dictée n'est pas encore téléchargé : va dans Réglages, « Voix »."
+} else {
+    "Whisper n'est pas installé sur cet ordinateur."
+};
 
 /// What the settings page shows of the engine.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct VoiceStatus {
-    /// off | missing | loading | ready | error
+    /// off | missing | downloading | loading | ready | error
     pub state: String,
     pub model: String,
     pub device: Option<String>,
@@ -40,6 +67,10 @@ pub struct VoiceStatus {
     pub error: Option<String>,
     /// Where the engine comes from: "Agion" or "Swarm".
     pub source: Option<String>,
+    /// Size of the model Agion can download, in bytes; none where it cannot.
+    pub size: Option<u64>,
+    /// Bytes received, while downloading.
+    pub done: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -49,19 +80,61 @@ pub struct VoiceResult {
     pub elapsed_ms: u64,
 }
 
+impl VoiceStatus {
+    fn new(state: &str) -> Self {
+        Self {
+            state: state.into(),
+            model: MODEL_TITLE.into(),
+            size: DOWNLOAD.map(|file| file.size),
+            ..Default::default()
+        }
+    }
+}
+
 struct Install {
-    python: PathBuf,
+    /// Python on Windows, the engine itself on macOS.
+    program: PathBuf,
     model: PathBuf,
     source: &'static str,
 }
 
+#[cfg(not(target_os = "macos"))]
 fn model_files_ok(dir: &Path) -> bool {
     ["model.bin", "config.json", "tokenizer.json", "preprocessor_config.json"]
         .iter()
         .all(|name| fs::metadata(dir.join(name)).map(|m| m.len() > 0).unwrap_or(false))
 }
 
+fn model_file(data_dir: &Path) -> PathBuf {
+    data_dir.join("voice").join("whisper-large-v3-turbo-q5.bin")
+}
+
+/// The engine bundled with Agion, found at startup.
+#[cfg(target_os = "macos")]
+static PROGRAM: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+#[cfg(target_os = "macos")]
+pub fn use_program(path: Option<PathBuf>) {
+    let _ = PROGRAM.set(path);
+}
+
+#[cfg(target_os = "macos")]
+fn find_install(data_dir: &Path) -> Option<Install> {
+    let model = model_file(data_dir);
+    // Without the program, the start fails and says so.
+    let program = PROGRAM.get().cloned().flatten().unwrap_or_else(|| "whisper-worker".into());
+    DOWNLOAD.is_some_and(|file| file.is_at(&model)).then_some(Install { program, model, source: "Agion" })
+}
+
+#[cfg(target_os = "macos")]
+fn worker_command(install: &Install, _data_dir: &Path) -> Result<Command, String> {
+    let mut command = Command::new(&install.program);
+    command.arg("--model").arg(&install.model);
+    Ok(command)
+}
+
 /// The Python runtime and the model: Agion's own first, then Swarm's.
+#[cfg(not(target_os = "macos"))]
 fn find_install(data_dir: &Path) -> Option<Install> {
     let mut candidates: Vec<(PathBuf, PathBuf, &'static str)> = vec![(
         data_dir.join("whisper-venv").join("Scripts").join("python.exe"),
@@ -76,13 +149,31 @@ fn find_install(data_dir: &Path) -> Option<Install> {
             "Swarm",
         ));
     }
-    candidates.into_iter().find_map(|(python, model, source)| {
-        (python.is_file() && model_files_ok(&model)).then_some(Install { python, model, source })
+    candidates.into_iter().find_map(|(program, model, source)| {
+        (program.is_file() && model_files_ok(&model)).then_some(Install { program, model, source })
     })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn worker_command(install: &Install, data_dir: &Path) -> Result<Command, String> {
+    let script = ensure_script(data_dir)?;
+    let mut command = Command::new(&install.program);
+    command
+        .arg("-u")
+        .arg(&script)
+        .arg("--model-dir")
+        .arg(&install.model)
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUNBUFFERED", "1");
+    #[cfg(windows)]
+    command.creation_flags(crate::server::CREATE_NO_WINDOW);
+    Ok(command)
 }
 
 /// Writes the embedded worker next to the data, so the Python side always
 /// matches this build.
+#[cfg(not(target_os = "macos"))]
 fn ensure_script(data_dir: &Path) -> Result<PathBuf, String> {
     let path = data_dir.join("worker").join("whisper_worker.py");
     if let Some(parent) = path.parent() {
@@ -107,21 +198,11 @@ struct Worker {
 
 impl Worker {
     fn spawn(install: &Install, data_dir: &Path) -> Result<Self, String> {
-        let script = ensure_script(data_dir)?;
-        let mut command = Command::new(&install.python);
+        let mut command = worker_command(install, data_dir)?;
         command
-            .arg("-u")
-            .arg(&script)
-            .arg("--model-dir")
-            .arg(&install.model)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .env("PYTHONUTF8", "1")
-            .env("PYTHONIOENCODING", "utf-8")
-            .env("PYTHONUNBUFFERED", "1");
-        #[cfg(windows)]
-        command.creation_flags(crate::server::CREATE_NO_WINDOW);
+            .stderr(Stdio::null());
         let mut child = command
             .spawn()
             .map_err(|e| format!("Démarrage du moteur Whisper : {e}"))?;
@@ -257,7 +338,6 @@ impl Drop for Worker {
 
 struct Engine {
     worker: Option<Worker>,
-    status: VoiceStatus,
     /// Audio of the dictation in progress, 16 kHz mono.
     audio: Vec<f32>,
     session: u64,
@@ -270,11 +350,6 @@ fn engine() -> MutexGuard<'static, Engine> {
         .get_or_init(|| {
             Mutex::new(Engine {
                 worker: None,
-                status: VoiceStatus {
-                    state: "off".into(),
-                    model: MODEL_TITLE.into(),
-                    ..Default::default()
-                },
                 audio: Vec::new(),
                 session: 0,
                 seq: 0,
@@ -284,8 +359,66 @@ fn engine() -> MutexGuard<'static, Engine> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Apart from the engine, which is held while it loads or listens: what it is
+/// doing can be asked at any time.
+static STATUS: Mutex<Option<VoiceStatus>> = Mutex::new(None);
+
+fn report(status: VoiceStatus) {
+    *STATUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(status);
+}
+
+fn fail(error: &str, source: Option<&str>) {
+    report(VoiceStatus {
+        error: Some(error.into()),
+        source: source.map(str::to_string),
+        ..VoiceStatus::new("error")
+    });
+}
+
 pub fn status() -> VoiceStatus {
-    engine().status.clone()
+    STATUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone().unwrap_or_else(|| VoiceStatus::new("off"))
+}
+
+/// One download at a time.
+static WORK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Asks the download under way to stop.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// Downloads the model, then loads it.
+pub async fn install(state: AppState) {
+    let Some(file) = DOWNLOAD else { return };
+    let Ok(_work) = WORK.try_lock() else { return };
+    let dir = state.paths.data_dir.clone();
+    let progress = |done| report(VoiceStatus { done, ..VoiceStatus::new("downloading") });
+    progress(0);
+    if let Err(error) = file.fetch(&model_file(&dir), &STOP, progress).await {
+        // Still missing: the settings offer the download again.
+        report(VoiceStatus { error: Some(error), ..VoiceStatus::new("missing") });
+        return;
+    }
+    // Turned off during the download: nothing to load.
+    if !state.config.read().await.ui.voice {
+        report(VoiceStatus::new("off"));
+        return;
+    }
+    let _ = tokio::task::spawn_blocking(move || start(&dir)).await;
+}
+
+/// Removes the downloaded model, or gives its download up.
+pub async fn remove(data_dir: &Path) -> Result<(), String> {
+    if DOWNLOAD.is_none() {
+        return Ok(());
+    }
+    STOP.store(true, Ordering::Relaxed);
+    let _work = WORK.lock().await;
+    STOP.store(false, Ordering::Relaxed);
+    let _ = tokio::task::spawn_blocking(stop).await;
+    let removed = fs::remove_file(model_file(data_dir));
+    report(VoiceStatus::new("missing"));
+    match removed {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!("suppression : {error}")),
+        _ => Ok(()),
+    }
 }
 
 fn ensure_worker(engine: &mut Engine, data_dir: &Path) -> Result<(), String> {
@@ -293,41 +426,27 @@ fn ensure_worker(engine: &mut Engine, data_dir: &Path) -> Result<(), String> {
         return Ok(());
     }
     let Some(install) = find_install(data_dir) else {
-        engine.status = VoiceStatus {
-            state: "missing".into(),
-            model: MODEL_TITLE.into(),
-            error: Some(MISSING.into()),
-            ..Default::default()
-        };
+        // A download under way says more than « missing ».
+        if status().state != "downloading" {
+            report(VoiceStatus::new("missing"));
+        }
         return Err(MISSING.into());
     };
-    engine.status = VoiceStatus {
-        state: "loading".into(),
-        model: MODEL_TITLE.into(),
-        source: Some(install.source.into()),
-        ..Default::default()
-    };
+    let source = Some(install.source.to_string());
+    report(VoiceStatus { source: source.clone(), ..VoiceStatus::new("loading") });
     match Worker::spawn(&install, data_dir) {
         Ok(worker) => {
-            engine.status = VoiceStatus {
-                state: "ready".into(),
-                model: MODEL_TITLE.into(),
+            report(VoiceStatus {
                 device: Some(worker.device.clone()),
                 compute_type: Some(worker.compute_type.clone()),
-                source: Some(install.source.into()),
-                error: None,
-            };
+                source,
+                ..VoiceStatus::new("ready")
+            });
             engine.worker = Some(worker);
             Ok(())
         }
         Err(error) => {
-            engine.status = VoiceStatus {
-                state: "error".into(),
-                model: MODEL_TITLE.into(),
-                source: Some(install.source.into()),
-                error: Some(error.clone()),
-                ..Default::default()
-            };
+            fail(&error, Some(install.source));
             Err(error)
         }
     }
@@ -338,7 +457,7 @@ fn ensure_worker(engine: &mut Engine, data_dir: &Path) -> Result<(), String> {
 pub fn start(data_dir: &Path) -> VoiceStatus {
     let mut engine = engine();
     let _ = ensure_worker(&mut engine, data_dir);
-    engine.status.clone()
+    status()
 }
 
 /// Gives the GPU memory back: the worker is killed.
@@ -346,11 +465,9 @@ pub fn stop() {
     let mut engine = engine();
     engine.worker = None;
     engine.audio.clear();
-    engine.status = VoiceStatus {
-        state: "off".into(),
-        model: MODEL_TITLE.into(),
-        ..Default::default()
-    };
+    if status().state != "downloading" {
+        report(VoiceStatus::new("off"));
+    }
 }
 
 /// Adds a chunk of audio (base64 f32le, 16 kHz mono) to the dictation of
@@ -393,12 +510,7 @@ pub fn transcribe(
     if let Err(error) = &outcome {
         // A worker that failed or went silent is replaced on the next try.
         engine.worker = None;
-        engine.status = VoiceStatus {
-            state: "error".into(),
-            model: MODEL_TITLE.into(),
-            error: Some(error.clone()),
-            ..Default::default()
-        };
+        fail(error, None);
     }
     outcome
 }
@@ -445,6 +557,7 @@ mod tests {
         assert!(decode("!!!").is_err());
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn agions_own_install_wins_over_swarms() {
         let dir = tempfile::tempdir().unwrap();
@@ -458,14 +571,47 @@ mod tests {
         }
         let found = find_install(dir.path()).unwrap();
         assert_eq!(found.source, "Agion");
-        assert_eq!(found.python, python);
+        assert_eq!(found.program, python);
         // A model without its files is not an install.
         fs::remove_file(model.join("model.bin")).unwrap();
         assert!(find_install(dir.path()).map(|i| i.source) != Some("Agion"));
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn the_embedded_worker_is_the_one_that_speaks_whisper() {
         assert!(WORKER_SCRIPT.contains("WhisperModel") && WORKER_SCRIPT.contains("faster_whisper"));
+    }
+
+    /// `AGION_WHISPER_MODEL=… cargo test --lib -- --ignored the_engine_of_macos`,
+    /// after scripts/build-whisper.sh. The voice of the system speaks.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn the_engine_of_macos_writes_what_it_hears() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = start(dir.path());
+        assert_eq!(missing.state, "missing");
+        assert!(missing.size.is_some());
+
+        use_program(Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries").join(format!("whisper-worker-{}", env!("AGION_TARGET")))));
+        fs::create_dir_all(model_file(dir.path()).parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(std::env::var("AGION_WHISPER_MODEL").unwrap(), model_file(dir.path())).unwrap();
+        let ready = start(dir.path());
+        assert_eq!(ready.state, "ready", "{:?}", ready.error);
+
+        let sound = dir.path().join("voice.wav");
+        let said = Command::new("say").args(["--data-format=LEF32@16000", "-o"]).arg(&sound).arg("one two three").status().unwrap();
+        assert!(said.success());
+        let bytes = fs::read(&sound).unwrap();
+        let data = bytes.windows(4).position(|part| part == b"data").unwrap() + 8;
+        let samples = base64::engine::general_purpose::STANDARD.encode(&bytes[data..data + (bytes.len() - data) / 4 * 4]);
+        assert!(!transcribe(dir.path(), 7, &samples, "auto", false).unwrap().text.is_empty());
+        let heard = transcribe(dir.path(), 7, "", "auto", true).unwrap();
+        assert!(!heard.text.is_empty() && !heard.language.is_empty(), "{heard:?}");
+        println!("{heard:?}");
+
+        stop();
+        assert_eq!(status().state, "off");
     }
 }

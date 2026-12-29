@@ -3,12 +3,10 @@ use tauri::State;
 use crate::state::AppState;
 use crate::voice::{self, VoiceResult, VoiceStatus};
 
-/// State of the dictation engine: off, loading, ready or failed.
+/// State of the dictation engine: off, missing, downloading, loading, ready or failed.
 #[tauri::command]
 pub async fn voice_status() -> VoiceStatus {
-    tokio::task::spawn_blocking(voice::status)
-        .await
-        .unwrap_or_default()
+    voice::status()
 }
 
 /// Loads the model now, without waiting for a first dictation.
@@ -18,6 +16,20 @@ pub async fn voice_start(state: State<'_, AppState>) -> Result<VoiceStatus, Stri
     tokio::task::spawn_blocking(move || voice::start(&dir))
         .await
         .map_err(|e| format!("démarrage du moteur Whisper interrompu : {e}"))
+}
+
+/// Downloads the model of the dictation then loads it, in the background:
+/// `voice_status` tells how far it is.
+#[tauri::command]
+pub async fn voice_install(state: State<'_, AppState>) -> Result<(), String> {
+    tauri::async_runtime::spawn(voice::install(state.inner().clone()));
+    Ok(())
+}
+
+/// Removes the downloaded model. Also stops a download.
+#[tauri::command]
+pub async fn voice_remove(state: State<'_, AppState>) -> Result<(), String> {
+    voice::remove(&state.paths.data_dir).await
 }
 
 /// Adds a chunk of recorded audio (base64 f32le, 16 kHz mono) to the dictation

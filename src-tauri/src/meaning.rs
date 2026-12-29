@@ -11,21 +11,22 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use futures_util::StreamExt;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tauri::AppHandle;
-use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 
+use crate::download::ModelFile;
 use crate::sessions::Session;
 use crate::state::AppState;
 
 /// Granite Embedding 107M Multilingual, by IBM, Apache 2.0. Pinned: another
 /// file would make vectors that cannot be compared with the ones on the disk.
-const URL: &str = "https://huggingface.co/bartowski/granite-embedding-107m-multilingual-GGUF/resolve/52fed1c818636b7cb8c4e4e3ae73189efeb78081/granite-embedding-107m-multilingual-Q8_0.gguf";
-const SHA256: &str = "15691dfe830257f569a1e3521977351d16eac18e48e414908dc98ed9b8455e07";
-const SIZE: u64 = 121_020_096;
+const MODEL: ModelFile = ModelFile {
+    url: "https://huggingface.co/bartowski/granite-embedding-107m-multilingual-GGUF/resolve/52fed1c818636b7cb8c4e4e3ae73189efeb78081/granite-embedding-107m-multilingual-Q8_0.gguf",
+    sha256: "15691dfe830257f569a1e3521977351d16eac18e48e414908dc98ed9b8455e07",
+    size: 121_020_096,
+};
 const DIMS: usize = 384;
 
 /// The model reads 512 tokens at once: a passage stays under, code included.
@@ -265,7 +266,7 @@ fn model_file(data_dir: &Path) -> PathBuf {
 }
 
 pub fn installed(data_dir: &Path) -> bool {
-    model_file(data_dir).metadata().is_ok_and(|file| file.len() == SIZE)
+    MODEL.is_at(&model_file(data_dir))
 }
 
 pub fn status(data_dir: &Path) -> MeaningStatus {
@@ -275,7 +276,7 @@ pub fn status(data_dir: &Path) -> MeaningStatus {
         "" => "absent",
         busy => busy,
     };
-    MeaningStatus { state, done: progress.done, total: progress.total, error: progress.error.clone(), size: SIZE }
+    MeaningStatus { state, done: progress.done, total: progress.total, error: progress.error.clone(), size: MODEL.size }
 }
 
 /// Runs `action` on the index, read from the disk the first time.
@@ -288,7 +289,7 @@ fn with_index<T>(data_dir: &Path, action: impl FnOnce(&mut Index) -> T) -> T {
 pub async fn install(app: AppHandle, state: AppState) {
     {
         let Ok(_work) = WORK.try_lock() else { return };
-        report("downloading", 0, SIZE);
+        report("downloading", 0, MODEL.size);
         let result = download(&state.paths.data_dir).await;
         settle(&result);
         if result.is_err() {
@@ -299,53 +300,7 @@ pub async fn install(app: AppHandle, state: AppState) {
 }
 
 async fn download(data_dir: &Path) -> Result<(), String> {
-    if installed(data_dir) {
-        return Ok(());
-    }
-    let failed = |what: &str| format!("Téléchargement interrompu : {what}. Réessaie.");
-    // Unlike the client of the app, this one follows the site to its files.
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(20))
-        .read_timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|error| failed(&error.to_string()))?;
-    let response = client.get(URL).send().await.and_then(|response| response.error_for_status()).map_err(|error| failed(&error.to_string()))?;
-
-    std::fs::create_dir_all(folder(data_dir)).map_err(|error| failed(&error.to_string()))?;
-    let target = model_file(data_dir);
-    let partial = target.with_extension("part");
-    let received = receive(response, &partial).await.map_err(|error| failed(&error));
-    if let Err(error) = received {
-        let _ = std::fs::remove_file(&partial);
-        return Err(error);
-    }
-    std::fs::rename(&partial, &target).map_err(|error| failed(&error.to_string()))
-}
-
-async fn receive(response: reqwest::Response, partial: &Path) -> Result<(), String> {
-    let mut file = tokio::fs::File::create(partial).await.map_err(|error| error.to_string())?;
-    let mut stream = response.bytes_stream();
-    let mut digest = Sha256::new();
-    let mut done = 0u64;
-    while let Some(bytes) = stream.next().await {
-        let bytes = bytes.map_err(|error| error.to_string())?;
-        if STOP.load(Ordering::Relaxed) {
-            return Err("annulé".into());
-        }
-        done += bytes.len() as u64;
-        if done > SIZE {
-            break;
-        }
-        digest.update(&bytes);
-        file.write_all(&bytes).await.map_err(|error| error.to_string())?;
-        report("downloading", done, SIZE);
-    }
-    file.flush().await.map_err(|error| error.to_string())?;
-    let found: String = digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
-    if found != SHA256 {
-        return Err("le fichier reçu n'est pas celui attendu".into());
-    }
-    Ok(())
+    MODEL.fetch(&model_file(data_dir), &STOP, |done| report("downloading", done, MODEL.size)).await
 }
 
 /// Removes the model and everything it computed.

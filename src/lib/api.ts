@@ -99,6 +99,8 @@ export const api = {
   stopAgentCommand: (jobId: number) => invoke<void>("stop_agent_command", { jobId }),
   voiceStatus: () => invoke<VoiceStatus>("voice_status"),
   voiceStart: () => invoke<VoiceStatus>("voice_start"),
+  voiceInstall: () => invoke<void>("voice_install"),
+  voiceRemove: () => invoke<void>("voice_remove"),
   /** Adds a chunk of recorded audio (base64 f32le, 16 kHz mono); `last` transcribes all of it. */
   voiceTranscribe: (session: number, chunk: string, language: string, last: boolean) =>
     invoke<VoiceResult>("voice_transcribe", { session, chunk, language, last }),

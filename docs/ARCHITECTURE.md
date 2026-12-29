@@ -105,6 +105,8 @@ Run::drive
 | `schedule/triggers.rs` | tâches lancées par un événement : fichier déposé (stable sur deux regards), pull request ouverte, CI en échec (par `gh`). Le premier regard note ce qui existe (`triggers.json`) sans rien lancer ; dix lancements par heure au plus |
 | `commands/compare.rs` | même demande à 2, 3 ou 4 modèles, une conversation chacun, et une copie git chacun s'ils modifient ; les changements gardés arrivent dans le projet sans commit |
 | `meaning.rs` | recherche par le sens : téléchargement du modèle (URL et SHA-256 fixés), index, recherche |
+| `voice.rs` | dictée : moteur gardé chargé, un processus qui échange du JSON par lignes. Windows : `worker/whisper_worker.py` ; macOS : `worker/whisper_worker.cpp`, lié à whisper.cpp |
+| `download.rs` | téléchargement d'un modèle dont l'URL, la taille et le SHA-256 sont fixés, pour `meaning.rs` et `voice.rs` |
 | `agent/on_demand.rs` | outils courants envoyés en entier, les autres en une ligne avec `use_tool` ; la liste ne change pas pendant une exécution, pour garder le cache du modèle |
 | `skills.rs`, `skills/import.rs` | skills de l'utilisateur ; recherche de ceux des autres agents (`~/.<agent>/skills`, `~/.config/<agent>/skills`, comptes et plugins de Claude Code) et copie avec leurs fichiers |
 | `plugins.rs` | plugins : lecture des formats, installation, ajout de leurs skills et serveurs MCP à la configuration d'une exécution |
@@ -338,6 +340,8 @@ Après un nouveau texte dans l'interface, ajouter son anglais dans `en.json` : `
 ## Empaquetage
 
 - Tauri `externalBin` déclare `binaries/llama-server` : le binaire doit être nommé `llama-server-<triple>` (`.exe` sous Windows).
+- `tauri.macos.conf.json` y ajoute `binaries/whisper-worker`, que `scripts/build-whisper.sh` compile avec un commit fixé de whisper.cpp. Son modèle n'est pas empaqueté : il arrive dans `voice/`, dans le dossier de données.
+- `src-tauri/Info.plist` est fusionné dans celui de l'app. Sans `NSMicrophoneUsageDescription`, WKWebView retire `navigator.mediaDevices` et la dictée ne peut pas commencer.
 - `scripts/build-llama.sh` / `.ps1` compilent `BUILD_SHARED_LIBS=OFF`, `LLAMA_CURL=OFF`, `LLAMA_OPENSSL=OFF`, Metal activé sur macOS, et copient le binaire au bon nom.
 - Un contournement crée des assets d'UI factices : le fork valide une UI même avec `LLAMA_BUILD_UI=OFF`. Agion fournit sa propre interface.
 - La CI construit les deux plateformes et publie les artefacts.

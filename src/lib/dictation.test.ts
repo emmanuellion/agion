@@ -2,17 +2,20 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api } from "./api";
 import { Dictation, encodePcm, type DictationPhase } from "./dictation";
+import type { VoiceStatus } from "./types";
 
 vi.mock("./api", () => ({
   api: {
     voiceTranscribe: vi.fn(),
     voiceCancel: vi.fn(async () => {}),
+    voiceStatus: vi.fn(async () => ({ state: "ready", size: null })),
   },
   errorMessage: (cause: unknown) => String(cause),
 }));
 
 const transcribe = vi.mocked(api.voiceTranscribe);
 const cancel = vi.mocked(api.voiceCancel);
+const status = vi.mocked(api.voiceStatus);
 
 /** A microphone and an audio graph that exist only in the test. */
 class FakeNode {
@@ -141,4 +144,24 @@ test("a refused microphone is said in plain words", async () => {
   expect(phases).toEqual(["starting", "idle"]);
   expect(handlers.onError).toHaveBeenCalledWith(expect.stringContaining("microphone"));
   expect(dictation.current).toBe("idle");
+});
+
+test.each([
+  ["missing", /Télécharge d'abord le model/],
+  ["downloading", /se télécharge encore/],
+])("a model that is %s is said before the microphone opens", async (state, message) => {
+  status.mockResolvedValueOnce({ state, size: 574_041_195 } as VoiceStatus);
+  const { dictation, handlers, phases } = setup();
+  await dictation.start();
+  expect(phases).toEqual(["starting", "idle"]);
+  expect(handlers.onError).toHaveBeenCalledWith(expect.stringMatching(message));
+  expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+});
+
+test("an engine whose state is unknown does not stop the dictation", async () => {
+  status.mockRejectedValueOnce("panne");
+  const { dictation, phases } = setup();
+  await dictation.start();
+  expect(phases).toEqual(["starting", "recording"]);
+  dictation.cancel();
 });

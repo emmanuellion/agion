@@ -162,7 +162,8 @@ Les fichiers publiés sont dans les [releases](https://github.com/emmanuellion/a
 - **Recherche par le sens** dans les conversations, avec un petit model de 115 Mo qui tourne sur
   l'ordinateur (à télécharger dans les réglages).
 - **Lecture à voix haute** des réponses, avec les voix de l'ordinateur.
-- **Dictée vocale** avec Whisper large-v3, le texte apparaît pendant que tu parles.
+- **Dictée vocale** avec Whisper, le texte apparaît pendant que tu parles et ta voix reste sur
+  l'ordinateur. Sur Mac, le model (547 Mo) se télécharge dans les réglages, onglet « Voix ».
 - **Téléphone** : suivre l'agent et valider ses actions depuis le même réseau, après un
   QR code (désactivé par défaut).
 - **Contrôle de l'ordinateur** : l'agent voit l'écran, clique et tape (Windows, désactivé
@@ -241,8 +242,8 @@ npm ci
 npm run app:build
 ```
 
-La première fois, le script récupère et compile `llama-server`, puis prépare Python. Le
-`.dmg` arrive dans `src-tauri/target/release/bundle/dmg/`.
+La première fois, le script récupère et compile `llama-server` et le moteur de la
+dictée, puis prépare Python. Le `.dmg` arrive dans `src-tauri/target/release/bundle/dmg/`.
 
 ### Windows
 
@@ -259,7 +260,8 @@ Les installateurs arrivent dans `src-tauri\target\release\bundle\nsis\` et `msi\
 ### Développer et tester
 
 `llama-server` doit avoir été compilé une fois : `./scripts/build-llama.sh` sur Mac, la
-commande ci-dessus sur Windows.
+commande ci-dessus sur Windows. Sur Mac, il faut aussi le moteur de la dictée :
+`./scripts/build-whisper.sh`.
 
 ```bash
 npm run prepare:python   # une seule fois

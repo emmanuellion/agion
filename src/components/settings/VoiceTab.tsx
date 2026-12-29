@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage } from "../../lib/api";
 import { told } from "../../lib/i18n";
+import { formatBytes, MAC } from "../../lib/format";
 import type { VoiceStatus } from "../../lib/types";
 import { localVoices, onVoices, speak, stopSpeaking, useSpeaking } from "../../lib/speech";
 import { Field, Section, Toggle, type TabProps } from "./fields";
@@ -10,6 +11,11 @@ const LANGUAGES: Array<{ id: string; label: string }> = [
   { id: "en", label: "English" },
   { id: "auto", label: "Détection automatique" },
 ];
+
+const DEVICES: Record<string, string> = {
+  cuda: "GPU (CUDA)",
+  metal: "puce graphique du Mac",
+};
 
 /** What the engine is doing, in one line. */
 function describe(
@@ -22,12 +28,22 @@ function describe(
   switch (status.state) {
     case "ready":
       return {
-        text: `${status.model} · ${status.device === "cuda" ? "GPU (CUDA)" : "processeur"} · prêt`,
+        text: `${status.model} · ${DEVICES[status.device ?? ""] ?? "processeur"} · prêt`,
         tone: "ok",
       };
     case "loading":
       return { text: `Chargement de ${status.model}…`, tone: "wait" };
+    case "downloading":
+      return {
+        text: `Téléchargement : ${formatBytes(status.done)} sur ${formatBytes(status.size ?? 0)}.`,
+        tone: "wait",
+      };
     case "missing":
+      if (status.size !== null)
+        return {
+          text: `Il faut télécharger un model de ${formatBytes(status.size)}, une seule fois.`,
+          tone: "wait",
+        };
       return {
         text: "Moteur introuvable : installe Whisper large-v3 (par exemple avec Swarm), puis relance Agion.",
         tone: "bad",
@@ -137,29 +153,38 @@ export function VoiceTab({ draft, update }: TabProps) {
   const [error, setError] = useState<string | null>(null);
   const on = draft.ui.voice;
 
+  const waiting =
+    !status ||
+    status.state === "loading" ||
+    status.state === "off" ||
+    status.state === "downloading";
+
+  const look = useCallback(
+    () => api.voiceStatus().then(setStatus, (cause) => setError(errorMessage(cause))),
+    [],
+  );
   useEffect(() => {
-    let alive = true;
-    let timer = 0;
-    const ask = () => {
-      api
-        .voiceStatus()
-        .then((fresh) => {
-          if (!alive) return;
-          setStatus(fresh);
-          // The model loads for a few seconds at startup: keep looking until it is ready.
-          if (fresh.state === "loading" || fresh.state === "off")
-            timer = window.setTimeout(ask, 1500);
-        })
-        .catch((cause) => alive && setError(errorMessage(cause)));
-    };
-    ask();
-    return () => {
-      alive = false;
-      clearTimeout(timer);
-    };
-  }, [on]);
+    void look();
+    // The model loads for a few seconds, and downloads for a few minutes.
+    if (!waiting) return;
+    const timer = window.setInterval(() => void look(), 1000);
+    return () => window.clearInterval(timer);
+  }, [on, waiting, look]);
+
+  const act = async (action: () => Promise<void>, next: VoiceStatus["state"]) => {
+    setError(null);
+    try {
+      await action();
+      // Shown at once: the work starts in the background, a moment later.
+      setStatus((now) => now && { ...now, state: next, done: 0, error: null });
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  };
 
   const state = describe(status, error, on);
+  // Only macOS has a model that Agion downloads itself.
+  const mac = status ? status.size !== null : MAC;
   return (
     <>
       <Section
@@ -170,7 +195,7 @@ export function VoiceTab({ draft, update }: TabProps) {
           checked={on}
           onChange={(voice) => update((config) => ({ ...config, ui: { ...config.ui, voice } }))}
           label="Dicter à la voix"
-          description="Le moteur reste chargé pendant qu'Agion tourne, pour répondre dès que tu arrêtes de parler. Il occupe la carte graphique même quand tu ne dictes pas."
+          description={`Le moteur reste chargé pendant qu'Agion tourne, pour répondre dès que tu arrêtes de parler. Il occupe ${mac ? "environ 750 Mo de mémoire" : "la carte graphique"} même quand tu ne dictes pas.`}
         />
         <Field
           label="Langue"
@@ -196,15 +221,63 @@ export function VoiceTab({ draft, update }: TabProps) {
       </Section>
       <Section
         title="Moteur"
-        description="Whisper large-v3, le même que Swarm, sur la carte graphique."
+        description={
+          mac
+            ? "Whisper large-v3 turbo, sur la puce graphique du Mac. Ta voix ne quitte pas cet ordinateur."
+            : "Whisper large-v3, le même que Swarm, sur la carte graphique."
+        }
       >
         <p className={`voice-state is-${state.tone}`} role="status">
           {state.text}
         </p>
-        {status?.state === "ready" && status.source && (
+        {status?.state === "downloading" && (
+          <progress
+            className="meaning-progress"
+            max={status.size ?? undefined}
+            value={status.done}
+            aria-label="Téléchargement du model de la dictée"
+          />
+        )}
+        {status?.state === "missing" && status.error && (
+          <p className="form-error" role="alert">
+            {told(status.error)}
+          </p>
+        )}
+        {status?.state === "ready" && status.source && !mac && (
           <p className="hint">
             Installation trouvée : {status.source === "Swarm" ? "celle de Swarm" : "celle d'Agion"}.
           </p>
+        )}
+        {status && mac && (
+          <div>
+            {status.state === "missing" && (
+              <button
+                type="button"
+                className="button"
+                onClick={() => void act(api.voiceInstall, "downloading")}
+              >
+                Télécharger le model
+              </button>
+            )}
+            {status.state === "downloading" && (
+              <button
+                type="button"
+                className="button"
+                onClick={() => void act(api.voiceRemove, "missing")}
+              >
+                Annuler le téléchargement
+              </button>
+            )}
+            {(status.state === "ready" || status.state === "error") && (
+              <button
+                type="button"
+                className="button"
+                onClick={() => void act(api.voiceRemove, "missing")}
+              >
+                Supprimer le model
+              </button>
+            )}
+          </div>
         )}
       </Section>
       <Reading draft={draft} update={update} />
