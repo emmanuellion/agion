@@ -6,7 +6,6 @@ conversation enregistrée et les demandes envoyées au modèle. macOS seulement.
 """
 import contextlib
 import datetime
-import fcntl
 import http.server
 import json
 import os
@@ -17,12 +16,10 @@ import struct
 import subprocess
 import threading
 import time
-import zoneinfo
 
 CACHE = pathlib.Path.home() / "Library/Caches/agion-banc"
 PORT = 47653  # Écrit dans la page compilée ; un seul essai à la fois, tenu par un verrou.
 IDENTIFIER = "com.agion.banc"
-PARIS = zoneinfo.ZoneInfo("Europe/Paris")
 
 # Dans la page : exécute ce que le banc demande, avec de quoi trouver un élément par son libellé.
 BRIDGE = """
@@ -92,6 +89,7 @@ SWAP(banc_time, time);
 
 @contextlib.contextmanager
 def alone(name):
+    import fcntl  # Absent de Windows, où compare.py --self-test charge aussi ce fichier.
     CACHE.mkdir(parents=True, exist_ok=True)
     with (CACHE / f"{name}.verrou").open("w") as file:
         fcntl.flock(file, fcntl.LOCK_EX)
@@ -257,7 +255,8 @@ class App:
 
     def at(self, moment):
         """Règle l'horloge de l'app sur cette heure de Paris."""
-        wanted = datetime.datetime.fromisoformat(moment).replace(tzinfo=PARIS).timestamp()
+        import zoneinfo  # Windows n'a pas de fuseaux horaires : les lire au chargement y échouerait.
+        wanted = datetime.datetime.fromisoformat(moment).replace(tzinfo=zoneinfo.ZoneInfo("Europe/Paris")).timestamp()
         with self.offset.open("r+b") as file:
             file.write(struct.pack("d", wanted - time.time()))
 
