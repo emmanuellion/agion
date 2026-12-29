@@ -4,6 +4,8 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
 ### Ajouté
 
 - Réponses prouvées : sous une réponse qui dit « testé », « vérifié » ou « le build passe », Agion
@@ -813,7 +815,8 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 - Installateur Windows cross-compilé, non exécuté dans l'environnement de build.
 - Modèle non inclus dans le dépôt ni dans la release.
 
-[Unreleased]: https://github.com/emmanuellion/agion/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/emmanuellion/agion/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/emmanuellion/agion/releases/tag/v0.4.0
 [0.3.0]: https://github.com/emmanuellion/agion/releases/tag/v0.3.0
 [0.2.0]: https://github.com/emmanuellion/agion/releases/tag/v0.2.0
 [0.1.0]: https://github.com/emmanuellion/agion/releases/tag/v0.1.0
