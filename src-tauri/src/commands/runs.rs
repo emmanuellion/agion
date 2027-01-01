@@ -243,7 +243,13 @@ fn withdraw(state: &AppState, session_id: &str, message_id: &str) -> bool {
     };
     let before = waiting.len();
     waiting.retain(|message| message.id != message_id);
-    waiting.len() < before
+    let withdrawn = waiting.len() < before;
+    if withdrawn {
+        sessions::drop_pending(&state.paths.sessions_dir, session_id, |message| {
+            message.id == message_id
+        });
+    }
+    withdrawn
 }
 
 /// Gives a message to a conversation: to its run when it works, which gives
@@ -279,6 +285,9 @@ pub(crate) async fn say(
             let mut message = Message::user(content);
             message.join(&attachments, &guard);
             let id = message.id.clone();
+            // On disk first: Agion may close before its run reads it.
+            sessions::add_pending(&state.paths.sessions_dir, &session_id, &message)
+                .map_err(|e| format!("enregistrement : {e}"))?;
             let mut pending = state.pending.lock().unwrap_or_else(|e| e.into_inner());
             pending.entry(session_id).or_default().push(message);
             return Ok(Some(id));
@@ -553,6 +562,7 @@ async fn release_run(state: &AppState, session_id: &str) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(session_id);
+    sessions::drop_pending(&state.paths.sessions_dir, session_id, |_| true);
 }
 
 /// Takes the summary just written. An agent of this computer keeps a whole
@@ -577,9 +587,13 @@ pub async fn compact_session(
     session_id: String,
     model: config::ModelConfig,
     focus: Option<String>,
+    without_model: Option<bool>,
 ) -> Result<crate::context::Compacted, String> {
     let state = state.inner();
     let mut cfg = state.config.read().await.clone();
+    if let Some(alone) = without_model {
+        cfg.agent.compact_without_model = alone;
+    }
     cfg.model = model;
     let local = cfg.model.provider == ModelProvider::Local;
     let same = same_kind(state, local).await;

@@ -27,6 +27,10 @@ pub struct Config {
     pub limits: Vec<SpendLimit>,
     /// What the user decided about the installed plugins.
     pub plugins: Vec<crate::plugins::PluginSettings>,
+    /// The conversations kept on the user's server, for their other computers.
+    pub sync: SyncConfig,
+    /// The way to the whole server, closed by default: see `passage`.
+    pub passage: PassageConfig,
     /// Project of the conversation being run, set for one run and never saved.
     #[serde(skip)]
     pub run_project: Option<ProjectConfig>,
@@ -36,6 +40,41 @@ pub struct Config {
     /// A read-only run that wants an answer, not a plan. Never saved either.
     #[serde(skip)]
     pub run_question: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncConfig {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    /// Folder of the conversations, as this user sees it.
+    pub folder: String,
+    /// What the other computers call this one.
+    pub device: String,
+}
+
+impl Default for SyncConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: String::new(),
+            port: 22,
+            user: "agion-sync".into(),
+            folder: "/sessions".into(),
+            device: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PassageConfig {
+    /// Name of the server in the SSH settings of the user.
+    pub host: String,
+    /// File of its private key, protected by a passphrase.
+    pub key: String,
 }
 
 /// A ceiling on what the agent uses, and an amount that only warns. 0 for none.

@@ -57,6 +57,15 @@ export const testConfig: Config = {
     compact_without_model: false,
     custom_instructions: "",
   },
+  sync: {
+    enabled: false,
+    host: "",
+    port: 22,
+    user: "agion-sync",
+    folder: "/sessions",
+    device: "",
+  },
+  passage: { host: "", key: "" },
   tools: {
     web_provider: "duckduckgo",
     brave_api_key: "",

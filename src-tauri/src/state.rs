@@ -123,6 +123,7 @@ pub struct AppState {
     pub seen: Arc<std::sync::atomic::AtomicU64>,
     pub paths: AppPaths,
     pub http: reqwest::Client,
+    pub sync: Arc<crate::sync::Syncer>,
 }
 
 impl AppState {
@@ -157,13 +158,19 @@ impl AppState {
         let loaded = sessions::load_all_sync(&paths.sessions_dir);
         let mut map = HashMap::new();
         for mut session in loaded {
+            let waited = sessions::take_pending(&paths.sessions_dir, &mut session);
             // Written before each conversation kept its own model.
-            if session.choice.is_none() && !session.messages.is_empty() {
+            let unset = session.choice.is_none() && !session.messages.is_empty();
+            if unset {
                 session.settle_model(&cfg);
-                if let Err(error) =
-                    tauri::async_runtime::block_on(sessions::save(&paths.sessions_dir, &session))
+            }
+            if waited || unset {
+                match tauri::async_runtime::block_on(sessions::save(&paths.sessions_dir, &session))
                 {
-                    crate::note!("conversation {} non enregistrée : {error}", session.id);
+                    Ok(()) => sessions::drop_pending(&paths.sessions_dir, &session.id, |_| true),
+                    Err(error) => {
+                        crate::note!("conversation {} non enregistrée : {error}", session.id)
+                    }
                 }
             }
             map.insert(session.id.clone(), session);
@@ -190,6 +197,7 @@ impl AppState {
             seen: Arc::new(std::sync::atomic::AtomicU64::new(sessions::now_ms() as u64)),
             paths,
             http,
+            sync: Arc::default(),
         }
     }
 

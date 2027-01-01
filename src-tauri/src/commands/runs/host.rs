@@ -306,6 +306,14 @@ pub(super) async fn save_run_copy(state: &AppState, session: &Session) -> std::i
         &mut session,
     )
     .await;
+    if saved.is_ok() {
+        sessions::drop_pending(&state.paths.sessions_dir, &session.id, |waiting| {
+            session
+                .messages
+                .iter()
+                .any(|message| message.id == waiting.id)
+        });
+    }
     stored.insert(session.id.clone(), session);
     saved
 }

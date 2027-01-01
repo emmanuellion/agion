@@ -29,6 +29,7 @@ pub mod mentions;
 #[cfg(all(target_os = "macos", feature = "desktop"))]
 mod notices;
 pub mod panics;
+pub mod passage;
 pub mod peers;
 pub mod plugins;
 #[cfg(feature = "desktop")]
@@ -45,6 +46,7 @@ pub mod skills;
 pub mod starter;
 pub mod state;
 pub mod storage;
+pub mod sync;
 mod terminal;
 pub mod tools;
 #[cfg(feature = "desktop")]
@@ -237,6 +239,17 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Runtime>) -> bool + Send + Sync + 's
         commands::withdraw_message,
         commands::regenerate,
         commands::compact_session,
+        commands::resume_advice,
+        commands::resume_decided,
+        commands::get_passage,
+        commands::open_passage,
+        commands::close_passage,
+        commands::sync_status,
+        commands::sync_key,
+        commands::sync_test,
+        commands::sync_now,
+        commands::sync_room,
+        commands::sync_restore,
         commands::list_tools,
         commands::cancel_run,
         commands::resolve_approval,

@@ -181,13 +181,74 @@ pub async fn settle(dir: &Path, session: &Session) -> std::io::Result<()> {
 pub async fn delete(dir: &Path, id: &str) -> std::io::Result<()> {
     let (path, steps) = files(dir, id);
     written(|all| all.remove(&path));
-    for file in [path, steps] {
+    for file in [path, steps, pending_file(dir, id)] {
         match tokio::fs::remove_file(file).await {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
             _ => {}
         }
     }
     Ok(())
+}
+
+/// What the user wrote while the agent worked, until its run has saved it.
+fn pending_file(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.pending.jsonl"))
+}
+
+fn read_pending(path: &Path) -> Vec<Message> {
+    std::fs::read(path)
+        .unwrap_or_default()
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .collect()
+}
+
+/// Keeps a message that waits for the next step of a run.
+pub fn add_pending(dir: &Path, id: &str, message: &Message) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut line = serde_json::to_vec(message)?;
+    line.push(b'\n');
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(pending_file(dir, id))?
+        .write_all(&line)
+}
+
+/// Forgets the waiting messages that `gone` tells.
+pub fn drop_pending(dir: &Path, id: &str, gone: impl Fn(&Message) -> bool) {
+    let path = pending_file(dir, id);
+    let mut waiting = read_pending(&path);
+    let before = waiting.len();
+    if before == 0 {
+        return;
+    }
+    waiting.retain(|message| !gone(message));
+    if waiting.is_empty() {
+        let _ = std::fs::remove_file(path);
+    } else if waiting.len() < before {
+        let lines: Vec<String> = waiting
+            .iter()
+            .filter_map(|message| serde_json::to_string(message).ok())
+            .collect();
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, lines.join("\n") + "\n").is_ok() {
+            let _ = std::fs::rename(tmp, path);
+        }
+    }
+}
+
+/// Agion closed before the run read them: they go at the end of the
+/// conversation. True when there were some, to save before `drop_pending`.
+pub fn take_pending(dir: &Path, session: &mut Session) -> bool {
+    let waiting = read_pending(&pending_file(dir, &session.id));
+    let found = !waiting.is_empty();
+    for message in waiting {
+        if !session.messages.iter().any(|known| known.id == message.id) {
+            session.messages.push(message);
+        }
+    }
+    found
 }
 
 /// Every conversation, the last used first. Synchronous: used during startup.
@@ -368,6 +429,25 @@ mod tests {
         step(dir.path(), &mut last, &session).await;
         assert_eq!(fs::read_to_string(&steps).unwrap().lines().count(), 1);
         assert_eq!(texts(&load_all_sync(dir.path())[0]), ["autre", "la suite"]);
+    }
+
+    #[test]
+    fn a_waiting_message_is_kept_once_until_it_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::new(None);
+        session.messages.push(said("un"));
+        let (two, three) = (said("deux"), said("trois"));
+        add_pending(dir.path(), &session.id, &two).unwrap();
+        add_pending(dir.path(), &session.id, &three).unwrap();
+        // The run has saved the first one only.
+        session.messages.push(two.clone());
+        drop_pending(dir.path(), &session.id, |message| message.id == two.id);
+        assert!(take_pending(dir.path(), &mut session));
+        assert!(take_pending(dir.path(), &mut session));
+        assert_eq!(texts(&session), ["un", "deux", "trois"]);
+        drop_pending(dir.path(), &session.id, |_| true);
+        assert!(!take_pending(dir.path(), &mut session));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[tokio::test]

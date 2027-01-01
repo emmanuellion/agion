@@ -525,6 +525,67 @@ export interface Config {
   /** One per scope: a scope without one has no limit. */
   limits: SpendLimit[];
   plugins: PluginSettings[];
+  sync: SyncSettings;
+  passage: { host: string; key: string };
+}
+
+/** The conversations kept on the user's server, for their other computers. */
+export interface SyncSettings {
+  enabled: boolean;
+  host: string;
+  port: number;
+  user: string;
+  folder: string;
+  /** What the other computers call this one. */
+  device: string;
+}
+
+export interface SyncStatus {
+  phase: "off" | "idle" | "working" | "offline" | "error";
+  last: number | null;
+  error: string | null;
+  /** Conversations that wait to be sent. */
+  waiting: number;
+}
+
+export interface SyncTest {
+  ok: boolean;
+  error: string | null;
+  fingerprint: string | null;
+  free: number;
+  total: number;
+}
+
+export interface SyncKept {
+  id: string;
+  title: string;
+  size: number;
+  device: string;
+  at: number;
+}
+
+export interface SyncRoom {
+  used: number;
+  free: number;
+  total: number;
+  sessions: SyncKept[];
+  trash: SyncKept[];
+}
+
+/** The way to the whole server, open for one conversation and a limited time. */
+export interface PassageStatus {
+  open: { session_id: string; until: number } | null;
+  key: { found: boolean; encrypted: boolean; in_agent: boolean; in_keychain: boolean };
+}
+
+/** A heavy conversation that comes from another computer. */
+export interface ResumeAdvice {
+  device: string;
+  tokens: number;
+  shortened: number;
+  cost: number | null;
+  currency: string;
+  summary_tokens: number;
 }
 
 /** What the agent may use before it is told, then before it stops. 0 for none. */
@@ -977,6 +1038,7 @@ export type SettingsTab =
   | "mcp"
   | "voice"
   | "storage"
+  | "server"
   | "usage"
   | "hooks";
 

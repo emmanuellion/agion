@@ -7,11 +7,14 @@ mod files;
 mod mcp;
 mod meaning;
 mod models;
+mod passage;
 mod pulls;
+mod resume;
 mod runs;
 mod sessions;
 mod settings;
 mod storage;
+mod sync;
 mod terminal;
 mod voice;
 mod worktree;
@@ -23,11 +26,14 @@ pub use files::*;
 pub use mcp::*;
 pub use meaning::*;
 pub use models::*;
+pub use passage::*;
 pub use pulls::*;
+pub use resume::*;
 pub use runs::*;
 pub use sessions::*;
 pub use settings::*;
 pub use storage::*;
+pub use sync::*;
 pub use terminal::*;
 pub use voice::*;
 pub use worktree::*;
@@ -57,5 +63,6 @@ pub(crate) fn test_state(
         seen: Arc::default(),
         paths,
         http: reqwest::Client::new(),
+        sync: Arc::default(),
     }
 }
