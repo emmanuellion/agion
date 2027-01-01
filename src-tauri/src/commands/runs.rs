@@ -21,7 +21,7 @@ use crate::events::{AgentEvent, ServerStatus};
 use crate::llm::{ChatClient, LlmError, Meter};
 use crate::panics::caught;
 use crate::schedule::{self, LastRun, RunState};
-use crate::sessions::{self, Message, Session, SessionModel};
+use crate::sessions::{self, Joined, Message, Quote, Session, SessionModel};
 use crate::state::AppState;
 use crate::tools::ApprovalRequest;
 
@@ -153,7 +153,15 @@ pub(crate) async fn run_task(
     if let Err(error) = schedule::record(&state.paths.data_dir, &task.id, run, None) {
         crate::note!("{error}");
     }
-    let started = start_run(app, state, id.clone(), prompt, Vec::new(), Some(task)).await;
+    let started = start_run(
+        app,
+        state,
+        id.clone(),
+        prompt,
+        Joined::default(),
+        Some(task),
+    )
+    .await;
     if let Err(error) = started {
         // Nothing was said in it: an empty conversation would only puzzle.
         let _ = remove_session(state, &id).await;
@@ -215,13 +223,17 @@ pub async fn send_message(
     session_id: String,
     content: String,
     attachments: Option<Vec<crate::attachments::Attachment>>,
+    quotes: Option<Vec<Quote>>,
 ) -> Result<Option<String>, String> {
     say(
         &app,
         state.inner(),
         session_id,
         content,
-        attachments.unwrap_or_default(),
+        Joined {
+            attachments: attachments.unwrap_or_default(),
+            quotes: quotes.unwrap_or_default(),
+        },
     )
     .await
 }
@@ -259,17 +271,18 @@ pub(crate) async fn say(
     state: &AppState,
     session_id: String,
     content: String,
-    mut attachments: Vec<crate::attachments::Attachment>,
+    mut with: Joined,
 ) -> Result<Option<String>, String> {
     let content = content.trim().to_string();
-    if !attachments.is_empty() {
+    if !with.attachments.is_empty() {
         let dir = crate::attachments::dir(&state.paths.data_dir, &session_id)?;
-        attachments = crate::attachments::validate(&dir, attachments)?;
+        with.attachments = crate::attachments::validate(&dir, with.attachments)?;
     }
-    if content.is_empty() && attachments.is_empty() {
+    if content.is_empty() && with.attachments.is_empty() {
         return Err("message vide".into());
     }
-    if content.chars().count() > 100_000 {
+    let quoted = with.quotes.iter().map(|quote| quote.text.chars().count());
+    if content.chars().count() + quoted.sum::<usize>() > 100_000 {
         return Err("message trop long (100 000 caractères maximum)".into());
     }
     let guard = {
@@ -283,7 +296,7 @@ pub(crate) async fn say(
         let running = state.running.lock().await;
         if running.contains(&session_id) {
             let mut message = Message::user(content);
-            message.join(&attachments, &guard);
+            message.join(&with, &guard);
             let id = message.id.clone();
             // On disk first: Agion may close before its run reads it.
             sessions::add_pending(&state.paths.sessions_dir, &session_id, &message)
@@ -293,7 +306,7 @@ pub(crate) async fn say(
             return Ok(Some(id));
         }
     }
-    start_run(app, state, session_id, Some(content), attachments, None)
+    start_run(app, state, session_id, Some(content), with, None)
         .await
         .map(|()| None)
 }
@@ -320,7 +333,15 @@ pub async fn regenerate(
             run.state != RunState::Done && run.session_id.as_deref() == Some(&session_id)
         })
     });
-    start_run(&app, state.inner(), session_id, None, Vec::new(), task).await
+    start_run(
+        &app,
+        state.inner(),
+        session_id,
+        None,
+        Joined::default(),
+        task,
+    )
+    .await
 }
 
 async fn spawn_run(
@@ -467,9 +488,16 @@ fn switch_model(
         })
         .await;
         let started = match chosen {
-            Ok(_) => start_run(&app, &state, session_id.clone(), None, Vec::new(), None)
-                .await
-                .map(|_| ()),
+            Ok(_) => start_run(
+                &app,
+                &state,
+                session_id.clone(),
+                None,
+                Joined::default(),
+                None,
+            )
+            .await
+            .map(|_| ()),
             Err(error) => Err(error),
         };
         let event = match started {
@@ -533,7 +561,9 @@ fn plan_resume(app: &AppHandle, state: &AppState, session_id: &str, end: i64) {
         if !waiting {
             return;
         }
-        if let Err(error) = start_run(&app, &state, session.clone(), None, Vec::new(), None).await {
+        if let Err(error) =
+            start_run(&app, &state, session.clone(), None, Joined::default(), None).await
+        {
             crate::note!("reprise automatique impossible : {error}");
         }
     });

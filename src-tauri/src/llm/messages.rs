@@ -108,7 +108,7 @@ pub(super) fn request(
 }
 
 /// Ids given by another model may hold characters refused here.
-fn call_id(id: &Value) -> String {
+pub(super) fn call_id(id: &Value) -> String {
     let id = id.as_str().unwrap_or_default();
     id.chars()
         .map(|c| {
@@ -547,7 +547,7 @@ data: {"type":"message_stop"}
     #[test]
     fn a_refusal_is_an_error_that_is_not_tried_again() {
         let mut parser = SseParser {
-            messages: true,
+            format: super::super::Format::Messages,
             ..Default::default()
         };
         let line = r#"data: {"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":{"explanation":"interdit"}}}"#;

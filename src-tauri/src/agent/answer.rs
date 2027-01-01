@@ -252,12 +252,12 @@ impl Run<'_> {
             };
             // A used up quota that says when it comes back: worth waiting for, unless
             // another model can go on at once (the caller switches to it).
-            let takes_over = self.mode == Mode::Normal
-                && !self.host.unattended()
-                && self.cfg.takes_over().is_some();
+            let takes_over = self.spare
+                || self.mode == Mode::Normal
+                    && !self.host.unattended()
+                    && self.cfg.takes_over().is_some();
             if !takes_over
                 && matches!(error, LlmError::Api { status: 429, .. })
-                && retries > 0
                 && wait > MAX_WAIT
                 && wait <= MAX_LIMIT
             {

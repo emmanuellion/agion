@@ -21,9 +21,9 @@ pub(super) struct SseParser {
     pub(super) usage: Usage,
     pub(super) finish_reason: Option<String>,
     pub(super) timings: Option<Timings>,
-    /// The events are those of the Messages format.
-    pub(super) messages: bool,
-    /// Its blocks as received, empty in the other format.
+    pub(super) format: Format,
+    /// What must be sent back as received: the blocks of the Messages format, the
+    /// thoughts of the Responses one.
     pub(super) blocks: BTreeMap<usize, Value>,
 }
 
@@ -70,8 +70,10 @@ impl SseParser {
         if let Some(error) = value.get("error") {
             return Err(stream_error(error));
         }
-        if self.messages {
-            return self.push_event(&value, on_delta);
+        match self.format {
+            Format::Messages => return self.push_event(&value, on_delta),
+            Format::Responses => return self.push_response_event(&value, on_delta),
+            Format::Chat => {}
         }
         if let Some(usage) = value.get("usage").filter(|u| !u.is_null()) {
             self.usage = parse_usage(usage);

@@ -69,6 +69,7 @@ export interface ModelChoice {
   /** Undefined when the service was not asked, like the next one. */
   textOnly?: boolean;
   messagesApi?: boolean;
+  responsesApi?: boolean;
   /** Name of its connection, when another one has a model of the same name. */
   origin?: string;
 }
@@ -88,6 +89,7 @@ export function choiceOf(profile: ApiProfile, model: string, probe?: ApiProbe | 
     contextWindow: set?.context_window ?? probe?.context_windows[model],
     textOnly: probe?.text_only.includes(model),
     messagesApi: probe?.messages_only.includes(model),
+    responsesApi: probe ? Boolean(probe.responses_only?.includes(model)) : undefined,
   };
 }
 
@@ -99,6 +101,7 @@ export function inUse(profile: ApiProfile, choice: ModelChoice): Partial<ApiProf
     context_window: choice.contextWindow ?? profile.context_window,
     text_only: choice.textOnly ?? (same && profile.text_only),
     messages_api: choice.messagesApi ?? (same && profile.messages_api),
+    responses_api: choice.responsesApi ?? (same && Boolean(profile.responses_api)),
   };
 }
 
@@ -184,6 +187,7 @@ export function sessionModel(config: Config): SessionModel {
     context_window: profile?.context_window ?? 0,
     text_only: profile?.text_only ?? false,
     messages_api: profile?.messages_api ?? false,
+    responses_api: profile?.responses_api ?? false,
     effort: config.agent.reasoning_effort,
   };
 }
@@ -201,6 +205,7 @@ export function configOf(config: Config, own: SessionModel | null | undefined): 
     contextWindow: there ? undefined : (set?.context_window ?? (own.context_window || undefined)),
     textOnly: there ? undefined : own.text_only,
     messagesApi: there ? undefined : own.messages_api,
+    responsesApi: there ? undefined : Boolean(own.responses_api),
   });
   return { ...next, agent: { ...next.agent, reasoning_effort: own.effort } };
 }
@@ -218,21 +223,37 @@ export function subagentAllowed(config: Config, group: ModelGroup, model: string
   return rule?.allowed ?? allowedByDefault(config, group, model);
 }
 
-/** The rules once these models are allowed or not. What matches the default is not kept. */
+/**
+ * The rules once these models are allowed or not. The other models of the connection
+ * keep what the screen shows: the default depends on how many it has, and a list that
+ * grows would otherwise change them all.
+ */
 export function setSubagentsAllowed(
   config: Config,
   group: ModelGroup,
   models: string[],
   allowed: boolean,
 ): Config["agent"]["subagent_models"] {
+  const listed = new Set([...group.models.map((item) => item.model), ...models]);
+  const changed = new Set(models);
   return [
     ...config.agent.subagent_models.filter(
-      (item) => item.profile !== group.id || !models.includes(item.model),
+      (item) => item.profile !== group.id || !listed.has(item.model),
     ),
-    ...models
-      .filter((model) => allowed !== allowedByDefault(config, group, model))
-      .map((model) => ({ profile: group.id, model, allowed })),
+    ...[...listed].map((model) => ({
+      profile: group.id,
+      model,
+      allowed: changed.has(model) ? allowed : subagentAllowed(config, group, model),
+    })),
   ];
+}
+
+/** The models of a connection a search finds: by their name, else with that of the connection. */
+export function found(query: string, group: ModelGroup): ModelChoice[] {
+  const named = group.models.filter((item) => matches(query, choiceLabel(item)));
+  return named.length > 0
+    ? named
+    : group.models.filter((item) => matches(query, choiceLabel(item), group.name));
 }
 
 /** Whether every word typed is in one of the texts, whatever the case or the accents. */

@@ -3,17 +3,10 @@ import { RefreshCw, X } from "lucide-react";
 import type { ApiProbe, ApiProfile, ProviderModel } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
 import { formatNumber } from "../../lib/format";
-import {
-  choiceOf,
-  inUse,
-  matches,
-  modelGroups,
-  setSubagentsAllowed,
-  subagentAllowed,
-} from "../../lib/models";
+import { choiceOf, inUse, modelGroups } from "../../lib/models";
 import { shareModels } from "../../hooks/useApiModels";
-import { Section, patchAgent, type TabProps } from "./fields";
-import { AllowAll } from "./SubagentModels";
+import { Section, type TabProps } from "./fields";
+import { ModelList, useModelFilter } from "./ModelList";
 
 /** Every model of a provider, read from it, and which ones the sub-agents may use. */
 export function ProviderModels({
@@ -35,7 +28,6 @@ export function ProviderModels({
   const [loading, setLoading] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const lastAttempt = useRef(0);
-  const [query, setQuery] = useState("");
   const signature = JSON.stringify([profile.base_url, profile.api_key, profile.headers]);
 
   useEffect(() => {
@@ -56,7 +48,7 @@ export function ProviderModels({
             (result) => {
               if (cancelled) return;
               setProbe(result);
-              if (refresh) shareModels(profile, result);
+              shareModels(profile, result);
             },
             (cause) => !cancelled && setError(errorMessage(cause)),
           )
@@ -82,7 +74,9 @@ export function ProviderModels({
     (item) => item.id === profile.id,
   );
   const all = group?.models ?? [];
-  const shown = all.filter((item) => matches(query, item.model));
+  const { query, setQuery, shown, bar } = useModelFilter(draft, group ? [group] : []);
+  const visible = group ? shown(group) : [];
+  const leftOut = probe?.left_out ?? [];
   const typed = query.trim();
   // A provider may not publish its list, or not all of it.
   const addable =
@@ -140,15 +134,7 @@ export function ProviderModels({
       {probe && !draft.agent.subagents_enabled && (
         <p className="hint">Les subagents sont coupés pour l'instant, dans la page Subagents.</p>
       )}
-      {(probe || error) && (
-        <input
-          type="search"
-          value={query}
-          placeholder={probe ? "Rechercher un model" : "Nom exact du model"}
-          aria-label={probe ? "Rechercher un model" : "Nom exact du model"}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-      )}
+      {(probe || error) && bar(probe ? "Rechercher un model" : "Nom exact du model")}
       {addable && (
         <button
           type="button"
@@ -163,88 +149,83 @@ export function ProviderModels({
       )}
       {(probe || error) && group && (
         <div className="provider-models">
-          {shown.length > 0 && (
-            <AllowAll
-              draft={draft}
-              update={update}
-              group={group}
-              models={shown.map((item) => item.model)}
-            />
-          )}
-          <div className="provider-models__list">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Model</th>
-                  <th scope="col">Context</th>
-                  <th scope="col">Subagents</th>
-                </tr>
-              </thead>
-              <tbody>
-                {shown.map(({ model, contextWindow }) => (
-                  <tr key={model}>
-                    <th scope="row">
-                      {model}
-                      {!probe?.models.includes(model) && (
-                        <button
-                          type="button"
-                          className="icon-button"
-                          aria-label={`Retirer ${model}`}
-                          title="Retirer"
-                          onClick={() => remove(model)}
-                        >
-                          <X size={15} aria-hidden />
-                        </button>
-                      )}
-                    </th>
-                    <td>
-                      {expert ? (
-                        <input
-                          type="number"
-                          aria-label={`Context window de ${model}, en tokens`}
-                          value={contextWindow ?? profile.context_window}
-                          min={2048}
-                          max={2_000_000}
-                          step={1000}
-                          onChange={(event) =>
-                            set(model, { context_window: Number(event.target.value) })
-                          }
-                        />
-                      ) : contextWindow ? (
-                        formatNumber(contextWindow)
-                      ) : (
-                        "Non publié"
-                      )}
-                    </td>
-                    <td>
-                      <label className="toggle">
-                        <input
-                          type="checkbox"
-                          role="switch"
-                          aria-label={`${model} pour les subagents`}
-                          checked={subagentAllowed(draft, group, model)}
-                          onChange={(event) =>
-                            patchAgent(update, {
-                              subagent_models: setSubagentsAllowed(
-                                draft,
-                                group,
-                                [model],
-                                event.target.checked,
-                              ),
-                            })
-                          }
-                        />
-                        <span className="switch" aria-hidden />
-                      </label>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {shown.length === 0 && <p className="hint">Aucun résultat.</p>}
-          </div>
+          {visible.length === 0 && <p className="hint">Aucun résultat.</p>}
+          <ModelList
+            draft={draft}
+            update={update}
+            group={group}
+            models={visible}
+            note={({ model }) =>
+              model === profile.model && (
+                <span className="hint">Choisi pour les nouvelles conversations</span>
+              )
+            }
+            context={({ model, contextWindow }) => (
+              <>
+                {expert ? (
+                  <>
+                    <ContextField
+                      model={model}
+                      value={contextWindow ?? profile.context_window}
+                      onChange={(context_window) => set(model, { context_window })}
+                    />{" "}
+                    tokens
+                  </>
+                ) : (
+                  contextWindow && `${formatNumber(contextWindow)} tokens`
+                )}
+                {!probe?.models.includes(model) && settings.some((item) => item.name === model) && (
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={`Retirer ${model}`}
+                    title="Retirer"
+                    onClick={() => remove(model)}
+                  >
+                    <X size={15} aria-hidden />
+                  </button>
+                )}
+              </>
+            )}
+          />
         </div>
       )}
+      {leftOut.length > 0 && (
+        <p className="hint">
+          Absents, car Agion ne peut pas discuter avec eux (décision, embedding ou format propre à
+          leur éditeur) : {leftOut.slice(0, 12).join(", ")}
+          {leftOut.length > 12 && ` et ${leftOut.length - 12} autres`}.
+        </p>
+      )}
     </Section>
+  );
+}
+
+/** Kept once typed: on the way to 200000, 2 or 20 would be the size of the context. */
+function ContextField({
+  model,
+  value,
+  onChange,
+}: {
+  model: string;
+  value: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <input
+      key={value}
+      type="number"
+      aria-label={`Context window de ${model}, en tokens`}
+      defaultValue={value}
+      min={2048}
+      max={2_000_000}
+      step={1000}
+      onBlur={(event) => {
+        const typed = Number(event.target.value);
+        const next = typed ? Math.min(2_000_000, Math.max(2048, Math.round(typed))) : value;
+        event.target.value = String(next);
+        if (next !== value) onChange(next);
+      }}
+    />
   );
 }

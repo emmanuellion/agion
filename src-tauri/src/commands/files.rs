@@ -28,6 +28,23 @@ pub async fn open_local_path(
     crate::local_path::open(&path, &workspace, force.unwrap_or(false))
 }
 
+/// The file a path of a conversation names. The same limit as the agent's: the
+/// interface reads what the agent could read.
+pub(super) async fn readable(
+    state: &AppState,
+    path: &str,
+    session_id: Option<&str>,
+) -> Result<std::path::PathBuf, String> {
+    let allow_outside = !state.config.read().await.agent.restrict_to_workspace;
+    let workspace = workspace_of(state, session_id).await;
+    match crate::tools::image::kept(&state.paths.data_dir, path) {
+        Some(file) => Ok(file),
+        None => Ok(crate::security::PathGuard::new(&workspace, allow_outside)
+            .resolve(path)?
+            .path),
+    }
+}
+
 /// A file of the conversation's folder, read for the side panel.
 #[tauri::command]
 pub async fn preview_file(
@@ -35,17 +52,7 @@ pub async fn preview_file(
     path: String,
     session_id: Option<String>,
 ) -> Result<crate::local_path::FilePreview, String> {
-    let allow_outside = !state.config.read().await.agent.restrict_to_workspace;
-    let workspace = workspace_of(state.inner(), session_id.as_deref()).await;
-    // The same limit as the agent's: the panel reads what the agent could read.
-    let file = match crate::tools::image::kept(&state.paths.data_dir, &path) {
-        Some(file) => file,
-        None => {
-            crate::security::PathGuard::new(&workspace, allow_outside)
-                .resolve(&path)?
-                .path
-        }
-    };
+    let file = readable(state.inner(), &path, session_id.as_deref()).await?;
     tokio::task::spawn_blocking(move || crate::local_path::preview(&file))
         .await
         .map_err(|e| format!("lecture interrompue : {e}"))?
@@ -59,16 +66,7 @@ pub async fn file_stamp(
     path: String,
     session_id: Option<String>,
 ) -> Result<Option<String>, String> {
-    let allow_outside = !state.config.read().await.agent.restrict_to_workspace;
-    let workspace = workspace_of(state.inner(), session_id.as_deref()).await;
-    let file = match crate::tools::image::kept(&state.paths.data_dir, &path) {
-        Some(file) => file,
-        None => {
-            crate::security::PathGuard::new(&workspace, allow_outside)
-                .resolve(&path)?
-                .path
-        }
-    };
+    let file = readable(state.inner(), &path, session_id.as_deref()).await?;
     let Ok(meta) = std::fs::metadata(&file) else {
         return Ok(None);
     };

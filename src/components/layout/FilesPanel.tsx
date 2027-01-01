@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronRight,
   Code,
+  Download,
   ExternalLink,
   File,
   Folder,
@@ -17,6 +18,7 @@ import type { FilePreview, WorkspaceTreeEntry } from "../../lib/types";
 import { useEvery } from "../../hooks/useEvery";
 import { Markdown } from "../chat/Markdown";
 import { MediaView } from "../chat/Media";
+import { savePicture } from "../chat/PictureMenu";
 import { PanelEdge } from "./PanelEdge";
 
 interface Props {
@@ -430,6 +432,17 @@ function FileView({
             <Code size={15} aria-hidden />
           </button>
         )}
+        {file?.kind === "image" && (
+          <button
+            type="button"
+            className="icon-button"
+            onClick={() => savePicture(path, sessionId)}
+            title="Enregistrer l'image sous…"
+            aria-label="Enregistrer l'image sous…"
+          >
+            <Download size={15} aria-hidden />
+          </button>
+        )}
         <button
           type="button"
           className="icon-button"
@@ -452,7 +465,9 @@ function FileView({
       <div className="panel__body preview" ref={body}>
         {error && <p className="panel__note is-error">{error}</p>}
         {!error && !file && <p className="panel__note">Lecture du fichier</p>}
-        {file && <MediaView file={file} className="preview__image" />}
+        {file && (
+          <MediaView file={file} className="preview__image" path={path} sessionId={sessionId} />
+        )}
         {rendered && <Markdown onOpenPath={onOpenPath}>{file.content}</Markdown>}
         {code && !rendered && (
           <div className="code" tabIndex={0} role="group" aria-label={`Contenu de ${name}`}>

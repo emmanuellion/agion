@@ -52,7 +52,8 @@ test("pictures and sounds of this computer show in the answer, once read", async
   const { container, rerender } = render(<Markdown onOpenPath={open}>{text}</Markdown>);
 
   fireEvent.click(await screen.findByAltText("Mon chat"));
-  expect(open).toHaveBeenCalledWith("C:/Mes images/chat é.webp");
+  // In large over the window (Lightbox), not in the side panel.
+  expect(open).not.toHaveBeenCalled();
   expect(container.querySelector("audio")?.getAttribute("src")).toBe("data:audio/x;base64,AA");
   // The rest of the answer arrives: nothing is read again.
   rerender(<Markdown onOpenPath={open}>{`${text} suite`}</Markdown>);

@@ -10,7 +10,7 @@ pub(in crate::commands) async fn start_run(
     state: &AppState,
     session_id: String,
     content: Option<String>,
-    attachments: Vec<crate::attachments::Attachment>,
+    with: Joined,
     task: Option<&config::ScheduledTask>,
 ) -> Result<(), String> {
     // Started by hand: the resume planned for a usage limit is no longer needed.
@@ -32,8 +32,7 @@ pub(in crate::commands) async fn start_run(
         let same = same_kind(state, local).await;
         reserve_run(&mut *state.running.lock().await, &same, &session_id, limit)?;
     }
-    let result =
-        prepare_and_spawn(app, state, session_id.clone(), content, attachments, task).await;
+    let result = prepare_and_spawn(app, state, session_id.clone(), content, with, task).await;
     if result.is_err() {
         state.running.lock().await.remove(&session_id);
     }
@@ -106,7 +105,7 @@ pub(super) async fn prepare_and_spawn(
     state: &AppState,
     session_id: String,
     content: Option<String>,
-    attachments: Vec<crate::attachments::Attachment>,
+    with: Joined,
     task: Option<&config::ScheduledTask>,
 ) -> Result<(), String> {
     let mut session = {
@@ -192,13 +191,13 @@ pub(super) async fn prepare_and_spawn(
     let added = content.is_some();
     record_message(&mut session, content)?;
     if added {
-        if let Some(first) = attachments.first() {
+        if let Some(first) = with.attachments.first() {
             session.maybe_set_title(&first.name);
         }
         if let Some(message) = session.messages.last_mut() {
             let workspace = config::expand_tilde(&cfg.agent.workspace);
             message.join(
-                &attachments,
+                &with,
                 &crate::security::PathGuard::new(&workspace, !cfg.agent.restrict_to_workspace),
             );
             crate::skills::note_call(message, &state.paths.data_dir, &cfg.agent.enabled_skills);

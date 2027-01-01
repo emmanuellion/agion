@@ -7,6 +7,7 @@ import type {
   McpPrompt,
   McpResource,
   ModelCandidate,
+  Quote,
   SettingsTab,
   Skill,
 } from "../../lib/types";
@@ -19,6 +20,7 @@ import { told } from "../../lib/i18n";
 import { effortsOf } from "../../lib/efforts";
 import { useDictation } from "../../hooks/useDictation";
 import { warmEvery } from "../../lib/runs";
+import { Quotes } from "./Quotes";
 import type { VoiceNeed } from "../../lib/voiceNeeds";
 import type { ModelChoice } from "../../lib/models";
 import {
@@ -88,6 +90,9 @@ interface Props {
   onOpenSession: (id: string) => void;
   /** Files joined to the next message, already copied next to the conversation. */
   attachments: Attachment[];
+  /** Passages of earlier messages the next one refers to. */
+  quotes?: Quote[];
+  onRemoveQuote?: (quote: Quote) => void;
   /** Paths chosen in the file picker. */
   onAttachFiles: (paths: string[]) => void;
   /** Content pasted from the clipboard, or read from an MCP resource, in base64. */
@@ -102,6 +107,8 @@ interface Props {
   /** The dictation has to be set up first. */
   onVoiceNeed: (need: VoiceNeed) => void;
 }
+
+const NO_QUOTES: Quote[] = [];
 
 /** A pasted file's bytes in base64, without the data URL prefix. */
 function readBase64(file: File): Promise<string> {
@@ -145,6 +152,8 @@ export function Composer({
   onRecall,
   onOpenSession,
   attachments,
+  quotes = NO_QUOTES,
+  onRemoveQuote,
   onAttachFiles,
   onAttachData,
   onRemoveAttachment,
@@ -542,6 +551,14 @@ export function Composer({
     input.current?.focus();
   }, [sessionId]);
 
+  // A message was just quoted: what comes next is to say why.
+  const quoted = useRef({ sessionId, count: quotes.length });
+  useEffect(() => {
+    const before = quoted.current;
+    quoted.current = { sessionId, count: quotes.length };
+    if (before.sessionId === sessionId && quotes.length > before.count) input.current?.focus();
+  }, [sessionId, quotes.length]);
+
   // A letter typed while nothing takes the keys goes to the message.
   useEffect(() => {
     if (!focused) return;
@@ -643,6 +660,7 @@ export function Composer({
           />
         )}
         {dropping && <div className="composer__drop">Dépose les fichiers pour les joindre</div>}
+        <Quotes quotes={quotes} onRemove={onRemoveQuote} />
         <Attachments
           files={attachments}
           sessionId={sessionId}
@@ -697,6 +715,12 @@ export function Composer({
                 event.preventDefault();
                 closeMenu();
                 return;
+              }
+              // As for the chips of other apps: erasing before the text takes the last one.
+              const { selectionStart, selectionEnd } = event.currentTarget;
+              if (event.key === "Backspace" && selectionStart + selectionEnd === 0) {
+                const last = quotes[quotes.length - 1];
+                if (last && !event.repeat) onRemoveQuote?.(last);
               }
               if (event.key === "ArrowUp" && !filled && value === "" && onRecall) {
                 event.preventDefault();

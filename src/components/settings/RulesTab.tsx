@@ -49,6 +49,7 @@ export function RulesTab({ draft, update }: TabProps) {
               title={folder || "Partout"}
               count={`${members.length}`}
               open={folders.size === 1 || query.trim() !== ""}
+              search={query.trim()}
             >
               {members.length > 1 && (
                 <div className="allow-all">

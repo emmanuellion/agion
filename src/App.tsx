@@ -1,6 +1,14 @@
 import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import type { Message, Config, Attachment, ProjectConfig, Session, SettingsTab } from "./lib/types";
+import type {
+  Message,
+  Config,
+  Attachment,
+  ProjectConfig,
+  Session,
+  SettingsTab,
+  Quote,
+} from "./lib/types";
 import { configureSpeech } from "./lib/speech";
 import { api, errorMessage } from "./lib/api";
 import { activeProfile, cn, formatNumber } from "./lib/format";
@@ -30,6 +38,7 @@ import { useSessions } from "./hooks/useSessions";
 import { useDrafts } from "./hooks/useDrafts";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { useZoom } from "./hooks/useZoom";
+import { withQuotes } from "./lib/quotes";
 import { noteModel } from "./lib/recentModels";
 import { useTheme } from "./hooks/useTheme";
 import { useCredit } from "./hooks/useCredit";
@@ -45,6 +54,8 @@ import { EmptyState, Starters } from "./components/chat/EmptyState";
 import { Season } from "./components/chat/Season";
 import { Home } from "./components/chat/Home";
 import { ApprovalCard } from "./components/chat/ApprovalCard";
+import { Lightbox } from "./components/chat/Lightbox";
+import { PictureMenu } from "./components/chat/PictureMenu";
 import { PlanPanel } from "./components/chat/PlanPanel";
 import { Thread } from "./components/chat/Thread";
 import { Sidebar } from "./components/layout/Sidebar";
@@ -216,6 +227,8 @@ export default function App() {
     setDrafts,
     pending,
     setPending,
+    quotes,
+    setQuotes,
     deleted: deletedDrafts,
     adopt,
   } = useDrafts(sessions.map((item) => item.id));
@@ -474,6 +487,10 @@ export default function App() {
   const changed = useCallback(() => setRevision((value) => value + 1), [setRevision]);
   const { undo, undoBackup, undoWork, rewind } = useUndo(toast, setConfirmation, changed);
 
+  /** Puts passages of earlier messages above what is being written. */
+  const addQuotes = (id: string, more: Quote[] = []) =>
+    setQuotes((previous) => ({ ...previous, [id]: withQuotes(previous[id], more) }));
+
   /** Back to before a message, which returns to the composer with its files. */
   const rewindTo = (id: string, message: Message) =>
     rewind(id, message, async (session) => {
@@ -484,6 +501,7 @@ export default function App() {
         [id]: [message.content, previous[id]].filter(Boolean).join("\n"),
       }));
       setPending((previous) => ({ ...previous, [id]: [...files, ...(previous[id] ?? [])] }));
+      addQuotes(id, message.meta?.quotes);
       await editSessions();
     });
 
@@ -492,6 +510,7 @@ export default function App() {
     const copy = await duplicate(id, message.id);
     if (!copy) return;
     setDrafts((previous) => ({ ...previous, [copy]: message.content ?? "" }));
+    addQuotes(copy, message.meta?.quotes);
     const files = message.meta?.attachments ?? [];
     if (files.length > 0) {
       const paths = files.map((file) => file.path);
@@ -561,10 +580,11 @@ export default function App() {
     }
     setDrafts((previous) => ({ ...previous, [id]: "" }));
     setPending((previous) => ({ ...previous, [id]: [] }));
-    post(id, text, files);
+    setQuotes((previous) => ({ ...previous, [id]: [] }));
+    post(id, text, files, quotes[id] ?? []);
   };
 
-  const post = (id: string, text: string, files: Attachment[]) => {
+  const post = (id: string, text: string, files: Attachment[], quoted: Quote[] = []) => {
     const { session, running, send } = run.view(id);
     // The settings ask for an effort its model does not have: what the menu
     // shows is what is sent.
@@ -572,12 +592,13 @@ export default function App() {
     const asked = session?.choice?.effort ?? config?.agent.reasoning_effort;
     const fits = running || !own || own.agent.reasoning_effort === asked;
     void (fits ? Promise.resolve(true) : keepModel(id, own))
-      .then((kept) => kept && send(text, files))
+      .then((kept) => kept && send(text, files, quoted))
       .then((sent) => {
         if (sent) return;
         // Refused before it was stored: give the text and files back unless new ones came.
         setDrafts((previous) => (previous[id] ? previous : { ...previous, [id]: text }));
         setPending((previous) => (previous[id]?.length ? previous : { ...previous, [id]: files }));
+        addQuotes(id, quoted);
       });
   };
 
@@ -594,6 +615,10 @@ export default function App() {
         [id]: [previous[id], ...texts].filter(Boolean).join("\n"),
       }));
       setPending((previous) => ({ ...previous, [id]: [...(previous[id] ?? []), ...files] }));
+      addQuotes(
+        id,
+        queued.flatMap((item) => item.quotes),
+      );
       run.dropQueued(id);
     }
   });
@@ -616,6 +641,7 @@ export default function App() {
       ...previous,
       [id]: [...message.attachments, ...(previous[id] ?? [])],
     }));
+    addQuotes(id, message.quotes);
   };
 
   const recall = (id: string) => {
@@ -813,6 +839,9 @@ export default function App() {
             running={running}
             waiting={Boolean(run.approval)}
             activity={run.activity}
+            calling={run.calling}
+            titleOf={(other) => sessions.find((session) => session.id === other)?.title}
+            onOpenSession={(other) => void selectSession(other)}
             error={run.error}
             revision={revision}
             find={finding && finding.id === id ? finding : null}
@@ -827,6 +856,7 @@ export default function App() {
             onUndo={undoWork}
             onRewind={id ? (message) => void rewindTo(id, message) : undefined}
             onBranch={id ? (message) => void branch(id, message) : undefined}
+            onQuote={id && (!empty || running) ? (quote) => addQuotes(id, [quote]) : undefined}
             onRegenerate={run.regenerate}
             onDismissError={run.dismissError}
             empty={<EmptyState chat={session?.chat} />}
@@ -918,6 +948,14 @@ export default function App() {
           onOpenSession={selectSession}
           onOpenPath={(path) => void openPath(path, id)}
           attachments={id ? (pending[id] ?? []) : []}
+          quotes={id ? quotes[id] : undefined}
+          onRemoveQuote={(gone) =>
+            id &&
+            setQuotes((previous) => ({
+              ...previous,
+              [id]: (previous[id] ?? []).filter((quote) => quote !== gone),
+            }))
+          }
           onAttachFiles={(paths) => void attach(id, (id) => api.addAttachments(id, paths))}
           onAttachData={(name, data) =>
             void attach(id, async (id) => [await api.addAttachmentData(id, name, data)])
@@ -1293,6 +1331,8 @@ export default function App() {
 
       {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
 
+      <Lightbox />
+      <PictureMenu toast={toast} />
       <QuitDialog onError={(cause) => toast("error", errorMessage(cause))} />
       <ToastStack toasts={toasts} onDismiss={dismissToast} onAct={act} onHold={hold} />
     </div>

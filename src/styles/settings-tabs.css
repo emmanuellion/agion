@@ -14,14 +14,78 @@
   border-radius: var(--radius-l);
 }
 
-.provider-models__list,
+.model-list,
 .folds__list {
-  max-height: 400px;
+  max-height: min(60vh, 560px);
   overflow-y: auto;
 }
 
-.provider-models .hint {
-  padding: var(--s4);
+.provider-models > .hint,
+.model-list__unread {
+  padding: var(--s3) var(--s4);
+}
+
+/* The search takes the room, what it searches in stays beside it. */
+.model-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+}
+
+.model-filter input {
+  flex: 1;
+  min-width: 200px;
+}
+
+.model-filter .segmented {
+  flex: none;
+}
+
+/* Holds the hidden box of its switch: placed elsewhere, pressing it would scroll the page. */
+.model-row {
+  position: relative;
+}
+
+/* The whole line is the switch. */
+.model-row .toggle {
+  gap: var(--s4);
+  min-height: 44px;
+  padding: var(--s2) var(--s4);
+  font-size: var(--text-s);
+}
+
+.model-row + .model-row {
+  border-top: 1px solid var(--line);
+}
+
+.model-row:hover {
+  background: var(--surface);
+}
+
+.model-row__name {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.model-row__name .hint {
+  font-weight: 400;
+}
+
+.model-row__context {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s2);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.model-row__context input {
+  width: 120px;
 }
 
 /* What applies to the whole list, over it. */
@@ -38,57 +102,6 @@
   flex: 1;
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
-}
-
-.provider-models table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--text-s);
-}
-
-.provider-models :is(th, td) {
-  padding: var(--s3) var(--s4);
-  text-align: left;
-  font-weight: 400;
-}
-
-.provider-models :is(th, td):not(:first-child) {
-  width: 1%;
-  text-align: right;
-  white-space: nowrap;
-}
-
-.provider-models td:nth-child(2) {
-  color: var(--text-2);
-  font-variant-numeric: tabular-nums;
-}
-
-.provider-models td .toggle {
-  justify-content: flex-end;
-}
-
-/* The names stay readable while the list scrolls under them. */
-.provider-models thead th {
-  position: sticky;
-  z-index: 1;
-  top: 0;
-  padding-block: var(--s2);
-  background: var(--surface);
-  color: var(--text-2);
-  font-size: var(--text-xs);
-}
-
-.provider-models tbody th {
-  font-weight: 500;
-  overflow-wrap: anywhere;
-}
-
-.provider-models tbody tr + tr {
-  border-top: 1px solid var(--line);
-}
-
-.provider-models input[type="number"] {
-  width: 120px;
 }
 
 /* One line per connection, its models under it once opened. */

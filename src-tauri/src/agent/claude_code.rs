@@ -324,6 +324,7 @@ fn said(message: &Message, data_dir: &Path, ids: &[String]) -> String {
             text = expanded;
         }
     }
+    text.insert_str(0, &message.quoted());
     let attachments = message.attachments();
     if !attachments.is_empty() {
         text.push_str(&crate::attachments::prompt_lines(&attachments));

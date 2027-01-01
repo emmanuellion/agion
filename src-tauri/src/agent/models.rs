@@ -2,7 +2,7 @@
 //! connections of the user. The model of the conversation picks among them.
 
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -11,6 +11,7 @@ use crate::commands::{fetch_models, ApiProbe};
 use crate::config::{
     ApiProfile, Config, CustomAgent, ModelProvider, SubagentModel, LOCAL_CONNECTION,
 };
+use crate::llm::LlmError;
 
 /// A service that publishes more is a reseller: hundreds of models, at any
 /// price. Only the one the user chose there is offered, and those they allow in
@@ -30,6 +31,7 @@ pub(super) struct Choice {
     window: u32,
     text_only: bool,
     messages_api: bool,
+    responses_api: bool,
     /// How it is described: connection, window, price.
     about: String,
 }
@@ -62,6 +64,7 @@ impl Choice {
             profile.context_window = self.window;
             profile.text_only = self.text_only;
             profile.messages_api = self.messages_api;
+            profile.responses_api = self.responses_api;
         }
     }
 }
@@ -95,16 +98,98 @@ static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
 /// The user refreshed a list: the services are asked again at the next message.
 pub(crate) fn forget() {
     *KNOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    SPENT.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+/// Models whose plan or credit is used up: until when they are left alone, and
+/// what is said of them. By model: a service may still give its free ones.
+static SPENT: Mutex<BTreeMap<String, (Instant, String)>> = Mutex::new(BTreeMap::new());
+/// The user may pay or change plan meanwhile: asked again after this at most.
+const SPENT_FOR: Duration = Duration::from_secs(3600);
+/// Same, when the service does not say when it comes back.
+const SPENT_UNKNOWN: Duration = Duration::from_secs(600);
+
+/// A service with its key: another address or another key is another account.
+fn account(profile: &ApiProfile) -> String {
+    format!(
+        "{}\n{}\n{:?}",
+        profile.base_url, profile.api_key, profile.headers
+    )
+}
+
+/// The connection of a choice; None for the local model.
+fn connection<'c>(cfg: &'c Config, choice: &Choice) -> Option<&'c ApiProfile> {
+    let id = choice.profile.as_deref()?;
+    cfg.model.profiles.iter().find(|profile| profile.id == id)
+}
+
+fn spent_key(cfg: &Config, choice: &Choice) -> Option<String> {
+    let profile = connection(cfg, choice)?;
+    Some(format!("{}\n{}", account(profile), choice.model))
+}
+
+/// Keeps in mind that a model is used up, and gives what to say of it.
+pub(super) fn note_spent(cfg: &Config, choice: &Choice, error: &LlmError) -> String {
+    let back = error.back_at();
+    let name = connection(cfg, choice).map_or("", |profile| profile.name.as_str());
+    let said = match back {
+        Some(end) => format!(
+            "{} est épuisé chez {name}, retour {}",
+            choice.model,
+            super::moment(end)
+        ),
+        None => format!("{} est épuisé chez {name} : {error}", choice.model),
+    };
+    let wait = back.map_or(SPENT_UNKNOWN, |end| {
+        let left = end.saturating_sub(crate::sessions::now_ms() / 1000);
+        Duration::from_secs(left.max(0) as u64).min(SPENT_FOR)
+    });
+    if let Some(key) = spent_key(cfg, choice) {
+        SPENT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (Instant::now() + wait, said.clone()));
+    }
+    said
+}
+
+/// What is said of a model known to be used up.
+pub(super) fn spent(cfg: &Config, choice: &Choice) -> Option<String> {
+    let key = spent_key(cfg, choice)?;
+    let spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
+    let (until, said) = spent.get(&key)?;
+    (Instant::now() < *until).then(|| said.clone())
+}
+
+/// The models other than `choice` that are not known to be used up.
+pub(super) fn free<'c>(cfg: &Config, choices: &'c [Choice], choice: &Choice) -> Vec<&'c Choice> {
+    choices
+        .iter()
+        .filter(|other| other.key != choice.key && spent(cfg, other).is_none())
+        .collect()
+}
+
+/// The same model through another service: one writes `deepseek/deepseek-flash`,
+/// the other `deepseek-flash`.
+pub(super) fn elsewhere<'c>(
+    cfg: &Config,
+    choices: &'c [Choice],
+    choice: &Choice,
+) -> Option<&'c Choice> {
+    let name = |choice: &Choice| {
+        let model = choice.model.rsplit('/').next().unwrap_or_default();
+        model.to_lowercase()
+    };
+    free(cfg, choices, choice)
+        .into_iter()
+        .find(|other| other.profile.is_some() && name(other) == name(choice))
 }
 
 /// Models of a service, asked once and then kept: the list is part of what is
 /// sent at each step, and a change would cost the prompt cache.
 async fn published(profile: &ApiProfile, http: &reqwest::Client) -> Option<ApiProbe> {
     let lock = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    let id = format!(
-        "{}\n{}\n{:?}",
-        profile.base_url, profile.api_key, profile.headers
-    );
+    let id = account(profile);
     if let Some((at, probe)) = lock().get_or_insert_with(Known::new).get(&id) {
         if probe.is_some() || at.elapsed() < RETRY_AFTER {
             return probe.clone();
@@ -168,6 +253,7 @@ pub(super) async fn choices(cfg: &Config, http: &reqwest::Client, data_dir: &Pat
             window: cfg.server.ctx,
             text_only: false,
             messages_api: false,
+            responses_api: false,
             about: "sur cet ordinateur, gratuit".into(),
         });
     }
@@ -183,10 +269,7 @@ pub(super) async fn choices(cfg: &Config, http: &reqwest::Client, data_dir: &Pat
     let names: Vec<String> = found.iter().map(|choice| choice.key.clone()).collect();
     for choice in &mut found {
         if names.iter().filter(|name| **name == choice.key).count() > 1 {
-            let place = choice
-                .profile
-                .as_deref()
-                .and_then(|id| cfg.model.profiles.iter().find(|p| p.id == id));
+            let place = connection(cfg, choice);
             choice.key = format!(
                 "{} ({})",
                 choice.key,
@@ -205,7 +288,7 @@ pub(super) async fn choices(cfg: &Config, http: &reqwest::Client, data_dir: &Pat
 fn of_service(
     profile: &ApiProfile,
     probe: Option<ApiProbe>,
-    prices: &std::collections::BTreeMap<String, String>,
+    prices: &BTreeMap<String, String>,
     rules: &[SubagentModel],
 ) -> Vec<Choice> {
     // A server of this computer that does not answer is not running.
@@ -272,6 +355,8 @@ fn of_service(
                 about: format!("{}, contexte {window}{price}", profile.name),
                 text_only: own && profile.text_only || probe.text_only.contains(&model),
                 messages_api: own && profile.messages_api || probe.messages_only.contains(&model),
+                responses_api: own && profile.responses_api
+                    || probe.responses_only.contains(&model),
                 model,
                 window,
             }

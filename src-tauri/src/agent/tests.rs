@@ -180,8 +180,13 @@ async fn recording_model(
                     break;
                 }
             }
+            // « 429 {…} »: a refusal instead of an answer.
+            let (status, body) = match body.split_once(' ') {
+                Some((status, body)) if status.parse::<u16>().is_ok() => (status, body),
+                _ => ("200", body.as_str()),
+            };
             let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             // The agent hangs up when it cuts an answer.
@@ -2116,6 +2121,88 @@ async fn the_model_chooses_the_model_and_the_effort_of_its_sub_agent() {
         counted["sessions"][&session.id]["b"]["petit"]["requests"], 1,
         "{counted}"
     );
+}
+
+/// A plan runs out in the middle of a mission: the same model goes on through
+/// the other service, and the next mission does not try the first one again.
+#[tokio::test]
+async fn a_used_up_service_hands_its_mission_to_the_other_one() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "contenu lu\n").unwrap();
+    let catalogue = |ids: &[&str]| {
+        let data: Vec<Value> = ids.iter().map(|id| json!({"id": id})).collect();
+        json!({"data": data}).to_string()
+    };
+    let (first, first_server, first_requests) = recording_model(vec![
+        catalogue(&["maker/petit", "maker/seul"]),
+        tool_call("read_file", json!({"path": "a.txt"})),
+        "429 weekly usage limit, resets at 2999-01-05T22:07:13.075Z.".into(),
+        "402 Your balance is empty".into(),
+    ])
+    .await;
+    let (second, second_server, second_requests) = recording_model(vec![
+        catalogue(&["petit"]),
+        answer("Lu ailleurs."),
+        answer("Encore ailleurs."),
+    ])
+    .await;
+    let mission =
+        |task: &str, model: &str| tool_call("delegate", json!({"task": task, "model": model}));
+    let (client, server, _) = recording_model(vec![
+        mission("Lis", "maker/petit"),
+        mission("Relis", "maker/petit"),
+        mission("Lis", "maker/seul"),
+        answer("fini"),
+    ])
+    .await;
+    let profile = |id: &str, url: &str, model: &str| crate::config::ApiProfile {
+        id: id.into(),
+        name: id.to_uppercase(),
+        base_url: url.into(),
+        model: model.into(),
+        context_window: 100_000,
+        ..Default::default()
+    };
+    let mut cfg = config(dir.path());
+    cfg.model.provider = ModelProvider::Api;
+    cfg.model.active_profile = "a".into();
+    cfg.model.profiles = vec![
+        profile("a", "", "actuel"),
+        profile("b", &first.base_url, "maker/petit"),
+        profile("c", &second.base_url, "petit"),
+    ];
+    let mut session = Session::new(None);
+    session.messages.push(Message::user("Délègue"));
+    let host = TestHost::new(true);
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        run_agent(&host, &client, &cfg, &mut session, dir.path(), dir.path()),
+    )
+    .await
+    .expect("no wait for a plan that is over")
+    .unwrap();
+    for server in [server, first_server, second_server] {
+        server.abort();
+    }
+
+    let outputs = tool_outputs(&session);
+    assert!(
+        outputs[0].contains("Lu ailleurs.") && outputs[0].contains("épuisé chez B, retour le"),
+        "{}",
+        outputs[0]
+    );
+    assert!(outputs[1].contains("Encore ailleurs."), "{}", outputs[1]);
+    assert!(
+        outputs[2].contains("\"ok\":false")
+            && outputs[2].contains("Modèles encore disponibles : petit."),
+        "{}",
+        outputs[2]
+    );
+    assert_eq!(first_requests.lock().unwrap().len(), 4);
+    // What the first one had read is not read again.
+    assert!(second_requests.lock().unwrap()[1]["messages"]
+        .to_string()
+        .contains("contenu lu"));
 }
 
 /// The user keeps the model of the conversation from the sub-agents.

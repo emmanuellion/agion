@@ -193,6 +193,8 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Runtime>) -> bool + Send + Sync + 's
         commands::pick_folder,
         #[cfg(feature = "desktop")]
         commands::pick_file,
+        #[cfg(feature = "desktop")]
+        commands::save_copy,
         commands::save_config,
         commands::duplicate_session,
         commands::list_agent_sessions,

@@ -184,12 +184,13 @@ pub struct ProviderModel {
 }
 
 /// Providers a connection could be made to before they had a place of their own.
-const PROVIDER_HOSTS: [&str; 5] = [
+const PROVIDER_HOSTS: [&str; 6] = [
     "openrouter.ai",
     "api.commandcode.ai",
     "api.fireworks.ai",
     "router.huggingface.co",
     "api.cloudflare.com",
+    "opencode.ai",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -221,6 +222,8 @@ pub struct ApiProfile {
     /// The model in use is served on `/messages`, the format of Anthropic, and
     /// not on `/chat/completions`.
     pub messages_api: bool,
+    /// It is served on `/responses` only, the newer format of OpenAI.
+    pub responses_api: bool,
     /// A provider, and the models the user changed something of there. The
     /// fields above are those of the one in use. None: an API.
     pub models: Option<Vec<ProviderModel>>,
@@ -371,6 +374,7 @@ impl Default for ApiProfile {
             max_tokens: 0,
             headers: Default::default(),
             messages_api: false,
+            responses_api: false,
             models: None,
             config_dir: String::new(),
         }

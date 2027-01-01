@@ -21,6 +21,10 @@ pub struct ApiProbe {
     pub text_only: Vec<String>,
     /// Those served on /messages and not on /chat/completions.
     pub messages_only: Vec<String>,
+    /// Those served on /responses only.
+    pub responses_only: Vec<String>,
+    /// Those Agion cannot talk to: a format of their own, or no conversation.
+    pub left_out: Vec<String>,
     /// Levels of effort per model, where they are known; none for a model that
     /// does not think.
     pub efforts: HashMap<String, Vec<String>>,
@@ -149,6 +153,7 @@ fn fill_efforts(probe: &mut ApiProbe, known: &HashMap<String, Vec<String>>) {
 fn efforts(item: &Value) -> Option<Vec<String>> {
     if let Some(levels) = item
         .pointer("/reasoning/supported_efforts")
+        .or_else(|| item.pointer("/capabilities/reasoning/effort"))
         .and_then(Value::as_array)
     {
         return Some(known_efforts(levels));
@@ -236,31 +241,51 @@ pub(crate) fn parse_models(value: &Value) -> ApiProbe {
         let Some(id) = id else { continue };
         let listed = |key: &str| item.get(key).and_then(|value| value.as_array());
         let routes = listed("supported_endpoints").or_else(|| listed("endpoints"));
-        let served = |route: &str| {
-            routes.is_none_or(|all| {
-                all.iter()
-                    .filter_map(|path| path.as_str())
-                    .any(|path| path.ends_with(route))
-            })
+        // OpenCode names them instead: `"api": {"chat-completions": {…}}`.
+        let named = item.get("api").and_then(|value| value.as_object());
+        let served = |route: &str| match (routes, named) {
+            (Some(all), _) => all
+                .iter()
+                .filter_map(|path| path.as_str())
+                .any(|path| path.ends_with(route)),
+            (None, Some(named)) => named.contains_key(&route[1..].replace('/', "-")),
+            (None, None) => true,
         };
         let chat = served("/chat/completions");
-        // Neither: batches or decisions, not a conversation.
-        if !chat && !served("/messages") || probe.models.iter().any(|known| known == id) {
+        let messages = served("/messages");
+        if [&probe.models, &probe.left_out]
+            .iter()
+            .any(|list| list.iter().any(|known| known == id))
+        {
+            continue;
+        }
+        // None of them: batches, decisions, or a format of its maker.
+        if !chat && !messages && !served("/responses") {
+            probe.left_out.push(id.to_string());
             continue;
         }
         probe.models.push(id.to_string());
         if !chat {
-            probe.messages_only.push(id.to_string());
+            let only = if messages {
+                &mut probe.messages_only
+            } else {
+                &mut probe.responses_only
+            };
+            only.push(id.to_string());
         }
         let inputs = item
             .pointer("/architecture/input_modalities")
+            .or_else(|| item.pointer("/modalities/input"))
             .and_then(|value| value.as_array());
-        if inputs.is_some_and(|inputs| !inputs.iter().any(|input| input == "image")) {
+        // « image », or « image/png ».
+        let image = |input: &Value| input.as_str().is_some_and(|name| name.starts_with("image"));
+        if inputs.is_some_and(|inputs| !inputs.iter().any(image)) {
             probe.text_only.push(id.to_string());
         }
         let window = ["context_window", "context_length"]
             .iter()
             .find_map(|key| item.get(*key).and_then(|value| value.as_u64()))
+            .or_else(|| item.pointer("/limit/context")?.as_u64())
             // Hugging Face: by host behind the model, any of which may answer.
             .or_else(|| {
                 listed("providers")?
@@ -612,5 +637,21 @@ mod tests {
         // Unpublished is not a no.
         assert_eq!(probe.text_only, ["lit"]);
         assert_eq!(probe.context_windows["hf"], 131_072);
+
+        // OpenCode, which names the formats instead of their addresses.
+        let probe = parse_models(&json!({"data": [
+            {"id": "flash", "api": {"chat-completions": {}}, "limit": {"context": 1_000_000},
+             "modalities": {"input": ["text", "image/png"]}, "capabilities": {"reasoning": {"effort": ["low", "high"]}}},
+            {"id": "qwen", "api": {"messages": {}}, "modalities": {"input": ["text"]}},
+            {"id": "muse", "api": {"responses": {}}},
+            {"id": "juge", "api": {"systemone": {}}},
+        ]}));
+        assert_eq!(probe.models, ["flash", "qwen", "muse"]);
+        assert_eq!(probe.responses_only, ["muse"]);
+        assert_eq!(probe.left_out, ["juge"]);
+        assert_eq!(probe.messages_only, ["qwen"]);
+        assert_eq!(probe.text_only, ["qwen"]);
+        assert_eq!(probe.context_windows["flash"], 1_000_000);
+        assert_eq!(probe.efforts["flash"], ["low", "high"]);
     }
 }

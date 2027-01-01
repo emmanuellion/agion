@@ -3,7 +3,7 @@ import { api } from "../lib/api";
 import type { ApiProbe, ApiProfile } from "../lib/types";
 
 /** The lists of the last time, kept between two starts. */
-const STORAGE = "agion-models-4";
+const STORAGE = "agion-models-5";
 const storageKey = (profile: ApiProfile) => `${profile.id} ${profile.base_url}`;
 
 function stored(): Record<string, ApiProbe> {

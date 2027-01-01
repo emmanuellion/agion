@@ -1,4 +1,4 @@
-import type { Attachment } from "./types";
+import type { Attachment, Quote } from "./types";
 
 const STORAGE = "agion-drafts";
 
@@ -6,6 +6,7 @@ const STORAGE = "agion-drafts";
 export interface Drafts {
   texts: Record<string, string>;
   files: Record<string, Attachment[]>;
+  quotes: Record<string, Quote[]>;
 }
 
 const filled = <T extends { length: number }>(all: Record<string, T> | undefined) =>
@@ -14,15 +15,23 @@ const filled = <T extends { length: number }>(all: Record<string, T> | undefined
 export function storedDrafts(): Drafts {
   try {
     const kept = JSON.parse(localStorage.getItem(STORAGE) ?? "{}") as Partial<Drafts> | null;
-    return { texts: filled(kept?.texts), files: filled(kept?.files) };
+    return {
+      texts: filled(kept?.texts),
+      files: filled(kept?.files),
+      quotes: filled(kept?.quotes),
+    };
   } catch {
-    return { texts: {}, files: {} };
+    return { texts: {}, files: {}, quotes: {} };
   }
 }
 
 export function storeDrafts(drafts: Drafts) {
   try {
-    const kept = { texts: filled(drafts.texts), files: filled(drafts.files) };
+    const kept = {
+      texts: filled(drafts.texts),
+      files: filled(drafts.files),
+      quotes: filled(drafts.quotes),
+    };
     localStorage.setItem(STORAGE, JSON.stringify(kept));
   } catch {
     /* storage can be unavailable or full */

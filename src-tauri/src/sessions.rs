@@ -86,6 +86,23 @@ pub struct Message {
     pub meta: Option<Value>,
 }
 
+/// A passage of an earlier message, which the user refers to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Quote {
+    /// The message it comes from.
+    pub id: String,
+    /// Who wrote it: `user` or `assistant`.
+    pub role: String,
+    pub text: String,
+}
+
+/// What goes with the text of a message being sent.
+#[derive(Debug, Clone, Default)]
+pub struct Joined {
+    pub attachments: Vec<crate::attachments::Attachment>,
+    pub quotes: Vec<Quote>,
+}
+
 impl Message {
     pub fn user(content: impl Into<String>) -> Self {
         Self {
@@ -143,14 +160,13 @@ impl Message {
     }
 
     /// The meta of a message being sent: its joined files, and those it names with `@`.
-    pub fn join(
-        &mut self,
-        attachments: &[crate::attachments::Attachment],
-        guard: &crate::security::PathGuard,
-    ) {
+    pub fn join(&mut self, with: &Joined, guard: &crate::security::PathGuard) {
         let mut meta = json!({});
-        if !attachments.is_empty() {
-            meta["attachments"] = json!(attachments);
+        if !with.attachments.is_empty() {
+            meta["attachments"] = json!(with.attachments);
+        }
+        if !with.quotes.is_empty() {
+            meta["quotes"] = json!(with.quotes);
         }
         if let Some(files) =
             crate::mentions::expand(self.content.as_deref().unwrap_or_default(), guard)
@@ -170,6 +186,34 @@ impl Message {
             .and_then(|meta| meta.get("attachments"))
             .and_then(|value| serde_json::from_value(value.clone()).ok())
             .unwrap_or_default()
+    }
+
+    /// The passages of the conversation this message refers to, as the model reads
+    /// them before it. Empty when there are none.
+    pub fn quoted(&self) -> String {
+        let quotes: Vec<Quote> = self
+            .meta
+            .as_ref()
+            .filter(|_| self.role == "user")
+            .and_then(|meta| meta.get("quotes"))
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
+        if quotes.is_empty() {
+            return String::new();
+        }
+        let mut out =
+            String::from("[Passages de la conversation que l'utilisateur cite dans ce message.]\n");
+        for quote in quotes {
+            out.push_str(match quote.role.as_str() {
+                "user" => "L'utilisateur avait écrit :\n",
+                _ => "Tu avais écrit :\n",
+            });
+            for line in quote.text.lines() {
+                out.push_str(&format!("> {line}\n"));
+            }
+            out.push('\n');
+        }
+        out
     }
 
     /// What changes between messages (date, folder, memory), as it was when this
@@ -197,6 +241,8 @@ impl Message {
         if let (true, Some(name)) = (self.role == "tool", &self.name) {
             content = crate::tools::lean::for_model(name, &content);
         }
+        // Quoted passages too: a `/skill` or an `@file` in them is not called again.
+        content.insert_str(0, &self.quoted());
         // The files stay out of the stored text, shown as chips; the model gets their paths.
         let attachments = self.attachments();
         if !attachments.is_empty() {
@@ -271,6 +317,7 @@ pub struct SessionModel {
     pub context_window: u32,
     pub text_only: bool,
     pub messages_api: bool,
+    pub responses_api: bool,
     pub effort: String,
 }
 
@@ -289,6 +336,7 @@ impl SessionModel {
                 context_window: profile.context_window,
                 text_only: profile.text_only,
                 messages_api: profile.messages_api,
+                responses_api: profile.responses_api,
                 effort,
             },
             None => Self {
@@ -343,6 +391,7 @@ impl SessionModel {
             profile.model = self.model.clone();
             profile.text_only = self.text_only;
             profile.messages_api = self.messages_api;
+            profile.responses_api = self.responses_api;
         }
         cfg.model.provider = ModelProvider::Api;
         cfg.model.active_profile = self.profile.clone();

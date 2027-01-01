@@ -308,6 +308,8 @@ const HERE: Record<string, (args: Record<string, unknown>) => unknown> = {
     return send(await chooseHere(multiple === true));
   },
   open_local_path: ({ path, sessionId }) => download({ path, sessionId }),
+  // The browser asks where, when it is set to.
+  save_copy: ({ path, sessionId }) => download({ path, sessionId }),
 };
 
 async function invoke(name: string, args: Record<string, unknown> = {}): Promise<unknown> {

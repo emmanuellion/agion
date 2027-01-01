@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useContext, useEffect, useMemo, useState } from "react";
 import {
   Check,
   ChevronRight,
@@ -11,6 +11,9 @@ import {
   X,
 } from "lucide-react";
 import type { Message, MessageMeta, Risk } from "../../lib/types";
+import { MediaSession } from "./Media";
+import { showPicture } from "./Lightbox";
+import { pictureFile } from "./PictureMenu";
 import { api } from "../../lib/api";
 import { cn, formatDuration, plural, prettyJson } from "../../lib/format";
 import { told as inWords } from "../../lib/i18n";
@@ -242,6 +245,7 @@ function Artifact({
   const checks = Array.isArray(result?.checks)
     ? (result.checks as CheckResult[]).filter((item) => typeof item?.label === "string")
     : [];
+  const sessionId = useContext(MediaSession);
   const [images, setImages] = useState<Record<string, string | null>>({});
   const signature = previews.map((item) => item.path).join("|");
 
@@ -289,10 +293,21 @@ function Artifact({
                 {image ? (
                   <button
                     type="button"
-                    onClick={() => onOpenPath(item.path)}
+                    onClick={() =>
+                      showPicture({
+                        path: item.path,
+                        sessionId,
+                        name: item.label ? inWords(item.label) : "",
+                        src: image,
+                      })
+                    }
                     title="Ouvrir l'aperçu en grand"
                   >
-                    <img src={image} alt={item.label ? inWords(item.label) : "Aperçu du fichier"} />
+                    <img
+                      src={image}
+                      alt={item.label ? inWords(item.label) : "Aperçu du fichier"}
+                      {...pictureFile(item.path, sessionId)}
+                    />
                   </button>
                 ) : (
                   <div className="artifact__placeholder">

@@ -123,6 +123,14 @@ export interface Attachment {
   image: boolean;
 }
 
+/** A passage of an earlier message, which a message refers to. */
+export interface Quote {
+  /** The message it comes from. */
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+}
+
 export interface SearchHit {
   id: string;
   snippet: string;
@@ -454,6 +462,8 @@ export interface ApiProfile {
   headers: Record<string, string>;
   /** The model in use is served on /messages, the format of Anthropic, and not on /chat/completions. */
   messages_api: boolean;
+  /** It is served on /responses only, the newer format of OpenAI. */
+  responses_api?: boolean;
   /** A provider, and the models the user changed something of there. Null for an API. */
   models: ProviderModel[] | null;
   /** An agent of this computer: the folder of the account. Empty: its default one. */
@@ -508,6 +518,10 @@ export interface ApiProbe {
   text_only: string[];
   /** Those served on /messages and not on /chat/completions. */
   messages_only: string[];
+  /** Those served on /responses only. */
+  responses_only?: string[];
+  /** Those Agion cannot talk to: a format of their own, or no conversation. */
+  left_out?: string[];
   /** Levels of effort per model, where they are known; empty for one that does not think. */
   efforts?: Record<string, ReasoningEffort[]>;
   latency_ms: number;
@@ -695,6 +709,8 @@ export interface MessageMeta {
   };
   /** Files the user joined to the message. */
   attachments?: Attachment[];
+  /** Passages of earlier messages the user refers to. */
+  quotes?: Quote[];
   /** Name of the skill this message of the user called, when it was sent. */
   skill_name?: string;
   /** Where that call starts and ends in the text. */
@@ -723,6 +739,7 @@ export interface SessionModel {
   context_window: number;
   text_only: boolean;
   messages_api: boolean;
+  responses_api?: boolean;
   effort: ReasoningEffort;
 }
 

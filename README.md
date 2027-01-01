@@ -6,7 +6,7 @@
 
 **L'agent IA de bureau qui montre ses preuves, avec le modèle de ton choix : sur ton ordinateur, par API ou avec Claude Code, Codex et d'autres agents.**
 
-[![Version](https://img.shields.io/badge/version-0.6.0-orange)](https://github.com/emmanuellion/agion/releases/latest)
+[![Version](https://img.shields.io/badge/version-0.10.1-orange)](https://github.com/emmanuellion/agion/releases/latest)
 [![Plateformes](https://img.shields.io/badge/plateformes-Windows%20%7C%20macOS-lightgrey)](#téléchargement)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB)](https://tauri.app)
 [![Licence MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)

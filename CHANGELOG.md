@@ -4,6 +4,80 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ## [Unreleased]
 
+## [0.10.1] - 2027-01-01
+
+### Modifié
+
+- Un clic sur une image de la conversation l'affiche en grand au premier plan, sur fond assombri, au
+  lieu d'ouvrir le panneau de droite. Échap ou un clic à côté la referme.
+
+## [0.10.0] - 2027-01-01
+
+### Ajouté
+
+- Quand des conversations se parlent ou se vérifient, l'échange se dessine entre les deux : trait
+  plein pour un message, pointillé pour une vérification, et un point qui voyage tant que la réponse
+  est attendue. Les fichiers changés des deux côtés sont nommés, et un clic ouvre l'autre
+  conversation.
+
+## [0.9.0] - 2027-01-01
+
+### Ajouté
+
+- « Citer », sous chaque message, le joint au prochain, ou seulement le passage sélectionné. Un clic
+  sur une citation envoyée ramène au message d'origine.
+- Une image de la conversation s'enregistre dans le dossier de son choix : par le bouton posé sur
+  elle, par un clic droit, ou depuis son aperçu. Le clic droit permet aussi de la copier.
+
+## [0.8.1] - 2027-01-01
+
+### Corrigé
+
+- Les models Claude, entre autres, répondent aussi chez OpenCode sans abonnement Go : l'adresse du
+  service ne servait que les autres formats.
+
+## [0.8.0] - 2027-01-01
+
+### Ajouté
+
+- Les models qui ne parlent que le format Responses (Grok, GPT, Muse Ember et Subq chez OpenCode)
+  s'utilisent comme les autres, au lieu d'être cachés.
+- La page d'un provider nomme les models absents de la liste et dit pourquoi, et montre celui des
+  nouvelles conversations.
+- Un filtre « Autorisés » à côté de la recherche des models, dans Providers et dans Subagents.
+
+### Modifié
+
+- Providers et Subagents montrent les models de la même façon : toute la ligne se clique, et la
+  liste est plus haute.
+
+### Corrigé
+
+- Une recherche ouvre toujours les groupes où elle trouve quelque chose, même refermés avant, et dit
+  combien. Aussi dans les pages des outils et des règles.
+- Chercher une partie du nom d'un service ne ramène plus tous ses models.
+- Un choix fait pour les subagents reste quand la liste du service s'allonge.
+- Deux clics rapides comptent tous les deux.
+- La taille de contexte d'un model n'est enregistrée qu'une fois tapée en entier.
+- Changer le service d'une connexion n'y laisse plus les choix faits pour l'ancien.
+- Une liste lue dans Providers sert aussitôt dans Subagents, qui dit quand il en manque une.
+
+## [0.7.0] - 2027-01-01
+
+### Ajouté
+
+- Un sous-agent dont le service est épuisé (plan de la semaine, crédit vide) continue avec le même
+  model chez un autre provider autorisé, depuis sa dernière étape. Le service épuisé est laissé de
+  côté jusqu'à son retour, avec un nouvel essai au plus toutes les heures. Si le model n'existe pas
+  ailleurs, l'agent reçoit la liste de ceux qui restent.
+- OpenCode et son abonnement OpenCode Go dans la liste des services.
+
+### Corrigé
+
+- Un plan épuisé n'est plus redemandé cinq fois avant d'échouer.
+- Les models d'OpenCode qu'Agion ne sait pas appeler ne sont plus proposés, et la taille de contexte
+  des autres est lue.
+
 ### Retiré
 
 - L'accès à Agion depuis un téléphone : la page, son QR code et ses réglages. Les réglages
@@ -1073,7 +1147,13 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 - Installateur Windows cross-compilé, non exécuté dans l'environnement de build.
 - Modèle non inclus dans le dépôt ni dans la release.
 
-[Unreleased]: https://github.com/emmanuellion/agion/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/emmanuellion/agion/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/emmanuellion/agion/compare/v0.10.0...v0.10.1
+[0.10.0]: https://github.com/emmanuellion/agion/compare/v0.9.0...v0.10.0
+[0.9.0]: https://github.com/emmanuellion/agion/compare/v0.8.1...v0.9.0
+[0.8.1]: https://github.com/emmanuellion/agion/compare/v0.8.0...v0.8.1
+[0.8.0]: https://github.com/emmanuellion/agion/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/emmanuellion/agion/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/emmanuellion/agion/releases/tag/v0.6.0
 [0.5.6]: https://github.com/emmanuellion/agion/releases/tag/v0.5.6
 [0.5.5]: https://github.com/emmanuellion/agion/releases/tag/v0.5.5

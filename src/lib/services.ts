@@ -53,6 +53,20 @@ export const PRESETS: Service[] = [
     keys: "https://commandcode.ai/studio",
     headers: { "CommandCode-Session-Id": "{conversation}" },
   },
+  // Two accounts behind one key: the subscription, then the balance and the free models.
+  // Agion adds the header of the conversation by itself.
+  {
+    name: "OpenCode Go",
+    reseller: true,
+    base_url: "https://opencode.ai/inference/go/v1",
+    keys: "https://opencode.ai/auth",
+  },
+  {
+    name: "OpenCode",
+    reseller: true,
+    base_url: "https://opencode.ai/inference/v1",
+    keys: "https://opencode.ai/auth",
+  },
   {
     name: "xAI (Grok)",
     base_url: "https://api.grok.com/v1",
@@ -121,6 +135,7 @@ export const BLANK: ApiProfile = {
   max_tokens: 0,
   headers: {},
   messages_api: false,
+  responses_api: false,
   models: null,
   config_dir: "",
 };

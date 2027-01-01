@@ -175,8 +175,10 @@ test("a message sent during the run waits until the run takes it", async () => {
     sent = await result.current.send("Et trie par date");
   });
   expect(sent).toBe(true);
-  expect(api.sendMessage).toHaveBeenCalledWith("a", "Et trie par date", []);
-  expect(result.current.queued).toEqual([{ id: "m2", text: "Et trie par date", attachments: [] }]);
+  expect(api.sendMessage).toHaveBeenCalledWith("a", "Et trie par date", [], []);
+  expect(result.current.queued).toEqual([
+    { id: "m2", text: "Et trie par date", attachments: [], quotes: [] },
+  ]);
   expect(result.current.running).toBe(true);
 
   // A word from another conversation is not the one that waits.
@@ -205,7 +207,9 @@ test("a message the run never took is still there when the run ends, to be given
   });
   act(() => emit(event({ type: "error", message: "Arrêté", cancelled: true })));
   expect(result.current.running).toBe(false);
-  expect(result.current.queued).toEqual([{ id: "m9", text: "Trop tard", attachments: [] }]);
+  expect(result.current.queued).toEqual([
+    { id: "m9", text: "Trop tard", attachments: [], quotes: [] },
+  ]);
   // Taken back too late, it stays; in time, it goes.
   vi.mocked(api.withdrawMessage).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   await act(async () => expect(await result.current.withdraw("m9")).toBe(false));

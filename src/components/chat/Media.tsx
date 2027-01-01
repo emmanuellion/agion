@@ -1,6 +1,9 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { Download } from "lucide-react";
 import type { FilePreview } from "../../lib/types";
 import { api } from "../../lib/api";
+import { showPicture } from "./Lightbox";
+import { pictureFile, savePicture } from "./PictureMenu";
 
 /** Conversation whose folder the relative paths of an answer start from. */
 export const MediaSession = createContext<string | null>(null);
@@ -18,9 +21,21 @@ function PdfView({ file }: { file: FilePreview }) {
 }
 
 /** A picture, a sound, a film or a PDF, already read. */
-export function MediaView({ file, className }: { file: FilePreview; className?: string }) {
+export function MediaView({
+  file,
+  className,
+  path,
+  sessionId = null,
+}: {
+  file: FilePreview;
+  className?: string;
+  /** Where the file is, for the menu of a picture. */
+  path?: string;
+  sessionId?: string | null;
+}) {
   if (file.kind === "image") {
-    return <img className={className} src={file.content} alt={file.name} />;
+    const origin = path ? pictureFile(path, sessionId) : {};
+    return <img className={className} src={file.content} alt={file.name} {...origin} />;
   }
   if (file.kind === "audio") return <audio controls src={file.content} aria-label={file.name} />;
   if (file.kind === "video") {
@@ -56,7 +71,7 @@ export function ImageThumb({
     };
   }, [path, sessionId]);
   if (!src) return <>{fallback ?? null}</>;
-  return <img className={className} src={src} alt="" />;
+  return <img className={className} src={src} alt="" {...pictureFile(path, sessionId)} />;
 }
 
 /** One of this computer, shown in the text of an answer. */
@@ -86,10 +101,27 @@ export function LocalMedia({
 
   const open = () => onOpenPath?.(path);
   if (file?.kind === "image") {
+    const name = typeof label === "string" ? label : file.name;
     return (
-      <button type="button" className="media" onClick={open} title="Agrandir">
-        <img src={file.content} alt={typeof label === "string" ? label : file.name} />
-      </button>
+      <span className="media media--picture">
+        <button
+          type="button"
+          className="media__open"
+          onClick={() => showPicture({ path, sessionId, name, src: file.content })}
+          title="Agrandir"
+        >
+          <img src={file.content} alt={name} {...pictureFile(path, sessionId)} />
+        </button>
+        <button
+          type="button"
+          className="media__save"
+          onClick={() => savePicture(path, sessionId)}
+          title="Enregistrer l'image sous…"
+          aria-label="Enregistrer l'image sous…"
+        >
+          <Download size={16} aria-hidden />
+        </button>
+      </span>
     );
   }
   if (file?.kind === "audio" || file?.kind === "video") {

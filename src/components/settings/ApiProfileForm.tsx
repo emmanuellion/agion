@@ -51,9 +51,18 @@ export function ApiProfileForm({
       drop_reasoning: false,
       headers: preset.headers ?? {},
       messages_api: false,
+      responses_api: false,
       // What was set at another provider has other names here.
       ...(provider ? { models: [] } : {}),
     });
+    // So do the models allowed to the sub-agents.
+    update((config) => ({
+      ...config,
+      agent: {
+        ...config.agent,
+        subagent_models: config.agent.subagent_models.filter((rule) => rule.profile !== profile.id),
+      },
+    }));
     setProbe(null);
     setProbeError(null);
   };
@@ -212,7 +221,13 @@ export function ApiProfileForm({
                   value={profile.model}
                   placeholder="nom-du-modele"
                   spellCheck={false}
-                  onChange={(event) => onChange({ model: event.target.value, messages_api: false })}
+                  onChange={(event) =>
+                    onChange({
+                      model: event.target.value,
+                      messages_api: false,
+                      responses_api: false,
+                    })
+                  }
                 />
               )}
             </Field>

@@ -514,7 +514,7 @@
   overflow-wrap: anywhere;
 }
 
-.toggle input {
+.toggle input[role="switch"] {
   position: absolute;
   width: 1px;
   height: 1px;

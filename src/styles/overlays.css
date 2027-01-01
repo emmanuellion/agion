@@ -743,3 +743,68 @@
   font-family: inherit;
   font-size: var(--text-xs);
 }
+
+/* ----- A picture of the conversation, in large */
+
+/* Dark in both themes: the picture alone is looked at. */
+.backdrop:has(> .lightbox) {
+  padding: 0;
+  background: rgb(0 0 0 / 0.82);
+}
+
+.dialog.lightbox {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: #fff;
+  animation: none;
+}
+
+.lightbox__stage {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 60px var(--s5) var(--s5);
+  cursor: zoom-out;
+}
+
+.lightbox__stage img {
+  display: block;
+  max-width: calc(100vw - 2 * var(--s5));
+  max-height: calc(100vh - 60px - var(--s5));
+  border-radius: var(--radius);
+  cursor: default;
+  animation: rise var(--dur-slow) var(--ease-out);
+}
+
+.lightbox__actions {
+  position: absolute;
+  top: var(--s3);
+  right: var(--s3);
+  display: flex;
+  gap: var(--s2);
+}
+
+.lightbox__actions button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: rgb(255 255 255 / 0.14);
+  color: #fff;
+}
+
+.lightbox__actions button:hover {
+  background: rgb(255 255 255 / 0.26);
+}
+
+.lightbox__actions button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}

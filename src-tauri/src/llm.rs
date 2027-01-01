@@ -12,6 +12,7 @@ use crate::sessions::{ToolCall, Usage};
 
 mod looping;
 mod messages;
+mod responses;
 mod stream;
 pub use looping::LOOPED;
 use stream::*;
@@ -90,6 +91,17 @@ const OVERFLOW: [&str; 9] = [
     "too many tokens",
 ];
 
+/// What services say when the plan is used up, not when requests come too fast.
+const PLAN_OVER: [&str; 5] = [
+    "usage limit",
+    "weekly limit",
+    "monthly limit",
+    "daily limit",
+    "per-day",
+];
+/// Seconds: a service that asks to wait longer is not just busy.
+const LONG_WAIT: u64 = 120;
+
 fn overflows(text: &str) -> bool {
     let text = text.to_lowercase();
     OVERFLOW.iter().any(|sign| text.contains(sign))
@@ -102,9 +114,7 @@ impl LlmError {
         match self {
             _ if self.is_overflow() => 0,
             LlmError::Http(_) => 5,
-            LlmError::Api {
-                status: 429, body, ..
-            } if body.contains("insufficient_quota") || body.contains("billing") => 0,
+            _ if self.is_used_up() => 0,
             LlmError::Api {
                 status: 408 | 429 | 500 | 502 | 503 | 529,
                 ..
@@ -114,6 +124,47 @@ impl LlmError {
             // Already five minutes of silence.
             LlmError::Idle => 1,
             _ => 0,
+        }
+    }
+
+    /// The plan or the credit behind the key is used up: asking again in a few
+    /// seconds gives the same answer, another service may still do the work.
+    pub fn is_used_up(&self) -> bool {
+        match self {
+            LlmError::Limit { .. } | LlmError::Api { status: 402, .. } => true,
+            LlmError::Api {
+                status: 429,
+                body,
+                retry_after,
+            } => {
+                let body = body.to_lowercase();
+                let says = |signs: &[&str]| signs.iter().any(|sign| body.contains(sign));
+                says(&["insufficient_quota", "billing"])
+                    || match retry_after {
+                        Some(seconds) => *seconds > LONG_WAIT,
+                        None => says(&PLAN_OVER),
+                    }
+            }
+            _ => false,
+        }
+    }
+
+    /// When a used up plan comes back, in epoch seconds, if the service said so.
+    pub fn back_at(&self) -> Option<i64> {
+        let now = jiff::Timestamp::now().as_second();
+        match self {
+            LlmError::Limit { until, .. } => *until,
+            LlmError::Api {
+                retry_after: Some(seconds),
+                ..
+            } => Some(now.saturating_add(i64::try_from(*seconds).ok()?)),
+            // Written in the message: « Your limit resets at 2027-01-05T22:07:13.075Z. »
+            LlmError::Api { body, .. } => body
+                .split(|c: char| !c.is_ascii_alphanumeric() && !"-:.+".contains(c))
+                .filter_map(|word| word.trim_matches('.').parse::<jiff::Timestamp>().ok())
+                .map(|date| date.as_second())
+                .find(|&date| date > now),
+            _ => None,
         }
     }
 
@@ -179,9 +230,11 @@ const OPTIONAL_PARAMS: [&str; 7] = [
 /// Header that keeps a conversation on the server which holds it in its cache,
 /// where the service spreads the requests over many. The other services that
 /// have one get it from the headers of their connection.
-const STICKY_HEADERS: [(&str, &str); 2] = [
+const STICKY_HEADERS: [(&str, &str); 3] = [
     ("openrouter.ai", "x-session-id"),
     ("ai-gateway.vercel.sh", "x-session-affinity"),
+    // Its subscription refuses a request without it.
+    ("//opencode.ai/", "x-opencode-session"),
 ];
 
 fn rejected_param(error_body: &str) -> Option<&'static str> {
@@ -278,14 +331,22 @@ pub struct ChatParams {
     pub grammar: Option<String>,
 }
 
+/// How a service wants its requests, and words its answers.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Format {
+    #[default]
+    Chat,
+    Messages,
+    Responses,
+}
+
 #[derive(Clone)]
 pub struct ChatClient {
     http: reqwest::Client,
     pub base_url: String,
     /// Full URL requests go to.
     chat_url: String,
-    /// It speaks the Messages format, not chat completions.
-    messages: bool,
+    format: Format,
     kept: Arc<Mutex<messages::Kept>>,
     api_key: Option<String>,
     /// Sent with every request, on top of the key.
@@ -402,7 +463,7 @@ impl ChatClient {
             http,
             base_url: format!("http://127.0.0.1:{port}"),
             chat_url: format!("http://127.0.0.1:{port}/v1/chat/completions"),
-            messages: false,
+            format: Format::Chat,
             kept: Arc::default(),
             api_key: None,
             headers: HeaderMap::new(),
@@ -425,7 +486,7 @@ impl ChatClient {
         Self {
             http,
             chat_url: format!("{base_url}/chat/completions"),
-            messages: false,
+            format: Format::Chat,
             kept: Arc::default(),
             base_url,
             api_key: None,
@@ -486,7 +547,10 @@ impl ChatClient {
                 .entry("anthropic-version")
                 .or_insert(HeaderValue::from_static(messages::VERSION));
             client.chat_url = format!("{}/messages", client.base_url);
-            client.messages = true;
+            client.format = Format::Messages;
+        } else if profile.responses_api {
+            client.chat_url = format!("{}/responses", client.base_url);
+            client.format = Format::Responses;
         }
         // A provider and an API are not on the same page of the settings.
         let page = if profile.models.is_some() {
@@ -566,7 +630,7 @@ impl ChatClient {
     fn sent_effort<'a>(&self, params: &'a ChatParams) -> Option<&'a str> {
         let rejected = self.rejected.lock().unwrap_or_else(|e| e.into_inner());
         let effort = params.reasoning_effort.as_str();
-        let field = if self.messages {
+        let field = if self.format == Format::Messages {
             "effort"
         } else {
             "reasoning_effort"
@@ -612,7 +676,7 @@ impl ChatClient {
     /// Remembers a request of the conversation, when its service only caches what
     /// is marked. The automatic caches are not kept alive.
     pub fn keep_asked(&self, messages: &[Value], tools: &[Value], params: &ChatParams) {
-        if !self.messages && !self.marks {
+        if self.format != Format::Messages && !self.marks {
             return;
         }
         *self.asked.lock().unwrap_or_else(|e| e.into_inner()) = Some(Asked {
@@ -807,10 +871,15 @@ impl ChatClient {
             .json()
             .await
             .map_err(|e| LlmError::Parse(e.to_string()))?;
-        let (usage, (content, cut)) = if self.messages {
+        let (usage, (content, cut)) = if self.format == Format::Messages {
             (
                 messages::usage(&value["usage"], Usage::default()),
                 messages::whole_answer(&value),
+            )
+        } else if self.format == Format::Responses {
+            (
+                responses::usage(&value["usage"]),
+                responses::whole_answer(&value),
             )
         } else {
             let choice = &value["choices"][0];
@@ -829,8 +898,13 @@ impl ChatClient {
     /// A refusal naming an optional parameter: drop it and ask again. True when
     /// the parameter was newly left out, so the request is worth sending again.
     fn drop_rejected(&self, status: u16, body: &str, effort: &str) -> bool {
-        if self.messages {
+        if self.format == Format::Messages {
             return status == 400 && self.drop_rejected_message(body);
+        }
+        if self.format == Format::Responses {
+            return matches!(status, 400 | 422)
+                && !overflows(body)
+                && self.drop_rejected_response(body, effort);
         }
         // Services without a "none" level do not always name the field.
         let unnamed = (effort == "none" && !overflows(body)).then_some("reasoning_effort");
@@ -875,7 +949,7 @@ impl ChatClient {
 
     /// Refused without a reason: what was only there for the cache goes first.
     fn drop_cache_hints(&self, status: u16, body: &str) -> bool {
-        if !matches!(status, 400 | 422) || self.messages || overflows(body) {
+        if !matches!(status, 400 | 422) || self.format == Format::Messages || overflows(body) {
             return false;
         }
         let mut rejected = self.rejected.lock().unwrap_or_else(|e| e.into_inner());
@@ -888,7 +962,7 @@ impl ChatClient {
     fn drop_reasoning(&self, status: u16, body: &str, messages: &[Value]) -> bool {
         matches!(status, 400 | 422)
             && !self.local
-            && !self.messages
+            && self.format == Format::Chat
             && body.contains("reasoning_content")
             && !body.contains("passed back")
             && messages
@@ -899,6 +973,18 @@ impl ChatClient {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert("reasoning_content")
+    }
+
+    fn drop_rejected_response(&self, body: &str, effort: &str) -> bool {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        if body.contains("encrypted") && !kept.is_empty() {
+            kept.clear();
+            return true;
+        }
+        let mut rejected = self.rejected.lock().unwrap_or_else(|e| e.into_inner());
+        responses::refused(body, effort)
+            .into_iter()
+            .any(|param| rejected.insert(param))
     }
 
     fn drop_rejected_message(&self, body: &str) -> bool {
@@ -930,7 +1016,19 @@ impl ChatClient {
         } else {
             messages
         };
-        if self.messages {
+        if self.format == Format::Responses {
+            let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            return responses::request(
+                self.model.as_deref(),
+                messages,
+                tools,
+                params,
+                self.cache_key.as_deref(),
+                &rejected,
+                &kept,
+            );
+        }
+        if self.format == Format::Messages {
             let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
             return messages::request(
                 self.model.as_deref(),
@@ -1036,7 +1134,7 @@ impl ChatClient {
         let resp = self.open_stream(messages, tools, params, cancel).await?;
         let mut stream = resp.bytes_stream();
         let mut parser = SseParser {
-            messages: self.messages,
+            format: self.format,
             ..Default::default()
         };
 
@@ -1076,7 +1174,11 @@ impl ChatClient {
                 "connexion fermée avant la fin de la réponse".into(),
             ));
         }
-        if let Some((id, answer)) = parser.to_keep() {
+        let to_keep = match self.format {
+            Format::Responses => parser.thoughts_to_keep(),
+            _ => parser.to_keep(),
+        };
+        if let Some((id, answer)) = to_keep {
             self.kept
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

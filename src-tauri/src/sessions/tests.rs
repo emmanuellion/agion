@@ -330,3 +330,37 @@ fn a_conversation_belongs_to_its_group_then_to_its_folder() {
     session.collection = Some("Site".into());
     assert_eq!(session.project("/home/me/perso"), "Site");
 }
+
+#[test]
+fn quoted_passages_reach_the_model_but_not_the_stored_text() {
+    let mut message = Message::user("Reprends ça".to_string());
+    let quote = |role: &str, text: &str| Quote {
+        id: "m-1".into(),
+        role: role.into(),
+        text: text.into(),
+    };
+    let with = Joined {
+        quotes: vec![
+            quote("assistant", "Une ligne\n@secret.txt"),
+            quote("user", "La mienne"),
+        ],
+        ..Joined::default()
+    };
+    let guard = crate::security::PathGuard::new(std::path::Path::new("/tmp"), false);
+    message.join(&with, &guard);
+    assert_eq!(message.content.as_deref(), Some("Reprends ça"));
+    assert!(message.meta.as_ref().unwrap().get("mentions").is_none());
+    let sent = message.to_api(false)["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        sent.contains("Tu avais écrit :\n> Une ligne\n> @secret.txt\n"),
+        "{sent}"
+    );
+    assert!(
+        sent.contains("L'utilisateur avait écrit :\n> La mienne\n"),
+        "{sent}"
+    );
+    assert!(sent.ends_with("\nReprends ça"), "{sent}");
+}

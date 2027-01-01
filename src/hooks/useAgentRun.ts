@@ -9,6 +9,7 @@ import type {
   Config,
   Message,
   Session,
+  Quote,
 } from "../lib/types";
 import { follow, toldByAgion, type SubAgent } from "../lib/agents";
 import { told } from "../lib/i18n";
@@ -54,6 +55,7 @@ export interface QueuedMessage {
   id: string;
   text: string;
   attachments: Attachment[];
+  quotes: Quote[];
 }
 
 /** What the screen shows of one conversation. */
@@ -67,6 +69,8 @@ interface View {
   /** Speeds of the last run, in tokens per second. */
   speed: Speed | null;
   activity: string | null;
+  /** The message being sent to another conversation: shown while its answer is waited for. */
+  calling: Message | null;
 }
 
 const NOTHING: View = {
@@ -77,8 +81,9 @@ const NOTHING: View = {
   context: null,
   speed: null,
   activity: null,
+  calling: null,
 };
-const IDLE = { activity: null, progress: null };
+const IDLE = { activity: null, calling: null, progress: null };
 
 /**
  * State of the conversations on screen, one or two side by side, and of their
@@ -309,10 +314,23 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
             // At once: a sub-agent leaves the live ones as its result comes in.
             agents: fleets.current[id] ?? [],
             activity: event.message.role === "tool" ? null : activity,
+            ...(event.message.role === "tool" && { calling: null }),
           }));
           break;
         case "tool_started":
-          patch(id, { activity: told(event.summary) });
+          patch(id, {
+            activity: told(event.summary),
+            calling:
+              event.name === "tell_session"
+                ? {
+                    id: event.call_id,
+                    role: "tool",
+                    content: null,
+                    created_at: Date.now(),
+                    meta: { tool: event.name, args: event.args },
+                  }
+                : null,
+          });
           break;
         case "activity":
           patch(id, { activity: told(event.text) });
@@ -407,19 +425,25 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
         return true;
       },
 
-      send: async (text: string, attachments: Attachment[] = []): Promise<boolean> => {
+      send: async (
+        text: string,
+        attachments: Attachment[] = [],
+        quotes: Quote[] = [],
+      ): Promise<boolean> => {
         if (!id) return false;
         if (!running) {
-          return start(id, () => api.sendMessage(id, text, attachments).then(() => undefined));
+          return start(id, () =>
+            api.sendMessage(id, text, attachments, quotes).then(() => undefined),
+          );
         }
         // The conversation generates: its run takes the message at its next step.
         try {
-          const waiting = await api.sendMessage(id, text, attachments);
+          const waiting = await api.sendMessage(id, text, attachments, quotes);
           if (waiting) {
             if (taken.current.has(waiting)) return true;
             setQueued((previous) => ({
               ...previous,
-              [id]: [...(previous[id] ?? []), { id: waiting, text, attachments }],
+              [id]: [...(previous[id] ?? []), { id: waiting, text, attachments, quotes }],
             }));
           } else {
             // The run had just ended: this message started the next one.

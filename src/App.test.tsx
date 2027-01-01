@@ -194,6 +194,7 @@ test("a message the backend refuses comes back in the composer", async () => {
   expect(called("send_message")[0][1]).toEqual({
     sessionId: "a",
     content: "Bonjour",
+    quotes: [],
     attachments: [],
   });
   await waitFor(() => expect(field.value).toBe("Bonjour"));
@@ -879,4 +880,62 @@ test("what was dictated lands in the message, after what is already written", as
   worklet!.port.onmessage!({ data: new Float32Array(4096).fill(0.2) });
   fireEvent.click(stop);
   await waitFor(() => expect(field.value).toBe("Bonjour, corrige la page."));
+});
+
+/** A conversation where the agent answered with a picture. */
+const TALK: Session = {
+  ...SESSION,
+  messages: [
+    { id: "one", role: "user", content: "Dessine un chat", created_at: 0 },
+    { id: "two", role: "assistant", content: "Le voici : ![chat](/tmp/chat.png)", created_at: 0 },
+  ],
+};
+
+test("earlier messages are quoted in the next one, and come back when it is refused", async () => {
+  backend.get_session = () => TALK;
+  backend.preview_file = () => {
+    throw "illisible";
+  };
+  backend.send_message = () => {
+    throw "Quatre conversations génèrent déjà.";
+  };
+  const field = await opened();
+  const [first, second] = await screen.findAllByRole("button", { name: "Citer" });
+  fireEvent.click(first);
+  fireEvent.click(first);
+  fireEvent.click(second);
+  const quotes = () => screen.queryAllByRole("button", { name: "Retirer la citation" });
+  expect(quotes()).toHaveLength(2);
+  expect(document.activeElement).toBe(field);
+
+  // Erasing in the empty field takes the last one.
+  fireEvent.keyDown(field, { key: "Backspace" });
+  expect(quotes()).toHaveLength(1);
+
+  write(field, "En plus grand");
+  await screen.findByText("Quatre conversations génèrent déjà.");
+  expect(called("send_message")[0][1]).toMatchObject({
+    content: "En plus grand",
+    quotes: [{ id: "one", role: "user", text: "Dessine un chat" }],
+  });
+  await waitFor(() => expect(quotes()).toHaveLength(1));
+});
+
+test("a picture of the conversation is saved where the user says", async () => {
+  backend.get_session = () => TALK;
+  backend.preview_file = () => ({
+    name: "chat.png",
+    kind: "image",
+    content: "data:image/png;base64,AA==",
+  });
+  backend.save_copy = () => "/Users/moi/Images/chat.png";
+  await opened();
+  fireEvent.click(await screen.findByRole("button", { name: "Enregistrer l'image sous…" }));
+  expect(await screen.findByText("Image enregistrée : /Users/moi/Images/chat.png")).toBeTruthy();
+
+  fireEvent.contextMenu(screen.getByAltText("chat"), { clientX: 10, clientY: 10 });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Enregistrer sous…" }));
+  expect(screen.queryByRole("menu")).toBeNull();
+  await waitFor(() => expect(called("save_copy")).toHaveLength(2));
+  expect(called("save_copy")[1][1]).toEqual({ path: "/tmp/chat.png", sessionId: "a" });
 });

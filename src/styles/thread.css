@@ -47,6 +47,7 @@
 }
 
 .turn--user .turn__actions {
+  justify-content: flex-end;
   margin: 0;
 }
 
@@ -74,6 +75,7 @@
 
 .turn__actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--s1);
   margin: var(--s2) 0 0 calc(-1 * var(--s2));
   opacity: 0;
@@ -773,4 +775,81 @@ button.work__file:hover {
 
 .gauge__bar[data-high] span {
   background: var(--warn);
+}
+
+/* ----- Passages of earlier messages a message refers to */
+
+.quotes {
+  display: grid;
+  gap: var(--s1);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.composer__box .quotes {
+  max-height: 168px;
+  padding: var(--s3) var(--s3) 0;
+  overflow-y: auto;
+}
+
+.turn--user .quotes {
+  max-width: 80%;
+}
+
+.quote {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  min-width: 0;
+}
+
+.quote__body {
+  display: grid;
+  flex: 1;
+  align-content: center;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 var(--s3);
+  border: 0;
+  border-left: 2px solid var(--line-strong);
+  background: none;
+  color: var(--text-2);
+  font-size: var(--text-s);
+  line-height: 1.4;
+  text-align: left;
+}
+
+button.quote__body {
+  cursor: pointer;
+}
+
+button.quote__body:hover {
+  border-left-color: var(--text-2);
+  color: var(--text);
+}
+
+.quote__author {
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: 550;
+}
+
+.quote__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The message a quote led to. */
+.turn.is-found {
+  border-radius: var(--radius);
+  animation: found 1.6s var(--ease-out);
+}
+
+@keyframes found {
+  from {
+    background: var(--surface-strong);
+  }
 }

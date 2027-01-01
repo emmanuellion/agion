@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { Proof } from "../../lib/types";
+import type { Message, Proof } from "../../lib/types";
 import { createLiveFeed } from "../../lib/liveFeed";
 import { Thread } from "./Thread";
 
@@ -368,4 +368,48 @@ test("a message that called a skill shows it, and one that only names it does no
   expect(calls).toEqual(["/approfondir-prompt", "/pdf"]);
   expect(document.querySelector(".bubble")?.textContent).toBe("/approfondir-prompt mon idée");
   expect(screen.getByText("Skill « Approfondir » transmis à l'agent")).toBeTruthy();
+});
+
+test("what passes between two conversations is one exchange, and a message waits for its answer", () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  const tell = (id: string, content: string | null): Message => ({
+    id,
+    role: "tool",
+    content,
+    created_at: 0,
+    meta: { tool: "tell_session", args: { id: "b", message: "Qui prend App.tsx ?" } },
+  });
+  const open = vi.fn();
+  const at = (messages: Message[], calling: Message | null) => (
+    <Thread
+      sessionId="s"
+      messages={messages}
+      live={nothing}
+      running
+      activity={null}
+      calling={calling}
+      titleOf={(id) => (id === "b" ? "Refonte" : undefined)}
+      onOpenSession={open}
+      error={null}
+      empty={null}
+      onOpenPath={() => {}}
+      onRegenerate={() => {}}
+      onDismissError={() => {}}
+    />
+  );
+  const { rerender } = render(at([], tell("call", null)));
+  expect(screen.getByText("Attend sa réponse")).toBeTruthy();
+
+  const heard: Message = {
+    id: "h",
+    role: "user",
+    content: "(Agion) Message de la conversation « Refonte » (id b)\nMoi.",
+    created_at: 0,
+  };
+  rerender(at([tell("t", '{"ok":true,"result":{"sent":true,"answered":true}}'), heard], null));
+  expect(screen.getAllByRole("region", { name: "Échange entre conversations" })).toHaveLength(1);
+  expect(screen.getByText("Message envoyé, réponse reçue")).toBeTruthy();
+  expect(screen.getByText("Moi.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Refonte" }));
+  expect(open).toHaveBeenCalledWith("b");
 });

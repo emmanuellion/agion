@@ -1,6 +1,7 @@
 import {
   Fragment,
   memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -15,14 +16,16 @@ import {
   FileText,
   GitBranch,
   History,
+  Quote as QuoteIcon,
   Image as ImageIcon,
   RotateCw,
   Sparkles,
   Square,
   Volume2,
 } from "lucide-react";
-import type { Message } from "../../lib/types";
+import type { Message, Quote } from "../../lib/types";
 import { useLive, type LiveFeed, type LiveTurn } from "../../lib/liveFeed";
+import { quoteOf, selectedIn } from "../../lib/quotes";
 import { useCopy } from "../../hooks/useCopy";
 import { cn, formatMoment, plain } from "../../lib/format";
 import { findRanges, highlight } from "../../lib/find";
@@ -30,10 +33,14 @@ import type { VoiceNeed } from "../../lib/voiceNeeds";
 import { canSpeak, lacksVoice, speak, stopSpeaking, useSpeaking } from "../../lib/speech";
 import { FindBar } from "./FindBar";
 import { Markdown } from "./Markdown";
+import { showPicture } from "./Lightbox";
 import { ImageThumb } from "./Media";
+import { Quotes } from "./Quotes";
 import { Proofs } from "./Proofs";
 import { workOf, type Undo, type Work } from "../../lib/work";
 import { agentOf, inBackground, isAgentCall, toldByAgion, type SubAgent } from "../../lib/agents";
+import { crossingOf, sameExchange, type Crossing } from "../../lib/exchange";
+import { Exchange } from "./Exchange";
 import { AgentFleet } from "./AgentFleet";
 import { ToolGroup } from "./ToolRow";
 import { WorkCard } from "./WorkCard";
@@ -53,6 +60,7 @@ function Said({ text, call }: { text: string; call?: [number, number] }) {
 type Block =
   | { kind: "user" | "assistant"; key: string; message: Message }
   | { kind: "tools"; key: string; messages: Message[]; told?: boolean }
+  | { kind: "exchange"; key: string; crossings: Crossing[] }
   | { kind: "told"; key: string; text: string }
   | { kind: "agents"; key: string; agents: SubAgent[] }
   | { kind: "note"; key: string }
@@ -91,6 +99,14 @@ function toBlocks(messages: Message[], running: boolean, noted: number | null): 
   for (const [index, message] of messages.entries()) {
     if (message.role === "user" && index > 0 && !toldByAgion(message)) endWork(index);
     placeNote(message.created_at);
+    const crossing = crossingOf(message);
+    if (crossing) {
+      const last = blocks[blocks.length - 1];
+      if (last?.kind === "exchange" && sameExchange(last.crossings[0], crossing)) {
+        last.crossings.push(crossing);
+      } else blocks.push({ kind: "exchange", key: message.id, crossings: [crossing] });
+      continue;
+    }
     if (toldByAgion(message)) {
       // The same request goes on.
       blocks.push({ kind: "told", key: message.id, text: message.content ?? "" });
@@ -146,6 +162,11 @@ interface Props {
   /** The run waits for the user's approval. */
   waiting?: boolean;
   activity: string | null;
+  /** The message being sent to another conversation, whose answer is waited for. */
+  calling?: Message | null;
+  /** The title of another conversation, when it still exists. */
+  titleOf?: (id: string) => string | undefined;
+  onOpenSession?: (id: string) => void;
   error: string | null;
   empty: React.ReactNode;
   /** Shown among the messages, at the time it was asked for. The model never sees it. */
@@ -164,6 +185,8 @@ interface Props {
   onRewind?: (message: Message) => void;
   /** Opens a copy of what came before this message, with its text to change. */
   onBranch?: (message: Message) => void;
+  /** Refers to a message, or to the passage selected in it, in the next one. */
+  onQuote?: (quote: Quote) => void;
   onRegenerate: () => void;
   onDismissError: () => void;
 }
@@ -176,6 +199,9 @@ export function Thread({
   running,
   waiting = false,
   activity,
+  calling = null,
+  titleOf,
+  onOpenSession,
   error,
   empty,
   note = null,
@@ -188,6 +214,7 @@ export function Thread({
   onUndo = () => {},
   onRewind,
   onBranch,
+  onQuote,
   onRegenerate,
   onDismissError,
 }: Props) {
@@ -201,8 +228,8 @@ export function Thread({
     const kept = messages.filter(
       (message) => !live.includes(message.tool_call_id ?? "") || !inBackground(message),
     );
-    return toBlocks(kept, running, noted);
-  }, [messages, running, apart, noted]);
+    return toBlocks(running && calling ? [...kept, calling] : kept, running, noted);
+  }, [messages, running, apart, noted, calling]);
   const blocks = withLive(stored, messages, agents);
   // Only the end is drawn. The start holds still while the user reads higher up,
   // and catches up once they are back at the end.
@@ -344,6 +371,34 @@ export function Thread({
     const place = (findRanges(turn, words)[nth] ?? turn).getBoundingClientRect();
     moveTo(el, el.scrollTop + place.top - el.getBoundingClientRect().top - el.clientHeight / 3);
   }, [target, nth, words, asked]);
+  // Going to a message that was quoted: it is drawn first when it is further up.
+  const [going, setGoing] = useState<{ key: string } | null>(null);
+  const goTo = ({ id }: Quote) => {
+    const at = blocks.findIndex((block) => block.key === id);
+    if (at === -1) return;
+    stopGlide();
+    setPinned(false);
+    if (at < from.at) setFrom({ sessionId, at });
+    setGoing({ key: id });
+  };
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const turn = going && el?.querySelector(`[data-message="${CSS.escape(going.key)}"]`);
+    if (!el || !turn) return;
+    const top = turn.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    moveTo(el, el.scrollTop + top - el.clientHeight / 6);
+    turn.classList.add("is-found");
+    const timer = window.setTimeout(() => turn.classList.remove("is-found"), 1600);
+    return () => {
+      window.clearTimeout(timer);
+      turn.classList.remove("is-found");
+    };
+  }, [going]);
+  // Always the same function: finished answers are not drawn again for it.
+  const quoteRef = useRef(onQuote);
+  quoteRef.current = onQuote;
+  const quote = useCallback((quote: Quote) => quoteRef.current?.(quote), []);
+
   // The passages on screen are marked again when what is drawn changes.
   useEffect(() => {
     const el = scroller.current;
@@ -464,6 +519,18 @@ export function Thread({
               />
             );
           }
+          if (block.kind === "exchange") {
+            return (
+              <Exchange
+                key={block.key}
+                crossings={block.crossings}
+                fresh={running && index === blocks.length - 1}
+                titleOf={titleOf}
+                onOpen={onOpenSession}
+                onOpenPath={onOpenPath}
+              />
+            );
+          }
           if (block.kind === "told") {
             const [title, ...rest] = block.text.replace("(Agion) ", "").split("\n");
             return (
@@ -505,7 +572,11 @@ export function Thread({
                         <button
                           type="button"
                           className="attachment"
-                          onClick={() => onOpenPath(file.path)}
+                          onClick={() =>
+                            file.image
+                              ? showPicture({ path: file.path, sessionId, name: file.name })
+                              : onOpenPath(file.path)
+                          }
                           title={`Ouvrir ${file.name}`}
                         >
                           {file.image ? (
@@ -524,6 +595,11 @@ export function Thread({
                     ))}
                   </ul>
                 )}
+                <Quotes
+                  quotes={block.message.meta?.quotes ?? []}
+                  reachable={({ id }) => blocks.some((other) => other.key === id)}
+                  onOpen={goTo}
+                />
                 {block.message.content && (
                   <div className="bubble">
                     <Said text={block.message.content} call={block.message.meta?.skill_call} />
@@ -549,6 +625,9 @@ export function Thread({
                     </button>
                   )}
                   {block.message.content && <CopyText text={block.message.content} />}
+                  {block.message.content && onQuote && (
+                    <QuoteButton message={block.message} onQuote={quote} />
+                  )}
                   {onRewind && !running && (
                     <button
                       type="button"
@@ -581,6 +660,7 @@ export function Thread({
               message={block.message}
               onOpenPath={onOpenPath}
               onVoiceNeed={onVoiceNeed}
+              onQuote={onQuote && quote}
               onRegenerate={
                 block.key === lastAssistant && answered && !running ? onRegenerate : undefined
               }
@@ -786,16 +866,37 @@ function CopyText({ text }: { text: string }) {
   );
 }
 
+function QuoteButton({ message, onQuote }: { message: Message; onQuote: (quote: Quote) => void }) {
+  return (
+    <button
+      type="button"
+      className="ghost"
+      // The press must not undo the selection it is about.
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={(event) => {
+        const turn = event.currentTarget.closest("[data-message]");
+        onQuote(quoteOf(message, selectedIn(turn)));
+      }}
+      title="Citer ce message dans le prochain, ou seulement le passage sélectionné"
+    >
+      <QuoteIcon size={13} aria-hidden />
+      Citer
+    </button>
+  );
+}
+
 // Memoised so a streamed token does not re-parse the Markdown of finished answers.
 const AssistantTurn = memo(function AssistantTurn({
   message,
   onOpenPath,
   onVoiceNeed,
+  onQuote,
   onRegenerate,
 }: {
   message: Message;
   onOpenPath: (path: string) => void;
   onVoiceNeed?: (need: VoiceNeed) => void;
+  onQuote?: (quote: Quote) => void;
   onRegenerate?: () => void;
 }) {
   /** Why the answer cannot be read aloud, shown for a moment. */
@@ -822,6 +923,7 @@ const AssistantTurn = memo(function AssistantTurn({
       {content && (
         <div className={cn("turn__actions", onRegenerate && "is-pinned")}>
           <CopyText text={content} />
+          {onQuote && <QuoteButton message={message} onQuote={onQuote} />}
           {canSpeak() && (
             <button type="button" className="ghost" onClick={listen}>
               {reading ? <Square size={13} aria-hidden /> : <Volume2 size={13} aria-hidden />}

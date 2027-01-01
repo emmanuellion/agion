@@ -62,7 +62,7 @@ pub async fn start_comparison(
             state,
             session.id.clone(),
             Some(prompt.to_string()),
-            Vec::new(),
+            crate::sessions::Joined::default(),
             None,
         )
         .await

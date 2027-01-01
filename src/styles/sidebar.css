@@ -352,6 +352,15 @@ input.swatch::-webkit-color-swatch-wrapper {
   border-radius: 8px;
 }
 
+/* That of a picture opens where it was clicked, over everything. */
+.picture-menu {
+  position: fixed;
+  right: auto;
+  z-index: 70;
+  width: 200px;
+  transform-origin: top left;
+}
+
 /* Shortcut letter or submenu chevron, at the right of a row. */
 .menu__hint {
   flex: none;

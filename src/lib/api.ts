@@ -54,6 +54,7 @@ import type {
   VoiceResult,
   VoiceStatus,
   WorkspaceTreeEntry,
+  Quote,
 } from "./types";
 import { programUrl, type Program } from "./models";
 
@@ -263,8 +264,12 @@ export const api = {
 
   /** True when the conversation was generating: the message waits for its run's next step. */
   /** Gives the id of the message when it waits for the run in progress. */
-  sendMessage: (sessionId: string, content: string, attachments: Attachment[] = []) =>
-    invoke<string | null>("send_message", { sessionId, content, attachments }),
+  sendMessage: (
+    sessionId: string,
+    content: string,
+    attachments: Attachment[] = [],
+    quotes: Quote[] = [],
+  ) => invoke<string | null>("send_message", { sessionId, content, attachments, quotes }),
   /** Takes back a message the run did not read yet; false when it is too late. */
   withdrawMessage: (sessionId: string, messageId: string) =>
     invoke<boolean>("withdraw_message", { sessionId, messageId }),
@@ -281,6 +286,9 @@ export const api = {
   meaningRemove: () => invoke<void>("meaning_remove"),
   previewFile: (path: string, sessionId: string | null) =>
     invoke<FilePreview>("preview_file", { path, sessionId }),
+  /** Asks where to put a copy of a file. Its path, or null when the user gave up. */
+  saveCopy: (path: string, sessionId: string | null) =>
+    invoke<string | null>("save_copy", { path, sessionId }),
 
   /** Address of a page to show beside the conversation: one of its files, or a site it runs. */
   livePage: (page: string, sessionId: string | null) =>

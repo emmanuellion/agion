@@ -27,6 +27,41 @@ pub async fn pick_folder() -> Result<Option<String>, String> {
     Ok(picked.map(|path| path.to_string_lossy().to_string()))
 }
 
+/// Copies a file of a conversation where the user says. Gives the path of the
+/// copy, or None when the user closed the dialog.
+#[tauri::command]
+pub async fn save_copy(
+    state: tauri::State<'_, crate::state::AppState>,
+    path: String,
+    session_id: Option<String>,
+) -> Result<Option<String>, String> {
+    let from = super::files::readable(state.inner(), &path, session_id.as_deref()).await?;
+    let name = from
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    on_its_thread(move || {
+        let Some(to) = rfd::FileDialog::new().set_file_name(name).save_file() else {
+            return Ok(None);
+        };
+        copy_to(&from, &to)?;
+        Ok(Some(to.to_string_lossy().to_string()))
+    })
+    .await?
+}
+
+fn copy_to(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    // Copied onto itself, a file is emptied.
+    if let (Ok(from), Ok(to)) = (from.canonicalize(), to.canonicalize()) {
+        if from == to {
+            return Ok(());
+        }
+    }
+    std::fs::copy(from, to)
+        .map(|_| ())
+        .map_err(|error| format!("enregistrement impossible : {error}"))
+}
+
 /// Opens the file picker. `extensions` narrows it to a few kinds of files
 /// (empty: all of them), `multiple` lets the user pick several at once.
 #[tauri::command]
@@ -52,4 +87,22 @@ pub async fn pick_file(
         .into_iter()
         .map(|path| path.to_string_lossy().to_string())
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copy_to;
+
+    #[test]
+    fn a_copy_replaces_a_file_but_never_empties_its_own() {
+        let root = tempfile::tempdir().unwrap();
+        let (from, to) = (root.path().join("a.png"), root.path().join("b.png"));
+        std::fs::write(&from, b"image").unwrap();
+        std::fs::write(&to, b"une autre").unwrap();
+        copy_to(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"image");
+        copy_to(&from, &from).unwrap();
+        assert_eq!(std::fs::read(&from).unwrap(), b"image");
+        assert!(copy_to(&from, &root.path().join("absent/c.png")).is_err());
+    }
 }

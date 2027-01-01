@@ -91,64 +91,63 @@ impl<'a> Run<'a> {
         } else {
             Mode::SubAgent
         };
-        let mut cfg = self.cfg.clone();
-        if let Some(effort) = crate::tools::opt_str(args, "effort") {
-            cfg.agent.reasoning_effort = effort;
-        }
-        let mut client = self.client.clone();
-        if let Some(key) = crate::tools::opt_str(args, "model") {
-            let choice = self.models.iter().find(|choice| choice.key == key);
-            choice
-                .ok_or_else(|| format!("modèle inconnu : {key}"))?
-                .apply(&mut cfg);
-            client = match cfg
-                .model
-                .active()
-                .filter(|_| cfg.model.provider == ModelProvider::Api)
-            {
-                Some(profile) => ChatClient::for_profile(
-                    profile,
-                    client.http().clone(),
-                    self.data_dir,
-                    session_id,
-                )?,
-                None => self.host.local_client().await?,
-            };
-        }
-        // Under the conversation that started it, with its own model and effort.
-        let client = client.with_log(CallLog::new(&cfg, self.data_dir, session_id, "subagent"));
-        cfg.agent.max_steps = SUBAGENT_STEPS.min(cfg.max_steps());
-        // The local model's own count would win over the sub-agent cap too.
-        cfg.server.max_steps = cfg.agent.max_steps;
-        // The profile's own count would win over the sub-agent cap.
-        for profile in &mut cfg.model.profiles {
-            profile.max_steps = cfg.agent.max_steps;
-        }
+        let mut choice = match crate::tools::opt_str(args, "model") {
+            Some(key) => Some(
+                self.models
+                    .iter()
+                    .find(|choice| choice.key == key)
+                    .ok_or_else(|| format!("modèle inconnu : {key}"))?,
+            ),
+            None => None,
+        };
+        let mut sub_session = Session::new(None);
+        sub_session.messages.push(Message::user(task));
         let host = SubHost {
             parent: self.host,
             session_id: session_id.to_string(),
             call_id: call_id.to_string(),
             asks: mode == Mode::Worker,
         };
-        let mut sub_session = Session::new(None);
-        sub_session.messages.push(Message::user(task));
-        let mut run = Run::new(
-            &host,
-            &client,
-            &cfg,
-            self.data_dir,
-            self.resource_dir,
-            mode,
-            self.tools.mcp.clone(),
-        );
-        // Its changes are undone with the conversation's.
-        run.tools.session = session_id.to_string();
-        // What one read, another could send.
-        run.tools.ledger = self.tools.ledger.clone();
-        let usage = run
-            .drive(&mut sub_session)
-            .await
-            .map_err(|error| error.to_string())?;
+        // Services found used up on the way: the same model goes on elsewhere,
+        // from the last step, so that nothing is done twice.
+        let mut left: Vec<String> = Vec::new();
+        let cfg = loop {
+            let spent = choice.and_then(|choice| models::spent(self.cfg, choice));
+            let (used, said) = match (choice, spent) {
+                (Some(used), Some(said)) => (used, said),
+                _ => {
+                    let (cfg, outcome) = self
+                        .attempt(session_id, args, choice, mode, &host, &mut sub_session)
+                        .await?;
+                    match (outcome, choice) {
+                        (Ok(_), _) => break cfg,
+                        (Err(AgentError::Llm(error)), Some(choice)) if error.is_used_up() => {
+                            (choice, models::note_spent(self.cfg, choice, &error))
+                        }
+                        (Err(error), _) => return Err(error.to_string()),
+                    }
+                }
+            };
+            left.push(said);
+            choice = models::elsewhere(self.cfg, &self.models, used);
+            let Some(next) = choice else {
+                let free: Vec<&str> = models::free(self.cfg, &self.models, used)
+                    .iter()
+                    .map(|choice| choice.key.as_str())
+                    .collect();
+                let advice = if free.is_empty() {
+                    "Aucun autre modèle autorisé n'est disponible.".to_string()
+                } else {
+                    format!("Modèles encore disponibles : {}.", free.join(", "))
+                };
+                return Err(format!("{}. {advice}", left.join(" ; ")));
+            };
+            host.emit(AgentEvent::Activity {
+                session_id: session_id.to_string(),
+                text: format!("Service épuisé, suite avec {}", next.key),
+            });
+        };
+        let usage = sub_session.usage;
         // The model and the effort it really ran with: those of the conversation
         // when the call names none.
         let model = cfg
@@ -212,7 +211,70 @@ impl<'a> Run<'a> {
         if !files.is_empty() {
             value["changes"] = json!(files);
         }
+        if let Some(choice) = choice.filter(|_| !left.is_empty()) {
+            value["note"] = json!(format!("{}. Fait par {}.", left.join(" ; "), choice.key));
+        }
         Ok(value)
+    }
+
+    /// Runs the conversation of a sub-agent on a model, from where it stands.
+    /// Gives the settings it ran with, and how it ended.
+    async fn attempt(
+        &self,
+        session_id: &str,
+        args: &Value,
+        choice: Option<&models::Choice>,
+        mode: Mode,
+        host: &SubHost<'_>,
+        sub_session: &mut Session,
+    ) -> Result<(Config, Result<Usage, AgentError>), String> {
+        let mut cfg = self.cfg.clone();
+        if let Some(effort) = crate::tools::opt_str(args, "effort") {
+            cfg.agent.reasoning_effort = effort;
+        }
+        let mut client = self.client.clone();
+        if let Some(choice) = choice {
+            choice.apply(&mut cfg);
+            client = match cfg
+                .model
+                .active()
+                .filter(|_| cfg.model.provider == ModelProvider::Api)
+            {
+                Some(profile) => ChatClient::for_profile(
+                    profile,
+                    client.http().clone(),
+                    self.data_dir,
+                    session_id,
+                )?,
+                None => self.host.local_client().await?,
+            };
+        }
+        // Under the conversation that started it, with its own model and effort.
+        let client = client.with_log(CallLog::new(&cfg, self.data_dir, session_id, "subagent"));
+        cfg.agent.max_steps = SUBAGENT_STEPS.min(cfg.max_steps());
+        // The local model's own count would win over the sub-agent cap too.
+        cfg.server.max_steps = cfg.agent.max_steps;
+        // The profile's own count would win over the sub-agent cap.
+        for profile in &mut cfg.model.profiles {
+            profile.max_steps = cfg.agent.max_steps;
+        }
+        let mut run = Run::new(
+            host,
+            &client,
+            &cfg,
+            self.data_dir,
+            self.resource_dir,
+            mode,
+            self.tools.mcp.clone(),
+        );
+        // Its changes are undone with the conversation's.
+        run.tools.session = session_id.to_string();
+        // What one read, another could send.
+        run.tools.ledger = self.tools.ledger.clone();
+        run.spare =
+            choice.is_some_and(|choice| !models::free(self.cfg, &self.models, choice).is_empty());
+        let outcome = run.drive(sub_session).await;
+        Ok((cfg, outcome))
     }
 }
 

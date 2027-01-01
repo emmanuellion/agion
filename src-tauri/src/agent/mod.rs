@@ -346,6 +346,8 @@ struct Run<'a> {
     sent: Vec<Value>,
     /// Models a sub-agent may run on; empty when there is no choice.
     models: Vec<models::Choice>,
+    /// Another model can take over at once: a used up quota is not waited for.
+    spare: bool,
     system: String,
     /// Tokens available for the prompt once the answer is reserved.
     budget: usize,
@@ -426,6 +428,7 @@ impl<'a> Run<'a> {
             definitions,
             sent,
             models: Vec::new(),
+            spare: false,
             system,
             budget,
             max_tokens,
@@ -1058,6 +1061,14 @@ async fn tell_agent(host: &dyn AgentHost, session: &mut Session, text: &str) {
 
 /// What is shown while a used up quota comes back. `end` in epoch seconds.
 pub(crate) fn resumes_at(end: i64) -> String {
+    format!(
+        "Limite d'utilisation atteinte, reprise automatique {}",
+        moment(end)
+    )
+}
+
+/// « à 14:05 », with the day when it is not today. `end` in epoch seconds.
+fn moment(end: i64) -> String {
     let end = jiff::Timestamp::from_second(end)
         .unwrap_or_default()
         .to_zoned(jiff::tz::TimeZone::system());
@@ -1066,10 +1077,7 @@ pub(crate) fn resumes_at(end: i64) -> String {
     } else {
         "le %d/%m "
     };
-    format!(
-        "Limite d'utilisation atteinte, reprise automatique {}",
-        end.strftime(&format!("{day}à %H:%M"))
-    )
+    end.strftime(&format!("{day}à %H:%M")).to_string()
 }
 
 #[cfg(test)]

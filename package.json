@@ -1,7 +1,7 @@
 {
   "name": "agion",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.10.1",
   "type": "module",
   "description": "Agent de code et de bureau qui montre la preuve de ce qu'il dit",
   "scripts": {

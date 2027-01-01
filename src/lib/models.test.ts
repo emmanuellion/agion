@@ -62,26 +62,30 @@ test("a model is kept from the sub-agents, and a reseller only offers what was p
   const [, small] = modelGroups(config, probe(3), []);
   expect(subagentAllowed(config, small, "opus")).toBe(true);
   const rules = setSubagentsAllowed(config, small, ["opus"], false);
-  expect(rules).toEqual([{ profile: "p", model: "opus", allowed: false }]);
+  // The others keep what the screen shows, even once the list is too long for the default.
+  expect(rules).toHaveLength(4);
   const banned = { ...config, agent: { ...config.agent, subagent_models: rules } };
   expect(subagentAllowed(banned, small, "opus")).toBe(false);
-  expect(setSubagentsAllowed(banned, small, ["opus"], true)).toEqual([]);
+  const [, grown] = modelGroups(banned, probe(200), []);
+  expect(["opus", "m1", "m150"].map((name) => subagentAllowed(banned, grown, name))).toEqual([
+    false,
+    true,
+    false,
+  ]);
 
   const [, reseller] = modelGroups(config, probe(200), []);
   expect(subagentAllowed(config, reseller, "opus")).toBe(true);
   expect(subagentAllowed(config, reseller, "m1")).toBe(false);
-  expect(setSubagentsAllowed(config, reseller, ["m1"], true)).toHaveLength(1);
+  const one = setSubagentsAllowed(config, reseller, ["m1"], true);
+  expect(one.filter((rule) => rule.allowed).map((rule) => rule.model)).toEqual(["opus", "m1"]);
   // All at once, then none: the rules of another connection stay.
   const other = { profile: "q", model: "m1", allowed: false };
   const all = reseller.models.map((item) => item.model);
   const start = { ...config, agent: { ...config.agent, subagent_models: [other] } };
   const everything = setSubagentsAllowed(start, reseller, all, true);
-  // The one allowed by default needs no rule.
-  expect(everything).toHaveLength(1 + 200);
   const full = { ...config, agent: { ...config.agent, subagent_models: everything } };
   expect(all.every((model) => subagentAllowed(full, reseller, model))).toBe(true);
-  expect(setSubagentsAllowed(full, reseller, all, false)).toEqual([
-    other,
-    { profile: "p", model: "opus", allowed: false },
-  ]);
+  const nothing = setSubagentsAllowed(full, reseller, all, false);
+  expect(nothing[0]).toEqual(other);
+  expect(nothing.some((rule) => rule.allowed)).toBe(false);
 });

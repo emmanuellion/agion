@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from "react";
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import type { Config } from "../../lib/types";
 import { cn } from "../../lib/format";
@@ -146,17 +146,22 @@ export function LinesField({
 export function Fold({
   title,
   count,
-  open,
+  open = false,
+  search = "",
   children,
 }: {
   title: ReactNode;
   count: string;
   /** Opens it, for a search that found something inside. */
   open?: boolean;
+  /** That search: each new one opens it again, even closed by hand meanwhile. */
+  search?: string;
   children: ReactNode;
 }) {
+  const [shown, setShown] = useState(open);
+  useEffect(() => setShown(open), [open, search]);
   return (
-    <details open={open || undefined}>
+    <details open={shown} onToggle={(event) => setShown(event.currentTarget.open)}>
       <summary>
         <ChevronRight size={15} aria-hidden />
         <span className="folds__name" title={typeof title === "string" ? title : undefined}>

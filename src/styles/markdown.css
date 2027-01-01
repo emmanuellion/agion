@@ -131,8 +131,50 @@
   background: none;
 }
 
-button.media {
+.media--picture {
+  position: relative;
+  width: fit-content;
+}
+
+.media__open {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
   cursor: zoom-in;
+}
+
+/* Over the corner of the picture, so raised from it whatever its colours. */
+.media__save {
+  position: absolute;
+  top: var(--s2);
+  right: var(--s2);
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+  color: var(--text);
+  opacity: 0;
+  transition: opacity var(--dur-fast);
+}
+
+.media__save:hover {
+  background: var(--surface);
+}
+
+.media--picture:hover .media__save,
+.media__save:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .media__save {
+    opacity: 1;
+  }
 }
 
 .media img,

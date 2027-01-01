@@ -45,6 +45,7 @@ import { formatTokens } from "../../lib/usage";
 import { useEvery } from "../../hooks/useEvery";
 import { Menu, type MenuItem } from "../ui/Menu";
 import { FileLook } from "./FileLook";
+import { showPicture } from "./Lightbox";
 import { ImageThumb } from "./Media";
 
 const APPROVALS: Array<MenuItem<ApprovalMode> & { short: string }> = [
@@ -184,7 +185,7 @@ export function Attachments({
   /** Opens a file with its own application. */
   onOpenPath: (path: string) => void;
 }) {
-  /** The file shown in large. */
+  /** The file shown in large. A picture has its own way. */
   const [look, setLook] = useState<Attachment | null>(null);
   if (files.length === 0) return null;
   return (
@@ -194,7 +195,11 @@ export function Attachments({
           <button
             type="button"
             className="attachment__look"
-            onClick={() => setLook(file)}
+            onClick={() =>
+              file.image
+                ? showPicture({ path: file.path, sessionId: sessionId ?? null, name: file.name })
+                : setLook(file)
+            }
             aria-label={`Voir ${file.name} en grand`}
             title={file.path}
           >

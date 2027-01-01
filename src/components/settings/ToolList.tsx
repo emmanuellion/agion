@@ -113,6 +113,7 @@ export function ToolList({ draft, update }: TabProps) {
               title={title}
               count={`${offered(all)} sur ${all.length}`}
               open={query.trim() !== ""}
+              search={query.trim()}
             >
               <div className="folds__list" role="group" aria-label={title}>
                 {members.map((tool) => (

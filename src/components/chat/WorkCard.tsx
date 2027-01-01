@@ -1,5 +1,8 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { AppWindow, Check, FileText, Undo2 } from "lucide-react";
+import { showPicture } from "./Lightbox";
+import { pictureFile } from "./PictureMenu";
+import { MediaSession } from "./Media";
 import { api } from "../../lib/api";
 import { cn, plural } from "../../lib/format";
 import { told } from "../../lib/i18n";
@@ -97,7 +100,7 @@ export function WorkCard({
               label={picture.label ? told(picture.label) : "Aperçu"}
               load={() => api.readPreview(picture.path)}
               path={picture.path}
-              onOpen={onOpenPath}
+              opens
             />
           ))}
           {images.slice(0, 4).map(({ path }) => (
@@ -110,7 +113,7 @@ export function WorkCard({
                   .then((file) => (file.kind === "image" ? file.content : null))
               }
               path={path}
-              onOpen={onOpenPath}
+              opens
             />
           ))}
         </div>
@@ -184,14 +187,15 @@ export function Thumb({
   label,
   path,
   load,
-  onOpen,
+  opens = false,
 }: {
   label: string;
   path: string;
   load: () => Promise<string | null>;
-  /** Not given inside something that is clicked as a whole. */
-  onOpen?: (path: string) => void;
+  /** Shown in large on a click. Not inside something that is clicked as a whole. */
+  opens?: boolean;
 }) {
+  const sessionId = useContext(MediaSession);
   const [image, setImage] = useState<string | null | undefined>();
   useEffect(() => {
     let current = true;
@@ -206,10 +210,17 @@ export function Thumb({
   }, [path]);
 
   if (image === null) return null;
-  const picture = image ? <img src={image} alt={onOpen ? label : ""} /> : null;
-  if (!onOpen) return <span className="thumb">{picture}</span>;
+  const picture = image ? (
+    <img src={image} alt={opens ? label : ""} {...pictureFile(path, sessionId)} />
+  ) : null;
+  if (!opens || !image) return <span className="thumb">{picture}</span>;
   return (
-    <button type="button" className="thumb" title={`Ouvrir ${label}`} onClick={() => onOpen(path)}>
+    <button
+      type="button"
+      className="thumb"
+      title={`Ouvrir ${label}`}
+      onClick={() => showPicture({ path, sessionId, name: label, src: image })}
+    >
       {picture}
     </button>
   );

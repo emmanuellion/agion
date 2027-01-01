@@ -345,9 +345,11 @@ test("a provider brings all of its models, and a switch only says what the sub-a
   expect(screen.getAllByRole("switch", { name: /pour les subagents/ })).toHaveLength(3);
   const before = allow.checked;
   fireEvent.click(allow);
-  expect(config.agent.subagent_models).toEqual([
-    { profile: provider().id, model: "voit", allowed: !before },
-  ]);
+  expect(config.agent.subagent_models).toContainEqual({
+    profile: provider().id,
+    model: "voit",
+    allowed: !before,
+  });
   expect(provider()).toMatchObject({ model: "petit", models: [] });
 
   // All at once, or only what a search found.
@@ -358,10 +360,12 @@ test("a provider brings all of its models, and a switch only says what the sub-a
   fireEvent.click(screen.getByRole("button", { name: "Tout retirer" }));
   expect(allowed()).toEqual([false, false, false]);
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "voit" } });
-  fireEvent.click(screen.getByRole("button", { name: "Autoriser les résultats" }));
+  // A single result has its own switch: no button for all.
+  expect(screen.queryByRole("button", { name: "Autoriser les résultats" })).toBeNull();
+  fireEvent.click(screen.getByRole("switch", { name: /^voit / }));
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "" } });
   expect(allowed()).toEqual([false, true, false]);
-  expect(screen.getByText("1 sur 3 autorisé pour les subagents")).toBeTruthy();
+  expect(screen.getByText("1 sur 3 pour les subagents")).toBeTruthy();
 
   // A model missing from the list is added by its name.
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "cache" } });
@@ -369,6 +373,65 @@ test("a provider brings all of its models, and a switch only says what the sub-a
   expect(provider().models?.map((item) => item.name)).toEqual(["cache"]);
   fireEvent.click(screen.getByRole("button", { name: "Retirer cache" }));
   expect(provider().models?.map((item) => item.name)).toEqual([]);
+});
+
+test("the page of a provider tells the model in use, the absent ones, and keeps a context once typed", async () => {
+  vi.mocked(api.testApiConnection).mockResolvedValue({
+    models: ["petit", "grok"],
+    context_windows: { petit: 64_000 },
+    text_only: [],
+    messages_only: [],
+    responses_only: ["grok"],
+    left_out: ["embed-1"],
+    latency_ms: 1,
+  } as unknown as ApiProbe);
+  const reseller = {
+    ...deepseek,
+    base_url: "https://openrouter.ai/api/v1",
+    model: "petit",
+    context_window: 64_000,
+    models: [],
+  };
+  const saved = { config: draft };
+  function Stateful() {
+    const [state, setState] = useState({
+      ...draft,
+      model: { ...draft.model, profiles: [reseller] },
+    } as unknown as Config);
+    saved.config = state;
+    return (
+      <ModelsTab
+        providers
+        draft={state}
+        update={setState}
+        expert
+        models={[]}
+        onRefreshModels={async () => {}}
+        onOpenServer={() => {}}
+      />
+    );
+  }
+  render(<Stateful />);
+  openPage();
+  const field = await screen.findByLabelText<HTMLInputElement>(/^Context window de petit/);
+  const row = field.closest("li")!;
+  expect(row.textContent).toContain("Choisi pour les nouvelles conversations");
+  expect(screen.getByText(/^Absents.*embed-1/)).toBeTruthy();
+
+  // Nothing is saved on the way, and typing there does not press the switch of the line.
+  fireEvent.change(field, { target: { value: "20" } });
+  expect(saved.config.model.profiles[0].context_window).toBe(64_000);
+  fireEvent.change(field, { target: { value: "200000" } });
+  fireEvent.blur(field);
+  expect(saved.config.model.profiles[0].context_window).toBe(200_000);
+  expect(saved.config.agent.subagent_models).toEqual([]);
+  // The name of the line presses it.
+  fireEvent.click(screen.getByText("grok"));
+  expect(saved.config.agent.subagent_models).toContainEqual({
+    profile: "p1",
+    model: "grok",
+    allowed: false,
+  });
 });
 
 test("a provider whose list cannot be read says so, and still takes a model by name", async () => {

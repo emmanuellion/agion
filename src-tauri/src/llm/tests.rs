@@ -373,6 +373,10 @@ fn every_service_is_told_how_to_find_the_conversation_in_its_cache() {
         sticky("https://ai-gateway.vercel.sh/v1", "x-session-affinity").as_deref(),
         Some("conv-1")
     );
+    assert_eq!(
+        sticky("https://opencode.ai/inference/go/v1", "x-opencode-session").as_deref(),
+        Some("conv-1")
+    );
     assert_eq!(sticky("https://api.openai.com/v1", "x-session-id"), None);
 
     // A server of this computer finds its prefix by itself.
@@ -1096,4 +1100,35 @@ async fn a_ping_tells_a_good_key_from_a_bad_one() {
     assert!(client.ping().await.is_err());
     assert!(client.ping().await.is_ok());
     assert!(client.ping().await.is_err());
+}
+
+#[test]
+fn a_used_up_plan_is_told_from_a_busy_service() {
+    let refused = |status, body: &str, retry_after| LlmError::Api {
+        status,
+        body: body.into(),
+        retry_after,
+    };
+    let weekly = refused(
+        429,
+        r#"{"message":"You've reached your weekly usage limit for your plan. Your limit resets at 2999-01-05T22:07:13.075Z.","code":"RATE_LIMITED"}"#,
+        None,
+    );
+    assert!(weekly.is_used_up());
+    assert_eq!(weekly.retries(), 0);
+    let date: jiff::Timestamp = "2999-01-05T22:07:13Z".parse().unwrap();
+    assert_eq!(weekly.back_at(), Some(date.as_second()));
+
+    let unpaid = refused(402, "Your balance is empty", None);
+    assert!(unpaid.is_used_up() && unpaid.back_at().is_none());
+    assert!(refused(429, "", Some(3600)).is_used_up());
+
+    for busy in [
+        refused(429, "Too many requests", None),
+        refused(429, "usage limit per minute", Some(20)),
+        refused(503, "usage limit", None),
+    ] {
+        assert!(!busy.is_used_up(), "{busy}");
+        assert_eq!(busy.retries(), 5);
+    }
 }

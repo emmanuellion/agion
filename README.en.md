@@ -6,7 +6,7 @@
 
 **The desktop AI agent that shows its evidence, with the model of your choice: on your computer, through an API, or with Claude Code, Codex and other agents.**
 
-[![Version](https://img.shields.io/badge/version-0.6.0-orange)](https://github.com/emmanuellion/agion/releases/latest)
+[![Version](https://img.shields.io/badge/version-0.10.1-orange)](https://github.com/emmanuellion/agion/releases/latest)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS-lightgrey)](#download)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB)](https://tauri.app)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
