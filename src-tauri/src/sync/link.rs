@@ -34,6 +34,21 @@ fn private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     options.open(path)?.write_all(data)
 }
 
+/// Removes the copies of the key that a brutal end left. At startup only.
+pub fn sweep(data_dir: &Path) {
+    for entry in std::fs::read_dir(folder(data_dir))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("lent-") || name.starts_with("new-") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn program(name: &str) -> Command {
     let mut command = Command::new(name);
     command.env_remove("SSH_AUTH_SOCK").kill_on_drop(true);
@@ -193,4 +208,31 @@ pub async fn fingerprint(data_dir: &Path, cfg: &SyncConfig) -> Option<String> {
         .split_whitespace()
         .find(|word| word.starts_with("SHA256:"))
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn copies_of_the_key_left_behind_go_and_the_key_stays() {
+        let data = tempfile::tempdir().unwrap();
+        let folder = super::folder(data.path());
+        std::fs::create_dir(&folder).unwrap();
+        for name in [
+            "lent-a",
+            "new-b",
+            "new-b.pub",
+            "key",
+            "key.pub",
+            "state.json",
+        ] {
+            std::fs::write(folder.join(name), "x").unwrap();
+        }
+        super::sweep(data.path());
+        let mut left: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["key", "key.pub", "state.json"]);
+    }
 }

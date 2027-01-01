@@ -33,12 +33,18 @@ pub async fn open_passage(
         return Err("Cette conversation n'existe plus.".into());
     }
     let key = state.config.read().await.passage.key.clone();
+    let id = session_id.clone();
     let open = tokio::task::spawn_blocking(move || {
         let key = crate::config::expand_tilde(&key);
-        passage::open(&key, &session_id, minutes, &passphrase)
+        passage::open(&key, &id, minutes, &passphrase)
     })
     .await
     .map_err(|error| error.to_string())??;
+    // Removed while the key was being loaded.
+    if !state.sessions.read().await.contains_key(&session_id) {
+        let _ = tokio::task::spawn_blocking(passage::close).await;
+        return Err("Cette conversation n'existe plus.".into());
+    }
     let told = tell(&app, &state).await?;
     tauri::async_runtime::spawn(async move {
         // By the clock of the wall, looked at often: the computer may have slept.

@@ -1106,6 +1106,8 @@
   "la clé ne se charge pas : {0}": "the key does not load: {0}",
   "La clé ne s'ouvre pas. Vérifie la phrase de passe.": "The key does not open. Check the passphrase.",
   "ssh-add ne répond pas.": "ssh-add does not answer.",
+  "Le pont a été fermé pendant son ouverture.": "The bridge was closed while it was opening.",
+  "« {0} » ne se lit pas : {1}": "“{0}” cannot be read: {1}",
   "La durée va de 1 à {0} minutes.": "The duration goes from 1 to {0} minutes.",
   "La clé {0} n'existe pas.": "The key {0} does not exist.",
   "Cette clé n'a pas de phrase de passe : elle est utilisable sans le pont. Protège-la d'abord.": "This key has no passphrase: it can be used without the bridge. Protect it first.",

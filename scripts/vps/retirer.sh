@@ -61,6 +61,9 @@ fi
 (( DRY_RUN )) || command -v sshd >/dev/null 2>&1 || die "sshd est absent"
 
 # Single-key removal: rewrite the key file, keep the account and the drop-in.
+if [[ -n "$DEVICE" ]] && (( ERASE )); then
+  die "--cle retire un seul ordinateur : lance --effacer-les-sessions à part"
+fi
 if [[ -n "$DEVICE" ]]; then
   [[ "$DEVICE" != *" "* && -n "$DEVICE" ]] || die "nom d'ordinateur invalide"
   [[ -f "$KEYS_FILE" ]] || die "${KEYS_FILE} est absent"

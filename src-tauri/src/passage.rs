@@ -62,6 +62,7 @@ mod system {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -85,6 +86,8 @@ read -r _
 "#;
 
     static NOW: Mutex<Option<(Open, Agent)>> = Mutex::new(None);
+    /// Times it was closed: an opening under way then does not end open.
+    static CLOSED: AtomicU64 = AtomicU64::new(0);
 
     impl Agent {
         fn start() -> Result<Self, String> {
@@ -224,6 +227,7 @@ read -r _
         if !(1..=LONGEST).contains(&minutes) {
             return Err(format!("La durée va de 1 à {LONGEST} minutes."));
         }
+        let closed = CLOSED.load(Ordering::SeqCst);
         let state = key_state(key);
         if !state.found {
             return Err(format!("La clé {} n'existe pas.", key.display()));
@@ -241,13 +245,19 @@ read -r _
             session_id: session_id.into(),
             until: now_ms() + seconds as i64 * 1000,
         };
-        *NOW.held() = Some((open.clone(), agent));
+        let mut now = NOW.held();
+        if CLOSED.load(Ordering::SeqCst) != closed {
+            return Err("Le pont a été fermé pendant son ouverture.".into());
+        }
+        *now = Some((open.clone(), agent));
         Ok(open)
     }
 
     /// The agent ends, and the key with it. False when nothing was open.
     pub fn close() -> bool {
-        NOW.held().take().is_some()
+        let mut now = NOW.held();
+        CLOSED.fetch_add(1, Ordering::SeqCst);
+        now.take().is_some()
     }
 
     /// Blocks for up to a few seconds.
@@ -351,6 +361,15 @@ read -r _
             let (_, socket) = super::super::environment("a").unwrap();
             assert!(close() && !close());
             assert!(!socket.parent().unwrap().exists());
+
+            // Closed while it opens: it does not end open.
+            let opening = std::thread::spawn(move || open(&key, "a", 5, "une phrase à moi"));
+            while !opening.is_finished() {
+                close();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(opening.join().unwrap().is_err());
+            assert_eq!(opened(), None);
         }
 
         #[test]

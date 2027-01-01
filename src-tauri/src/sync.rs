@@ -292,6 +292,7 @@ impl Syncer {
 
     /// Learnt at startup: the interface asks before anything else is read.
     pub fn open(&self, data_dir: &Path) {
+        link::sweep(data_dir);
         if link::folder(data_dir).join("state.json").is_file() {
             self.registry(data_dir, |_| ());
         }
@@ -570,10 +571,17 @@ impl Syncer {
         let mut files = Vec::new();
         let mut from: HashMap<String, Joined> = HashMap::new();
         for file in packed.files {
-            // Gone since: as if it had not been there.
-            if let Ok(blob) = self.blob(&file).await {
-                from.insert(blob.sha.clone(), file);
-                files.push(blob);
+            match self.blob(&file).await {
+                Ok(blob) => {
+                    from.insert(blob.sha.clone(), file);
+                    files.push(blob);
+                }
+                // There, but unreadable: sent without it, it would never follow.
+                Err(error) if file.path.exists() => {
+                    return Err(other(format!("« {} » ne se lit pas : {error}", file.name)));
+                }
+                // Gone since: as if it had not been there.
+                Err(_) => {}
             }
         }
         let parts: HashMap<String, Vec<u8>> = {
