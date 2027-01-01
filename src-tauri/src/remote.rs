@@ -33,11 +33,14 @@ const PORT: u16 = 18791;
 const KEY_HEADER: &str = "x-agion-key";
 /// Asks the interface to show a sign-in page: there is no browser here.
 const SIGN_IN: &str = "agion://sign-in";
-const EVENTS: [&str; 6] = [
+const EVENTS: [&str; 9] = [
     "agion://agent",
     "agion://config",
+    "agion://passage",
     "agion://server",
+    "agion://sessions",
     "agion://starter",
+    "agion://sync",
     "agion://task",
     SIGN_IN,
 ];

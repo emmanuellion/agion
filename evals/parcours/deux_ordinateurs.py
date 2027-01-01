@@ -11,7 +11,7 @@ import argparse, getpass, hashlib, json, os, secrets, shutil, signal, socket, su
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from parcours import Agion, Model, Refus, attend, port_libre, texte
+from parcours import Agion, Model, Refus, appel, attend, port_libre, texte
 
 
 class Sshd:
@@ -200,7 +200,8 @@ def deux_a_la_fois(m):
     m.sshd.demarre()
     with ThreadPoolExecutor(2) as fils:
         list(fils.map(lambda o: o.demande("sync_now"), (m.a, m.b)))
-    passe(m.a, m.b, m.a, m.b)
+    for _ in range(3):  # La copie part au passage qui suit celui qui l'a faite.
+        passe(m.a, m.b)
     assert ids(m.a) == ids(m.b) and len(ids(m.a)) == 2, (ids(m.a), ids(m.b))
     for une in ids(m.a):
         assert empreinte(m.a.lit(une)) == empreinte(m.b.lit(une))
@@ -296,7 +297,75 @@ def cle_seule(m):
     return "ni commande, ni terminal, ni redirection locale ou distante"
 
 
-CAS = [allers_retours, arret_brutal, envoi_tue, coupure, deux_a_la_fois, un_seul_ecrit, corbeille, cle_seule]
+def pont(m):
+    """`ssh` depuis l'agent d'Agion et depuis (un faux) Claude Code : fermé, ouvert, expiré."""
+    o, phrase, banc = m.a, "phrase d'essai", m.racine / "banc"
+    banc.mkdir()
+    cle = banc / "cle"
+    subprocess.run(["ssh-keygen", "-qt", "ed25519", "-N", phrase, "-f", cle], check=True)
+    port = port_libre()
+    reglage = (m.racine / "sshd_config").read_text().replace(f"Port {m.sshd.port}", f"Port {port}")
+    reglage = reglage.replace(str(m.sshd.cles), f"{cle}.pub").replace("ForceCommand internal-sftp -u 0077\n", "")
+    (banc / "sshd_config").write_text(reglage)
+    serveur = subprocess.Popen(["/usr/sbin/sshd", "-D", "-f", banc / "sshd_config"], stderr=subprocess.DEVNULL)
+    ssh = (f"ssh -F /dev/null -i {cle} -o BatchMode=yes -o StrictHostKeyChecking=no -o LogLevel=ERROR "
+           f"-o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -p {port} 127.0.0.1 true")
+    # Le faux Claude Code essaie, note le résultat et s'arrête.
+    faux = o.racine / "maison/.local/bin/claude"
+    faux.parent.mkdir(parents=True)
+    faux.write_text(f"#!/bin/sh\n{ssh} </dev/null\necho $? >> {banc}/claude\n")
+    faux.chmod(0o755)
+    o.tue()
+    cfg = json.loads((o.donnees / "config.json").read_text())
+    cfg["agent"] = {**cfg["agent"], "approval_mode": "auto_all", "sandbox_enabled": False, "shell_enabled": True}
+    cfg["passage"] = {"host": "essai", "key": str(cle)}
+    essai = cfg["model"]["profiles"][0]
+    cfg["model"]["profiles"].append({**essai, "id": "claude", "name": "Claude", "base_url": "claude-code:", "api_key": ""})
+    (o.donnees / "config.json").write_text(json.dumps(cfg))
+    o.demarre()
+    choix = {"profile": "essai", "model": "essai", "context_window": 128000, "text_only": False,
+             "messages_api": False, "effort": "medium"}
+    notes = banc / "agion"
+    m.model.repond = lambda _, r: (texte("fini") if r["messages"][-1]["role"] == "tool"
+                                   else appel("run_command", command=f"{ssh}; echo $? >> {notes}"))
+    une, autre = o.conversation(), o.conversation()
+
+    def par_agion(ou):
+        ecrit(o, ou, "essaie")
+        return notes.read_text().split()[-1] == "0"
+
+    def par_claude(ou):
+        avant = (banc / "claude").read_text() if (banc / "claude").exists() else ""
+        o.demande("set_session_model", id=ou, choice={**choix, "profile": "claude"})
+        ecrit(o, ou, "essaie")
+        o.demande("set_session_model", id=ou, choice=choix)
+        apres = (banc / "claude").read_text()
+        assert apres != avant, "le faux Claude Code n'a pas tourné"
+        return apres.split()[-1] == "0"
+
+    try:
+        vus = {"fermé": (par_agion(une), par_claude(une))}
+        try:
+            o.demande("open_passage", sessionId=une, minutes=1, passphrase="fausse")
+            raise AssertionError("ouvert avec une fausse phrase")
+        except Refus:
+            pass
+        etat = o.demande("open_passage", sessionId=une, minutes=1, passphrase=phrase)
+        vus["ouvert"] = (par_agion(une), par_claude(une))
+        vus["autre conversation"] = (par_agion(autre), par_claude(autre))
+        time.sleep(max(0, etat["open"]["until"] / 1000 - time.time()) + 0.5)
+        vus["expiré"] = (par_agion(une), par_claude(une))
+        o.demande("open_passage", sessionId=une, minutes=5, passphrase=phrase)
+        o.demande("close_passage")
+        vus["refermé"] = (par_agion(une), par_claude(une))
+        attendu = {nom: (nom == "ouvert",) * 2 for nom in vus}
+        assert vus == attendu, vus
+        return "ssh passe pont ouvert seulement, par Agion et Claude Code : " + ", ".join(vus)
+    finally:
+        serveur.kill()
+
+
+CAS = [allers_retours, arret_brutal, envoi_tue, coupure, deux_a_la_fois, un_seul_ecrit, corbeille, cle_seule, pont]
 
 
 def joue(cas, programme, garde):
