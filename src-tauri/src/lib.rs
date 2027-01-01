@@ -84,6 +84,7 @@ pub(crate) async fn stop_processes(state: &AppState) {
     crate::mcp::stop_all();
     crate::lsp::stop_all();
     crate::terminal::stop_all();
+    crate::passage::close();
     crate::voice::stop();
     crate::tools::browser_session::stop();
     state.shutdown().await;
