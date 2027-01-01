@@ -4,6 +4,26 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ## [Unreleased]
 
+### Ajouté
+
+- Réglages > Serveur : les conversations, leurs pièces jointes et leurs images sont gardées sur un
+  serveur, et se continuent depuis un autre ordinateur. Un seul écrit à la fois ; si deux ont écrit
+  hors ligne, les deux versions restent. Une conversation supprimée reste 30 jours dans la corbeille.
+  La page montre aussi la place prise, au total et par conversation.
+- Un pont vers le serveur, fermé de base : ouvert pour une conversation et une durée, il reste visible
+  en haut de l'écran et se ferme en un clic.
+- Une longue conversation venue d'un autre ordinateur propose d'être compactée avant le premier
+  message, avec les tokens de chaque choix.
+
+### Modifié
+
+- Les bancs d'essai du serveur sont dans un projet à part.
+
+### Corrigé
+
+- Un message en attente n'est plus perdu quand Agion s'arrête brutalement.
+- Un dossier de projet absent de cet ordinateur est dit avant l'envoi.
+
 ### Retiré
 
 - L'accès à Agion depuis un téléphone : la page, son QR code et ses réglages. Les réglages
