@@ -15,6 +15,7 @@ fn a_file_with_keys_is_known_by_its_name() {
         "a/server.pem",
         ".npmrc",
         "/Users/a/Library/Messages/chat.db",
+        "/Users/a/Library/Application Support/com.agion.app/sync/key",
         "Login Data",
     ] {
         assert!(holds_keys(Path::new(path)), "{path}");

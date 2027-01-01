@@ -5,8 +5,7 @@ use tauri::State;
 
 use crate::config::SyncConfig;
 use crate::state::AppState;
-use crate::sync::Status;
-use crate::AppHandle;
+use crate::sync::{Room, Status};
 
 /// Outcome of the connection test, with settings that may not be saved yet.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -20,28 +19,6 @@ pub struct Test {
     pub total: u64,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct Kept {
-    /// For a conversation in the trash: what `sync_restore` takes.
-    pub id: String,
-    pub title: String,
-    pub size: u64,
-    /// The computer that wrote it last.
-    pub device: String,
-    /// Written, or removed when in the trash. In milliseconds.
-    pub at: i64,
-}
-
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct Room {
-    pub used: u64,
-    pub free: u64,
-    pub total: u64,
-    /// The largest first.
-    pub sessions: Vec<Kept>,
-    pub trash: Vec<Kept>,
-}
-
 #[tauri::command]
 pub async fn sync_status(state: State<'_, AppState>) -> Result<Status, String> {
     Ok(state.sync.status())
@@ -49,28 +26,49 @@ pub async fn sync_status(state: State<'_, AppState>) -> Result<Status, String> {
 
 /// The public key of this computer, to give to the server.
 #[tauri::command]
-pub async fn sync_key(_state: State<'_, AppState>) -> Result<String, String> {
-    Err("pas encore".into())
+pub async fn sync_key(state: State<'_, AppState>) -> Result<String, String> {
+    let name = crate::sync::device_name(&state.config.read().await.sync);
+    crate::sync::link::public_key(&state.paths.data_dir, &name).await
 }
 
 #[tauri::command]
-pub async fn sync_test(_state: State<'_, AppState>, _settings: SyncConfig) -> Result<Test, String> {
-    Err("pas encore".into())
+pub async fn sync_test(state: State<'_, AppState>, settings: SyncConfig) -> Result<Test, String> {
+    let data_dir = &state.paths.data_dir;
+    let tried = crate::sync::try_out(data_dir, &settings).await;
+    let fingerprint = crate::sync::link::fingerprint(data_dir, &settings).await;
+    Ok(match tried {
+        Ok(space) => Test {
+            ok: true,
+            error: None,
+            fingerprint,
+            free: space.free,
+            total: space.total,
+        },
+        Err(error) => Test {
+            error: Some(error.to_string()),
+            fingerprint,
+            ..Test::default()
+        },
+    })
 }
 
 /// Sends and receives what changed, without waiting for the next time.
 #[tauri::command]
-pub async fn sync_now(_app: AppHandle, state: State<'_, AppState>) -> Result<Status, String> {
-    Ok(state.sync.status())
+pub async fn sync_now(state: State<'_, AppState>) -> Result<Status, String> {
+    Ok(state.sync.now(&state.local()).await)
 }
 
 #[tauri::command]
-pub async fn sync_room(_state: State<'_, AppState>) -> Result<Room, String> {
-    Err("pas encore".into())
+pub async fn sync_room(state: State<'_, AppState>) -> Result<Room, String> {
+    let room = state.sync.room(&state.local()).await;
+    room.map_err(|error| error.to_string())
 }
 
 /// Takes a conversation out of the trash of the server.
 #[tauri::command]
-pub async fn sync_restore(_state: State<'_, AppState>, _id: String) -> Result<Room, String> {
-    Err("pas encore".into())
+pub async fn sync_restore(state: State<'_, AppState>, id: String) -> Result<Room, String> {
+    let local = state.local();
+    state.sync.restore(&local, &id).await?;
+    state.sync.now(&local).await;
+    sync_room(state).await
 }

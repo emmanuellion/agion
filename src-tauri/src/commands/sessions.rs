@@ -103,9 +103,14 @@ pub(super) async fn remove_session(state: &AppState, id: &str) -> Result<(), Str
     let removed = state.sessions.write().await.remove(id);
     let project = removed.map(|session| session.project(&workspace));
     crate::terminal::close(id);
+    if crate::passage::opened().is_some_and(|open| open.session_id == id) {
+        crate::passage::close();
+    }
     sessions::delete(&state.paths.sessions_dir, id)
         .await
         .map_err(|e| format!("suppression : {e}"))?;
+    let synced = state.config.read().await.sync.enabled;
+    state.sync.removed(&state.paths.data_dir, synced, id);
     if let Ok(dir) = crate::attachments::dir(&state.paths.data_dir, id) {
         let _ = tokio::fs::remove_dir_all(dir).await;
     }
@@ -140,52 +145,7 @@ async fn duplicate(state: &AppState, id: &str, before: Option<&str>) -> Result<S
     if let Some(message) = before {
         rewind(&mut copy, message)?;
     }
-    copy.id = uuid::Uuid::new_v4().to_string();
-    copy.title = format!(
-        "{} (copie)",
-        crate::tools::truncate_chars(copy.title.trim_end_matches(" (copie)"), 70).0
-    );
-    copy.created_at = crate::sessions::now_ms();
-    copy.updated_at = copy.created_at;
-    copy.usage = Default::default();
-    copy.pinned = false;
-    copy.keep_warm = false;
-    copy.warmed_at = None;
-    copy.draft = None;
-    // Claude Code writes in its own copy: two conversations cannot share it.
-    copy.claude = None;
-    copy.comparison = None;
-    if let Some(worktree) = copy.worktree.take() {
-        copy.workspace = worktree.origin;
-    }
-    // Its joined files too: they go with the conversation they are in.
-    let (from, to) = (
-        crate::attachments::dir(&state.paths.data_dir, id)?,
-        crate::attachments::dir(&state.paths.data_dir, &copy.id)?,
-    );
-    if from.is_dir() {
-        std::fs::create_dir_all(&to).map_err(|e| format!("copie des pièces jointes : {e}"))?;
-        for file in std::fs::read_dir(&from)
-            .map_err(|e| format!("copie des pièces jointes : {e}"))?
-            .flatten()
-        {
-            if file.file_type().is_ok_and(|kind| kind.is_file()) {
-                std::fs::copy(file.path(), to.join(file.file_name()))
-                    .map_err(|e| format!("copie des pièces jointes : {e}"))?;
-            }
-        }
-        for message in &mut copy.messages {
-            let mut files = message.attachments();
-            for file in &mut files {
-                if let Ok(name) = std::path::Path::new(&file.path).strip_prefix(&from) {
-                    file.path = to.join(name).to_string_lossy().to_string();
-                }
-            }
-            if let (false, Some(meta)) = (files.is_empty(), &mut message.meta) {
-                meta["attachments"] = serde_json::json!(files);
-            }
-        }
-    }
+    copy.become_copy(&state.paths.data_dir, " (copie)")?;
     sessions::save(&state.paths.sessions_dir, &copy)
         .await
         .map_err(|e| format!("création de la session : {e}"))?;

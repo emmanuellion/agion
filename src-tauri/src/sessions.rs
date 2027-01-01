@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -511,6 +513,52 @@ impl Session {
     /// Keeps the model of the settings from now on, unless it has its own.
     pub fn settle_model(&mut self, cfg: &Config) {
         self.choice.get_or_insert_with(|| SessionModel::of(cfg));
+    }
+
+    /// Makes of this clone a conversation of its own, with its own joined files.
+    /// `mark` ends its title.
+    pub fn become_copy(&mut self, data_dir: &Path, mark: &str) -> Result<(), String> {
+        let from = crate::attachments::dir(data_dir, &self.id)?;
+        self.id = uuid::Uuid::new_v4().to_string();
+        let to = crate::attachments::dir(data_dir, &self.id)?;
+        let title = self.title.trim_end_matches(mark);
+        self.title = format!("{}{mark}", crate::tools::truncate_chars(title, 70).0);
+        self.created_at = now_ms();
+        self.updated_at = self.created_at;
+        self.usage = Default::default();
+        self.pinned = false;
+        self.keep_warm = false;
+        self.warmed_at = None;
+        self.draft = None;
+        // Claude Code writes in its own copy: two conversations cannot share it.
+        self.claude = None;
+        self.comparison = None;
+        if let Some(worktree) = self.worktree.take() {
+            self.workspace = worktree.origin;
+        }
+        // Its joined files too: they go with the conversation they are in.
+        if !from.is_dir() {
+            return Ok(());
+        }
+        let failed = |e: std::io::Error| format!("copie des pièces jointes : {e}");
+        std::fs::create_dir_all(&to).map_err(failed)?;
+        for file in std::fs::read_dir(&from).map_err(failed)?.flatten() {
+            if file.file_type().is_ok_and(|kind| kind.is_file()) {
+                std::fs::copy(file.path(), to.join(file.file_name())).map_err(failed)?;
+            }
+        }
+        for message in &mut self.messages {
+            let mut files = message.attachments();
+            for file in &mut files {
+                if let Ok(name) = Path::new(&file.path).strip_prefix(&from) {
+                    file.path = to.join(name).to_string_lossy().to_string();
+                }
+            }
+            if let (false, Some(meta)) = (files.is_empty(), &mut message.meta) {
+                meta["attachments"] = serde_json::json!(files);
+            }
+        }
+        Ok(())
     }
 
     /// Opened but never used: neither listed nor written to disk.

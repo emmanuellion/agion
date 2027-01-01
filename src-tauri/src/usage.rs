@@ -541,6 +541,14 @@ pub fn prices(data_dir: &Path, profile: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// Price the user gave for a model of a connection, and its currency.
+pub fn price(data_dir: &Path, profile: &str, model: &str) -> Option<(Price, String)> {
+    let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = load(data_dir).profiles.remove(profile)?;
+    let price = entry.prices.get(model).copied()?;
+    Some((price, entry.currency.unwrap_or_default()))
+}
+
 /// Sets the price of a model, or forgets it with None. `currency` is the one
 /// the prices are in, when the caller knows it.
 pub fn set_price(

@@ -184,6 +184,8 @@ impl AppState {
             .unwrap_or_else(|_| reqwest::Client::new());
 
         let server = ServerManager::new(paths.clone());
+        let sync = crate::sync::Syncer::default();
+        sync.open(&paths.data_dir);
 
         Self {
             config: Arc::new(RwLock::new(cfg)),
@@ -197,12 +199,26 @@ impl AppState {
             seen: Arc::new(std::sync::atomic::AtomicU64::new(sessions::now_ms() as u64)),
             paths,
             http,
-            sync: Arc::default(),
+            sync: Arc::new(sync),
+        }
+    }
+
+    /// What the synchronisation works on.
+    pub fn local(&self) -> crate::sync::Local {
+        crate::sync::Local {
+            config: self.config.clone(),
+            sessions: self.sessions.clone(),
+            running: self.running.clone(),
+            data_dir: self.paths.data_dir.clone(),
+            sessions_dir: self.paths.sessions_dir.clone(),
         }
     }
 
     pub async fn update_config(&self, mut cfg: Config) -> Result<Config, String> {
-        let voice_was = self.config.read().await.ui.voice;
+        let (voice_was, sync_was) = {
+            let cfg = self.config.read().await;
+            (cfg.ui.voice, cfg.sync.clone())
+        };
         cfg.normalize();
         crate::schedule::rebase(
             &self.config.read().await.scheduled_tasks,
@@ -216,6 +232,9 @@ impl AppState {
         config::save(&self.paths.settings_file, &cfg)
             .map_err(|e| format!("impossible d'enregistrer la configuration : {e}"))?;
         *self.config.write().await = cfg.clone();
+        if cfg.sync != sync_was {
+            self.sync.wake();
+        }
         // The dictation engine only runs while the setting is on.
         if cfg.ui.voice && !voice_was {
             let dir = self.paths.data_dir.clone();

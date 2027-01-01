@@ -149,6 +149,24 @@ fn start_work(handle: &AppHandle) {
         }
     });
 
+    let sync_handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = sync_handle.state::<AppState>().inner().clone();
+        panics::watched(|| {
+            let (handle, state) = (sync_handle.clone(), state.clone());
+            async move {
+                let told = move |event| {
+                    let _ = match event {
+                        sync::Event::Status(status) => handle.emit("agion://sync", status),
+                        sync::Event::Sessions(ids) => handle.emit("agion://sessions", ids),
+                    };
+                };
+                state.sync.watch(&state.local(), told).await;
+            }
+        })
+        .await;
+    });
+
     let idle_handle = handle.clone();
     tauri::async_runtime::spawn(async move {
         let state = idle_handle.state::<AppState>().inner().clone();
