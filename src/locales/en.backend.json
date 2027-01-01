@@ -61,6 +61,7 @@
   "lecture du fichier impossible : {0}": "could not read the file: {0}",
   "chemin de fichier invalide": "invalid file path",
   "diagnostics LSP expirés": "LSP diagnostics timed out",
+  "Le dossier « {0} » n'existe pas sur cet ordinateur. Choisis celui du projet en haut de la conversation.": "The folder “{0}” does not exist on this computer. Choose the project's folder at the top of the conversation.",
   "le fichier LSP n'existe pas": "the LSP file does not exist",
   "[contenu binaire {0} non affiché]": "[binary content {0} not shown]",
   "serveur MCP « {0} » : {1}": "MCP server “{0}”: {1}",

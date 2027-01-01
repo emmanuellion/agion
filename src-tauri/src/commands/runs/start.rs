@@ -108,6 +108,16 @@ pub(in crate::commands) fn run_config(
     Ok(cfg)
 }
 
+/// A conversation of another computer may name a project this one does not have.
+pub(super) fn folder_is_here(session: &Session) -> Result<(), String> {
+    match &session.workspace {
+        Some(path) if !session.chat && !config::expand_tilde(path).is_dir() => Err(format!(
+            "Le dossier « {path} » n'existe pas sur cet ordinateur. Choisis celui du projet en haut de la conversation."
+        )),
+        _ => Ok(()),
+    }
+}
+
 pub(super) async fn prepare_and_spawn(
     app: &AppHandle,
     state: &AppState,
@@ -151,6 +161,7 @@ pub(super) async fn prepare_and_spawn(
         session.settle_model(&settings);
         run_config(&settings, &session, task.and_then(|task| task.approval))?
     };
+    folder_is_here(&session)?;
     if plan {
         cfg.agent.plan_mode = true;
     }

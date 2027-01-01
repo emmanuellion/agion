@@ -239,6 +239,46 @@ def un_seul_ecrit(m):
     return "refus : " + refus
 
 
+def inconnus(m):
+    """Le dossier du projet et la connexion au model n'existent pas sur l'autre ordinateur."""
+    o = m.a
+    o.tue()
+    cfg = json.loads((o.donnees / "config.json").read_text())
+    essai = cfg["model"]["profiles"][0]
+    ailleurs = essai["base_url"].replace("127.0.0.1", "localhost")
+    cfg["model"]["profiles"].append({**essai, "id": "ailleurs", "name": "Ailleurs", "base_url": ailleurs})
+    (o.donnees / "config.json").write_text(json.dumps(cfg))
+    o.demarre()
+    choix = {"profile": "essai", "model": "essai", "context_window": 128000, "text_only": False,
+             "messages_api": False, "effort": "medium"}
+    sans_dossier, sans_connexion = o.conversation(), o.conversation()
+    projet = m.racine / "projet-de-a"
+    projet.mkdir()
+    o.demande("set_session_workspace", id=sans_dossier, workspace=str(projet))
+    o.demande("set_session_model", id=sans_connexion, choice={**choix, "profile": "ailleurs"})
+    for ou in (sans_dossier, sans_connexion):
+        ecrit(o, ou, "sur a")
+    passe(o)
+    shutil.rmtree(projet)
+    passe(m.b)
+    dits = {}
+    for nom, ou in (("dossier", sans_dossier), ("connexion", sans_connexion)):
+        try:
+            ecrit(m.b, ou, "sur b")
+            dits[nom] = "envoyé"
+        except Refus as erreur:
+            dits[nom] = str(erreur)
+        assert mots(m.b.lit(ou))[0] == "sur a", nom
+    assert not projet.exists(), "le dossier absent a été recréé"
+    assert "n'existe plus" in dits["connexion"] and "sur cet ordinateur" in dits["dossier"], dits
+    m.b.demande("set_session_model", id=sans_connexion, choice=choix)
+    ecrit(m.b, sans_connexion, "sur b")
+    passe(m.b, o)
+    assert o.lit(sans_dossier)["workspace"] == str(projet)
+    assert mots(o.lit(sans_connexion)) == ["sur a", "sur b"]
+    return "refus clairs, puis la conversation continue avec une autre connexion"
+
+
 def corbeille(m):
     ou = m.a.conversation()
     ecrit(m.a, ou, "à garder")
@@ -365,7 +405,7 @@ def pont(m):
         serveur.kill()
 
 
-CAS = [allers_retours, arret_brutal, envoi_tue, coupure, deux_a_la_fois, un_seul_ecrit, corbeille, cle_seule, pont]
+CAS = [allers_retours, arret_brutal, envoi_tue, coupure, deux_a_la_fois, un_seul_ecrit, inconnus, corbeille, cle_seule, pont]
 
 
 def joue(cas, programme, garde):
