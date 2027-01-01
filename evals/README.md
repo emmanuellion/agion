@@ -143,67 +143,11 @@ d'autres tâches, le banc refuse de compléter le dossier.
 La première fois, les dossiers de départ sont compilés dans `~/Library/Caches/agion-banc`
 (plusieurs Go, à supprimer sans risque). `traces/` contient aussi le travail rendu, en `.patch`.
 
-## Terminal-Bench 2.1
+## Bancs du serveur
 
-87 tâches de terminal dans des conteneurs, jugées par les tests du banc. `terminal_bench/`
-branche Agion sur [Harbor](https://github.com/laude-institute/harbor), l'outil officiel. Il faut un
-Linux x86_64 avec Docker et 100 Go libres : les images des tâches n'existent pas pour Mac ARM.
-
-```bash
-mkdir -p ~/agion-bench && cd ~/agion-bench
-uv venv --python 3.13 venv && uv pip install --python venv/bin/python harbor==0.24.0
-git clone https://github.com/harbor-framework/terminal-bench-2-1 tasks && git -C tasks checkout d49e28f
-DEPOT/evals/terminal_bench/build.sh                      # Agion et ses bibliothèques, 77 Mo
-(umask 077; cat > cle)                                   # la clé CommandCode, puis Entrée et Ctrl+D
-DEPOT/evals/terminal_bench/run.sh essai -k 1 -i '*fix-git'
-BUDGET=25 DEPOT/evals/terminal_bench/run.sh complet -k 3  # payant, 10 à 20 $, une nuit
-venv/bin/python DEPOT/evals/terminal_bench/report.py runs/complet --reference trials.csv.gz
-```
-
-Le modèle est DeepSeek V4.1 Flash par CommandCode, effort élevé (`UPSTREAM`, `MODEL` et `PRICES` changent
-de service). C'est le modèle, mais pas le service (DeepInfra), du
-[classement public des agents](https://huggingface.co/buckets/joelniklaus/harness-leaderboard), dont
-`results/trials.csv.gz` sert de référence. Web coupé, seul le temps de la tâche arrête l'agent.
-`meter.py` garde la clé hors des conteneurs, note chaque appel et arrête tout au budget.
-
-Si le service refuse les appels (crédit épuisé, réseau coupé), `supervise.py` met le passage en pause,
-réessaie toutes les 10 minutes, refait les seuls essais touchés (les anciens vont dans `ecartes/`) et
-continue. Après un redémarrage du serveur, relancer `run.sh` avec les mêmes options et le même nom.
-
-`report.py` écrit `rapport.md` (causes d'échec, tâches que les autres réussissent, outils en erreur,
-temps), `essais.csv` et une page par échec. Corrige ce qui revient d'une tâche à l'autre, jamais une
-tâche : régler l'agent sur le banc fausserait la note. Rien ici n'a été soumis au classement.
-Le passage complet est dans [`results/2026-12-31-terminal-bench`](results/2026-12-31-terminal-bench).
-
-### Les quatre bancs du serveur
-
-[`banc/`](banc) lance Terminal-Bench et [SWE-Atlas QnA](https://huggingface.co/datasets/ArtificialAnalysis/SWE-Atlas-QnA-AA)
-(questions sur de grands dépôts, notées critère par critère), en petit pour juger une correction ou en
-complet pour un score. Les réglages sont fixes, pour que deux passages se comparent.
-
-| | Essais | Durée | Coût |
-|---|---|---|---|
-| `tb petit` | 14 tâches × 3 | 40 min | 4 $ |
-| `tb complet` | 87 tâches × 3 | 6 h 15 | 22 $ |
-| `swe petit` | 12 questions × 2 | 30 min | 5 $ |
-| `swe complet` | 124 questions × 1 | 2 h 15 | 20 $ |
-
-Durées estimées pour 8 cœurs et 6 essais à la fois. Sur le serveur, `terminal_bench/` est copié dans
-`~/agion-bench/bench`, `swe_atlas/` dans `atlas`, `banc/` dans `banc`.
-
-```bash
-evals/banc/envoyer.sh 2027-01-06-relecture   # depuis cet ordinateur : le code présent devient une version
-ssh SERVEUR
-B=agion-bench/banc/banc.sh
-bash $B preparer                             # gratuit
-bash $B lancer tb petit relecture 2027-01-06-relecture   # dit durée et coût ; --oui pour partir
-bash $B etat
-bash $B comparer tb-petit-avant tb-petit-relecture
-```
-
-`comparer` redistribue au hasard les essais de chaque tâche entre les deux versions pour dire si l'écart
-est réel. Le pourcentage d'un petit banc n'est pas un score : ses tâches ont été choisies parce qu'elles
-échouaient, et il ne se compare qu'à un autre petit passage.
+Terminal-Bench 2.1 et SWE-Atlas QnA tournent sur un serveur Linux et vivent dans un projet à part,
+`agion-banc`, rangé à côté de ce dépôt. Le passage complet du 31 décembre est gardé ici, dans
+[`results/2026-12-31-terminal-bench`](results/2026-12-31-terminal-bench).
 
 ## Vérifier les outils d'Agion
 
