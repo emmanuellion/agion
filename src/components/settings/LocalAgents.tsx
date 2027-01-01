@@ -3,6 +3,7 @@ import type { AgentStatus, ApiProbe, ApiProfile, LocalAgent } from "../../lib/ty
 import { api, errorMessage } from "../../lib/api";
 import { told } from "../../lib/i18n";
 import { PROGRAMS, choiceOf, inUse, programUrl, type Program } from "../../lib/models";
+import { Select } from "../ui/Select";
 import { Field, Section } from "./fields";
 
 /** The agents that keep each account in a folder: what names it to them, and an example. */
@@ -150,22 +151,18 @@ export function AgentsOffer({
       )}
       {target && (
         <Field
+          wide
           label="Dossier d'un autre compte"
           hint={`Celui de ${FOLDERS[target]?.variable}, si Agion ne l'a pas trouvé.`}
         >
           <div className="field-row">
             {separate.length > 1 && (
-              <select
-                aria-label="Agent de ce dossier"
+              <Select
+                label="Agent de ce dossier"
                 value={target}
-                onChange={(event) => setChosen(event.target.value as Program)}
-              >
-                {separate.map((program) => (
-                  <option key={program} value={program}>
-                    {PROGRAMS[program].name}
-                  </option>
-                ))}
-              </select>
+                options={separate.map((id) => ({ id, label: PROGRAMS[id].name }))}
+                onChange={setChosen}
+              />
             )}
             <input
               value={folder}
@@ -268,14 +265,14 @@ export function AgentForm({
         />
       </Field>
       <Field label="Model" hint="Tu peux aussi le changer sous la zone de saisie.">
-        <select
+        <Select
           value={profile.model}
-          onChange={(event) => onChange(inUse(profile, choiceOf(profile, event.target.value)))}
-        >
-          {[...new Set([profile.model, ...(probe?.models ?? [])])].map((model) => (
-            <option key={model}>{model}</option>
-          ))}
-        </select>
+          options={[...new Set([profile.model, ...(probe?.models ?? [])])].map((id) => ({
+            id,
+            label: id,
+          }))}
+          onChange={(model) => onChange(inUse(profile, choiceOf(profile, model)))}
+        />
       </Field>
       {probeError && <p className="form-error">{probeError}</p>}
       <p className="hint">

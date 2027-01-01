@@ -6,7 +6,8 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager};
+use crate::AppHandle;
+use tauri::Manager;
 
 use crate::state::AppState;
 
@@ -26,13 +27,15 @@ pub async fn watch(app: AppHandle, state: AppState) {
         };
         // Hidden in the tray, the webview slows its timers: not a crash.
         if !window.is_visible().unwrap_or(true) {
-            state.seen.store(crate::sessions::now_ms() as u64, Ordering::Relaxed);
+            state
+                .seen
+                .store(crate::sessions::now_ms() as u64, Ordering::Relaxed);
             continue;
         }
         let now = crate::sessions::now_ms() as u64;
         let seen = state.seen.load(Ordering::Relaxed);
         if now.saturating_sub(seen) > SILENCE_MS {
-            eprintln!("agion: l'interface ne répond plus, rechargement de la fenêtre");
+            crate::note!("l'interface ne répond plus, rechargement de la fenêtre");
             // Set before reloading: a webview that cannot come back is not
             // reloaded in a loop every five seconds.
             state.seen.store(now, Ordering::Relaxed);

@@ -52,6 +52,9 @@ pub enum AgentEvent {
         /// What « Toujours autoriser » would cover; None when it is not offered.
         #[serde(skip_serializing_if = "Option::is_none")]
         always: Option<crate::config::AllowRule>,
+        /// How long the run waits for the answer; None: until it comes.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        patience_ms: Option<u64>,
     },
     ApprovalResolved {
         session_id: String,
@@ -139,6 +142,11 @@ pub enum AgentEvent {
     Goal {
         session_id: String,
         goal: Option<String>,
+    },
+    /// The conversation was read again during a pause, to stay in the cache.
+    Warmed {
+        session_id: String,
+        warmed_at: i64,
     },
     /// A problem worth showing that does not end the run (a failed save).
     Warning {

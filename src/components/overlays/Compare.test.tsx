@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Comparison, Config, SessionModel } from "../../lib/types";
 import { testConfig } from "../../lib/testConfig";
 import { api } from "../../lib/api";
+import { choicesOf, choose } from "../../lib/testSelect";
 import { CompareForm, ComparisonDialog } from "./Compare";
 
 const model = (name: string) => ({ profile: "p", model: name }) as SessionModel;
@@ -62,9 +63,15 @@ test("sends the same request to the models picked, each in its copy when asked",
   const go = screen.getByText("Lancer la comparaison") as HTMLButtonElement;
   expect(go.disabled).toBe(true);
   const second = within(screen.getByLabelText("Model 2")).getByRole("combobox");
-  fireEvent.change(second, { target: { value: "p petit" } });
+  choose(
+    second,
+    choicesOf(second).find((name) => name.includes("petit"))!,
+  );
   expect(screen.getByText("Le même model est choisi deux fois.")).toBeTruthy();
-  fireEvent.change(second, { target: { value: "p grand" } });
+  choose(
+    second,
+    choicesOf(second).find((name) => name.includes("grand"))!,
+  );
   await waitFor(() =>
     expect((screen.getByRole("switch") as HTMLInputElement).disabled).toBe(false),
   );
@@ -86,7 +93,13 @@ test("nothing can be kept while a model still works", async () => {
     copies: true,
     entries: [entry("a"), entry("b", { running: true, answer: "" })],
   });
-  const props = { runs: {}, onOpenSession: vi.fn(), onOpenPath: vi.fn(), onClose: vi.fn() };
+  const props = {
+    profiles: config.model.profiles,
+    runs: {},
+    onOpenSession: vi.fn(),
+    onOpenPath: vi.fn(),
+    onClose: vi.fn(),
+  };
   const onEnd = vi.fn();
   const { unmount } = render(<ComparisonDialog id="c" {...props} onEnd={onEnd} />);
   const keep = (await screen.findByText("Garder ces changements")) as HTMLButtonElement;
@@ -102,4 +115,23 @@ test("nothing can be kept while a model still works", async () => {
   expect(first.getByText("1 fichier, +1 −1")).toBeTruthy();
   fireEvent.click(first.getByText("Garder ces changements"));
   expect(onEnd).toHaveBeenCalledWith(done, "a");
+});
+
+test("two models of the same name say which connection each one is from", async () => {
+  const profiles = [
+    { ...config.model.profiles[0], id: "pro", name: "Claude Code Pro" },
+    { ...config.model.profiles[0], id: "perso", name: "Claude Code Perso" },
+  ];
+  const of = (profile: string) =>
+    entry(profile, { choice: { profile, model: "opus" } as SessionModel });
+  vi.spyOn(api, "getComparison").mockResolvedValue({
+    prompt: "Traduis",
+    copies: false,
+    entries: [of("pro"), of("perso"), entry("sonnet")],
+  });
+  const props = { runs: {}, onOpenSession: vi.fn(), onOpenPath: vi.fn(), onClose: vi.fn() };
+  render(<ComparisonDialog id="c" profiles={profiles} onEnd={vi.fn()} {...props} />);
+  expect(await screen.findByText("opus, Claude Code Pro")).toBeTruthy();
+  expect(screen.getByText("opus, Claude Code Perso")).toBeTruthy();
+  expect(screen.getByText("sonnet")).toBeTruthy();
 });

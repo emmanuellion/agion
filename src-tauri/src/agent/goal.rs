@@ -23,7 +23,11 @@ enum Verdict {
 
 /// What the last line of the answer says of the goal.
 fn verdict(answer: &str) -> Verdict {
-    let last = answer.lines().rev().map(|line| line.trim_matches(|c: char| !c.is_alphanumeric())).find(|line| !line.is_empty());
+    let last = answer
+        .lines()
+        .rev()
+        .map(|line| line.trim_matches(|c: char| !c.is_alphanumeric()))
+        .find(|line| !line.is_empty());
     let last = last.unwrap_or_default();
     let low = last.to_lowercase();
     if low == REACHED {
@@ -37,7 +41,11 @@ fn verdict(answer: &str) -> Verdict {
 }
 
 pub(super) fn current(session: &Session) -> Option<&str> {
-    session.goal.as_deref().map(str::trim).filter(|goal| !goal.is_empty())
+    session
+        .goal
+        .as_deref()
+        .map(str::trim)
+        .filter(|goal| !goal.is_empty())
 }
 
 /// The rule given with the goal, at every step.
@@ -63,18 +71,35 @@ pub(super) struct Pursuit {
 
 impl Pursuit {
     pub(super) fn new(session: &Session) -> Self {
-        Self { idle: 0, acted: acted(session) }
+        Self {
+            idle: 0,
+            acted: acted(session),
+        }
     }
 
     /// Called when the agent is about to end. Reads the goal of the host first:
     /// the user may have cleared or changed it meanwhile.
     pub(super) async fn next(&mut self, host: &dyn AgentHost, session: &mut Session) -> Next {
         session.goal = host.goal(session).await;
-        let Some(goal) = current(session).map(str::to_string) else { return Next::End { reached: false } };
-        let answer = session.messages.iter().rev().find(|message| message.role == "assistant").and_then(|message| message.content.as_deref());
+        let Some(goal) = current(session).map(str::to_string) else {
+            return Next::End { reached: false };
+        };
+        let answer = session
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == "assistant")
+            .and_then(|message| message.content.as_deref());
         let told = match verdict(answer.unwrap_or_default()) {
             Verdict::Reached => return Next::End { reached: true },
-            Verdict::Blocked(why) => Some(format!("L'agent est bloqué sur l'objectif{}. Réponds-lui pour qu'il reprenne.", if why.is_empty() { String::new() } else { format!(" : {why}") })),
+            Verdict::Blocked(why) => Some(format!(
+                "L'agent est bloqué sur l'objectif{}. Réponds-lui pour qu'il reprenne.",
+                if why.is_empty() {
+                    String::new()
+                } else {
+                    format!(" : {why}")
+                }
+            )),
             Verdict::GoOn => {
                 let acted = acted(session);
                 self.idle = if acted > self.acted { 1 } else { self.idle + 1 };
@@ -83,7 +108,10 @@ impl Pursuit {
             }
         };
         if let Some(message) = told {
-            host.emit(AgentEvent::Warning { session_id: session.id.clone(), message });
+            host.emit(AgentEvent::Warning {
+                session_id: session.id.clone(),
+                message,
+            });
             return Next::End { reached: false };
         }
         Next::Again(format!(
@@ -93,7 +121,11 @@ impl Pursuit {
 }
 
 fn acted(session: &Session) -> usize {
-    session.messages.iter().filter(|message| message.role == "tool").count()
+    session
+        .messages
+        .iter()
+        .filter(|message| message.role == "tool")
+        .count()
 }
 
 #[cfg(test)]
@@ -102,9 +134,20 @@ mod tests {
 
     #[test]
     fn only_the_last_line_ends_the_goal() {
-        assert_eq!(verdict("Tests verts.\n\n**Objectif atteint.**\n"), Verdict::Reached);
-        assert_eq!(verdict("« Objectif bloqué : il me faut la clé »"), Verdict::Blocked("il me faut la clé".into()));
-        for text in ["", "Objectif atteint\nJe continue", "Objectif atteint à moitié", "L'objectif n'est pas atteint"] {
+        assert_eq!(
+            verdict("Tests verts.\n\n**Objectif atteint.**\n"),
+            Verdict::Reached
+        );
+        assert_eq!(
+            verdict("« Objectif bloqué : il me faut la clé »"),
+            Verdict::Blocked("il me faut la clé".into())
+        );
+        for text in [
+            "",
+            "Objectif atteint\nJe continue",
+            "Objectif atteint à moitié",
+            "L'objectif n'est pas atteint",
+        ] {
             assert_eq!(verdict(text), Verdict::GoOn, "{text}");
         }
     }

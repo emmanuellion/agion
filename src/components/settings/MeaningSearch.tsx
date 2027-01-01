@@ -56,25 +56,10 @@ export function MeaningSearch() {
       description="Retrouve une conversation même si tu cherches avec d'autres mots : « papiers pour partir à l'étranger » trouve celle sur ton passeport. Tout est calculé sur cet ordinateur."
     >
       {status && (
-        <p className="hint" role="status">
-          {describe(status)}
-        </p>
-      )}
-      {status?.state === "downloading" && (
-        <progress
-          className="meaning-progress"
-          max={status.total}
-          value={status.done}
-          aria-label="Téléchargement du model de recherche"
-        />
-      )}
-      {problem && (
-        <p className="form-error" role="alert">
-          {problem}
-        </p>
-      )}
-      {status && (
-        <div>
+        <div className="action">
+          <p className="action__text" role="status">
+            {describe(status)}
+          </p>
           {status.state === "absent" && (
             <button
               type="button"
@@ -103,6 +88,19 @@ export function MeaningSearch() {
             </button>
           )}
         </div>
+      )}
+      {status?.state === "downloading" && (
+        <progress
+          className="meaning-progress"
+          max={status.total}
+          value={status.done}
+          aria-label="Téléchargement du model de recherche"
+        />
+      )}
+      {problem && (
+        <p className="form-error" role="alert">
+          {problem}
+        </p>
       )}
     </Section>
   );

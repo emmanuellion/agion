@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { AppInfo, Config } from "../../lib/types";
 import { errorMessage } from "../../lib/api";
+import { REMOTE } from "../../lib/host";
 import { chime } from "../../lib/chime";
 import { MeaningSearch } from "./MeaningSearch";
 import { Phone } from "./Phone";
-import { Section, Segmented, Toggle, type TabProps } from "./fields";
+import { Select } from "../ui/Select";
+import { Field, Section, Toggle, type TabProps } from "./fields";
 
 const LANGUAGES: Array<{ id: Config["ui"]["language"]; label: string }> = [
   { id: "system", label: "Comme le système" },
@@ -21,46 +22,21 @@ export function GeneralTab({
   expert,
   appInfo,
 }: TabProps & { appInfo: AppInfo | null }) {
-  const folders: Array<[string, string | null | undefined]> = [
-    ["Données de l'application", appInfo?.data_dir],
-    ["Workspace", appInfo?.workspace],
-    ["Models", appInfo?.models_dir],
-    ["Journaux du serveur", appInfo?.logs_dir],
-    ["Journal d'audit", appInfo?.audit_log],
-  ];
-
   return (
     <>
-      <Section
-        title="Langue de l'interface"
-        description="L'agent, lui, répond dans la langue de tes messages."
-      >
-        <Segmented
+      <Section>
+        <Field
           label="Langue de l'interface"
-          value={draft.ui.language}
-          options={LANGUAGES}
-          onChange={(language) =>
-            update((config) => ({ ...config, ui: { ...config.ui, language } }))
-          }
-        />
-      </Section>
-
-      <Section
-        title="Démarrage et arrière-plan"
-        description="Pour que les tâches planifiées partent à leur heure sans avoir à garder la fenêtre ouverte."
-      >
-        <LoginToggle />
-        <Toggle
-          checked={draft.ui.keep_running}
-          onChange={(keep_running) =>
-            update((config) => ({ ...config, ui: { ...config.ui, keep_running } }))
-          }
-          label="Garder Agion actif quand je ferme la fenêtre"
-          description="Tant qu'une tâche planifiée est active, fermer la fenêtre ne quitte plus Agion. Une icône reste dans la barre des menus ou la zone de notification, pour le rouvrir ou le quitter."
-        />
-      </Section>
-
-      <Section title="Sons" description="Pour savoir où en est l'agent sans regarder la fenêtre.">
+          hint="L'agent, lui, répond dans la langue de tes messages."
+        >
+          <Select
+            value={draft.ui.language}
+            options={LANGUAGES}
+            onChange={(language) =>
+              update((config) => ({ ...config, ui: { ...config.ui, language } }))
+            }
+          />
+        </Field>
         <Toggle
           checked={draft.ui.sounds}
           onChange={(sounds) => {
@@ -73,53 +49,96 @@ export function GeneralTab({
         />
       </Section>
 
-      <MeaningSearch />
-
-      {(expert || draft.phone.enabled) && <Phone draft={draft} update={update} />}
-
-      <Section title="Mises à jour">
-        <Toggle
-          checked={draft.ui.auto_update}
-          onChange={(auto_update) =>
-            update((config) => ({ ...config, ui: { ...config.ui, auto_update } }))
-          }
-          label="Télécharger les nouvelles versions"
-          description="Agion interroge la page de ses versions sur GitHub, au démarrage puis toutes les six heures. Rien ne s'installe sans ton clic."
-        />
-      </Section>
-
-      {expert && (
+      {!REMOTE && (
         <Section
-          title="Emplacements"
-          description="Conversations, réglages et mémoire restent dans ces dossiers, sur cet ordinateur."
+          title="Démarrage et arrière-plan"
+          description="Pour que les tâches planifiées partent et que ton téléphone puisse demander du travail, sans garder la fenêtre ouverte."
         >
-          <dl className="facts facts--paths">
-            {folders.map(([label, path]) => (
-              <div key={label}>
-                <dt>{label}</dt>
-                <dd title={path ?? ""}>
-                  {path ? (
-                    <button
-                      type="button"
-                      className="link"
-                      onClick={() => void revealItemInDir(path).catch(() => undefined)}
-                    >
-                      {path}
-                    </button>
-                  ) : (
-                    "Inconnu"
-                  )}
-                </dd>
-              </div>
-            ))}
-          </dl>
+          <LoginToggle />
+          <Toggle
+            checked={draft.ui.keep_running}
+            onChange={(keep_running) =>
+              update((config) => ({ ...config, ui: { ...config.ui, keep_running } }))
+            }
+            label="Garder Agion actif quand je ferme la fenêtre"
+            description="Tant qu'une tâche planifiée est active ou que le téléphone est relié, fermer la fenêtre ne quitte plus Agion. Une icône reste dans la barre des menus ou la zone de notification, pour le rouvrir ou le quitter."
+          />
         </Section>
       )}
 
-      <p className="hint">
-        Agion {appInfo?.version ?? ""}, {appInfo?.os} {appInfo?.arch}
-      </p>
+      <MeaningSearch />
+
+      {!REMOTE && (expert || draft.phone.enabled) && <Phone draft={draft} update={update} />}
+
+      {!REMOTE && <Discord draft={draft} update={update} />}
+
+      <Section title={REMOTE ? undefined : "Mises à jour"}>
+        {!REMOTE && (
+          <Toggle
+            checked={draft.ui.auto_update}
+            onChange={(auto_update) =>
+              update((config) => ({ ...config, ui: { ...config.ui, auto_update } }))
+            }
+            label="Télécharger les nouvelles versions"
+            description="Agion interroge la page de ses versions sur GitHub, au démarrage puis toutes les six heures. Rien ne s'installe sans ton clic."
+          />
+        )}
+        <div className="action">
+          <span className="field__label">Version</span>
+          <span className="action__value">
+            Agion {appInfo?.version ?? ""}, {appInfo?.os} {appInfo?.arch}
+          </span>
+        </div>
+      </Section>
     </>
+  );
+}
+
+/** What others see of Agion on the Discord profile. */
+function Discord({ draft: { ui }, update }: Pick<TabProps, "draft" | "update">) {
+  const patch = (change: Partial<Config["ui"]>) =>
+    update((config) => ({ ...config, ui: { ...config.ui, ...change } }));
+  return (
+    <Section title="Discord">
+      <Toggle
+        checked={ui.discord}
+        onChange={(discord) => patch({ discord })}
+        label="Afficher Agion sur mon profil Discord"
+        description="Ceux qui voient ton profil voient qu'Agion est ouvert, et depuis quand. L'application Discord doit être lancée sur cet ordinateur."
+      />
+      {ui.discord && (
+        <>
+          <Field
+            label="ID de l'application Discord"
+            hint="Crée une application nommée Agion sur discord.com/developers/applications, puis copie son « Application ID ». Son nom et son icône sont ceux que Discord affiche."
+          >
+            <input
+              value={ui.discord_app}
+              inputMode="numeric"
+              placeholder="1234567890123456789"
+              onChange={(event) => patch({ discord_app: event.target.value.replace(/\D/g, "") })}
+            />
+          </Field>
+          {!ui.discord_app && (
+            <p className="hint">Sans cet ID, rien n'apparaît encore sur Discord.</p>
+          )}
+          <Toggle
+            checked={ui.discord_status}
+            onChange={(discord_status) => patch({ discord_status })}
+            label="Montrer si l'agent travaille"
+            description="Affiche « L'agent travaille » ou « En pause »."
+          />
+          {ui.discord_status && (
+            <Toggle
+              checked={ui.discord_project}
+              onChange={(discord_project) => patch({ discord_project })}
+              label="Montrer le nom du projet"
+              description="Ajoute le nom du dossier où l'agent travaille. Tes messages et tes fichiers ne sont jamais montrés."
+            />
+          )}
+        </>
+      )}
+    </Section>
   );
 }
 

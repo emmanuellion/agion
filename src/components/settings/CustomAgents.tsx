@@ -2,6 +2,7 @@ import { Plus, Trash2 } from "lucide-react";
 import type { ApiProbe, CustomAgent } from "../../lib/types";
 import { EFFORTS } from "../../lib/efforts";
 import { agentOf, modelGroups, subagentAllowed } from "../../lib/models";
+import { Select } from "../ui/Select";
 import { ModelSelect } from "./ModelSelect";
 import { Field, Section, Toggle, patchAgent, type TabProps } from "./fields";
 
@@ -36,26 +37,25 @@ export function CustomAgents({
             role="group"
             aria-label={agent.name || `Subagent ${index + 1}`}
           >
-            <div className="grid">
-              <Field label="Nom">
-                <input
-                  value={agent.name}
-                  placeholder="relecteur"
-                  spellCheck={false}
-                  onChange={(event) => change({ name: event.target.value })}
-                />
-              </Field>
-              <Field label="Quand l'utiliser" hint="Lu par l'agent pour choisir.">
-                <input
-                  value={agent.description}
-                  placeholder="Relire un changement avant de conclure"
-                  onChange={(event) => change({ description: event.target.value })}
-                />
-              </Field>
-            </div>
+            <Field label="Nom">
+              <input
+                value={agent.name}
+                placeholder="relecteur"
+                spellCheck={false}
+                onChange={(event) => change({ name: event.target.value })}
+              />
+            </Field>
+            <Field label="Quand l'utiliser" hint="Lu par l'agent pour choisir.">
+              <input
+                value={agent.description}
+                placeholder="Relire un changement avant de conclure"
+                onChange={(event) => change({ description: event.target.value })}
+              />
+            </Field>
             <Field
               label="Consignes"
               hint="Son rôle et sa façon de travailler, rappelés à chaque mission."
+              wide
             >
               <textarea
                 rows={4}
@@ -64,33 +64,23 @@ export function CustomAgents({
                 onChange={(event) => change({ prompt: event.target.value })}
               />
             </Field>
-            <div className="grid">
-              <Field label="Model">
-                <ModelSelect
-                  value={agent.model ? agent : null}
-                  groups={groups}
-                  empty="Au choix de l'agent"
-                  onChange={(pick) =>
-                    change({ profile: pick?.profile ?? "", model: pick?.model ?? "" })
-                  }
-                />
-              </Field>
-              <Field label="Effort">
-                <select
-                  value={agent.effort}
-                  onChange={(event) =>
-                    change({ effort: event.target.value as CustomAgent["effort"] })
-                  }
-                >
-                  <option value="">Au choix de l'agent</option>
-                  {EFFORTS.map((effort) => (
-                    <option key={effort.id} value={effort.id}>
-                      {effort.label}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            </div>
+            <Field label="Model">
+              <ModelSelect
+                value={agent.model ? agent : null}
+                groups={groups}
+                empty="Au choix de l'agent"
+                onChange={(pick) =>
+                  change({ profile: pick?.profile ?? "", model: pick?.model ?? "" })
+                }
+              />
+            </Field>
+            <Field label="Effort">
+              <Select
+                value={agent.effort}
+                options={[{ id: "", label: "Au choix de l'agent" }, ...EFFORTS]}
+                onChange={(effort) => change({ effort })}
+              />
+            </Field>
             <Toggle
               checked={agent.write}
               onChange={(write) => change({ write })}

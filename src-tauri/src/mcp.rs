@@ -18,6 +18,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 
 use crate::config::McpServer;
+use crate::panics::Held;
 
 mod transport;
 use transport::*;
@@ -119,8 +120,19 @@ fn connections() -> &'static Connections {
 fn signature(server: &McpServer) -> String {
     let auth = &server.auth;
     json!([
-        server.transport, server.command.trim(), server.args, server.env, server.cwd, server.url.trim(),
-        server.headers, auth.kind, auth.token, auth.client_id, auth.client_secret, auth.scopes, auth.issuer
+        server.transport,
+        server.command.trim(),
+        server.args,
+        server.env,
+        server.cwd,
+        server.url.trim(),
+        server.headers,
+        auth.kind,
+        auth.token,
+        auth.client_id,
+        auth.client_secret,
+        auth.scopes,
+        auth.issuer
     ])
     .to_string()
 }
@@ -129,7 +141,13 @@ fn signature(server: &McpServer) -> String {
 fn exposed_name(server: &str, tool: &str) -> String {
     let clean = |text: &str| -> String {
         text.chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect()
     };
     let name = format!("{PREFIX}{}__{}", clean(server), clean(tool));
@@ -147,7 +165,11 @@ pub fn use_python(path: Option<PathBuf>) {
 }
 
 fn on_path(program: &str) -> bool {
-    let names = if cfg!(windows) { vec![format!("{program}.exe")] } else { vec![program.to_string()] };
+    let names = if cfg!(windows) {
+        vec![format!("{program}.exe")]
+    } else {
+        vec![program.to_string()]
+    };
     std::env::var_os("PATH").is_some_and(|dirs| {
         std::env::split_paths(&dirs).any(|dir| names.iter().any(|name| dir.join(name).is_file()))
     })
@@ -171,7 +193,8 @@ pub(crate) fn resolve_program(program: &str) -> PathBuf {
         if let Some(dirs) = std::env::var_os("PATH") {
             for dir in std::env::split_paths(&dirs) {
                 for extension in extensions.split(';').filter(|e| !e.is_empty()) {
-                    let candidate = dir.join(format!("{program}{}", extension.to_ascii_lowercase()));
+                    let candidate =
+                        dir.join(format!("{program}{}", extension.to_ascii_lowercase()));
                     if candidate.is_file() {
                         return candidate;
                     }
@@ -185,14 +208,16 @@ pub(crate) fn resolve_program(program: &str) -> PathBuf {
 /// The running connection of a server, started or restarted when needed,
 /// returned locked so stop and discover cannot end it under the caller.
 async fn connection(server: &McpServer) -> Result<Guard, String> {
-    let existing = connections().lock().unwrap().get(&server.name).map(|(shared, _)| shared.clone());
+    let existing = connections()
+        .held()
+        .get(&server.name)
+        .map(|(shared, _)| shared.clone());
     if let Some(shared) = existing {
         let mut conn = shared.clone().lock_owned().await;
         let alive = conn.alive();
         // Still in the table: stop or discover did not end it while we waited.
         let listed = connections()
-            .lock()
-            .unwrap()
+            .held()
             .get(&server.name)
             .is_some_and(|(current, _)| Arc::ptr_eq(current, &shared));
         if alive && listed && conn.signature == signature(server) {
@@ -204,7 +229,9 @@ async fn connection(server: &McpServer) -> Result<Guard, String> {
     let pid = conn.pid();
     let shared = Arc::new(tokio::sync::Mutex::new(conn));
     let guard = shared.clone().lock_owned().await;
-    connections().lock().unwrap().insert(server.name.clone(), (shared, pid));
+    connections()
+        .held()
+        .insert(server.name.clone(), (shared, pid));
     Ok(guard)
 }
 
@@ -246,7 +273,12 @@ pub async fn list_tools(server: &McpServer) -> Result<Vec<McpTool>, String> {
     let listed = match pages(&mut conn, "tools/list", "tools").await {
         Ok(listed) => listed,
         // A server of resources or prompts alone has no tool to list, and said so.
-        Err(_) if !offers(&conn, "tools") && (offers(&conn, "resources") || offers(&conn, "prompts")) => Vec::new(),
+        Err(_)
+            if !offers(&conn, "tools")
+                && (offers(&conn, "resources") || offers(&conn, "prompts")) =>
+        {
+            Vec::new()
+        }
         Err(error) => return Err(error),
     };
     let mut tools = Vec::new();
@@ -287,7 +319,7 @@ pub async fn list_tools(server: &McpServer) -> Result<Vec<McpTool>, String> {
         }
     }
     conn.tools = Some(tools.clone());
-    failures().lock().unwrap().remove(&server.name);
+    failures().held().remove(&server.name);
     Ok(tools)
 }
 
@@ -336,17 +368,27 @@ fn brief(entry: &Value, fields: &[&str]) -> Value {
 async fn list_resources(conn: &mut Connection) -> Result<Value, String> {
     let resources = pages(conn, "resources/list", "resources").await?;
     // Templates are optional: a server without any refuses the method.
-    let templates = pages(conn, "resources/templates/list", "resourceTemplates").await.unwrap_or_default();
-    let resources: Vec<Value> =
-        resources.iter().map(|entry| brief(entry, &["uri", "name", "description", "mimeType"])).collect();
-    let templates: Vec<Value> =
-        templates.iter().map(|entry| brief(entry, &["uriTemplate", "name", "description", "mimeType"])).collect();
+    let templates = pages(conn, "resources/templates/list", "resourceTemplates")
+        .await
+        .unwrap_or_default();
+    let resources: Vec<Value> = resources
+        .iter()
+        .map(|entry| brief(entry, &["uri", "name", "description", "mimeType"]))
+        .collect();
+    let templates: Vec<Value> = templates
+        .iter()
+        .map(|entry| brief(entry, &["uriTemplate", "name", "description", "mimeType"]))
+        .collect();
     Ok(json!({"resources": resources, "templates": templates}))
 }
 
 /// The text of one resource. Binary content is named, not shown.
 async fn read_resource(conn: &mut Connection, args: &Value) -> Result<Value, String> {
-    let uri = args["uri"].as_str().map(str::trim).filter(|uri| !uri.is_empty()).ok_or("uri manquante")?;
+    let uri = args["uri"]
+        .as_str()
+        .map(str::trim)
+        .filter(|uri| !uri.is_empty())
+        .ok_or("uri manquante")?;
     let result = request(conn, "resources/read", json!({"uri": uri}), CALL_TIMEOUT).await?;
     let parts: Vec<String> = result["contents"]
         .as_array()
@@ -354,7 +396,10 @@ async fn read_resource(conn: &mut Connection, args: &Value) -> Result<Value, Str
         .flatten()
         .map(|part| match part["text"].as_str() {
             Some(text) => text.to_string(),
-            None => format!("[contenu binaire {} non affiché]", part["mimeType"].as_str().unwrap_or("inconnu")),
+            None => format!(
+                "[contenu binaire {} non affiché]",
+                part["mimeType"].as_str().unwrap_or("inconnu")
+            ),
         })
         .collect();
     Ok(json!({"uri": uri, "content": parts.join("\n")}))
@@ -379,14 +424,20 @@ async fn prompts_of(server: &McpServer) -> Result<Vec<McpPrompt>, String> {
             server: server.name.clone(),
             name: name.to_string(),
             title: title.unwrap_or_else(|| name.to_string()),
-            description: text(&prompt["description"]).chars().take(MAX_DESCRIPTION).collect(),
+            description: text(&prompt["description"])
+                .chars()
+                .take(MAX_DESCRIPTION)
+                .collect(),
             arguments: prompt["arguments"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|argument| {
                     Some(PromptArgument {
-                        name: argument["name"].as_str().filter(|name| !name.is_empty())?.to_string(),
+                        name: argument["name"]
+                            .as_str()
+                            .filter(|name| !name.is_empty())?
+                            .to_string(),
                         description: text(&argument["description"]),
                         required: argument["required"].as_bool() == Some(true),
                     })
@@ -411,7 +462,9 @@ fn gather<T>(results: Vec<Result<Vec<T>, String>>) -> (Vec<T>, Vec<String>) {
 }
 
 fn enabled(servers: &[McpServer]) -> impl Iterator<Item = &McpServer> {
-    servers.iter().filter(|server| server.enabled && !server.name.trim().is_empty())
+    servers
+        .iter()
+        .filter(|server| server.enabled && !server.name.trim().is_empty())
 }
 
 /// The server of that name, if the settings have it switched on.
@@ -458,7 +511,10 @@ async fn resources_of(server: &McpServer) -> Result<Vec<McpResource>, String> {
             server: server.name.clone(),
             uri: uri.to_string(),
             title: title.unwrap_or_else(|| uri.to_string()),
-            description: text(&resource["description"]).chars().take(MAX_DESCRIPTION).collect(),
+            description: text(&resource["description"])
+                .chars()
+                .take(MAX_DESCRIPTION)
+                .collect(),
         })
     });
     Ok(resources.collect())
@@ -483,14 +539,32 @@ pub async fn fetch_resource(
     use base64::Engine as _;
     let server = enabled_server(servers, server)?;
     let mut conn = connection(server).await?;
-    let result = request(&mut conn, "resources/read", json!({"uri": uri}), CALL_TIMEOUT).await?;
-    let parts: Vec<&Value> = result["contents"].as_array().into_iter().flatten().collect();
+    let result = request(
+        &mut conn,
+        "resources/read",
+        json!({"uri": uri}),
+        CALL_TIMEOUT,
+    )
+    .await?;
+    let parts: Vec<&Value> = result["contents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
     let mime = |part: &Value| part["mimeType"].as_str().unwrap_or_default().to_string();
     if let Some(first) = parts.iter().find(|part| part["text"].is_string()) {
-        let texts: Vec<&str> = parts.iter().filter_map(|part| part["text"].as_str()).collect();
+        let texts: Vec<&str> = parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect();
         // A text without a type is still a text.
-        let kind = Some(mime(first)).filter(|kind| !kind.is_empty()).unwrap_or("text/plain".into());
-        return Ok((resource_file_name(title, &kind), texts.join("\n\n").into_bytes()));
+        let kind = Some(mime(first))
+            .filter(|kind| !kind.is_empty())
+            .unwrap_or("text/plain".into());
+        return Ok((
+            resource_file_name(title, &kind),
+            texts.join("\n\n").into_bytes(),
+        ));
     }
     let Some(binary) = parts.iter().find(|part| part["blob"].is_string()) else {
         return Err("cette ressource est vide".into());
@@ -547,15 +621,19 @@ pub async fn get_prompt(
 /// The messages of a prompt as one text. The user reads it in the composer
 /// and sends it under their own name, so the roles are not kept.
 fn prompt_text(result: &Value) -> String {
-    let texts = result["messages"].as_array().into_iter().flatten().filter_map(|message| {
-        let content = &message["content"];
-        let text = match content["type"].as_str() {
-            Some("text") => content["text"].as_str(),
-            Some("resource") => content["resource"]["text"].as_str(),
-            _ => None,
-        };
-        text.map(str::trim).filter(|text| !text.is_empty())
-    });
+    let texts = result["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|message| {
+            let content = &message["content"];
+            let text = match content["type"].as_str() {
+                Some("text") => content["text"].as_str(),
+                Some("resource") => content["resource"]["text"].as_str(),
+                _ => None,
+            };
+            text.map(str::trim).filter(|text| !text.is_empty())
+        });
     texts.collect::<Vec<_>>().join("\n\n")
 }
 
@@ -584,12 +662,14 @@ async fn discover_one(server: &McpServer) -> Result<Vec<McpTool>, String> {
     }
     let signature = signature(server);
     if let Some((_, _, error)) = failures()
-        .lock()
-        .unwrap()
+        .held()
         .get(&server.name)
         .filter(|(known, when, _)| *known == signature && when.elapsed() < RETRY_AFTER)
     {
-        return Err(format!("serveur MCP « {} » ignoré : échec récent ({error})", server.name));
+        return Err(format!(
+            "serveur MCP « {} » ignoré : échec récent ({error})",
+            server.name
+        ));
     }
     let error = match tokio::time::timeout(DISCOVER_TIMEOUT, list_tools(server)).await {
         Ok(Ok(tools)) => return Ok(tools),
@@ -597,9 +677,15 @@ async fn discover_one(server: &McpServer) -> Result<Vec<McpTool>, String> {
         Err(_) => {
             // Cut short while listing, the connection stays in the table: end it,
             // unless another run's call holds it (then the server is not at fault).
-            let mut table = connections().lock().unwrap();
-            if table.get(&server.name).is_some_and(|(shared, _)| shared.try_lock().is_err()) {
-                return Err(format!("serveur MCP « {} » occupé par un autre appel", server.name));
+            let mut table = connections().held();
+            if table
+                .get(&server.name)
+                .is_some_and(|(shared, _)| shared.try_lock().is_err())
+            {
+                return Err(format!(
+                    "serveur MCP « {} » occupé par un autre appel",
+                    server.name
+                ));
             }
             let entry = table.remove(&server.name);
             drop(table);
@@ -607,11 +693,14 @@ async fn discover_one(server: &McpServer) -> Result<Vec<McpTool>, String> {
             format!("pas de réponse après {} s", DISCOVER_TIMEOUT.as_secs())
         }
     };
-    failures()
-        .lock()
-        .unwrap()
-        .insert(server.name.clone(), (signature, std::time::Instant::now(), error.clone()));
-    Err(format!("serveur MCP « {} » indisponible : {error}", server.name))
+    failures().held().insert(
+        server.name.clone(),
+        (signature, std::time::Instant::now(), error.clone()),
+    );
+    Err(format!(
+        "serveur MCP « {} » indisponible : {error}",
+        server.name
+    ))
 }
 
 /// Tools of every enabled server. A server that fails is left out and named
@@ -624,7 +713,7 @@ pub async fn discover(servers: &[McpServer]) -> (Tools, Vec<String>) {
     // Servers removed or disabled in the settings stop here. One busy with a
     // call is left for the next discover.
     let dropped: Vec<(Shared, Option<u32>)> = {
-        let mut table = connections().lock().unwrap();
+        let mut table = connections().held();
         let names: Vec<String> = table
             .iter()
             .filter(|(name, (shared, _))| {
@@ -635,7 +724,8 @@ pub async fn discover(servers: &[McpServer]) -> (Tools, Vec<String>) {
         names.iter().filter_map(|name| table.remove(name)).collect()
     };
     dropped.into_iter().for_each(end);
-    let results = futures_util::future::join_all(enabled.iter().map(|server| discover_one(server))).await;
+    let results =
+        futures_util::future::join_all(enabled.iter().map(|server| discover_one(server))).await;
     let mut tools: Vec<McpTool> = Vec::new();
     let mut errors = Vec::new();
     for result in results {
@@ -657,14 +747,22 @@ pub async fn discover(servers: &[McpServer]) -> (Tools, Vec<String>) {
 /// the server asks on the way gets a refusal: nobody is there to answer.
 #[cfg(test)]
 pub async fn call(servers: &[McpServer], tool: &McpTool, args: &Value) -> Result<Value, String> {
-    call_asking(servers, tool, args, &|_: String, _: Vec<Choice>| -> BoxFuture<'static, Option<String>> {
-        Box::pin(async { None })
-    })
+    call_asking(servers, tool, args, &|_: String,
+                                       _: Vec<Choice>|
+     -> BoxFuture<
+        'static,
+        Option<String>,
+    > { Box::pin(async { None }) })
     .await
 }
 
 /// `call`, with `ask` answering the questions of the server (input_required).
-pub async fn call_asking(servers: &[McpServer], tool: &McpTool, args: &Value, ask: &Ask<'_>) -> Result<Value, String> {
+pub async fn call_asking(
+    servers: &[McpServer],
+    tool: &McpTool,
+    args: &Value,
+    ask: &Ask<'_>,
+) -> Result<Value, String> {
     let server = servers
         .iter()
         .find(|server| server.name == tool.server)
@@ -675,7 +773,11 @@ pub async fn call_asking(servers: &[McpServer], tool: &McpTool, args: &Value, as
         Kind::ListResources => return list_resources(&mut conn).await,
         Kind::ReadResource => return read_resource(&mut conn, args).await,
     }
-    let arguments = if args.is_object() { args.clone() } else { json!({}) };
+    let arguments = if args.is_object() {
+        args.clone()
+    } else {
+        json!({})
+    };
     let first = json!({"name": tool.tool, "arguments": arguments});
     let mut result = request(&mut conn, "tools/call", first.clone(), CALL_TIMEOUT).await?;
     for _ in 0..MAX_ROUNDS {
@@ -691,7 +793,9 @@ pub async fn call_asking(servers: &[McpServer], tool: &McpTool, args: &Value, as
         result = request(&mut conn, "tools/call", retry, CALL_TIMEOUT).await?;
     }
     if result["resultType"] == "input_required" {
-        return Err(format!("l'outil MCP a posé plus de {MAX_ROUNDS} questions : abandon"));
+        return Err(format!(
+            "l'outil MCP a posé plus de {MAX_ROUNDS} questions : abandon"
+        ));
     }
     tool_output(result)
 }
@@ -700,9 +804,11 @@ pub async fn call_asking(servers: &[McpServer], tool: &McpTool, args: &Value, as
 async fn answers(questions: &Value, ask: &Ask<'_>) -> Result<Value, String> {
     let mut answers = serde_json::Map::new();
     for (key, question) in questions.as_object().into_iter().flatten() {
-        let (field, choices) =
-            choices(question).ok_or("l'outil MCP pose une question qu'Agion ne sait pas afficher")?;
-        let message = question["params"]["message"].as_str().unwrap_or("Le serveur demande ton accord.");
+        let (field, choices) = choices(question)
+            .ok_or("l'outil MCP pose une question qu'Agion ne sait pas afficher")?;
+        let message = question["params"]["message"]
+            .as_str()
+            .unwrap_or("Le serveur demande ton accord.");
         // Only a value the server offered goes back to it.
         let answer = match ask(message.to_string(), choices.clone()).await {
             Some(value) if choices.iter().any(|choice| choice.value == value) => {
@@ -719,7 +825,9 @@ async fn answers(questions: &Value, ask: &Ask<'_>) -> Result<Value, String> {
 /// and its choices, each with its label.
 fn choices(question: &Value) -> Option<(String, Vec<Choice>)> {
     let params = &question["params"];
-    if question["method"] != "elicitation/create" || params["mode"].as_str().is_some_and(|mode| mode != "form") {
+    if question["method"] != "elicitation/create"
+        || params["mode"].as_str().is_some_and(|mode| mode != "form")
+    {
         return None;
     }
     let properties = params["requestedSchema"]["properties"].as_object()?;
@@ -730,7 +838,10 @@ fn choices(question: &Value) -> Option<(String, Vec<Choice>)> {
         .enumerate()
         .map(|(index, value)| {
             let value = value.as_str()?.to_string();
-            let label = schema["enumNames"][index].as_str().unwrap_or(&value).to_string();
+            let label = schema["enumNames"][index]
+                .as_str()
+                .unwrap_or(&value)
+                .to_string();
             Some(Choice { value, label })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -747,7 +858,11 @@ pub fn allow_once(choices: &[Choice]) -> Option<String> {
 fn tool_output(result: Value) -> Result<Value, String> {
     let text = content_text(&result);
     if result["isError"].as_bool() == Some(true) {
-        return Err(if text.is_empty() { "l'outil MCP a échoué".into() } else { text });
+        return Err(if text.is_empty() {
+            "l'outil MCP a échoué".into()
+        } else {
+            text
+        });
     }
     if text.is_empty() {
         if let Some(structured) = result.get("structuredContent").filter(|v| !v.is_null()) {
@@ -767,9 +882,16 @@ fn content_text(result: &Value) -> String {
                 item["resource"]["text"]
                     .as_str()
                     .map(str::to_string)
-                    .unwrap_or_else(|| format!("[ressource {}]", item["resource"]["uri"].as_str().unwrap_or("?"))),
+                    .unwrap_or_else(|| {
+                        format!(
+                            "[ressource {}]",
+                            item["resource"]["uri"].as_str().unwrap_or("?")
+                        )
+                    }),
             ),
-            Some("resource_link") => parts.push(format!("[lien {}]", item["uri"].as_str().unwrap_or("?"))),
+            Some("resource_link") => {
+                parts.push(format!("[lien {}]", item["uri"].as_str().unwrap_or("?")))
+            }
             Some(other) => parts.push(format!("[contenu {other} non affiché]")),
             None => {}
         }
@@ -781,8 +903,8 @@ fn content_text(result: &Value) -> String {
 /// runtime would otherwise wait for when it shuts down.
 pub fn stop(name: &str) {
     // Sign-in and sign-out call this: old failures no longer hold, shared sign-ins included.
-    failures().lock().unwrap().clear();
-    let removed = connections().lock().unwrap().remove(name);
+    failures().held().clear();
+    let removed = connections().held().remove(name);
     if let Some(entry) = removed {
         end(entry);
     }
@@ -790,7 +912,11 @@ pub fn stop(name: &str) {
 
 /// Called when Agion exits: no MCP server outlives it.
 pub fn stop_all() {
-    let table: Vec<_> = connections().lock().unwrap().drain().map(|(_, entry)| entry).collect();
+    let table: Vec<_> = connections()
+        .held()
+        .drain()
+        .map(|(_, entry)| entry)
+        .collect();
     table.into_iter().for_each(end);
 }
 

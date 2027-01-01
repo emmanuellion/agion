@@ -11,6 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::panics::Held;
 use crate::tools::ToolContext;
 
 /// A server that answers nothing for this long is stopped: some take gigabytes.
@@ -45,7 +46,7 @@ fn language(path: &Path) -> Option<(&'static str, &'static str, &'static [&'stat
     }
 }
 
-fn find_program(program: &str) -> Option<String> {
+pub(crate) fn find_program(program: &str) -> Option<String> {
     let paths = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&paths) {
         // On Windows npm puts an extensionless sh shim next to the .cmd; it
@@ -118,7 +119,9 @@ fn severity(value: &Value) -> String {
 /// One key per file, however the server writes its URI (rust-analyzer sends
 /// `file:///c:/` for `file:///C:/`).
 fn file_key(uri: &str) -> String {
-    let path = url::Url::parse(uri).ok().and_then(|url| url.to_file_path().ok());
+    let path = url::Url::parse(uri)
+        .ok()
+        .and_then(|url| url.to_file_path().ok());
     match path {
         Some(path) if cfg!(windows) => path.to_string_lossy().to_lowercase(),
         Some(path) => path.to_string_lossy().to_string(),
@@ -178,8 +181,11 @@ fn table() -> &'static Mutex<HashMap<Key, Arc<Server>>> {
 }
 
 fn running(key: &Key) -> Option<Arc<Server>> {
-    let mut servers = table().lock().unwrap();
-    if servers.get(key).is_some_and(|server| server.state.lock().unwrap().closed) {
+    let mut servers = table().held();
+    if servers
+        .get(key)
+        .is_some_and(|server| server.state.held().closed)
+    {
         servers.remove(key);
     }
     servers.get(key).cloned()
@@ -197,33 +203,35 @@ pub fn is_installed(path: &Path) -> bool {
 
 /// Stops every server, when the app closes.
 pub fn stop_all() {
-    table().lock().unwrap().clear();
+    table().held().clear();
 }
 
 /// The server of this file, started when it is not running yet.
 pub async fn server_for(ctx: &ToolContext, path: &Path) -> Result<Arc<Server>, String> {
     let (_, name, args) = language(path).ok_or_else(|| {
-        "extension non prise en charge par le client LSP (rs, ts, tsx, js, jsx, py, go, c/cpp)".to_string()
+        "extension non prise en charge par le client LSP (rs, ts, tsx, js, jsx, py, go, c/cpp)"
+            .to_string()
     })?;
     let key = (ctx.workspace.clone(), name);
     // Two calls at once must not start two servers.
     static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = STARTING.lock().await;
     if let Some(server) = running(&key) {
-        *server.last_used.lock().unwrap() = Instant::now();
+        *server.last_used.held() = Instant::now();
         return Ok(server);
     }
-    let program = find_program(name)
-        .ok_or_else(|| format!("serveur LSP « {name} » introuvable. Installe-le et ajoute-le au PATH."))?;
+    let program = find_program(name).ok_or_else(|| {
+        format!("serveur LSP « {name} » introuvable. Installe-le et ajoute-le au PATH. En attendant, vérifie ces fichiers en lançant le code ou ses tests, sans rappeler cet outil.")
+    })?;
     let server = Arc::new(Server::start(ctx, name, &program, args).await?);
-    table().lock().unwrap().insert(key.clone(), server.clone());
+    table().held().insert(key.clone(), server.clone());
     let weak = Arc::downgrade(&server);
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
             let Some(server) = weak.upgrade() else { return };
-            if server.last_used.lock().unwrap().elapsed() > IDLE {
-                table().lock().unwrap().remove(&key);
+            if server.last_used.held().elapsed() > IDLE {
+                table().held().remove(&key);
                 return;
             }
         }
@@ -232,7 +240,12 @@ pub async fn server_for(ctx: &ToolContext, path: &Path) -> Result<Arc<Server>, S
 }
 
 impl Server {
-    async fn start(ctx: &ToolContext, name: &'static str, program: &str, args: &[&str]) -> Result<Self, String> {
+    async fn start(
+        ctx: &ToolContext,
+        name: &'static str,
+        program: &str,
+        args: &[&str],
+    ) -> Result<Self, String> {
         let root = url::Url::from_directory_path(&ctx.workspace)
             .map_err(|_| "workspace invalide".to_string())?
             .to_string();
@@ -246,7 +259,9 @@ impl Server {
             .kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(crate::server::CREATE_NO_WINDOW);
-        let mut child = command.spawn().map_err(|e| format!("lancement LSP impossible : {e}"))?;
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("lancement LSP impossible : {e}"))?;
         let mut stdin = child.stdin.take().ok_or("stdin LSP indisponible")?;
         let mut stdout = child.stdout.take().ok_or("stdout LSP indisponible")?;
 
@@ -257,7 +272,8 @@ impl Server {
             while let Some(message) = outbox.recv().await {
                 let body = message.to_string();
                 let framed = format!("Content-Length: {}\r\n\r\n{body}", body.len());
-                if stdin.write_all(framed.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+                if stdin.write_all(framed.as_bytes()).await.is_err() || stdin.flush().await.is_err()
+                {
                     return;
                 }
             }
@@ -273,12 +289,14 @@ impl Server {
         let (shared, replies) = (state.clone(), to_server.downgrade());
         tokio::spawn(async move {
             while let Ok(message) = read_message(&mut stdout).await {
-                if let Some(reply) = shared.lock().unwrap().receive(message) {
-                    let Some(outbox) = replies.upgrade() else { break };
+                if let Some(reply) = shared.held().receive(message) {
+                    let Some(outbox) = replies.upgrade() else {
+                        break;
+                    };
                     let _ = outbox.send(reply);
                 }
             }
-            let mut state = shared.lock().unwrap();
+            let mut state = shared.held();
             state.closed = true;
             // Dropping the senders wakes whoever waits.
             state.pending.clear();
@@ -315,32 +333,46 @@ impl Server {
             .await
             .map_err(|e| format!("le serveur de langage {name} ne démarre pas : {e}"))?;
         server.notify("initialized", json!({}));
-        server.state.lock().unwrap().last_activity = Instant::now();
+        server.state.held().last_activity = Instant::now();
         Ok(server)
     }
 
     fn notify(&self, method: &str, params: Value) {
-        let _ = self.to_server.send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
+        let _ = self
+            .to_server
+            .send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
     }
 
-    pub async fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
-        *self.last_used.lock().unwrap() = Instant::now();
-        let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    pub async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        *self.last_used.held() = Instant::now();
+        let id = self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.held();
             if state.closed {
                 return Err("le serveur s'est arrêté".into());
             }
             state.pending.insert(id, tx);
         }
-        let _ = self.to_server.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let _ = self
+            .to_server
+            .send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) => Err("le serveur s'est arrêté".into()),
             Err(_) => {
-                self.state.lock().unwrap().pending.remove(&id);
-                Err(format!("pas de réponse à {method} en {} s", timeout.as_secs()))
+                self.state.held().pending.remove(&id);
+                Err(format!(
+                    "pas de réponse à {method} en {} s",
+                    timeout.as_secs()
+                ))
             }
         }
     }
@@ -348,9 +380,14 @@ impl Server {
     /// Gives the server the current text of `path` and of the files it already
     /// knows. Returns the file's URI and whether its text is new to the server.
     pub async fn sync(&self, path: &Path) -> Result<(String, bool), String> {
-        let read = |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("lecture du fichier impossible : {e}"));
+        let read = |path: &Path| {
+            std::fs::read_to_string(path)
+                .map_err(|e| format!("lecture du fichier impossible : {e}"))
+        };
         let uri = |path: &Path| {
-            url::Url::from_file_path(path).map(|url| url.to_string()).map_err(|_| "chemin de fichier invalide".to_string())
+            url::Url::from_file_path(path)
+                .map(|url| url.to_string())
+                .map_err(|_| "chemin de fichier invalide".to_string())
         };
         let text = read(path)?;
         let mut open = self.open.lock().await;
@@ -367,7 +404,10 @@ impl Server {
         let mut gone = Vec::new();
         for (file, (version, known)) in open.iter_mut() {
             let Ok(text) = read(file) else {
-                self.notify("textDocument/didClose", json!({"textDocument": {"uri": uri(file)?}}));
+                self.notify(
+                    "textDocument/didClose",
+                    json!({"textDocument": {"uri": uri(file)?}}),
+                );
                 gone.push(file.clone());
                 continue;
             };
@@ -379,7 +419,10 @@ impl Server {
                 "textDocument/didChange",
                 json!({"textDocument": {"uri": uri(file)?, "version": version}, "contentChanges": [{"text": text}]}),
             );
-            self.notify("textDocument/didSave", json!({"textDocument": {"uri": uri(file)?}}));
+            self.notify(
+                "textDocument/didSave",
+                json!({"textDocument": {"uri": uri(file)?}}),
+            );
             *known = text;
             changed |= file == path;
         }
@@ -395,10 +438,11 @@ impl Server {
         let deadline = Instant::now() + limit;
         loop {
             {
-                let state = self.state.lock().unwrap();
+                let state = self.state.held();
                 // Before its first word, a server gets longer to start its work.
                 let quiet = Duration::from_millis(if state.active { 400 } else { 1_500 });
-                if state.closed || (state.busy.is_empty() && state.last_activity.elapsed() > quiet) {
+                if state.closed || (state.busy.is_empty() && state.last_activity.elapsed() > quiet)
+                {
                     return true;
                 }
             }
@@ -413,12 +457,20 @@ impl Server {
     pub async fn check(&self, path: &Path, limit: Duration) -> Result<Vec<LspDiagnostic>, String> {
         let deadline = Instant::now() + limit;
         let left = || deadline.saturating_duration_since(Instant::now());
-        let count = |uri: &str| self.state.lock().unwrap().published.get(&file_key(uri)).map_or(0, |(count, _)| *count);
-        let before = url::Url::from_file_path(path).map(|uri| count(uri.as_str())).unwrap_or(0);
+        let count = |uri: &str| {
+            self.state
+                .held()
+                .published
+                .get(&file_key(uri))
+                .map_or(0, |(count, _)| *count)
+        };
+        let before = url::Url::from_file_path(path)
+            .map(|uri| count(uri.as_str()))
+            .unwrap_or(0);
         let (uri, changed) = self.sync(path).await?;
         let wanted = if changed { before + 1 } else { 1 };
         while count(&uri) < wanted {
-            if self.state.lock().unwrap().closed {
+            if self.state.held().closed {
                 return Err("le serveur s'est arrêté".into());
             }
             if left().is_zero() {
@@ -428,8 +480,12 @@ impl Server {
         }
         // The first answer is often partial: syntax now, types later.
         self.settle(left()).await;
-        let state = self.state.lock().unwrap();
-        Ok(state.published.get(&file_key(&uri)).map(|(_, found)| found.clone()).unwrap_or_default())
+        let state = self.state.held();
+        Ok(state
+            .published
+            .get(&file_key(&uri))
+            .map(|(_, found)| found.clone())
+            .unwrap_or_default())
     }
 }
 
@@ -442,7 +498,10 @@ impl State {
                 let result = match method {
                     // One answer per section asked: no setting of our own.
                     "workspace/configuration" => {
-                        json!(vec![Value::Null; params["items"].as_array().map_or(0, Vec::len)])
+                        json!(vec![
+                            Value::Null;
+                            params["items"].as_array().map_or(0, Vec::len)
+                        ])
                     }
                     "workspace/applyEdit" => json!({"applied": false}),
                     _ => Value::Null,
@@ -450,7 +509,10 @@ impl State {
                 return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
             }
             (Some("textDocument/publishDiagnostics"), None) => {
-                let entry = self.published.entry(file_key(params["uri"].as_str().unwrap_or_default())).or_default();
+                let entry = self
+                    .published
+                    .entry(file_key(params["uri"].as_str().unwrap_or_default()))
+                    .or_default();
                 entry.0 += 1;
                 entry.1 = parse_diagnostics(&params["diagnostics"]);
                 self.active = true;
@@ -469,7 +531,10 @@ impl State {
             (None, Some(id)) => {
                 if let Some(waiting) = id.as_u64().and_then(|id| self.pending.remove(&id)) {
                     let _ = waiting.send(match message.get("error") {
-                        Some(error) => Err(error["message"].as_str().unwrap_or("erreur LSP").to_string()),
+                        Some(error) => Err(error["message"]
+                            .as_str()
+                            .unwrap_or("erreur LSP")
+                            .to_string()),
                         None => Ok(message["result"].clone()),
                     });
                 }
@@ -487,7 +552,9 @@ pub async fn diagnostics(ctx: &ToolContext, args: &Value) -> Result<Value, Strin
         return Err("le fichier LSP n'existe pas".into());
     }
     let server = server_for(ctx, &resolved.path).await?;
-    let found = server.check(&resolved.path, Duration::from_secs(45)).await?;
+    let found = server
+        .check(&resolved.path, Duration::from_secs(45))
+        .await?;
     Ok(json!({
         "path": ctx.guard.pretty(&resolved.path),
         "server": server.name,

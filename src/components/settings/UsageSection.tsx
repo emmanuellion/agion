@@ -12,6 +12,7 @@ import {
   type Period,
   type Remaining,
 } from "../../lib/usage";
+import { Select } from "../ui/Select";
 import { Section } from "./fields";
 
 const CURRENCIES = ["USD", "EUR", "GBP", "CNY"];
@@ -204,15 +205,12 @@ function StatementForm({
           aria-label="Montant restant"
           onChange={(event) => setAmount(event.target.value)}
         />
-        <select
+        <Select
           value={currency}
-          aria-label="Devise"
-          onChange={(event) => onCurrency(event.target.value)}
-        >
-          {CURRENCIES.map((code) => (
-            <option key={code}>{code}</option>
-          ))}
-        </select>
+          label="Devise"
+          options={CURRENCIES.map((code) => ({ id: code, label: code }))}
+          onChange={onCurrency}
+        />
         <button
           type="button"
           className="button"

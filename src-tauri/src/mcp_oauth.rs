@@ -16,6 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use url::Url;
 
 use crate::config::McpServer;
+use crate::panics::Held;
 
 const FILE: &str = "mcp-tokens.json";
 /// How long the browser has to come back.
@@ -43,8 +44,13 @@ pub struct Tokens {
 impl Tokens {
     /// What a token request also carries when the server gave it.
     fn optional_fields(&self) -> impl Iterator<Item = (&'static str, String)> {
-        let secret = self.client_secret.clone().map(|secret| ("client_secret", secret));
-        secret.into_iter().chain(self.resource.clone().map(|resource| ("resource", resource)))
+        let secret = self
+            .client_secret
+            .clone()
+            .map(|secret| ("client_secret", secret));
+        secret
+            .into_iter()
+            .chain(self.resource.clone().map(|resource| ("resource", resource)))
     }
 }
 
@@ -85,20 +91,31 @@ fn load() -> HashMap<String, Tokens> {
 }
 
 /// The tokens with their secrets closed for the file, or opened from it.
-fn with_secrets(mut all: HashMap<String, Tokens>, change: fn(&str) -> String) -> HashMap<String, Tokens> {
+fn with_secrets(
+    mut all: HashMap<String, Tokens>,
+    change: fn(&str) -> String,
+) -> HashMap<String, Tokens> {
     for tokens in all.values_mut() {
-        let secrets = [Some(&mut tokens.access_token), tokens.refresh_token.as_mut(), tokens.client_secret.as_mut()];
-        secrets.into_iter().flatten().for_each(|value| *value = change(value));
+        let secrets = [
+            Some(&mut tokens.access_token),
+            tokens.refresh_token.as_mut(),
+            tokens.client_secret.as_mut(),
+        ];
+        secrets
+            .into_iter()
+            .flatten()
+            .for_each(|value| *value = change(value));
     }
     all
 }
 
 fn update(change: impl FnOnce(&mut HashMap<String, Tokens>)) -> Result<(), String> {
-    let _guard = file_lock().lock().unwrap();
+    let _guard = file_lock().held();
     let path = store()?;
     let mut all = load();
     change(&mut all);
-    let data = serde_json::to_vec_pretty(&with_secrets(all, crate::vault::close)).map_err(|e| e.to_string())?;
+    let data = serde_json::to_vec_pretty(&with_secrets(all, crate::vault::close))
+        .map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     std::fs::write(&tmp, data).map_err(|e| format!("enregistrement des jetons : {e}"))?;
     #[cfg(unix)]
@@ -127,15 +144,21 @@ fn store_key(server: &McpServer) -> String {
 /// given for its current address.
 pub fn tokens(server: &McpServer) -> Option<Tokens> {
     let shared = shared_key(server).is_some();
-    load()
-        .remove(&store_key(server))
-        .filter(|tokens| (shared || tokens.url == server.url.trim()) && !tokens.access_token.is_empty())
+    load().remove(&store_key(server)).filter(|tokens| {
+        (shared || tokens.url == server.url.trim()) && !tokens.access_token.is_empty()
+    })
 }
 
 pub fn status(server: &McpServer) -> Status {
     match tokens(server) {
-        Some(tokens) => Status { connected: true, renewable: tokens.refresh_token.is_some() },
-        None => Status { connected: false, renewable: false },
+        Some(tokens) => Status {
+            connected: true,
+            renewable: tokens.refresh_token.is_some(),
+        },
+        None => Status {
+            connected: false,
+            renewable: false,
+        },
     }
 }
 
@@ -157,12 +180,19 @@ fn now() -> i64 {
 
 /// Access token for a request, renewed when it expires within a minute.
 /// None: never signed in, the server decides whether it needs one.
-pub async fn access_token(server: &McpServer, http: &reqwest::Client) -> Result<Option<String>, String> {
+pub async fn access_token(
+    server: &McpServer,
+    http: &reqwest::Client,
+) -> Result<Option<String>, String> {
     let Some(mut tokens) = tokens(server) else {
         return Ok(None);
     };
     if crate::vault::is_closed(&tokens.access_token) {
-        return Err(format!("connexion à {} : {}", server.name, crate::vault::LOCKED));
+        return Err(format!(
+            "connexion à {} : {}",
+            server.name,
+            crate::vault::LOCKED
+        ));
     }
     let fresh = tokens.expires_at.is_none_or(|at| at > now() + 60);
     let Some(refresh) = tokens.refresh_token.clone().filter(|_| !fresh) else {
@@ -177,7 +207,12 @@ pub async fn access_token(server: &McpServer, http: &reqwest::Client) -> Result<
     form.extend(tokens.optional_fields());
     let answer = post_form(http, &tokens.token_endpoint, &form)
         .await
-        .map_err(|e| format!("renouvellement de la connexion à {} impossible ({e}) : reconnecte-toi", server.name))?;
+        .map_err(|e| {
+            format!(
+                "renouvellement de la connexion à {} impossible ({e}) : reconnecte-toi",
+                server.name
+            )
+        })?;
     apply(&mut tokens, &answer)?;
     let (key, saved) = (store_key(server), tokens.clone());
     update(|all| {
@@ -205,7 +240,11 @@ fn apply(tokens: &mut Tokens, answer: &Value) -> Result<(), String> {
     Ok(())
 }
 
-async fn post_form(http: &reqwest::Client, endpoint: &str, form: &[(&str, String)]) -> Result<Value, String> {
+async fn post_form(
+    http: &reqwest::Client,
+    endpoint: &str,
+    form: &[(&str, String)],
+) -> Result<Value, String> {
     let response = http
         .post(endpoint)
         .header(reqwest::header::ACCEPT, "application/json")
@@ -264,7 +303,10 @@ struct AuthServer {
 }
 
 /// The authorization server of `server`, and the resource to ask a token for.
-async fn find_auth_server(http: &reqwest::Client, server: &McpServer) -> Result<(AuthServer, Option<String>), String> {
+async fn find_auth_server(
+    http: &reqwest::Client,
+    server: &McpServer,
+) -> Result<(AuthServer, Option<String>), String> {
     let (issuer, resource) = if !server.auth.issuer.trim().is_empty() {
         (server.auth.issuer.trim().to_string(), None)
     } else {
@@ -273,7 +315,10 @@ async fn find_auth_server(http: &reqwest::Client, server: &McpServer) -> Result<
         for candidate in well_known(&url, "oauth-protected-resource") {
             if let Ok(meta) = get_json(http, &candidate).await {
                 if let Some(issuer) = meta["authorization_servers"][0].as_str() {
-                    let resource = meta["resource"].as_str().unwrap_or(server.url.trim()).to_string();
+                    let resource = meta["resource"]
+                        .as_str()
+                        .unwrap_or(server.url.trim())
+                        .to_string();
                     found = Some((issuer.to_string(), Some(resource)));
                     break;
                 }
@@ -282,7 +327,8 @@ async fn find_auth_server(http: &reqwest::Client, server: &McpServer) -> Result<
         // Servers of the 2025-03 specification: the server is its own issuer.
         found.unwrap_or_else(|| (url.origin().ascii_serialization(), None))
     };
-    let issuer_url = Url::parse(&issuer).map_err(|e| format!("serveur d'autorisation invalide : {e}"))?;
+    let issuer_url =
+        Url::parse(&issuer).map_err(|e| format!("serveur d'autorisation invalide : {e}"))?;
     let candidates = well_known(&issuer_url, "oauth-authorization-server")
         .into_iter()
         .chain(well_known(&issuer_url, "openid-configuration"));
@@ -314,7 +360,11 @@ async fn find_auth_server(http: &reqwest::Client, server: &McpServer) -> Result<
 }
 
 /// Registers Agion with the authorization server (RFC 7591).
-async fn register(http: &reqwest::Client, endpoint: &str, redirect: &str) -> Result<(String, Option<String>), String> {
+async fn register(
+    http: &reqwest::Client,
+    endpoint: &str,
+    redirect: &str,
+) -> Result<(String, Option<String>), String> {
     let response = http
         .post(endpoint)
         .json(&json!({
@@ -329,14 +379,24 @@ async fn register(http: &reqwest::Client, endpoint: &str, redirect: &str) -> Res
         .await
         .map_err(|e| format!("enregistrement du client impossible : {e}"))?;
     let body: Value = response.json().await.unwrap_or(Value::Null);
-    let id = body["client_id"]
-        .as_str()
-        .ok_or_else(|| format!("enregistrement du client refusé : {}", body["error"].as_str().unwrap_or("réponse invalide")))?;
-    Ok((id.to_string(), body["client_secret"].as_str().map(str::to_string)))
+    let id = body["client_id"].as_str().ok_or_else(|| {
+        format!(
+            "enregistrement du client refusé : {}",
+            body["error"].as_str().unwrap_or("réponse invalide")
+        )
+    })?;
+    Ok((
+        id.to_string(),
+        body["client_secret"].as_str().map(str::to_string),
+    ))
 }
 
 fn random() -> String {
-    format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
 }
 
 fn challenge(verifier: &str) -> String {
@@ -344,7 +404,10 @@ fn challenge(verifier: &str) -> String {
 }
 
 fn escape_html(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 async fn answer_browser(socket: &mut tokio::net::TcpStream, text: &str) {
@@ -366,25 +429,49 @@ async fn wait_for_code(listener: &tokio::net::TcpListener, state: &str) -> Resul
         let mut buffer = vec![0u8; 8192];
         let n = socket.read(&mut buffer).await.unwrap_or(0);
         let request = String::from_utf8_lossy(&buffer[..n]).to_string();
-        let target = request.lines().next().and_then(|line| line.split_whitespace().nth(1)).unwrap_or("/");
+        let target = request
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .unwrap_or("/");
         let params: HashMap<String, String> = Url::parse(&format!("http://127.0.0.1{target}"))
             .map(|url| url.query_pairs().into_owned().collect())
             .unwrap_or_default();
         // The browser also asks for /favicon.ico.
         if !params.contains_key("code") && !params.contains_key("error") {
-            let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
             continue;
         }
         if params.get("state").map(String::as_str) != Some(state) {
-            answer_browser(&mut socket, "Réponse de connexion invalide. Recommence depuis Agion.").await;
+            answer_browser(
+                &mut socket,
+                "Réponse de connexion invalide. Recommence depuis Agion.",
+            )
+            .await;
             return Err("réponse de connexion invalide (state)".into());
         }
         if let Some(error) = params.get("error") {
             let detail = params.get("error_description").cloned().unwrap_or_default();
-            answer_browser(&mut socket, &format!("Connexion refusée : {error} {detail}")).await;
-            return Err(format!("connexion refusée par le service : {error} {detail}").trim().to_string());
+            answer_browser(
+                &mut socket,
+                &format!("Connexion refusée : {error} {detail}"),
+            )
+            .await;
+            return Err(
+                format!("connexion refusée par le service : {error} {detail}")
+                    .trim()
+                    .to_string(),
+            );
         }
-        answer_browser(&mut socket, "Connexion réussie. Tu peux fermer cet onglet et revenir dans Agion.").await;
+        answer_browser(
+            &mut socket,
+            "Connexion réussie. Tu peux fermer cet onglet et revenir dans Agion.",
+        )
+        .await;
         return Ok(params["code"].clone());
     }
 }
@@ -408,11 +495,21 @@ pub async fn connect(
     let (client_id, client_secret) = client_for(http, server, &auth_server, &redirect).await?;
     let verifier = random();
     let state = random();
-    let url = authorize_url(server, &auth_server.authorization_endpoint, &client_id, &redirect, &state, &verifier, resource.as_deref())?;
+    let url = authorize_url(
+        server,
+        &auth_server.authorization_endpoint,
+        &client_id,
+        &redirect,
+        &state,
+        &verifier,
+        resource.as_deref(),
+    )?;
     open_browser(url.as_str())?;
     let code = tokio::time::timeout(SIGN_IN_TIMEOUT, wait_for_code(&listener, &state))
         .await
-        .map_err(|_| "connexion abandonnée : le navigateur n'est pas revenu en 5 minutes".to_string())??;
+        .map_err(|_| {
+            "connexion abandonnée : le navigateur n'est pas revenu en 5 minutes".to_string()
+        })??;
     let mut tokens = Tokens {
         token_endpoint: auth_server.token_endpoint,
         client_id,
@@ -437,7 +534,10 @@ async fn client_for(
 ) -> Result<(String, Option<String>), String> {
     if !server.auth.client_id.trim().is_empty() {
         let secret = server.auth.client_secret.trim();
-        return Ok((server.auth.client_id.trim().to_string(), (!secret.is_empty()).then(|| secret.to_string())));
+        return Ok((
+            server.auth.client_id.trim().to_string(),
+            (!secret.is_empty()).then(|| secret.to_string()),
+        ));
     }
     let endpoint = auth_server.registration_endpoint.as_deref().ok_or(
         "ce service n'attribue pas d'identifiant automatiquement : renseigne l'ID client OAuth (et son secret)",
@@ -467,7 +567,13 @@ fn authorize_url(
             .append_pair("state", state)
             .append_pair("code_challenge", &challenge(verifier))
             .append_pair("code_challenge_method", "S256");
-        let scopes: Vec<&str> = server.auth.scopes.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        let scopes: Vec<&str> = server
+            .auth
+            .scopes
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
         if !scopes.is_empty() {
             query.append_pair("scope", &scopes.join(" "));
         }
@@ -476,7 +582,9 @@ fn authorize_url(
         }
         // Google gives a refresh token only for offline access, and again only with consent.
         if url_host(endpoint) == "accounts.google.com" {
-            query.append_pair("access_type", "offline").append_pair("prompt", "consent");
+            query
+                .append_pair("access_type", "offline")
+                .append_pair("prompt", "consent");
         }
     }
     Ok(url)
@@ -487,7 +595,9 @@ fn secure_endpoint(endpoint: &str, what: &str) -> Result<Url, String> {
     let url = Url::parse(endpoint).map_err(|e| format!("adresse {what} invalide : {e}"))?;
     let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
     if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
-        return Err(format!("adresse {what} refusée : {endpoint} n'est pas en https"));
+        return Err(format!(
+            "adresse {what} refusée : {endpoint} n'est pas en https"
+        ));
     }
     Ok(url)
 }
@@ -518,7 +628,10 @@ async fn exchange_code(
 fn save(server: &McpServer, mut tokens: Tokens) -> Result<(), String> {
     let key = store_key(server);
     update(|all| {
-        tokens.servers = all.get(&key).map(|old| old.servers.clone()).unwrap_or_default();
+        tokens.servers = all
+            .get(&key)
+            .map(|old| old.servers.clone())
+            .unwrap_or_default();
         if !tokens.servers.contains(&server.name) {
             tokens.servers.push(server.name.clone());
         }
@@ -527,7 +640,10 @@ fn save(server: &McpServer, mut tokens: Tokens) -> Result<(), String> {
 }
 
 fn url_host(url: &str) -> String {
-    Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default()
+    Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

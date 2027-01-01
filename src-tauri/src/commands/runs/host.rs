@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// How long a scheduled task waits for an answer before it stops there.
+const TASK_PATIENCE: Duration = Duration::from_secs(3600);
+
 pub(super) struct TauriHost {
     pub(super) app: AppHandle,
     pub(super) state: AppState,
@@ -17,29 +20,61 @@ pub(super) struct TauriHost {
 }
 
 impl TauriHost {
-    pub(super) fn new(app: AppHandle, state: AppState, cancel: Arc<AtomicBool>, session_id: String, unattended: bool) -> Self {
-        Self { app, state, cancel, session_id, unattended, unanswered: AtomicBool::new(false), failure: Default::default() }
+    pub(super) fn new(
+        app: AppHandle,
+        state: AppState,
+        cancel: Arc<AtomicBool>,
+        session_id: String,
+        unattended: bool,
+    ) -> Self {
+        Self {
+            app,
+            state,
+            cancel,
+            session_id,
+            unattended,
+            unanswered: AtomicBool::new(false),
+            failure: Default::default(),
+        }
     }
 
     /// Files how the run ended, if a scheduled task started it.
     pub(super) fn file_end(&self, outcome: &Result<(), AgentError>) {
-        let failure = self.failure.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let failure = self
+            .failure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         let (state, error) = run_end(outcome, failure);
-        if let Err(error) = schedule::finish(&self.state.paths.data_dir, &self.session_id, state, error) {
-            eprintln!("agion: {error}");
+        if let Err(error) =
+            schedule::finish(&self.state.paths.data_dir, &self.session_id, state, error)
+        {
+            crate::note!("{error}");
         }
     }
 
     /// Keeps in the log why a run ended: without it, a stop cannot be explained later.
-    pub(super) fn log_end(&self, stop: &str, steps: Option<u32>, usage: Option<sessions::Usage>, error: Option<&str>) {
+    pub(super) fn log_end(
+        &self,
+        stop: &str,
+        steps: Option<u32>,
+        usage: Option<sessions::Usage>,
+        error: Option<&str>,
+    ) {
         let entry = run_entry(&self.session_id, stop, steps, usage, error);
         let path = self.state.paths.audit_log.clone();
         tauri::async_runtime::spawn(async move { audit::append(&path, entry).await });
     }
 
     /// Waits for the dialog's answer: the value of the choice picked (empty
-    /// for a plain approval), None for a refusal, a cancel or a timeout.
-    pub(super) async fn wait(&self, request: ApprovalRequest, choices: &[crate::mcp::Choice]) -> Option<String> {
+    /// for a plain approval), None for a refusal or a cancel. The request stays
+    /// open as long as it takes, except in the run of a scheduled task: it would
+    /// hold the place of the next ones.
+    pub(super) async fn wait(
+        &self,
+        request: ApprovalRequest,
+        choices: &[crate::mcp::Choice],
+    ) -> Option<String> {
         let (tx, mut rx) = oneshot::channel::<Option<String>>();
         self.state
             .approvals
@@ -52,9 +87,13 @@ impl TauriHost {
             if self.cancel.load(Ordering::Relaxed) {
                 break None;
             }
-            if started.elapsed() > Duration::from_secs(300) {
+            if self
+                .patience()
+                .is_some_and(|patience| started.elapsed() > patience)
+            {
                 // A question has its own way on without an answer.
-                self.unanswered.store(request.name != ASK_USER, Ordering::Relaxed);
+                self.unanswered
+                    .store(request.name != ASK_USER, Ordering::Relaxed);
                 break None;
             }
             tokio::select! {
@@ -111,7 +150,10 @@ impl AgentHost for TauriHost {
             let path = self.state.paths.audit_log.clone();
             tauri::async_runtime::spawn(async move { audit::append(&path, entry).await });
         }
-        if let AgentEvent::RunFinished { stop, steps, usage, .. } = &event {
+        if let AgentEvent::RunFinished {
+            stop, steps, usage, ..
+        } = &event
+        {
             self.log_end(stop, Some(*steps), Some(*usage), None);
         }
         if let AgentEvent::Error { message, .. } = &event {
@@ -122,19 +164,33 @@ impl AgentHost for TauriHost {
 
     fn alert(&self, session_id: &str, message: String) {
         crate::schedule::notify_unseen(&self.app, "Agion", &message);
-        self.emit(AgentEvent::Warning { session_id: session_id.into(), message });
+        self.emit(AgentEvent::Warning {
+            session_id: session_id.into(),
+            message,
+        });
     }
 
     async fn approve(&self, request: ApprovalRequest) -> bool {
         self.wait(request, &[]).await.is_some()
     }
 
-    async fn choose(&self, request: ApprovalRequest, choices: &[crate::mcp::Choice]) -> Option<String> {
+    async fn choose(
+        &self,
+        request: ApprovalRequest,
+        choices: &[crate::mcp::Choice],
+    ) -> Option<String> {
         self.wait(request, choices).await
     }
 
     async fn always_allowed(&self, rule: &config::AllowRule) -> bool {
-        self.state.config.read().await.agent.always_allow.iter().any(|known| known.covers(rule))
+        self.state
+            .config
+            .read()
+            .await
+            .agent
+            .always_allow
+            .iter()
+            .any(|known| known.covers(rule))
     }
 
     async fn local_client(&self) -> Result<ChatClient, String> {
@@ -161,12 +217,24 @@ impl AgentHost for TauriHost {
         messages
     }
 
-    async fn peers(&self, name: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+    async fn skills(&self) -> Vec<String> {
+        self.state.config.read().await.agent.enabled_skills.clone()
+    }
+
+    async fn peers(
+        &self,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
         crate::peers::call(&self.state, &self.session_id, name, args, &self.cancel).await
     }
 
     fn unanswered(&self) -> bool {
         self.unanswered.load(Ordering::Relaxed)
+    }
+
+    fn patience(&self) -> Option<Duration> {
+        self.unattended.then_some(TASK_PATIENCE)
     }
 
     fn unattended(&self) -> bool {
@@ -175,7 +243,9 @@ impl AgentHost for TauriHost {
 
     async fn goal(&self, session: &Session) -> Option<String> {
         let stored = self.state.sessions.read().await;
-        stored.get(&session.id).map_or_else(|| session.goal.clone(), |stored| stored.goal.clone())
+        stored
+            .get(&session.id)
+            .map_or_else(|| session.goal.clone(), |stored| stored.goal.clone())
     }
 
     async fn goal_reached(&self, session_id: &str) {
@@ -185,9 +255,12 @@ impl AgentHost for TauriHost {
         })
         .await;
         if let Err(error) = cleared {
-            eprintln!("agion: {error}");
+            crate::note!("{error}");
         }
-        self.emit(AgentEvent::Goal { session_id: session_id.into(), goal: None });
+        self.emit(AgentEvent::Goal {
+            session_id: session_id.into(),
+            goal: None,
+        });
     }
 
     async fn mcp_servers(&self) -> Result<Vec<config::McpServer>, String> {
@@ -207,7 +280,7 @@ impl AgentHost for TauriHost {
 
     async fn persist(&self, session: &Session) {
         if let Err(error) = save_run_copy(&self.state, session).await {
-            eprintln!("agion: sauvegarde de session impossible : {error}");
+            crate::note!("sauvegarde de session impossible : {error}");
             self.emit(AgentEvent::Warning {
                 session_id: session.id.clone(),
                 message: format!("Impossible d'enregistrer la conversation : {error}"),
@@ -228,8 +301,17 @@ pub(super) async fn save_run_copy(state: &AppState, session: &Session) -> std::i
         session.pinned = current.pinned;
         session.color = current.color.clone();
         session.goal = current.goal.clone();
+        session.keep_warm = current.keep_warm;
+        session.warmed_at = current.warmed_at;
     }
-    stored.insert(session.id.clone(), session.clone());
-    // Saved under the lock: disk writes keep the order of the edits.
-    sessions::save(&state.paths.sessions_dir, &session).await
+    // Saved under the lock: disk writes keep the order of the edits, and what
+    // is stored is what was saved last.
+    let saved = sessions::save_step(
+        &state.paths.sessions_dir,
+        stored.get(&session.id),
+        &mut session,
+    )
+    .await;
+    stored.insert(session.id.clone(), session);
+    saved
 }

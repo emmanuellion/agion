@@ -14,7 +14,7 @@ interface Props extends TabProps {
   /** Lists the providers, each with the models of many makers, instead of the single models. */
   providers?: boolean;
   models: ModelCandidate[];
-  onRefreshModels: () => Promise<void>;
+  onRefreshModels: (everywhere?: boolean) => Promise<void>;
   onOpenServer: () => void;
 }
 

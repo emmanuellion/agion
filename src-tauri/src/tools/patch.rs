@@ -53,18 +53,37 @@ fn patch_path(raw: &str) -> Option<String> {
 
 fn parse_unified(patch: &str) -> Result<Vec<FilePatch>, String> {
     let mut files: Vec<FilePatch> = Vec::new();
-    let lines: Vec<&str> = patch.lines().map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+    let lines: Vec<&str> = patch
+        .lines()
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
     for (i, &line) in lines.iter().enumerate() {
         // "--- x" is a file header only before "+++ y" and "@@": inside a
         // hunk it is a removed line starting with "--" (an SQL or Lua comment).
-        let header = |at: usize, prefix: &str| lines.get(i + at).is_some_and(|l| l.starts_with(prefix));
-        if let Some(rest) = line.strip_prefix("--- ").filter(|_| header(1, "+++ ") && header(2, "@@")) {
-            files.push(FilePatch { old: patch_path(rest), new: None, hunks: Vec::new(), eol: None });
-        } else if let Some(rest) = line.strip_prefix("+++ ").filter(|_| i > 0 && lines[i - 1].starts_with("--- ") && header(1, "@@")) {
+        let header =
+            |at: usize, prefix: &str| lines.get(i + at).is_some_and(|l| l.starts_with(prefix));
+        if let Some(rest) = line
+            .strip_prefix("--- ")
+            .filter(|_| header(1, "+++ ") && header(2, "@@"))
+        {
+            files.push(FilePatch {
+                old: patch_path(rest),
+                new: None,
+                hunks: Vec::new(),
+                eol: None,
+            });
+        } else if let Some(rest) = line
+            .strip_prefix("+++ ")
+            .filter(|_| i > 0 && lines[i - 1].starts_with("--- ") && header(1, "@@"))
+        {
             let file = files.last_mut().ok_or("ligne +++ sans ligne --- avant")?;
             file.new = patch_path(rest);
         } else if line.starts_with("@@") {
-            files.last_mut().ok_or("bloc @@ sans fichier")?.hunks.push((hunk_old_start(line), Vec::new()));
+            files
+                .last_mut()
+                .ok_or("bloc @@ sans fichier")?
+                .hunks
+                .push((hunk_old_start(line), Vec::new()));
         } else if let Some(file) = files.last_mut().filter(|f| !f.hunks.is_empty()) {
             push_hunk_line(file, line);
         }
@@ -84,7 +103,9 @@ fn hunk_old_start(line: &str) -> Option<usize> {
 
 /// Adds one line to the last hunk of `file`, which has one.
 fn push_hunk_line(file: &mut FilePatch, line: &str) {
-    let Some((_, hunk)) = file.hunks.last_mut() else { return };
+    let Some((_, hunk)) = file.hunks.last_mut() else {
+        return;
+    };
     match line.chars().next() {
         Some(kind @ (' ' | '-' | '+')) => hunk.push((kind, line[1..].to_string())),
         None => hunk.push((' ', String::new())),
@@ -106,10 +127,20 @@ fn locate(lines: &[String], needle: &[String], hint: Option<usize>) -> Result<us
         // File lines keep their own \r: it is not part of the text.
         let same = |a: &String, b: &String| {
             let a = a.strip_suffix('\r').unwrap_or(a);
-            if loose { a.trim_end() == b.trim_end() } else { a == b.as_str() }
+            if loose {
+                a.trim_end() == b.trim_end()
+            } else {
+                a == b.as_str()
+            }
         };
         let found: Vec<usize> = (0..=lines.len().saturating_sub(needle.len()))
-            .filter(|&i| lines.len() >= needle.len() && needle.iter().enumerate().all(|(k, n)| same(&lines[i + k], n)))
+            .filter(|&i| {
+                lines.len() >= needle.len()
+                    && needle
+                        .iter()
+                        .enumerate()
+                        .all(|(k, n)| same(&lines[i + k], n))
+            })
             .collect();
         match (found.len(), hint) {
             (1, _) => return Ok(found[0]),
@@ -142,7 +173,9 @@ fn apply_by_context(ctx: &ToolContext, root: &Path, patch: &str) -> Result<Vec<S
 
 fn claim(seen: &mut Vec<PathBuf>, path: &Path, name: &str) -> Result<(), String> {
     if seen.iter().any(|p| p == path) {
-        return Err(format!("{name} est touché par plusieurs sections du patch : regroupe ses blocs dans une seule"));
+        return Err(format!(
+            "{name} est touché par plusieurs sections du patch : regroupe ses blocs dans une seule"
+        ));
     }
     seen.push(path.to_path_buf());
     Ok(())
@@ -150,8 +183,17 @@ fn claim(seen: &mut Vec<PathBuf>, path: &Path, name: &str) -> Result<(), String>
 
 /// Checks one file section against the disk, without writing anything, and
 /// returns its writes: the new text, then the old name of a rename.
-fn plan_file(ctx: &ToolContext, root: &Path, file: &FilePatch, seen: &mut Vec<PathBuf>) -> Result<Vec<Write>, String> {
-    let target = file.new.clone().or(file.old.clone()).ok_or("chemin de fichier absent")?;
+fn plan_file(
+    ctx: &ToolContext,
+    root: &Path,
+    file: &FilePatch,
+    seen: &mut Vec<PathBuf>,
+) -> Result<Vec<Write>, String> {
+    let target = file
+        .new
+        .clone()
+        .or(file.old.clone())
+        .ok_or("chemin de fichier absent")?;
     let resolved = ctx.guard.resolve(&root.join(&target).to_string_lossy())?;
     let path = resolved.path;
     claim(seen, &path, &target)?;
@@ -160,7 +202,8 @@ fn plan_file(ctx: &ToolContext, root: &Path, file: &FilePatch, seen: &mut Vec<Pa
         // The link itself, not its target, as delete_path does.
         return Ok(vec![(resolved.requested, None)]);
     }
-    let ((mut lines, crlf, trailing), renamed_from) = read_source(ctx, root, file.old.as_deref(), &path, &target, seen)?;
+    let ((mut lines, crlf, trailing), renamed_from) =
+        read_source(ctx, root, file.old.as_deref(), &path, &target, seen)?;
     let ending = if crlf { "\r" } else { "" };
     place_hunks(&mut lines, &file.hunks, ending).map_err(|e| format!("{target}, {e}"))?;
     // git writes "x\n" for a new file unless the marker says otherwise.
@@ -174,7 +217,14 @@ fn plan_file(ctx: &ToolContext, root: &Path, file: &FilePatch, seen: &mut Vec<Pa
 /// `path`), and the old name to remove when it renames `old` to `path`.
 type Source = ((Vec<String>, bool, bool), Option<PathBuf>);
 
-fn read_source(ctx: &ToolContext, root: &Path, old: Option<&str>, path: &Path, target: &str, seen: &mut Vec<PathBuf>) -> Result<Source, String> {
+fn read_source(
+    ctx: &ToolContext,
+    root: &Path,
+    old: Option<&str>,
+    path: &Path,
+    target: &str,
+    seen: &mut Vec<PathBuf>,
+) -> Result<Source, String> {
     let Some(old) = old else {
         if path.exists() {
             return Err(format!("{target} existe déjà : le patch le crée"));
@@ -198,9 +248,16 @@ fn read_source(ctx: &ToolContext, root: &Path, old: Option<&str>, path: &Path, t
 /// Deletion: only of a file holding exactly the lines it removes.
 fn check_deletion(path: &Path, target: &str, hunks: &[Hunk]) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{target} : {e}"))?;
-    let removed: Vec<&str> = hunks.iter().flat_map(|(_, h)| h).filter(|(k, _)| *k != '+').map(|(_, l)| l.as_str()).collect();
+    let removed: Vec<&str> = hunks
+        .iter()
+        .flat_map(|(_, h)| h)
+        .filter(|(k, _)| *k != '+')
+        .map(|(_, l)| l.as_str())
+        .collect();
     if !text.lines().map(|l| l.trim_end_matches('\r')).eq(removed) {
-        return Err(format!("{target} : son contenu ne correspond pas aux lignes que le patch supprime"));
+        return Err(format!(
+            "{target} : son contenu ne correspond pas aux lignes que le patch supprime"
+        ));
     }
     Ok(())
 }
@@ -210,11 +267,16 @@ fn check_deletion(path: &Path, target: &str, hunks: &[Hunk]) -> Result<(), Strin
 fn split_text(text: &str) -> (Vec<String>, bool, bool) {
     // Each line keeps its own ending; added lines take the most common one.
     let crlf = text.matches("\r\n").count() * 2 > text.matches('\n').count();
-    let mut lines: Vec<String> =
-        text.split_inclusive('\n').map(|l| l.strip_suffix('\n').unwrap_or(l).to_string()).collect();
+    let mut lines: Vec<String> = text
+        .split_inclusive('\n')
+        .map(|l| l.strip_suffix('\n').unwrap_or(l).to_string())
+        .collect();
     if crlf && !text.ends_with('\n') {
         // Removed again in join_text if it stays the last line.
-        lines.last_mut().into_iter().for_each(|last| last.push('\r'));
+        lines
+            .last_mut()
+            .into_iter()
+            .for_each(|last| last.push('\r'));
     }
     (lines, crlf, text.is_empty() || text.ends_with('\n'))
 }
@@ -239,7 +301,11 @@ fn place_hunks(lines: &mut Vec<String>, hunks: &[Hunk], ending: &str) -> Result<
     // Lines added minus lines removed by the hunks already applied.
     let mut shift: isize = 0;
     for (n, (start, hunk)) in hunks.iter().enumerate() {
-        let old: Vec<String> = hunk.iter().filter(|(k, _)| *k != '+').map(|(_, l)| l.clone()).collect();
+        let old: Vec<String> = hunk
+            .iter()
+            .filter(|(k, _)| *k != '+')
+            .map(|(_, l)| l.clone())
+            .collect();
         // The shift of earlier hunks only fits hunks given in file order.
         if let (Some(start), Some(before)) = (*start, previous) {
             if start < before {
@@ -247,12 +313,21 @@ fn place_hunks(lines: &mut Vec<String>, hunks: &[Hunk], ending: &str) -> Result<
             }
         }
         previous = start.or(previous);
-        if let Some(start) = start.filter(|&s| old.is_empty() && original_len > 0 && s > original_len) {
-            return Err(format!("bloc {} : la ligne {start} dépasse la fin du fichier ({original_len} lignes)", n + 1));
+        if let Some(start) =
+            start.filter(|&s| old.is_empty() && original_len > 0 && s > original_len)
+        {
+            return Err(format!(
+                "bloc {} : la ligne {start} dépasse la fin du fichier ({original_len} lignes)",
+                n + 1
+            ));
         }
         // "-12,3" starts at line 12; "-12,0" (pure addition) inserts after it.
         let hint = start.map(|line| {
-            let line = if old.is_empty() { line } else { line.saturating_sub(1) };
+            let line = if old.is_empty() {
+                line
+            } else {
+                line.saturating_sub(1)
+            };
             line.saturating_add_signed(shift).min(lines.len())
         });
         let at = hunk_start(lines, &old, hint).map_err(|e| format!("bloc {} : {e}", n + 1))?;
@@ -319,7 +394,11 @@ mod tests {
     async fn places_hunks_without_line_numbers_by_context() {
         let dir = std::env::temp_dir().join(format!("agion-patch-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("src/main.rs"), "use x;\r\nfn hello() {}\r\nfn main() {}\r\n").unwrap();
+        std::fs::write(
+            dir.join("src/main.rs"),
+            "use x;\r\nfn hello() {}\r\nfn main() {}\r\n",
+        )
+        .unwrap();
         let patch = "--- a/src/main.rs\n+++ b/src/main.rs\n@@\n-fn hello() {}\n+fn bonjour() {}\n fn main() {}\n";
         run(&ctx(&dir), &json!({"patch": patch})).await.unwrap();
         assert_eq!(
@@ -335,8 +414,14 @@ mod tests {
         std::fs::write(dir.join("c.txt"), "x\na\nx\nb\n").unwrap();
         let numbered = "--- a/c.txt\n+++ b/c.txt\n@@ -3,1 +3,1 @@\n-x\n+y\n@@ -4,0 +5,1 @@\n+c\n";
         run(&ctx(&dir), &json!({"patch": numbered})).await.unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("c.txt")).unwrap(), "x\na\ny\nb\nc\n");
-        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "x\nx\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("c.txt")).unwrap(),
+            "x\na\ny\nb\nc\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("b.txt")).unwrap(),
+            "x\nx\n"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -361,11 +446,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("q.sql"), "select 1;\n-- TODO\nselect 2;\n").unwrap();
         let patch = "--- a/q.sql\n+++ b/q.sql\n@@ -1,3 +1,2 @@\n select 1;\n--- TODO\n select 2;\n";
-        let out = run(&ctx(dir.path()), &json!({"patch": patch})).await.unwrap();
+        let out = run(&ctx(dir.path()), &json!({"patch": patch}))
+            .await
+            .unwrap();
         assert_eq!(out["files"], json!(["q.sql"]));
-        assert_eq!(std::fs::read_to_string(dir.path().join("q.sql")).unwrap(), "select 1;\nselect 2;\n");
-        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name()).collect();
-        assert!(!names.iter().any(|n| n.to_string_lossy().contains("TODO")), "{names:?}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("q.sql")).unwrap(),
+            "select 1;\nselect 2;\n"
+        );
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert!(
+            !names.iter().any(|n| n.to_string_lossy().contains("TODO")),
+            "{names:?}"
+        );
     }
 
     #[tokio::test]
@@ -376,28 +473,53 @@ mod tests {
         let patch = "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+salut\n\
 --- a/old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n\
 --- a/a.txt\n+++ b/b.txt\n@@ -1,2 +1,2 @@\n un\n-deux\n+trois\n";
-        run(&ctx(dir.path()), &json!({"patch": patch})).await.unwrap();
-        assert_eq!(std::fs::read_to_string(dir.path().join("new.txt")).unwrap(), "salut\n");
+        run(&ctx(dir.path()), &json!({"patch": patch}))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("new.txt")).unwrap(),
+            "salut\n"
+        );
         assert!(!dir.path().join("old.txt").exists());
         assert!(!dir.path().join("a.txt").exists());
-        assert_eq!(std::fs::read_to_string(dir.path().join("b.txt")).unwrap(), "un\ntrois\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("b.txt")).unwrap(),
+            "un\ntrois\n"
+        );
         // Creating a file that exists is refused.
-        assert!(run(&ctx(dir.path()), &json!({"patch": "--- /dev/null\n+++ b/b.txt\n@@\n+x\n"})).await.is_err());
+        assert!(run(
+            &ctx(dir.path()),
+            &json!({"patch": "--- /dev/null\n+++ b/b.txt\n@@\n+x\n"})
+        )
+        .await
+        .is_err());
         // So is renaming onto a file that exists.
         let onto = "--- a/new.txt\n+++ b/b.txt\n@@\n-salut\n+x\n";
-        assert!(run(&ctx(dir.path()), &json!({"patch": onto})).await.unwrap_err().contains("y renomme new.txt"));
+        assert!(run(&ctx(dir.path()), &json!({"patch": onto}))
+            .await
+            .unwrap_err()
+            .contains("y renomme new.txt"));
     }
 
     #[tokio::test]
     async fn a_file_in_two_sections_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "un\ndeux\n").unwrap();
-        let twice = "--- a/a.txt\n+++ b/a.txt\n@@\n-un\n+1\n--- a/a.txt\n+++ b/a.txt\n@@\n-deux\n+2\n";
-        let error = run(&ctx(dir.path()), &json!({"patch": twice})).await.unwrap_err();
+        let twice =
+            "--- a/a.txt\n+++ b/a.txt\n@@\n-un\n+1\n--- a/a.txt\n+++ b/a.txt\n@@\n-deux\n+2\n";
+        let error = run(&ctx(dir.path()), &json!({"patch": twice}))
+            .await
+            .unwrap_err();
         assert!(error.contains("plusieurs sections"), "{error}");
-        let rename_then_edit = "--- a/a.txt\n+++ b/b.txt\n@@\n-un\n+1\n--- a/a.txt\n+++ b/a.txt\n@@\n-deux\n+2\n";
-        assert!(run(&ctx(dir.path()), &json!({"patch": rename_then_edit})).await.is_err());
-        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "un\ndeux\n");
+        let rename_then_edit =
+            "--- a/a.txt\n+++ b/b.txt\n@@\n-un\n+1\n--- a/a.txt\n+++ b/a.txt\n@@\n-deux\n+2\n";
+        assert!(run(&ctx(dir.path()), &json!({"patch": rename_then_edit}))
+            .await
+            .is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "un\ndeux\n"
+        );
         assert!(!dir.path().join("b.txt").exists());
     }
 
@@ -407,14 +529,23 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), "un\n").unwrap();
         std::fs::write(dir.path().join("old.txt"), "garde\r\n").unwrap();
         let missing = "--- a/a.txt\n+++ b/a.txt\n@@\n-un\n+1\n--- a/absent.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n";
-        assert!(run(&ctx(dir.path()), &json!({"patch": missing})).await.is_err());
-        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "un\n");
+        assert!(run(&ctx(dir.path()), &json!({"patch": missing}))
+            .await
+            .is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "un\n"
+        );
         let different = "--- a/old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-autre\n";
-        let error = run(&ctx(dir.path()), &json!({"patch": different})).await.unwrap_err();
+        let error = run(&ctx(dir.path()), &json!({"patch": different}))
+            .await
+            .unwrap_err();
         assert!(error.contains("ne correspond pas"), "{error}");
         assert!(dir.path().join("old.txt").exists());
         let same = "--- a/old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-garde\n";
-        run(&ctx(dir.path()), &json!({"patch": same})).await.unwrap();
+        run(&ctx(dir.path()), &json!({"patch": same}))
+            .await
+            .unwrap();
         assert!(!dir.path().join("old.txt").exists());
     }
 
@@ -423,10 +554,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "un\ndeux\n").unwrap();
         let reversed = "--- a/a.txt\n+++ b/a.txt\n@@ -2 +2 @@\n-deux\n+2\n@@ -1 +1 @@\n-un\n+1\n";
-        assert!(run(&ctx(dir.path()), &json!({"patch": reversed})).await.unwrap_err().contains("ordre"));
+        assert!(run(&ctx(dir.path()), &json!({"patch": reversed}))
+            .await
+            .unwrap_err()
+            .contains("ordre"));
         let past_end = "--- a/a.txt\n+++ b/a.txt\n@@ -500,0 +501 @@\n+fin\n";
-        assert!(run(&ctx(dir.path()), &json!({"patch": past_end})).await.unwrap_err().contains("dépasse"));
-        assert_eq!(std::fs::read_to_string(dir.path().join("a.txt")).unwrap(), "un\ndeux\n");
+        assert!(run(&ctx(dir.path()), &json!({"patch": past_end}))
+            .await
+            .unwrap_err()
+            .contains("dépasse"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "un\ndeux\n"
+        );
     }
 
     #[tokio::test]
@@ -435,18 +575,36 @@ mod tests {
         let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
         // A mixed file keeps each line's own ending.
         std::fs::write(dir.path().join("mixed.txt"), "a\nb\r\nc\n").unwrap();
-        run(&ctx(dir.path()), &json!({"patch": "--- a/mixed.txt\n+++ b/mixed.txt\n@@\n-a\n+A\n b\n"})).await.unwrap();
+        run(
+            &ctx(dir.path()),
+            &json!({"patch": "--- a/mixed.txt\n+++ b/mixed.txt\n@@\n-a\n+A\n b\n"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(read("mixed.txt"), "A\nb\r\nc\n");
         // A line added after the last one of a CRLF file without final newline.
         std::fs::write(dir.path().join("crlf.txt"), "a\r\nb").unwrap();
-        run(&ctx(dir.path()), &json!({"patch": "--- a/crlf.txt\n+++ b/crlf.txt\n@@ -2,0 +3 @@\n+c\n"})).await.unwrap();
+        run(
+            &ctx(dir.path()),
+            &json!({"patch": "--- a/crlf.txt\n+++ b/crlf.txt\n@@ -2,0 +3 @@\n+c\n"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(read("crlf.txt"), "a\r\nb\r\nc");
         // New and empty files get a final newline unless the marker says otherwise.
         std::fs::write(dir.path().join("empty.txt"), "").unwrap();
-        run(&ctx(dir.path()), &json!({"patch": "--- a/empty.txt\n+++ b/empty.txt\n@@ -0,0 +1 @@\n+x\n"})).await.unwrap();
+        run(
+            &ctx(dir.path()),
+            &json!({"patch": "--- a/empty.txt\n+++ b/empty.txt\n@@ -0,0 +1 @@\n+x\n"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(read("empty.txt"), "x\n");
-        let bare = "--- /dev/null\n+++ b/bare.txt\n@@ -0,0 +1 @@\n+x\n\\ No newline at end of file\n";
-        run(&ctx(dir.path()), &json!({"patch": bare})).await.unwrap();
+        let bare =
+            "--- /dev/null\n+++ b/bare.txt\n@@ -0,0 +1 @@\n+x\n\\ No newline at end of file\n";
+        run(&ctx(dir.path()), &json!({"patch": bare}))
+            .await
+            .unwrap();
         assert_eq!(read("bare.txt"), "x");
     }
 
@@ -457,14 +615,27 @@ mod tests {
         let files = parse_unified(patch).unwrap();
         assert_eq!(files.len(), 2);
         let first = &files[0];
-        assert_eq!((first.old.as_deref(), first.new.as_deref(), first.eol), (Some("x"), Some("y"), Some(true)));
-        let lines = |h: &Hunk| h.1.iter().map(|(k, l)| format!("{k}{l}")).collect::<Vec<_>>();
+        assert_eq!(
+            (first.old.as_deref(), first.new.as_deref(), first.eol),
+            (Some("x"), Some("y"), Some(true))
+        );
+        let lines = |h: &Hunk| {
+            h.1.iter()
+                .map(|(k, l)| format!("{k}{l}"))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(first.hunks.len(), 1);
         assert_eq!(first.hunks[0].0, Some(12));
         assert_eq!(lines(&first.hunks[0]), [" a", " ", "-b", "--- c", "+++ d"]);
         let second = &files[1];
-        assert_eq!((second.old.as_deref(), second.new.as_deref(), second.eol), (None, Some("n"), Some(false)));
-        assert_eq!(second.hunks.iter().map(|h| h.0).collect::<Vec<_>>(), [None, None]);
+        assert_eq!(
+            (second.old.as_deref(), second.new.as_deref(), second.eol),
+            (None, Some("n"), Some(false))
+        );
+        assert_eq!(
+            second.hunks.iter().map(|h| h.0).collect::<Vec<_>>(),
+            [None, None]
+        );
         assert_eq!(lines(&second.hunks[0]), ["+n"]);
         assert_eq!(lines(&second.hunks[1]), [" "]);
         // A "\" marker after a removed line does not override an earlier one.
@@ -472,13 +643,30 @@ mod tests {
         assert_eq!(kept[0].eol, Some(false));
         let first_marker = parse_unified("--- a\n+++ b\n@@\n\\ m\n").unwrap();
         assert_eq!(first_marker[0].eol, None);
-        assert_eq!(parse_unified("@@\n+x\n").err().unwrap(), "bloc @@ sans fichier");
-        assert_eq!(parse_unified("texte\n").err().unwrap(), "aucun bloc reconnu (lignes ---, +++ puis @@)");
-        assert_eq!(parse_unified("--- a\n+++ b\n@@ -1 @@\n--- a\n+++ b\n@@\n").unwrap().len(), 2);
+        assert_eq!(
+            parse_unified("@@\n+x\n").err().unwrap(),
+            "bloc @@ sans fichier"
+        );
+        assert_eq!(
+            parse_unified("texte\n").err().unwrap(),
+            "aucun bloc reconnu (lignes ---, +++ puis @@)"
+        );
+        assert_eq!(
+            parse_unified("--- a\n+++ b\n@@ -1 @@\n--- a\n+++ b\n@@\n")
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     fn hunk(start: Option<usize>, lines: &[&str]) -> Hunk {
-        (start, lines.iter().map(|l| (l.chars().next().unwrap(), l[1..].to_string())).collect())
+        (
+            start,
+            lines
+                .iter()
+                .map(|l| (l.chars().next().unwrap(), l[1..].to_string()))
+                .collect(),
+        )
     }
 
     fn placed(text: &str, hunks: &[Hunk]) -> Result<String, String> {
@@ -499,12 +687,23 @@ mod tests {
         assert_eq!(placed("", &[hunk(None, &["+x"])]).unwrap(), "x\n");
         // Errors name the hunk, without any file name.
         let none = [hunk(None, &["+x"])];
-        assert_eq!(placed("a\n", &none).unwrap_err(), "bloc 1 : aucune ligne de contexte pour le placer");
+        assert_eq!(
+            placed("a\n", &none).unwrap_err(),
+            "bloc 1 : aucune ligne de contexte pour le placer"
+        );
         let missing = [hunk(None, &["-a", "+b"]), hunk(None, &["-z", "+y"])];
-        assert_eq!(placed("a\n", &missing).unwrap_err(), "bloc 2 : contexte introuvable dans le fichier");
+        assert_eq!(
+            placed("a\n", &missing).unwrap_err(),
+            "bloc 2 : contexte introuvable dans le fichier"
+        );
         let reversed = [hunk(Some(2), &["-b"]), hunk(Some(1), &["-a"])];
-        assert!(placed("a\nb\n", &reversed).unwrap_err().starts_with("bloc 2 : @@ -1 vient après @@ -2"));
+        assert!(placed("a\nb\n", &reversed)
+            .unwrap_err()
+            .starts_with("bloc 2 : @@ -1 vient après @@ -2"));
         let past_end = [hunk(Some(9), &["+z"])];
-        assert_eq!(placed("a\n", &past_end).unwrap_err(), "bloc 1 : la ligne 9 dépasse la fin du fichier (1 lignes)");
+        assert_eq!(
+            placed("a\n", &past_end).unwrap_err(),
+            "bloc 1 : la ligne 9 dépasse la fin du fichier (1 lignes)"
+        );
     }
 }

@@ -91,9 +91,28 @@ chat. L'agent ne voit pas les images : il s'appuie sur les contrôles et c'est
 l'utilisateur qui juge le rendu visuel. Un bouton **Ouvrir le fichier** permet de
 lancer l'application par défaut.
 
+## Accélérer un script lent
+
+Demande « ce script est lent, accélère-le ». L'outil `speed_up` travaille en deux temps :
+
+1. **Mesurer.** Il lance le script et dit quelles fonctions prennent le temps, avec le gain
+   possible au mieux. Si le script attend le réseau, ou passe son temps dans numpy, il le dit :
+   le traduire ne servirait à rien.
+2. **Traduire et prouver.** L'agent écrit une version native d'une seule fonction, en Rust ou
+   avec Numba. Elle est comparée à l'originale sur 300 entrées aléatoires : résultats, types,
+   erreurs, texte affiché et arguments modifiés. Puis les deux sont mesurées cinq fois.
+
+Au moindre écart, ou sans gain, rien n'est écrit. Sinon un module
+`<script>_<fonction>_native.py` est posé à côté du script, qui ne change pas. Des centaines
+d'entrées identiques ne sont pas une preuve mathématique : relis celles que l'agent a choisies.
+
+Il faut [Rust](https://rustup.rs) sur l'ordinateur, ou Numba dans le Python du projet : Agion
+n'apporte ni l'un ni l'autre. Une bibliothèque Rust ne vaut que pour le système où elle a été
+compilée ; la commande pour la refaire est écrite en tête du module.
+
 ## Sécurité
 
-`run_python` exécute du code écrit par le modèle. Chaque appel demande ton accord, sauf en
+`run_python` et `speed_up` exécutent du code écrit par le modèle. Chaque appel demande ton accord, sauf en
 mode **Sans validation** ou si tu l'as toujours autorisé dans ce dossier. Avec le bac à
 sable (actif au départ sur macOS, à activer sur Windows), le script n'a pas de réseau et
 n'écrit que dans le dossier de travail et les dossiers temporaires, mais il peut lire tes

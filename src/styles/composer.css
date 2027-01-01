@@ -79,6 +79,7 @@
 
 .composer__queued li {
   display: flex;
+  align-items: center;
   gap: var(--s2);
   min-width: 0;
 }
@@ -88,7 +89,13 @@
   color: var(--text-2);
 }
 
+.composer__queued .ghost {
+  flex: none;
+  padding: 0 6px;
+}
+
 .composer__queued-text {
+  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -144,6 +151,26 @@
 .attachment:has(.attachment__thumb) {
   height: 44px;
   padding-left: 5px;
+}
+
+/* The file itself, which opens it in large: the whole chip but its cross. */
+.attachment__look {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  cursor: zoom-in;
+}
+
+.attachment:has(.attachment__look:hover) {
+  border-color: var(--line-strong);
+  color: var(--text);
 }
 
 .attachment__name {
@@ -211,6 +238,36 @@
   line-height: 1.5;
   outline: none;
   resize: none;
+}
+
+/* A textarea has one colour: when the message calls a skill, the same text is
+   painted over it, with the call in colour. Only colours may differ. */
+.composer__text {
+  position: relative;
+}
+
+.composer__box textarea.is-painted {
+  color: transparent;
+  caret-color: var(--text);
+}
+
+.composer__painted {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  padding: var(--s4) 18px var(--s1);
+  overflow: hidden;
+  font-size: var(--text-m);
+  letter-spacing: normal;
+  line-height: 1.5;
+  overflow-wrap: break-word;
+  pointer-events: none;
+  text-rendering: auto;
+  white-space: pre-wrap;
+}
+
+.composer__call {
+  color: var(--accent);
 }
 
 /* Dictation: the microphone's levels and the text heard so far, over the box. */
@@ -397,6 +454,17 @@
   font-size: var(--text-xs);
 }
 
+/* Right over the text, it must not cover it: a long message scrolls up to its edge. The
+   8px come off the space above the text instead, which looks the same at rest. */
+.status:has(+ .composer__text) {
+  margin-bottom: 0;
+}
+
+.status + .composer__text :is(textarea, .composer__painted) {
+  min-height: 48px;
+  padding-top: calc(var(--s4) - 8px);
+}
+
 .status__part,
 .status__title span {
   background: var(--bg);
@@ -503,12 +571,25 @@
   max-width: 100%;
 }
 
-.status__model .menu:last-child:not(:first-child) {
+.status__model .menu:not(:first-child),
+.status__model .status__warm {
   flex: none;
 }
 
 .status__model .menu__trigger {
   color: var(--blue);
+}
+
+.status__model .status__warm {
+  color: var(--text-3);
+}
+
+.status__model .status__warm.is-on {
+  color: var(--warn);
+}
+
+.status__warm.is-on svg {
+  fill: currentColor;
 }
 
 .status__context .menu__trigger {
@@ -595,7 +676,8 @@
   white-space: nowrap;
   transition:
     background var(--dur-fast),
-    color var(--dur-fast);
+    color var(--dur-fast),
+    transform var(--dur-fast) var(--ease-out);
 }
 
 .menu__trigger:hover:not(:disabled),
@@ -722,6 +804,7 @@
   border-radius: var(--radius);
   background: none;
   text-align: left;
+  transition: transform var(--dur-fast) var(--ease-out);
 }
 
 .menu__item:hover,
@@ -745,6 +828,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.menu__detail {
+  margin-left: var(--s1);
+  color: var(--text-2);
 }
 
 .menu__badge {

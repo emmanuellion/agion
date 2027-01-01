@@ -49,7 +49,9 @@ async fn metadata_endpoints_must_be_https() {
     });
     let mut server = McpServer::default();
     server.auth.issuer = issuer;
-    let error = find_auth_server(&reqwest::Client::new(), &server).await.unwrap_err();
+    let error = find_auth_server(&reqwest::Client::new(), &server)
+        .await
+        .unwrap_err();
     assert!(error.contains("auth.example.com"), "{error}");
     task.abort();
 }
@@ -63,7 +65,9 @@ async fn fake_service() -> (String, tokio::task::JoinHandle<()>) {
     let origin = base.clone();
     let task = tokio::spawn(async move {
         loop {
-            let Ok((socket, _)) = listener.accept().await else { return };
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
             tokio::spawn(serve(socket, origin.clone()));
         }
     });
@@ -74,7 +78,9 @@ async fn fake_service() -> (String, tokio::task::JoinHandle<()>) {
 type Reply = (&'static str, &'static str, String, Option<String>);
 
 async fn serve(mut socket: tokio::net::TcpStream, origin: String) {
-    let Some(text) = read_request(&mut socket).await else { return };
+    let Some(text) = read_request(&mut socket).await else {
+        return;
+    };
     let (head, body) = text.split_once("\r\n\r\n").unwrap();
     let Some((status, kind, reply, location)) = route(&origin, head, body) else {
         // A notification: nothing to answer. The socket closes after this, and the
@@ -84,7 +90,9 @@ async fn serve(mut socket: tokio::net::TcpStream, origin: String) {
             .await;
         return;
     };
-    let location = location.map(|l| format!("Location: {l}\r\n")).unwrap_or_default();
+    let location = location
+        .map(|l| format!("Location: {l}\r\n"))
+        .unwrap_or_default();
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
         reply.len()
@@ -106,7 +114,11 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<String> {
         if let Some(end) = text.find("\r\n\r\n") {
             let length = text[..end]
                 .lines()
-                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                })
                 .unwrap_or(0);
             if raw.len() >= end + 4 + length {
                 return Some(text);
@@ -116,28 +128,57 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<String> {
 }
 
 fn route(origin: &str, head: &str, body: &str) -> Option<Reply> {
-    let target = head.lines().next().unwrap().split_whitespace().nth(1).unwrap().to_string();
-    let authorized = head.lines().any(|l| l.eq_ignore_ascii_case("authorization: Bearer jeton-1"));
+    let target = head
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    let authorized = head
+        .lines()
+        .any(|l| l.eq_ignore_ascii_case("authorization: Bearer jeton-1"));
     Some(match target.split('?').next().unwrap() {
         "/.well-known/oauth-protected-resource/mcp" => (
-            "200 OK", "application/json",
-            json!({"resource": format!("{origin}/mcp"), "authorization_servers": [origin]}).to_string(), None,
+            "200 OK",
+            "application/json",
+            json!({"resource": format!("{origin}/mcp"), "authorization_servers": [origin]})
+                .to_string(),
+            None,
         ),
         "/.well-known/oauth-authorization-server" => (
-            "200 OK", "application/json",
+            "200 OK",
+            "application/json",
             json!({
                 "authorization_endpoint": format!("{origin}/authorize"),
                 "token_endpoint": format!("{origin}/token"),
                 "registration_endpoint": format!("{origin}/register")
-            }).to_string(), None,
+            })
+            .to_string(),
+            None,
         ),
-        "/register" => ("201 Created", "application/json", json!({"client_id": "agion-1"}).to_string(), None),
+        "/register" => (
+            "201 Created",
+            "application/json",
+            json!({"client_id": "agion-1"}).to_string(),
+            None,
+        ),
         "/authorize" => authorize(origin, &target),
         "/token" if body.contains("grant_type=refresh_token") => refreshed(body),
         "/token" => {
             assert!(body.contains("code_verifier="), "{body}");
-            assert!(body.contains("client_id=agion-1") || body.contains("client_id=client-1"), "{body}");
-            ("200 OK", "application/json", json!({"access_token": "jeton-1", "refresh_token": "r-1", "expires_in": 3600}).to_string(), None)
+            assert!(
+                body.contains("client_id=agion-1") || body.contains("client_id=client-1"),
+                "{body}"
+            );
+            (
+                "200 OK",
+                "application/json",
+                json!({"access_token": "jeton-1", "refresh_token": "r-1", "expires_in": 3600})
+                    .to_string(),
+                None,
+            )
         }
         "/mcp" if !authorized => ("401 Unauthorized", "text/plain", String::new(), None),
         "/mcp" => return mcp(body),
@@ -147,7 +188,11 @@ fn route(origin: &str, head: &str, body: &str) -> Option<Reply> {
 
 /// Checks the authorize request, then redirects at once to Agion.
 fn authorize(origin: &str, target: &str) -> Reply {
-    let query: HashMap<String, String> = Url::parse(&format!("{origin}{target}")).unwrap().query_pairs().into_owned().collect();
+    let query: HashMap<String, String> = Url::parse(&format!("{origin}{target}"))
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect();
     assert_eq!(query["code_challenge_method"], "S256");
     match query["client_id"].as_str() {
         // Registered after discovery: a token for the resource found.
@@ -156,7 +201,10 @@ fn authorize(origin: &str, target: &str) -> Reply {
         "client-1" => assert!(!query.contains_key("resource")),
         other => panic!("client inconnu : {other}"),
     }
-    let back = format!("{}/?code=code-1&state={}", query["redirect_uri"], query["state"]);
+    let back = format!(
+        "{}/?code=code-1&state={}",
+        query["redirect_uri"], query["state"]
+    );
     ("302 Found", "text/plain", String::new(), Some(back))
 }
 
@@ -168,7 +216,12 @@ fn refreshed(body: &str) -> Reply {
         })
         .unwrap();
     }
-    ("200 OK", "application/json", json!({"access_token": "jeton-2", "expires_in": 3600}).to_string(), None)
+    (
+        "200 OK",
+        "application/json",
+        json!({"access_token": "jeton-2", "expires_in": 3600}).to_string(),
+        None,
+    )
 }
 
 /// The MCP answer to `body`; None for a notification.
@@ -181,7 +234,10 @@ fn mcp(body: &str) -> Option<Reply> {
         _ => return None,
     };
     // As a stream of events, the way many servers answer.
-    let event = format!("event: message\ndata: {}\n\n", json!({"jsonrpc": "2.0", "id": message["id"], "result": result}));
+    let event = format!(
+        "event: message\ndata: {}\n\n",
+        json!({"jsonrpc": "2.0", "id": message["id"], "result": result})
+    );
     Some(("200 OK", "text/event-stream", event, None))
 }
 
@@ -208,7 +264,10 @@ async fn signs_in_then_calls_a_tool_that_needs_the_token() {
         name: "oauth-test".into(),
         transport: "http".into(),
         url: format!("{base}/mcp"),
-        auth: McpAuth { kind: "oauth".into(), ..Default::default() },
+        auth: McpAuth {
+            kind: "oauth".into(),
+            ..Default::default()
+        },
         enabled: true,
         ..Default::default()
     };
@@ -217,7 +276,10 @@ async fn signs_in_then_calls_a_tool_that_needs_the_token() {
     assert!(refused.contains("Se connecter"), "{refused}");
     // ...and a run does not offer its tools.
     let (tools, errors) = crate::mcp::discover(std::slice::from_ref(&server)).await;
-    assert!(tools.is_empty() && errors[0].contains("connexion requise"), "{errors:?}");
+    assert!(
+        tools.is_empty() && errors[0].contains("connexion requise"),
+        "{errors:?}"
+    );
 
     let http = reqwest::Client::new();
     let signed_in = connect(&server, &http, browser).await.unwrap();
@@ -226,7 +288,9 @@ async fn signs_in_then_calls_a_tool_that_needs_the_token() {
     let (tools, errors) = crate::mcp::discover(std::slice::from_ref(&server)).await;
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(tools[0].name, "mcp__oauth-test__whoami");
-    let answer = crate::mcp::call(std::slice::from_ref(&server), &tools[0], &json!({})).await.unwrap();
+    let answer = crate::mcp::call(std::slice::from_ref(&server), &tools[0], &json!({}))
+        .await
+        .unwrap();
     assert_eq!(answer["content"], "connecté");
 
     disconnect(&server).unwrap();
@@ -252,7 +316,10 @@ async fn one_sign_in_serves_every_google_service() {
         enabled: true,
         ..Default::default()
     };
-    let (gmail, agenda) = (google("gmail-test", "/mcp"), google("agenda-test", "/mcp?service=agenda"));
+    let (gmail, agenda) = (
+        google("gmail-test", "/mcp"),
+        google("agenda-test", "/mcp?service=agenda"),
+    );
     assert!(!status(&agenda).connected);
 
     let http = reqwest::Client::new();
@@ -262,11 +329,17 @@ async fn one_sign_in_serves_every_google_service() {
     let (tools, errors) = crate::mcp::discover(std::slice::from_ref(&agenda)).await;
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(tools[0].name, "mcp__agenda-test__whoami");
-    let answer = crate::mcp::call(std::slice::from_ref(&agenda), &tools[0], &json!({})).await.unwrap();
+    let answer = crate::mcp::call(std::slice::from_ref(&agenda), &tools[0], &json!({}))
+        .await
+        .unwrap();
     assert_eq!(answer["content"], "connecté");
 
     // Signing out of one signs out of all of them, even once renamed.
-    disconnect(&McpServer { name: "gmail-renamed".into(), ..gmail.clone() }).unwrap();
+    disconnect(&McpServer {
+        name: "gmail-renamed".into(),
+        ..gmail.clone()
+    })
+    .unwrap();
     assert!(!status(&gmail).connected && !status(&agenda).connected);
     crate::mcp::stop("agenda-test");
     service.abort();
@@ -280,7 +353,10 @@ async fn an_expired_token_is_renewed_unless_signed_out_meanwhile() {
         name: "refresh-test".into(),
         transport: "http".into(),
         url: format!("{base}/mcp"),
-        auth: McpAuth { kind: "oauth".into(), ..Default::default() },
+        auth: McpAuth {
+            kind: "oauth".into(),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let expired = |refresh: &str| Tokens {
@@ -294,24 +370,42 @@ async fn an_expired_token_is_renewed_unless_signed_out_meanwhile() {
     };
     let http = reqwest::Client::new();
     save(&server, expired("r-1")).unwrap();
-    assert_eq!(access_token(&server, &http).await.unwrap().as_deref(), Some("jeton-2"));
+    assert_eq!(
+        access_token(&server, &http).await.unwrap().as_deref(),
+        Some("jeton-2")
+    );
     assert_eq!(tokens(&server).unwrap().access_token, "jeton-2");
 
     save(&server, expired("r-out")).unwrap();
     access_token(&server, &http).await.unwrap();
-    assert!(!status(&server).connected, "le renouvellement a ressuscité les jetons");
+    assert!(
+        !status(&server).connected,
+        "le renouvellement a ressuscité les jetons"
+    );
     service.abort();
 }
 
 #[test]
 fn the_browser_opens_only_https_or_a_loopback_address() {
     let server = McpServer::default();
-    let url = |endpoint: &str| authorize_url(&server, endpoint, "c", "http://127.0.0.1:1", "s", "v", None);
-    for refused in ["search-ms:query=x", "file:///C:/x.exe", "http://example.com/authorize", "javascript:alert(1)"] {
+    let url = |endpoint: &str| {
+        authorize_url(&server, endpoint, "c", "http://127.0.0.1:1", "s", "v", None)
+    };
+    for refused in [
+        "search-ms:query=x",
+        "file:///C:/x.exe",
+        "http://example.com/authorize",
+        "javascript:alert(1)",
+    ] {
         let error = url(refused).unwrap_err();
         assert!(error.contains("refusée"), "{refused} : {error}");
     }
-    for allowed in ["https://example.com/authorize", "http://localhost:8080/a", "http://127.0.0.1/a", "http://[::1]:9/a"] {
+    for allowed in [
+        "https://example.com/authorize",
+        "http://localhost:8080/a",
+        "http://127.0.0.1/a",
+        "http://[::1]:9/a",
+    ] {
         assert!(url(allowed).is_ok(), "{allowed}");
     }
 }

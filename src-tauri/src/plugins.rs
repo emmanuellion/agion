@@ -18,9 +18,16 @@ use crate::config::{Config, McpServer};
 use crate::skills::Skill;
 
 /// Where a manifest may be: the open format first.
-const MANIFESTS: [&str; 3] = ["plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json"];
+const MANIFESTS: [&str; 3] = [
+    "plugin.json",
+    ".claude-plugin/plugin.json",
+    ".codex-plugin/plugin.json",
+];
 /// Where a catalogue of plugins may be.
-const CATALOGUES: [&str; 2] = [".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"];
+const CATALOGUES: [&str; 2] = [
+    ".claude-plugin/marketplace.json",
+    ".agents/plugins/marketplace.json",
+];
 /// Parts of other agents that Agion does not run, named to the user.
 const IGNORED: [(&str, &str); 7] = [
     ("hooks", "hooks"),
@@ -104,7 +111,9 @@ fn valid_name(name: &str) -> bool {
         && edge(name.chars().next())
         && edge(name.chars().last())
         && !name.contains("..")
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.'))
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.'))
 }
 
 pub(crate) fn read_text(path: &Path) -> Option<String> {
@@ -128,12 +137,17 @@ fn inside(dir: &Path, relative: &str) -> Option<PathBuf> {
 }
 
 fn manifest(dir: &Path) -> Option<Value> {
-    MANIFESTS.iter().find_map(|name| serde_json::from_str(&read_text(&inside(dir, name)?)?).ok())
+    MANIFESTS
+        .iter()
+        .find_map(|name| serde_json::from_str(&read_text(&inside(dir, name)?)?).ok())
 }
 
 /// Something to load right here, manifest or not.
 fn is_plugin(dir: &Path) -> bool {
-    manifest(dir).is_some() || [".mcp.json", "mcp.json", "SKILL.md"].iter().any(|name| dir.join(name).is_file())
+    manifest(dir).is_some()
+        || [".mcp.json", "mcp.json", "SKILL.md"]
+            .iter()
+            .any(|name| dir.join(name).is_file())
 }
 
 /// `name` and `description` of a SKILL.md, and its text. The front matter is
@@ -141,7 +155,10 @@ fn is_plugin(dir: &Path) -> bool {
 pub(crate) fn front_matter(text: &str) -> (BTreeMap<String, String>, String) {
     let text = text.replace("\r\n", "\n");
     let mut fields: BTreeMap<String, String> = BTreeMap::new();
-    let Some((head, body)) = text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---")) else {
+    let Some((head, body)) = text
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---"))
+    else {
         return (fields, text);
     };
     let mut current: Option<String> = None;
@@ -155,16 +172,24 @@ pub(crate) fn front_matter(text: &str) -> (BTreeMap<String, String>, String) {
             value.push_str(line.trim());
             continue;
         }
-        let Some((key, value)) = line.split_once(':') else { continue };
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
         let value = value.trim();
-        let value = if matches!(value, ">" | "|" | ">-" | "|-" | ">+" | "|+") { "" } else { value };
+        let value = if matches!(value, ">" | "|" | ">-" | "|-" | ">+" | "|+") {
+            ""
+        } else {
+            value
+        };
         current = Some(key.trim().to_string());
         fields.insert(key.trim().to_string(), value.to_string());
     }
     for value in fields.values_mut() {
         for quote in ['"', '\''] {
             if value.len() > 1 && value.starts_with(quote) && value.ends_with(quote) {
-                *value = value[1..value.len() - 1].replace("\\\"", "\"").replace("''", "'");
+                *value = value[1..value.len() - 1]
+                    .replace("\\\"", "\"")
+                    .replace("''", "'");
                 break;
             }
         }
@@ -179,25 +204,49 @@ fn skill_files(dir: &Path, manifest: &Value) -> Vec<PathBuf> {
     let listed = |field: &str| -> Vec<String> {
         match &manifest[field] {
             Value::String(path) => vec![path.clone()],
-            Value::Array(paths) => paths.iter().filter_map(|path| path.as_str().map(str::to_string)).collect(),
+            Value::Array(paths) => paths
+                .iter()
+                .filter_map(|path| path.as_str().map(str::to_string))
+                .collect(),
             _ => Vec::new(),
         }
     };
     let children = |folder: &Path| -> Vec<PathBuf> {
-        let mut found: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+        let mut found: Vec<PathBuf> = std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
         found.sort();
         found
     };
     let mut files = Vec::new();
     for folder in std::iter::once("skills".to_string()).chain(listed("skills")) {
-        let Some(folder) = inside(dir, &folder) else { continue };
+        let Some(folder) = inside(dir, &folder) else {
+            continue;
+        };
         files.push(folder.join("SKILL.md"));
-        files.extend(children(&folder).into_iter().map(|child| child.join("SKILL.md")));
+        files.extend(
+            children(&folder)
+                .into_iter()
+                .map(|child| child.join("SKILL.md")),
+        );
     }
     for path in std::iter::once("commands".to_string()).chain(listed("commands")) {
-        let Some(path) = inside(dir, &path) else { continue };
-        let found = if path.is_dir() { children(&path) } else { vec![path] };
-        files.extend(found.into_iter().filter(|file| file.extension().is_some_and(|ext| ext == "md")));
+        let Some(path) = inside(dir, &path) else {
+            continue;
+        };
+        let found = if path.is_dir() {
+            children(&path)
+        } else {
+            vec![path]
+        };
+        files.extend(
+            found
+                .into_iter()
+                .filter(|file| file.extension().is_some_and(|ext| ext == "md")),
+        );
     }
     files.push(dir.join("SKILL.md"));
     // Links out of the plugin are dropped, repeats too.
@@ -219,18 +268,38 @@ struct SkillFile {
 fn read_skills(dir: &Path, name: &str, manifest: &Value) -> Vec<SkillFile> {
     let mut found: Vec<SkillFile> = Vec::new();
     for file in skill_files(dir, manifest) {
-        let (Some(text), Some(folder)) = (read_text(&file), file.parent()) else { continue };
+        let (Some(text), Some(folder)) = (read_text(&file), file.parent()) else {
+            continue;
+        };
         let (fields, body) = front_matter(&text);
-        let fallback = if file.ends_with("SKILL.md") { folder } else { file.as_path() };
-        let fallback = fallback.file_stem().unwrap_or_default().to_string_lossy().to_string();
-        let short = fields.get("name").filter(|name| !name.is_empty()).cloned().unwrap_or(fallback);
+        let fallback = if file.ends_with("SKILL.md") {
+            folder
+        } else {
+            file.as_path()
+        };
+        let fallback = fallback
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let short = fields
+            .get("name")
+            .filter(|name| !name.is_empty())
+            .cloned()
+            .unwrap_or(fallback);
         let id = format!("{name}:{short}");
         if body.is_empty() || found.iter().any(|other| other.skill.id == id) {
             continue;
         }
         let description = fields.get("description").cloned().unwrap_or_default();
         found.push(SkillFile {
-            skill: Skill { id, name: short, description, instructions: body, builtin: false },
+            skill: Skill {
+                id,
+                name: short,
+                description,
+                instructions: body,
+                builtin: false,
+            },
             folder: folder.to_path_buf(),
         });
     }
@@ -250,7 +319,9 @@ fn expand(text: &str, value: &dyn Fn(&str) -> Option<String>, missing: &mut Vec<
         };
         let written = &rest[start..=start + length];
         let inner = &written[2..written.len() - 1];
-        let (name, default) = inner.split_once(":-").map_or((inner, None), |(name, default)| (name, Some(default)));
+        let (name, default) = inner
+            .split_once(":-")
+            .map_or((inner, None), |(name, default)| (name, Some(default)));
         match value(name).or(default.map(str::to_string)) {
             Some(value) => out.push_str(&value),
             None => {
@@ -275,7 +346,9 @@ struct ServerEntry {
 /// Definitions of the MCP servers: name, definition, and whether the file is of
 /// the open format, where only PLUGIN_ROOT and PLUGIN_DATA are replaced.
 fn server_definitions(dir: &Path, manifest: &Value) -> Vec<(String, Value, bool)> {
-    let file = |name: &str| -> Option<Value> { serde_json::from_str(&read_text(&inside(dir, name)?)?).ok() };
+    let file = |name: &str| -> Option<Value> {
+        serde_json::from_str(&read_text(&inside(dir, name)?)?).ok()
+    };
     let mut sources: Vec<(Value, bool)> = Vec::new();
     sources.extend(file("mcp.json").map(|value| (value, true)));
     sources.extend(file(".mcp.json").map(|value| (value, false)));
@@ -293,8 +366,17 @@ fn server_definitions(dir: &Path, manifest: &Value) -> Vec<(String, Value, bool)
     let mut found: Vec<(String, Value, bool)> = Vec::new();
     for (value, open) in sources {
         // Either {"mcpServers": {...}} or the servers directly.
-        let servers = if value["mcpServers"].is_object() { &value["mcpServers"] } else { &value };
-        for (name, server) in servers.as_object().into_iter().flatten().filter(|(_, server)| server.is_object()) {
+        let servers = if value["mcpServers"].is_object() {
+            &value["mcpServers"]
+        } else {
+            &value
+        };
+        for (name, server) in servers
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, server)| server.is_object())
+        {
             found.retain(|(known, _, _)| known != name);
             found.push((name.clone(), server.clone(), open));
         }
@@ -321,25 +403,49 @@ impl Places<'_> {
             "CLAUDE_PROJECT_DIR" => Some(self.workspace.clone()),
             // Only what the user typed for this plugin. The environment of the
             // computer may hold keys that are none of its business.
-            _ => self.variables.get(name.trim_start_matches("user_config.")).filter(|value| !value.is_empty()).cloned(),
+            _ => self
+                .variables
+                .get(name.trim_start_matches("user_config."))
+                .filter(|value| !value.is_empty())
+                .cloned(),
         }
     }
 }
 
 /// Turns the definitions into servers. What cannot run here comes back by name.
-fn read_servers(plugin: &str, manifest: &Value, places: &Places) -> (Vec<ServerEntry>, Vec<String>) {
+fn read_servers(
+    plugin: &str,
+    manifest: &Value,
+    places: &Places,
+) -> (Vec<ServerEntry>, Vec<String>) {
     let (mut servers, mut refused) = (Vec::new(), Vec::new());
     for (name, definition, open) in server_definitions(places.dir, manifest) {
         let mut missing = Vec::new();
         let value = |name: &str| places.value(name, open);
-        let mut text = |field: &Value| expand(field.as_str().unwrap_or_default(), &value, &mut missing);
+        let mut text =
+            |field: &Value| expand(field.as_str().unwrap_or_default(), &value, &mut missing);
         let mut map = |field: &Value| -> BTreeMap<String, String> {
-            field.as_object().into_iter().flatten().map(|(key, value)| (key.clone(), text(value))).collect()
+            field
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(key, value)| (key.clone(), text(value)))
+                .collect()
         };
         let (env, headers) = (map(&definition["env"]), map(&definition["headers"]));
-        let kind = definition["type"].as_str().unwrap_or(if definition["url"].is_string() { "http" } else { "stdio" });
+        let kind = definition["type"]
+            .as_str()
+            .unwrap_or(if definition["url"].is_string() {
+                "http"
+            } else {
+                "stdio"
+            });
         let mut server = McpServer {
-            name: if name == plugin { name.clone() } else { format!("{plugin}-{name}") },
+            name: if name == plugin {
+                name.clone()
+            } else {
+                format!("{plugin}-{name}")
+            },
             enabled: true,
             ..Default::default()
         };
@@ -347,16 +453,32 @@ fn read_servers(plugin: &str, manifest: &Value, places: &Places) -> (Vec<ServerE
             "stdio" => {
                 server.command = text(&definition["command"]);
                 if let Some(relative) = server.command.strip_prefix("./") {
-                    server.command = inside(places.dir, relative).map(|path| path.display().to_string()).unwrap_or_default();
+                    server.command = inside(places.dir, relative)
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_default();
                 }
-                server.args = definition["args"].as_array().into_iter().flatten().map(&mut text).collect();
+                server.args = definition["args"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(&mut text)
+                    .collect();
                 let cwd = text(&definition["cwd"]);
-                let cwd = if cwd.is_empty() { places.dir.to_path_buf() } else { places.dir.join(cwd) };
+                let cwd = if cwd.is_empty() {
+                    places.dir.to_path_buf()
+                } else {
+                    places.dir.join(cwd)
+                };
                 server.cwd = cwd.display().to_string();
                 server.env = env;
-                for (key, path) in [("PLUGIN_ROOT", places.dir), ("PLUGIN_DATA", places.data.as_path())] {
+                for (key, path) in [
+                    ("PLUGIN_ROOT", places.dir),
+                    ("PLUGIN_DATA", places.data.as_path()),
+                ] {
                     server.env.insert(key.into(), path.display().to_string());
-                    server.env.insert(format!("CLAUDE_{key}"), path.display().to_string());
+                    server
+                        .env
+                        .insert(format!("CLAUDE_{key}"), path.display().to_string());
                 }
                 !server.command.is_empty()
             }
@@ -395,12 +517,25 @@ fn safe_url(url: &str) -> bool {
 /// Reads the plugin in `dir`.
 fn describe(dir: &Path, name: &str, source: &str) -> Plugin {
     let manifest = manifest(dir).unwrap_or_default();
-    let text = |field: &str| manifest[field].as_str().unwrap_or_default().trim().to_string();
+    let text = |field: &str| {
+        manifest[field]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
     let nothing = BTreeMap::new();
-    let places = Places { dir, data: PathBuf::from("${PLUGIN_DATA}"), workspace: String::new(), variables: &nothing };
+    let places = Places {
+        dir,
+        data: PathBuf::from("${PLUGIN_DATA}"),
+        workspace: String::new(),
+        variables: &nothing,
+    };
     let (servers, mut ignored) = read_servers(name, &manifest, &places);
     for (path, label) in IGNORED {
-        if (dir.join(path).exists() || manifest.get(path).is_some()) && !ignored.iter().any(|known| known == label) {
+        if (dir.join(path).exists() || manifest.get(path).is_some())
+            && !ignored.iter().any(|known| known == label)
+        {
             ignored.push(label.to_string());
         }
     }
@@ -421,7 +556,13 @@ fn describe(dir: &Path, name: &str, source: &str) -> Plugin {
         version: text("version"),
         description,
         source: source.to_string(),
-        skills: skills.into_iter().map(|file| PluginSkill { name: file.skill.name, description: file.skill.description }).collect(),
+        skills: skills
+            .into_iter()
+            .map(|file| PluginSkill {
+                name: file.skill.name,
+                description: file.skill.description,
+            })
+            .collect(),
         servers: servers
             .into_iter()
             .map(|entry| PluginServer {
@@ -429,7 +570,10 @@ fn describe(dir: &Path, name: &str, source: &str) -> Plugin {
                     entry.server.url
                 } else {
                     let folder = dir.display().to_string();
-                    [vec![entry.server.command], entry.server.args].concat().join(" ").replace(&folder, "<plugin>")
+                    [vec![entry.server.command], entry.server.args]
+                        .concat()
+                        .join(" ")
+                        .replace(&folder, "<plugin>")
                 },
                 name: entry.server.name,
             })
@@ -462,7 +606,10 @@ fn source_file(data_dir: &Path, name: &str) -> PathBuf {
     root(data_dir).join(format!("_{name}.source"))
 }
 
-fn enabled<'a>(cfg: &'a Config, data_dir: &'a Path) -> impl Iterator<Item = (&'a PluginSettings, PathBuf)> {
+fn enabled<'a>(
+    cfg: &'a Config,
+    data_dir: &'a Path,
+) -> impl Iterator<Item = (&'a PluginSettings, PathBuf)> {
     cfg.plugins
         .iter()
         .filter(|plugin| plugin.enabled && valid_name(&plugin.name))
@@ -478,14 +625,25 @@ pub fn apply(cfg: &mut Config, data_dir: &Path) -> Vec<String> {
         let dir = crate::security::canonicalize(&dir).unwrap_or(dir);
         let manifest = manifest(&dir).unwrap_or_default();
         let data = data_dir.join("plugins-data").join(&plugin.name);
-        let workspace = crate::config::expand_tilde(&cfg.agent.workspace).display().to_string();
-        let places = Places { dir: &dir, data, workspace, variables: &plugin.variables };
+        let workspace = crate::config::expand_tilde(&cfg.agent.workspace)
+            .display()
+            .to_string();
+        let places = Places {
+            dir: &dir,
+            data,
+            workspace,
+            variables: &plugin.variables,
+        };
         for entry in read_servers(&plugin.name, &manifest, &places).0 {
             if entry.missing.is_empty() {
                 let _ = std::fs::create_dir_all(&places.data);
                 servers.push(entry.server);
             } else {
-                let names: Vec<&str> = entry.missing.iter().map(|name| name.trim_start_matches("user_config.")).collect();
+                let names: Vec<&str> = entry
+                    .missing
+                    .iter()
+                    .map(|name| name.trim_start_matches("user_config."))
+                    .collect();
                 warnings.push(format!(
                     "plugin « {} » : il manque {} (Réglages, Plugins)",
                     plugin.name,
@@ -493,10 +651,19 @@ pub fn apply(cfg: &mut Config, data_dir: &Path) -> Vec<String> {
                 ));
             }
         }
-        skills.extend(read_skills(&dir, &plugin.name, &manifest).into_iter().map(|file| file.skill.id));
+        skills.extend(
+            read_skills(&dir, &plugin.name, &manifest)
+                .into_iter()
+                .map(|file| file.skill.id),
+        );
     }
     // A server of the user keeps its name.
-    servers.retain(|server: &McpServer| !cfg.tools.mcp_servers.iter().any(|mine| mine.name == server.name));
+    servers.retain(|server: &McpServer| {
+        !cfg.tools
+            .mcp_servers
+            .iter()
+            .any(|mine| mine.name == server.name)
+    });
     cfg.tools.mcp_servers.extend(servers);
     cfg.agent.enabled_skills.extend(skills);
     warnings.dedup();
@@ -520,28 +687,48 @@ fn skills_of(data_dir: &Path, name: &str) -> Vec<SkillFile> {
 
 /// The skills behind those ids.
 pub fn skills(data_dir: &Path, ids: &[String]) -> Vec<Skill> {
-    let mut names: Vec<&str> = ids.iter().filter_map(|id| id.split_once(':')).map(|(name, _)| name).collect();
+    let mut names: Vec<&str> = ids
+        .iter()
+        .filter_map(|id| id.split_once(':'))
+        .map(|(name, _)| name)
+        .collect();
     names.dedup();
-    names.iter().flat_map(|name| skills_of(data_dir, name)).map(|file| file.skill).filter(|skill| ids.contains(&skill.id)).collect()
+    names
+        .iter()
+        .flat_map(|name| skills_of(data_dir, name))
+        .map(|file| file.skill)
+        .filter(|skill| ids.contains(&skill.id))
+        .collect()
 }
 
 /// What load_skill gives for a plugin's skill: its text and the names of its
 /// files, or one of these files.
 pub fn load(data_dir: &Path, id: &str, file: Option<&str>) -> Result<Value, String> {
     let name = id.split_once(':').map_or("", |(name, _)| name);
-    let found = skills_of(data_dir, name).into_iter().find(|found| found.skill.id == id).ok_or("skill introuvable")?;
-    let root = crate::security::canonicalize(root(data_dir).join(name)).map_err(|e| e.to_string())?;
+    let found = skills_of(data_dir, name)
+        .into_iter()
+        .find(|found| found.skill.id == id)
+        .ok_or("skill introuvable")?;
+    let root =
+        crate::security::canonicalize(root(data_dir).join(name)).map_err(|e| e.to_string())?;
     let mut instructions = found.skill.instructions;
     for variable in ["PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT"] {
-        instructions = instructions.replace(&format!("${{{variable}}}"), &root.display().to_string());
+        instructions =
+            instructions.replace(&format!("${{{variable}}}"), &root.display().to_string());
     }
     with_files(id, &found.folder, instructions, file)
 }
 
 /// A skill and the files of its folder, or one of these files.
-pub(crate) fn with_files(id: &str, folder: &Path, instructions: String, file: Option<&str>) -> Result<Value, String> {
+pub(crate) fn with_files(
+    id: &str,
+    folder: &Path,
+    instructions: String,
+    file: Option<&str>,
+) -> Result<Value, String> {
     if let Some(file) = file {
-        let path = inside(folder, file).ok_or_else(|| format!("fichier absent du skill : {file}"))?;
+        let path =
+            inside(folder, file).ok_or_else(|| format!("fichier absent du skill : {file}"))?;
         let text = read_text(&path).ok_or_else(|| format!("{file} n'est pas un texte lisible"))?;
         return Ok(serde_json::json!({"name": id, "file": file, "content": text}));
     }
@@ -552,10 +739,22 @@ pub(crate) fn with_files(id: &str, folder: &Path, instructions: String, file: Op
         walkdir::WalkDir::new(folder)
             .sort_by_file_name()
             .into_iter()
-            .filter_entry(|entry| !entry.file_name().to_string_lossy().starts_with('.') && entry.file_name() != "node_modules")
+            .filter_entry(|entry| {
+                !entry.file_name().to_string_lossy().starts_with('.')
+                    && entry.file_name() != "node_modules"
+            })
             .flatten()
             .filter(|entry| entry.file_type().is_file() && entry.file_name() != "SKILL.md")
-            .filter_map(|entry| Some(entry.path().strip_prefix(folder).ok()?.to_string_lossy().replace('\\', "/")))
+            .filter_map(|entry| {
+                Some(
+                    entry
+                        .path()
+                        .strip_prefix(folder)
+                        .ok()?
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                )
+            })
             .take(60)
             .collect()
     } else {
@@ -573,7 +772,11 @@ pub(crate) fn with_files(id: &str, folder: &Path, instructions: String, file: Op
 #[derive(Debug, PartialEq)]
 enum Source {
     Folder(PathBuf),
-    Git { url: String, branch: Option<String>, folder: String },
+    Git {
+        url: String,
+        branch: Option<String>,
+        folder: String,
+    },
 }
 
 /// A folder of the computer, `owner/repo`, or an https address. A folder of the
@@ -583,12 +786,20 @@ fn parse_source(text: &str) -> Result<Source, String> {
     let path = crate::config::expand_tilde(text);
     if path.is_absolute() {
         // Before any access: a network path would send the user's credentials.
-        if crate::security::is_network_path(text, &[]) || crate::security::is_network_path(&path.to_string_lossy(), &[]) {
+        if crate::security::is_network_path(text, &[])
+            || crate::security::is_network_path(&path.to_string_lossy(), &[])
+        {
             return Err("un dossier réseau n'est pas accepté".into());
         }
-        return if path.is_dir() { Ok(Source::Folder(path)) } else { Err(format!("dossier introuvable : {text}")) };
+        return if path.is_dir() {
+            Ok(Source::Folder(path))
+        } else {
+            Err(format!("dossier introuvable : {text}"))
+        };
     }
-    let (address, folder) = text.split_once('#').map_or((text, ""), |(address, folder)| (address, folder));
+    let (address, folder) = text
+        .split_once('#')
+        .map_or((text, ""), |(address, folder)| (address, folder));
     let mut folder = folder.trim_matches('/').to_string();
     let mut branch = None;
     let url = if let Some(rest) = address.strip_prefix("https://") {
@@ -605,25 +816,62 @@ fn parse_source(text: &str) -> Result<Source, String> {
             _ => return Err("adresse de dépôt incomplète".into()),
         }
     } else {
-        let word = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-        match address.trim_matches('/').split('/').collect::<Vec<_>>().as_slice() {
-            [owner, repo] if word(owner) && word(repo) => format!("https://github.com/{owner}/{repo}"),
-            _ => return Err("donne un dossier, une adresse https de dépôt Git, ou « auteur/dépôt » pour GitHub".into()),
+        let word = |part: &str| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        };
+        match address
+            .trim_matches('/')
+            .split('/')
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            [owner, repo] if word(owner) && word(repo) => {
+                format!("https://github.com/{owner}/{repo}")
+            }
+            _ => return Err(
+                "donne un dossier, une adresse https de dépôt Git, ou « auteur/dépôt » pour GitHub"
+                    .into(),
+            ),
         }
     };
-    if url::Url::parse(&url).map_or(true, |url| !url.username().is_empty() || url.password().is_some()) {
-        return Err("adresse de dépôt refusée : pas d'identifiant ni de mot de passe dedans".into());
+    if url::Url::parse(&url).map_or(true, |url| {
+        !url.username().is_empty() || url.password().is_some()
+    }) {
+        return Err(
+            "adresse de dépôt refusée : pas d'identifiant ni de mot de passe dedans".into(),
+        );
     }
-    if branch.as_deref().is_some_and(|branch| branch.starts_with('-')) {
+    if branch
+        .as_deref()
+        .is_some_and(|branch| branch.starts_with('-'))
+    {
         return Err("branche invalide".into());
     }
-    Ok(Source::Git { url, branch, folder })
+    Ok(Source::Git {
+        url,
+        branch,
+        folder,
+    })
 }
 
 async fn clone(url: &str, branch: Option<&str>, target: &Path) -> Result<(), String> {
     let mut command = tokio::process::Command::new("git");
     // https only, no link, no hook, and never a password prompt.
-    command.args(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "core.symlinks=false", "-c", "core.longpaths=true", "-c", "core.hooksPath=/dev/null"]);
+    command.args([
+        "-c",
+        "protocol.allow=never",
+        "-c",
+        "protocol.https.allow=always",
+        "-c",
+        "core.symlinks=false",
+        "-c",
+        "core.longpaths=true",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ]);
     command.args(["clone", "--quiet", "--depth", "1", "--no-tags"]);
     if let Some(branch) = branch {
         command.args(["--branch", branch]);
@@ -646,13 +894,19 @@ async fn clone(url: &str, branch: Option<&str>, target: &Path) -> Result<(), Str
         return Ok(());
     }
     let error = String::from_utf8_lossy(&output.stderr);
-    Err(format!("dépôt impossible à télécharger : {}", crate::tools::truncate_chars(error.trim(), 300).0))
+    Err(format!(
+        "dépôt impossible à télécharger : {}",
+        crate::tools::truncate_chars(error.trim(), 300).0
+    ))
 }
 
 /// Copies files and folders, leaving links and `.git` out.
 pub(crate) fn copy(from: &Path, to: &Path) -> Result<(), String> {
     let (mut files, mut bytes) = (0, 0);
-    for entry in walkdir::WalkDir::new(from).into_iter().filter_entry(|entry| entry.file_name() != ".git") {
+    for entry in walkdir::WalkDir::new(from)
+        .into_iter()
+        .filter_entry(|entry| entry.file_name() != ".git")
+    {
         let entry = entry.map_err(|e| e.to_string())?;
         let target = to.join(entry.path().strip_prefix(from).map_err(|e| e.to_string())?);
         if entry.file_type().is_dir() {
@@ -661,9 +915,13 @@ pub(crate) fn copy(from: &Path, to: &Path) -> Result<(), String> {
             files += 1;
             bytes += entry.metadata().map_or(0, |meta| meta.len());
             if files > MAX_FILES || bytes > MAX_BYTES {
-                return Err(format!("dossier trop gros : {MAX_FILES} fichiers et {} Mo au plus", MAX_BYTES / 1024 / 1024));
+                return Err(format!(
+                    "dossier trop gros : {MAX_FILES} fichiers et {} Mo au plus",
+                    MAX_BYTES / 1024 / 1024
+                ));
             }
-            std::fs::copy(entry.path(), &target).map_err(|e| format!("{} : {e}", entry.path().display()))?;
+            std::fs::copy(entry.path(), &target)
+                .map_err(|e| format!("{} : {e}", entry.path().display()))?;
         }
     }
     Ok(())
@@ -684,24 +942,46 @@ fn search(dir: &Path, base: &str) -> Vec<Found> {
             continue;
         }
         walk.skip_current_dir();
-        let relative = entry.path().strip_prefix(dir).unwrap_or(entry.path()).to_string_lossy().replace('\\', "/");
+        let relative = entry
+            .path()
+            .strip_prefix(dir)
+            .unwrap_or(entry.path())
+            .to_string_lossy()
+            .replace('\\', "/");
         let fallback = entry.file_name().to_string_lossy().to_string();
         let plugin = describe(entry.path(), &name_of(entry.path(), &fallback), "");
         if plugin.skills.is_empty() && plugin.servers.is_empty() {
             continue;
         }
-        let source = if Path::new(base).is_absolute() { format!("{base}/{relative}") } else { format!("{base}#{relative}") };
-        found.push(Found { name: plugin.name, description: plugin.description, source });
+        let source = if Path::new(base).is_absolute() {
+            format!("{base}/{relative}")
+        } else {
+            format!("{base}#{relative}")
+        };
+        found.push(Found {
+            name: plugin.name,
+            description: plugin.description,
+            source,
+        });
     }
     found
 }
 
 /// The plugins a catalogue lists that live in other repositories.
 fn elsewhere(dir: &Path) -> Vec<Found> {
-    let Some(catalogue) = CATALOGUES.iter().find_map(|name| serde_json::from_str::<Value>(&read_text(&inside(dir, name)?)?).ok()) else {
+    let Some(catalogue) = CATALOGUES
+        .iter()
+        .find_map(|name| serde_json::from_str::<Value>(&read_text(&inside(dir, name)?)?).ok())
+    else {
         return Vec::new();
     };
-    let text = |value: &Value| value.as_str().unwrap_or_default().trim_matches('/').to_string();
+    let text = |value: &Value| {
+        value
+            .as_str()
+            .unwrap_or_default()
+            .trim_matches('/')
+            .to_string()
+    };
     catalogue["plugins"]
         .as_array()
         .into_iter()
@@ -709,26 +989,43 @@ fn elsewhere(dir: &Path) -> Vec<Found> {
         .filter_map(|plugin| {
             let source = &plugin["source"];
             let repo = text(&source["repo"]);
-            let url = if repo.is_empty() { text(&source["url"]) } else { format!("https://github.com/{repo}") };
-            let (url, path, branch) = (url.trim_end_matches(".git"), text(&source["path"]), text(&source["ref"]));
+            let url = if repo.is_empty() {
+                text(&source["url"])
+            } else {
+                format!("https://github.com/{repo}")
+            };
+            let (url, path, branch) = (
+                url.trim_end_matches(".git"),
+                text(&source["path"]),
+                text(&source["ref"]),
+            );
             // shortcut: a branch with a slash in its name is not found, until parse_source gets a form for it
             let source = match (path.is_empty(), branch.is_empty()) {
                 (true, true) => url.to_string(),
                 (false, true) => format!("{url}#{path}"),
                 (_, false) => format!("{url}/tree/{branch}/{path}"),
             };
-            matches!(parse_source(&source), Ok(Source::Git { .. }))
-                .then(|| Found { name: text(&plugin["name"]), description: text(&plugin["description"]), source })
+            matches!(parse_source(&source), Ok(Source::Git { .. })).then(|| Found {
+                name: text(&plugin["name"]),
+                description: text(&plugin["description"]),
+                source,
+            })
         })
         .collect()
 }
 
 /// The name in the manifest, or that of the folder, made valid.
 fn name_of(dir: &Path, fallback: &str) -> String {
-    let name = manifest(dir).and_then(|manifest| manifest["name"].as_str().map(str::to_string)).unwrap_or_else(|| fallback.into());
+    let name = manifest(dir)
+        .and_then(|manifest| manifest["name"].as_str().map(str::to_string))
+        .unwrap_or_else(|| fallback.into());
     let mut clean = String::new();
     for c in name.trim().to_ascii_lowercase().chars() {
-        let c = if c.is_ascii_alphanumeric() || c == '.' { c } else { '-' };
+        let c = if c.is_ascii_alphanumeric() || c == '.' {
+            c
+        } else {
+            '-'
+        };
         if !(matches!(c, '-' | '.') && clean.ends_with(['-', '.'])) {
             clean.push(c);
         }
@@ -758,7 +1055,11 @@ fn tempdir_in(folder: &Path) -> Result<PathBuf, String> {
 /// Git marks its files read-only, which Windows then refuses to delete.
 pub(crate) fn remove_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
-    for entry in walkdir::WalkDir::new(path).into_iter().flatten().filter(|entry| entry.file_type().is_file()) {
+    for entry in walkdir::WalkDir::new(path)
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.file_type().is_file())
+    {
         if let Ok(meta) = entry.metadata() {
             let mut rights = meta.permissions();
             if rights.readonly() {
@@ -771,27 +1072,59 @@ pub(crate) fn remove_dir(path: &Path) -> std::io::Result<()> {
     std::fs::remove_dir_all(path)
 }
 
-async fn install_from(data_dir: &Path, source: &Source, text: &str, staging: &Path) -> Result<Installed, String> {
+async fn install_from(
+    data_dir: &Path,
+    source: &Source,
+    text: &str,
+    staging: &Path,
+) -> Result<Installed, String> {
     let (folder, fallback, base) = match source {
-        Source::Folder(path) => (path.clone(), path.file_name().unwrap_or_default().to_string_lossy().to_string(), text),
-        Source::Git { url, branch, folder } => {
+        Source::Folder(path) => (
+            path.clone(),
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string(),
+            text,
+        ),
+        Source::Git {
+            url,
+            branch,
+            folder,
+        } => {
             let checkout = staging.join("depot");
             clone(url, branch.as_deref(), &checkout).await?;
-            let found = inside(&checkout, folder).filter(|path| path.is_dir()).ok_or_else(|| format!("dossier absent du dépôt : {folder}"))?;
+            let found = inside(&checkout, folder)
+                .filter(|path| path.is_dir())
+                .ok_or_else(|| format!("dossier absent du dépôt : {folder}"))?;
             let last = folder.rsplit('/').next().filter(|name| !name.is_empty());
-            let last = last.unwrap_or_else(|| url.trim_end_matches(".git").rsplit('/').next().unwrap_or("plugin"));
+            let last = last.unwrap_or_else(|| {
+                url.trim_end_matches(".git")
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("plugin")
+            });
             (found, last.to_string(), text)
         }
     };
     // A catalogue may keep shared skills at its root: its plugins come first.
     let catalogue = CATALOGUES.iter().any(|name| folder.join(name).is_file());
-    let here = manifest(&folder).is_some() || !catalogue && (is_plugin(&folder) || folder.join("skills").is_dir());
+    let here = manifest(&folder).is_some()
+        || !catalogue && (is_plugin(&folder) || folder.join("skills").is_dir());
     if !here {
         let base = match source {
             // The branch and the folder already asked for stay in the address.
             Source::Git { folder, .. } if !folder.is_empty() => {
                 let inner = search(&folder_in(staging, folder), "");
-                return choose(inner.into_iter().map(|found| Found { source: joined(text, folder, &found.source), ..found }).collect());
+                return choose(
+                    inner
+                        .into_iter()
+                        .map(|found| Found {
+                            source: joined(text, folder, &found.source),
+                            ..found
+                        })
+                        .collect(),
+                );
             }
             _ => base,
         };
@@ -806,7 +1139,10 @@ async fn install_from(data_dir: &Path, source: &Source, text: &str, staging: &Pa
     // Else an enabled plugin could be replaced by a stranger of the same name.
     let known = read_text(&source_file(data_dir, &name)).unwrap_or_default();
     if root(data_dir).join(&name).is_dir() && known.trim() != text {
-        return Err(format!("un plugin « {name} » est déjà installé depuis {} : supprime-le d'abord", known.trim()));
+        return Err(format!(
+            "un plugin « {name} » est déjà installé depuis {} : supprime-le d'abord",
+            known.trim()
+        ));
     }
     let ready = staging.join("pret");
     copy(&folder, &ready)?;
@@ -819,7 +1155,8 @@ async fn install_from(data_dir: &Path, source: &Source, text: &str, staging: &Pa
     let target = root(data_dir).join(&name);
     let old = staging.join("ancien");
     if target.exists() {
-        std::fs::rename(&target, &old).map_err(|e| format!("l'ancienne version est encore utilisée : {e}"))?;
+        std::fs::rename(&target, &old)
+            .map_err(|e| format!("l'ancienne version est encore utilisée : {e}"))?;
     }
     if let Err(error) = std::fs::rename(&ready, &target) {
         let _ = std::fs::rename(&old, &target);

@@ -24,7 +24,11 @@ fn read(ctx: &ToolContext, command: &str) -> Verdict {
 fn kinds(ctx: &ToolContext, command: &str) -> String {
     let workspace = &ctx.guard.workspace;
     read(ctx, command).families.map_or("!".into(), |found| {
-        let name = |(kind, folder): &(String, PathBuf)| match folder.strip_prefix(workspace).unwrap().to_string_lossy() {
+        let name = |(kind, folder): &(String, PathBuf)| match folder
+            .strip_prefix(workspace)
+            .unwrap()
+            .to_string_lossy()
+        {
             inside if inside.is_empty() => kind.clone(),
             inside => format!("{kind} @{inside}"),
         };
@@ -56,14 +60,27 @@ fn what_only_reads_goes_alone() {
         "rtk git status && rtk bypass cat a.txt",
     ] {
         let verdict = read(&ctx, command);
-        assert_eq!((verdict.level, verdict.why.as_deref()), (Level::Reads, None), "{command}");
+        assert_eq!(
+            (verdict.level, verdict.why.as_deref()),
+            (Level::Reads, None),
+            "{command}"
+        );
     }
 }
 
 #[test]
 fn what_runs_the_project_goes_alone_only_when_it_is_held() {
     let (_tmp, mut ctx) = project();
-    let checks = ["npm test", "npm run lint", "npx tsc --noEmit", "cargo test --lib agent", "cargo clippy 2>&1 | tail -5", "go vet ./...", "python -m pytest -q", "make test"];
+    let checks = [
+        "npm test",
+        "npm run lint",
+        "npx tsc --noEmit",
+        "cargo test --lib agent",
+        "cargo clippy 2>&1 | tail -5",
+        "go vet ./...",
+        "python -m pytest -q",
+        "make test",
+    ];
     for command in checks {
         let verdict = read(&ctx, command);
         assert_eq!(verdict.level, Level::Checks, "{command}");
@@ -71,10 +88,21 @@ fn what_runs_the_project_goes_alone_only_when_it_is_held() {
     }
     ctx.sandbox_enabled = true;
     for command in checks {
-        assert_eq!(read(&ctx, command).why.is_none(), crate::sandbox::available(), "{command}");
+        assert_eq!(
+            read(&ctx, command).why.is_none(),
+            crate::sandbox::available(),
+            "{command}"
+        );
     }
     // The scripts that go further than their name keep asking.
-    for command in ["npm run deploy", "npm run test:update", "npm test -- -u", "npx vitest -u", "cargo run", "cargo clippy --fix"] {
+    for command in [
+        "npm run deploy",
+        "npm run test:update",
+        "npm test -- -u",
+        "npx vitest -u",
+        "cargo run",
+        "cargo clippy --fix",
+    ] {
         assert_eq!(read(&ctx, command).level, Level::Asks, "{command}");
     }
 }
@@ -155,7 +183,10 @@ fn what_could_do_more_than_it_says_asks() {
         "ls 'unclosed",
     ] {
         let verdict = read(&ctx, command);
-        assert!(verdict.level >= Level::Asks && verdict.why.is_some(), "{command}: {verdict:?}");
+        assert!(
+            verdict.level >= Level::Asks && verdict.why.is_some(),
+            "{command}: {verdict:?}"
+        );
     }
 }
 
@@ -163,9 +194,22 @@ fn what_could_do_more_than_it_says_asks() {
 fn a_file_with_keys_or_out_of_reach_asks() {
     let (tmp, ctx) = project();
     std::os::unix::fs::symlink(tmp.path().join(".env"), tmp.path().join("notes.txt")).unwrap();
-    for command in ["cat .env", "cat ~/.ssh/id_rsa", "head -1 < .env", "grep KEY .env*", "cat notes.txt", "cd src && cat ../.env", "tar cf x.tar ~/.aws", "cat \".env\"", "cat .e''nv"] {
+    for command in [
+        "cat .env",
+        "cat ~/.ssh/id_rsa",
+        "head -1 < .env",
+        "grep KEY .env*",
+        "cat notes.txt",
+        "cd src && cat ../.env",
+        "tar cf x.tar ~/.aws",
+        "cat \".env\"",
+        "cat .e''nv",
+    ] {
         let verdict = read(&ctx, command);
-        assert!(verdict.level >= Level::Asks && verdict.private.is_some() && verdict.why.is_some(), "{command}: {verdict:?}");
+        assert!(
+            verdict.level >= Level::Asks && verdict.private.is_some() && verdict.why.is_some(),
+            "{command}: {verdict:?}"
+        );
     }
     assert!(read(&ctx, "cat .env").why.unwrap().contains(".env"));
 }
@@ -201,7 +245,13 @@ fn a_kind_is_allowed_in_its_folder() {
 #[test]
 fn the_reason_names_what_is_to_blame() {
     let (_tmp, ctx) = project();
-    for (command, word) in [("xargs ls", "xargs"), ("PATH=. ls", "PATH"), ("unknown -x", "unknown"), ("git reset --hard", "git"), ("ls && rm a.txt", "rm")] {
+    for (command, word) in [
+        ("xargs ls", "xargs"),
+        ("PATH=. ls", "PATH"),
+        ("unknown -x", "unknown"),
+        ("git reset --hard", "git"),
+        ("ls && rm a.txt", "rm"),
+    ] {
         let why = read(&ctx, command).why.unwrap();
         assert!(why.contains(&format!("« {word} »")), "{command}: {why}");
     }

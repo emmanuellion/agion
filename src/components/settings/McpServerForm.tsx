@@ -1,5 +1,6 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { McpAuth, McpAuthStatus, McpServer, McpTool } from "../../lib/types";
+import { Select } from "../ui/Select";
 import { Field, Toggle } from "./fields";
 import { presetOf, type McpPreset } from "./mcpPresets";
 
@@ -75,41 +76,40 @@ export function McpServerForm(props: FormProps) {
   return (
     <div className="mcp-form">
       {preset && <PresetHint preset={preset} />}
-      <div className="grid">
-        <Field
-          label="Nom"
-          hint={duplicate ? "Ce nom est déjà pris." : "Court : il préfixe le nom des tools."}
-        >
-          <input
-            value={server.name}
-            spellCheck={false}
-            aria-invalid={duplicate}
-            onChange={(event) => change({ name: event.target.value.trim() })}
+      <Field
+        label="Nom"
+        hint={duplicate ? "Ce nom est déjà pris." : "Court : il préfixe le nom des tools."}
+      >
+        <input
+          value={server.name}
+          spellCheck={false}
+          aria-invalid={duplicate}
+          onChange={(event) => change({ name: event.target.value.trim() })}
+        />
+      </Field>
+      {custom && (
+        <Field label="Type">
+          <Select
+            value={isHttp(server) ? "http" : "stdio"}
+            options={[
+              { id: "stdio", label: "Commande locale" },
+              { id: "http", label: "Adresse web" },
+            ]}
+            onChange={(transport) => change({ transport })}
           />
         </Field>
-        {custom && (
-          <Field label="Type">
-            <select
-              value={isHttp(server) ? "http" : "stdio"}
-              onChange={(event) => change({ transport: event.target.value })}
-            >
-              <option value="stdio">Commande locale</option>
-              <option value="http">Adresse web</option>
-            </select>
-          </Field>
-        )}
-        {isHttp(server) ? (
-          <HttpFields
-            server={server}
-            custom={custom}
-            expert={expert}
-            change={change}
-            changeAuth={changeAuth}
-          />
-        ) : (
-          <StdioFields server={server} change={change} />
-        )}
-      </div>
+      )}
+      {isHttp(server) ? (
+        <HttpFields
+          server={server}
+          custom={custom}
+          expert={expert}
+          change={change}
+          changeAuth={changeAuth}
+        />
+      ) : (
+        <StdioFields server={server} change={change} />
+      )}
 
       {isHttp(server) && server.auth.kind === "oauth" && (
         <SignInRow
@@ -188,7 +188,7 @@ interface AuthProps {
 function HttpFields({ server, custom, expert, change, changeAuth }: AuthProps) {
   return (
     <>
-      <Field label="Adresse" wide>
+      <Field label="Adresse">
         <input
           value={server.url}
           placeholder="https://exemple.com/mcp"
@@ -198,18 +198,19 @@ function HttpFields({ server, custom, expert, change, changeAuth }: AuthProps) {
       </Field>
       {custom && (
         <Field label="Connexion">
-          <select
+          <Select
             value={server.auth.kind || "none"}
-            onChange={(event) => changeAuth({ kind: event.target.value })}
-          >
-            <option value="none">Aucune</option>
-            <option value="bearer">{"Jeton d'accès"}</option>
-            <option value="oauth">Se connecter (OAuth)</option>
-          </select>
+            options={[
+              { id: "none", label: "Aucune" },
+              { id: "bearer", label: "Jeton d'accès" },
+              { id: "oauth", label: "Se connecter (OAuth)" },
+            ]}
+            onChange={(kind) => changeAuth({ kind })}
+          />
         </Field>
       )}
       {server.auth.kind === "bearer" && (
-        <Field label="Jeton d'accès" hint="Envoyé dans l'en-tête Authorization." wide>
+        <Field label="Jeton d'accès" hint="Envoyé dans l'en-tête Authorization.">
           <input
             type="password"
             value={server.auth.token}
@@ -290,7 +291,6 @@ function OAuthFields({ server, custom, expert, changeAuth }: AuthProps) {
         <Field
           label="Serveur d'autorisation"
           hint="Vide : trouvé à partir de l'adresse du serveur."
-          wide
         >
           <input
             value={server.auth.issuer}

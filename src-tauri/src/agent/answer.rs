@@ -24,14 +24,29 @@ impl Run<'_> {
             (false, nudge) => nudge,
         };
         // With the envelope protocol the tools live in the prompt.
-        let wire_tools = if structured { Vec::new() } else { self.sent.clone() };
-        let params = self.chat_params(structured);
+        let wire_tools = if structured {
+            Vec::new()
+        } else {
+            self.sent.clone()
+        };
+        let mut params = self.chat_params(structured);
+        // It went round in circles: less thinking for this answer.
+        if self.loops > 0 {
+            params.reasoning_effort = calmer(&params.reasoning_effort).to_string();
+        }
 
         // With the files of the conversation, deleted with it. A sub-agent uses
         // those of the one that started it.
         let results = crate::attachments::dir(self.data_dir, &self.tools.session)
             .ok()
-            .filter(|_| !self.cfg.tools.disabled.iter().any(|name| name == "read_file"));
+            .filter(|_| {
+                !self
+                    .cfg
+                    .tools
+                    .disabled
+                    .iter()
+                    .any(|name| name == "read_file")
+            });
         let mut shortened = 0;
         let (mut turn, waiting, writing) = loop {
             let prepared = crate::context::prepare(
@@ -50,17 +65,32 @@ impl Run<'_> {
             .await;
             self.report_context(session, &prepared).await;
             // Results left the context: reading them again is not a loop.
-            if prepared.summarized_messages > 0 || prepared.shortened || prepared.dropped > self.dropped {
+            if prepared.summarized_messages > 0
+                || prepared.shortened
+                || prepared.dropped > self.dropped
+            {
                 self.seen.clear();
                 self.folders.clear();
-                self.repeats = 0;
             }
             self.dropped = prepared.dropped;
             let mut messages = prepared.messages;
+            // Before the note, which the next request will not carry.
+            if self.cfg.server.disk_cache
+                && self.cfg.model.provider == ModelProvider::Local
+                && matches!(self.mode, Mode::Normal | Mode::Plan)
+            {
+                self.client.keep_request(&messages, &wire_tools, &params);
+            }
+            if matches!(self.mode, Mode::Normal | Mode::Plan) {
+                self.client.keep_asked(&messages, &wire_tools, &params);
+            }
             if let Some(note) = &note {
                 crate::context::add_note(&mut messages, note);
             }
-            match self.stream_with_retries(session, step, &messages, &wire_tools, &params).await {
+            match self
+                .stream_with_retries(session, step, &messages, &wire_tools, &params)
+                .await
+            {
                 Ok(answered) => {
                     learn_ratio(session, prepared.estimate, answered.0.usage.prompt_tokens);
                     break answered;
@@ -84,7 +114,11 @@ impl Run<'_> {
     }
 
     /// Tells the host how full the context is, and saves a fresh summary.
-    pub(super) async fn report_context(&self, session: &Session, prepared: &crate::context::PreparedContext) {
+    pub(super) async fn report_context(
+        &self,
+        session: &Session,
+        prepared: &crate::context::PreparedContext,
+    ) {
         let session_id = session.id.clone();
         if prepared.summarized_messages > 0 || prepared.shortened {
             self.host.persist(session).await;
@@ -147,14 +181,20 @@ impl Run<'_> {
         let session_id = session.id.as_str();
         let mut attempt = 0;
         loop {
-            self.partial.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.partial
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
             let mut first_token = None;
             let sent = Instant::now();
             let outcome = {
                 let mut on_delta = |kind: DeltaKind, text: &str| {
                     first_token.get_or_insert_with(Instant::now);
                     if matches!(kind, DeltaKind::Content) {
-                        self.partial.lock().unwrap_or_else(|e| e.into_inner()).push_str(text);
+                        self.partial
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push_str(text);
                     }
                     self.host.emit(AgentEvent::Delta {
                         session_id: session_id.to_string(),
@@ -188,7 +228,10 @@ impl Run<'_> {
             };
             let error = match outcome {
                 Ok(turn) => {
-                    self.partial.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                    self.partial
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clear();
                     let waiting = first_token.map(|first| first - sent).unwrap_or_default();
                     let writing = first_token.map(|start| start.elapsed()).unwrap_or_default();
                     return Ok((turn, waiting, writing));
@@ -209,8 +252,15 @@ impl Run<'_> {
             };
             // A used up quota that says when it comes back: worth waiting for, unless
             // another model can go on at once (the caller switches to it).
-            let takes_over = self.mode == Mode::Normal && !self.host.unattended() && self.cfg.takes_over().is_some();
-            if !takes_over && matches!(error, LlmError::Api { status: 429, .. }) && retries > 0 && wait > MAX_WAIT && wait <= MAX_LIMIT {
+            let takes_over = self.mode == Mode::Normal
+                && !self.host.unattended()
+                && self.cfg.takes_over().is_some();
+            if !takes_over
+                && matches!(error, LlmError::Api { status: 429, .. })
+                && retries > 0
+                && wait > MAX_WAIT
+                && wait <= MAX_LIMIT
+            {
                 self.host.emit(AgentEvent::Activity {
                     session_id: session_id.to_string(),
                     text: resumes_at(crate::sessions::now_ms() / 1000 + wait.as_secs() as i64),
@@ -225,7 +275,9 @@ impl Run<'_> {
             }
             attempt += 1;
             if first_token.is_some() {
-                self.host.emit(AgentEvent::Restarted { session_id: session_id.to_string() });
+                self.host.emit(AgentEvent::Restarted {
+                    session_id: session_id.to_string(),
+                });
             }
             self.host.emit(AgentEvent::Activity {
                 session_id: session_id.to_string(),
@@ -242,7 +294,11 @@ impl Run<'_> {
 /// A call the model wrote in its answer instead of making it. A mark alone is
 /// not enough, since an answer may talk about these formats: a known tool must
 /// follow it.
-pub(super) fn is_text_call(content: Option<&str>, finish_reason: Option<&str>, definitions: &[Value]) -> bool {
+pub(super) fn is_text_call(
+    content: Option<&str>,
+    finish_reason: Option<&str>,
+    definitions: &[Value],
+) -> bool {
     let content = content.unwrap_or("").trim();
     if content.is_empty() {
         return finish_reason == Some("tool_calls");
@@ -283,6 +339,22 @@ pub(super) fn cut_in_reasoning_nudge(max_tokens: u32) -> String {
          Réfléchis brièvement, puis agis tout de suite : un appel d'outil à la fois. \
          N'écris pas le contenu des fichiers dans ta réflexion, écris-le directement avec l'outil."
     )
+}
+
+/// Asked when the answer was stopped because it went round in circles.
+pub(super) const LOOPING: &str = "(Agion) Ta réponse précédente tournait en rond : elle répétait sans fin les mêmes passages, je l'ai arrêtée, et rien n'a été exécuté. \
+     Ne la reprends pas. Prends tout de suite l'hypothèse la plus simple et essaie-la avec un outil : \
+     un résultat, même faux, t'en dira plus. Des données longues ou répétitives se fabriquent par un petit programme, elles ne s'écrivent pas à la main. \
+     Si le travail demande un fichier, écris-en une première version maintenant, tu l'amélioreras ensuite. Si tu as déjà ce qu'il faut, réponds.";
+
+/// A lower effort, when the one set is above it.
+fn calmer(effort: &str) -> &str {
+    let rank = |level| crate::config::EFFORTS.iter().position(|e| *e == level);
+    if rank(effort) > rank("low") {
+        "low"
+    } else {
+        effort
+    }
 }
 
 pub(super) fn output_limit(setting: u32, window: usize, local: bool) -> u32 {

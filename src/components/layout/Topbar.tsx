@@ -5,7 +5,6 @@ import {
   Folder,
   FolderTree,
   GitBranch,
-  GitPullRequest,
   History,
   MessageCircle,
   PanelLeft,
@@ -86,7 +85,6 @@ export function Topbar({
     ["files", "Fichiers du workspace", FolderTree],
     ["activity", "Activité de la conversation", History],
     ["history", "Historique des modifications de fichiers", Undo2],
-    ...(chat ? [] : ([["pulls", "Pull requests", GitPullRequest]] as const)),
   ] as const;
 
   return (
@@ -96,7 +94,7 @@ export function Topbar({
           type="button"
           className="icon-button"
           onClick={onToggleSidebar}
-          title="Afficher ou masquer les conversations"
+          title={`Afficher ou masquer les conversations (${shortcut("B")})`}
           aria-label="Afficher ou masquer les conversations"
         >
           <PanelLeft size={16} aria-hidden />

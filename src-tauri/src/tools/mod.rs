@@ -9,9 +9,9 @@ use crate::security::PathGuard;
 pub mod artifact;
 pub mod browser;
 pub mod browser_session;
+mod catalog;
 pub mod computer;
 pub mod consent;
-mod catalog;
 pub mod data;
 pub mod diagnostics;
 pub mod document;
@@ -20,6 +20,7 @@ pub mod hooks;
 pub mod image;
 pub mod lean;
 pub mod mcp_manage;
+mod native;
 pub mod navigation;
 pub mod office;
 pub mod outline;
@@ -195,7 +196,7 @@ impl ToolContext {
     pub fn backup(&self, paths: &[&std::path::Path], label: &str) {
         crate::peers::touched(&self.session, paths);
         if let Err(error) = crate::backup::snapshot(&self.data_dir, &self.session, paths, label) {
-            eprintln!("agion: sauvegarde impossible ({label}) : {error}");
+            crate::note!("sauvegarde impossible ({label}) : {error}");
         }
     }
 
@@ -206,7 +207,7 @@ impl ToolContext {
             return None;
         }
         crate::backup::watch(&self.data_dir, &self.session, &self.workspace, label)
-            .inspect_err(|error| eprintln!("agion: sauvegarde impossible ({label}) : {error}"))
+            .inspect_err(|error| crate::note!("sauvegarde impossible ({label}) : {error}"))
             .ok()
     }
 
@@ -231,14 +232,18 @@ impl ToolContext {
             Requires::Vision => self.vision,
             Requires::Browser => browser::available(),
             // One mouse: only the main agent holds it.
-            Requires::Computer => cfg!(windows) && self.computer_enabled && self.vision && self.user,
+            Requires::Computer => {
+                cfg!(windows) && self.computer_enabled && self.vision && self.user
+            }
             Requires::Skills => crate::skills::has_long(&self.data_dir, &self.skills),
             Requires::User => self.user,
         }
     }
 
     fn offers(&self, spec: &ToolSpec) -> bool {
-        self.provides(spec.requires) && !self.disabled(spec.name)
+        self.provides(spec.requires)
+            && !self.disabled(spec.name)
+            && (spec.name != "read_image_text" || screen::reads_text())
     }
 
     fn disabled(&self, name: &str) -> bool {
@@ -331,34 +336,46 @@ impl ToolRegistry {
 
     /// OpenAI-style function definitions for the tools offered in this context.
     pub fn definitions(ctx: &ToolContext) -> Vec<Value> {
-        let builtin = catalog::TOOLS.iter().filter(|spec| ctx.offers(spec)).map(|spec| {
-            json!({
-                "type": "function",
-                "function": {
-                    "name": spec.name,
-                    "description": spec.description,
-                    "parameters": (spec.parameters)()
-                }
-            })
-        });
-        let mcp = ctx.mcp.iter().filter(|tool| !ctx.disabled(&tool.name)).map(|tool| {
-            json!({
-                "type": "function",
-                "function": {
-                    "name": tool.name,
-                    "description": format!("[MCP {}] {}", tool.server, tool.description),
-                    "parameters": tool.schema
-                }
-            })
-        });
+        let builtin = catalog::TOOLS
+            .iter()
+            .filter(|spec| ctx.offers(spec))
+            .map(|spec| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": spec.name,
+                        "description": spec.description,
+                        "parameters": (spec.parameters)()
+                    }
+                })
+            });
+        let mcp = ctx
+            .mcp
+            .iter()
+            .filter(|tool| !ctx.disabled(&tool.name))
+            .map(|tool| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": tool.name,
+                        "description": format!("[MCP {}] {}", tool.server, tool.description),
+                        "parameters": tool.schema
+                    }
+                })
+            });
         let mut definitions: Vec<Value> = builtin.chain(mcp).collect();
         if cfg!(windows) {
-            if let Some(tool) = definitions.iter_mut().find(|tool| tool["function"]["name"] == "run_command") {
-                tool["function"]["parameters"]["properties"]["command"]["description"] = json!(if shell::speaks_bash(ctx.sandbox_enabled) {
-                    "Commande pour bash (Git Bash sous Windows). Chemins : C:/dossier. Double la barre des options des programmes Windows : cmd //C, taskkill //F."
-                } else {
-                    "Commande pour cmd.exe : enchaîne avec && et non ;. Ni grep, ni head, ni autre outil Unix."
-                });
+            if let Some(tool) = definitions
+                .iter_mut()
+                .find(|tool| tool["function"]["name"] == "run_command")
+            {
+                tool["function"]["parameters"]["properties"]["command"]["description"] = json!(
+                    if shell::speaks_bash(ctx.sandbox_enabled) {
+                        "Commande pour bash (Git Bash sous Windows). Chemins : C:/dossier. Double la barre des options des programmes Windows : cmd //C, taskkill //F."
+                    } else {
+                        "Commande pour cmd.exe : enchaîne avec && et non ;. Ni grep, ni head, ni autre outil Unix."
+                    }
+                );
             }
         }
         definitions
@@ -423,19 +440,43 @@ impl ToolRegistry {
     /// What « Toujours autoriser » may cover for this call: the command, the
     /// site, or the tool. None for what is asked each time: a deletion,
     /// what holds a key.
-    pub fn rules(ctx: &ToolContext, name: &str, args: &Value, assessment: &Assessment) -> Option<Rules> {
-        if assessment.invalid.is_some() || assessment.risk == Risk::Destructive || private::has_key(&args.to_string()) {
+    pub fn rules(
+        ctx: &ToolContext,
+        name: &str,
+        args: &Value,
+        assessment: &Assessment,
+    ) -> Option<Rules> {
+        if assessment.invalid.is_some()
+            || assessment.risk == Risk::Destructive
+            || private::has_key(&args.to_string())
+        {
             return None;
         }
-        let rule = |target: String, folder: String, label: String| AllowRule { tool: name.to_string(), target, folder, label };
-        let alone = |exact: AllowRule| Some(Rules { exact, kinds: Vec::new() });
+        let rule = |target: String, folder: String, label: String| AllowRule {
+            tool: name.to_string(),
+            target,
+            folder,
+            label,
+        };
+        let alone = |exact: AllowRule| {
+            Some(Rules {
+                exact,
+                kinds: Vec::new(),
+            })
+        };
         if ctx.mcp_tool(name).is_some() {
-            return alone(rule(String::new(), String::new(), assessment.summary.clone()));
+            return alone(rule(
+                String::new(),
+                String::new(),
+                assessment.summary.clone(),
+            ));
         }
         let spec = Self::find(name)?;
         let action = args["action"].as_str().unwrap_or_default();
         let site = |url: &str| match url::Url::parse(url) {
-            Ok(url) if matches!(url.scheme(), "http" | "https") => url.origin().ascii_serialization(),
+            Ok(url) if matches!(url.scheme(), "http" | "https") => {
+                url.origin().ascii_serialization()
+            }
             _ => "les fichiers locaux".to_string(),
         };
         if name == "run_command" {
@@ -447,26 +488,50 @@ impl ToolRegistry {
             }
             let folder = command_folder(ctx, args)?.to_string_lossy().to_string();
             // The ellipsis tells a kind from the command of the same name.
-            let kind = |(kind, folder): (String, PathBuf)| rule(format!("{kind} …"), folder.to_string_lossy().to_string(), format!("les commandes « {kind} … »"));
+            let kind = |(kind, folder): (String, PathBuf)| {
+                rule(
+                    format!("{kind} …"),
+                    folder.to_string_lossy().to_string(),
+                    format!("les commandes « {kind} … »"),
+                )
+            };
             return Some(Rules {
-                exact: rule(command.to_string(), folder, format!("la commande « {} »", truncate_chars(command, 80).0)),
-                kinds: judged(ctx, args)?.families.unwrap_or_default().into_iter().map(kind).collect(),
+                exact: rule(
+                    command.to_string(),
+                    folder,
+                    format!("la commande « {} »", truncate_chars(command, 80).0),
+                ),
+                kinds: judged(ctx, args)?
+                    .families
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(kind)
+                    .collect(),
             });
         }
         if let Some((path, _)) = apart(ctx, name, args, assessment.risk) {
             let label = format!("« {} » sur {}", spec.title, ctx.guard.pretty(&path));
             // Two files, two questions: the rule would only name one.
-            return (action_paths(ctx, name, args).len() == 1).then(|| Rules { exact: rule(path.to_string_lossy().to_string(), String::new(), label), kinds: Vec::new() });
+            return (action_paths(ctx, name, args).len() == 1).then(|| Rules {
+                exact: rule(path.to_string_lossy().to_string(), String::new(), label),
+                kinds: Vec::new(),
+            });
         }
         let folder = match assessment.risk {
             Risk::Shell => command_folder(ctx, args)?.to_string_lossy().to_string(),
             // What changes files is allowed for this project.
-            Risk::Write if !spec.paths.is_empty() => ctx.guard.workspace.to_string_lossy().to_string(),
+            Risk::Write if !spec.paths.is_empty() => {
+                ctx.guard.workspace.to_string_lossy().to_string()
+            }
             _ => String::new(),
         };
         let (target, label) = match name {
             "http_request" => {
-                let target = format!("{} {}", str_or(args, "method", "GET").to_uppercase(), site(args["url"].as_str()?));
+                let target = format!(
+                    "{} {}",
+                    str_or(args, "method", "GET").to_uppercase(),
+                    site(args["url"].as_str()?)
+                );
                 (target.clone(), format!("les requêtes {target}"))
             }
             "browse" | "download_file" | "fetch_url" => {
@@ -475,14 +540,22 @@ impl ToolRegistry {
             }
             "browser_session" if action == "open" => {
                 let target = site(args["url"].as_str()?);
-                (format!("open {target}"), format!("ouvrir {target} dans le navigateur"))
+                (
+                    format!("open {target}"),
+                    format!("ouvrir {target} dans le navigateur"),
+                )
             }
             "browser_session" => {
                 let target = site(&browser_session::current_url()?);
                 (target.clone(), format!("cliquer et écrire sur {target}"))
             }
-            _ if !action.is_empty() => (action.to_string(), format!("« {} : {action} »", spec.title)),
-            _ => (String::new(), format!("le tool « {} » ({name})", spec.title)),
+            _ if !action.is_empty() => {
+                (action.to_string(), format!("« {} : {action} »", spec.title))
+            }
+            _ => (
+                String::new(),
+                format!("le tool « {} » ({name})", spec.title),
+            ),
         };
         alone(rule(target, folder, label))
     }
@@ -529,7 +602,14 @@ fn call_risk(ctx: &ToolContext, spec: &ToolSpec, args: &Value) -> Risk {
         // Reading the servers, or trying one, changes nothing.
         "mcp_manage" if action == "list" => Risk::Read,
         "mcp_manage" if action == "test" => Risk::Network,
-        "http_request" if matches!(str_or(args, "method", "GET").to_uppercase().as_str(), "GET" | "HEAD") => Risk::Network,
+        "http_request"
+            if matches!(
+                str_or(args, "method", "GET").to_uppercase().as_str(),
+                "GET" | "HEAD"
+            ) =>
+        {
+            Risk::Network
+        }
         "browser_session" if browser_session::looks(action) => Risk::Read,
         "run_command" => match judged(ctx, args).map(|verdict| verdict.level) {
             Some(consent::Level::Reads) => Risk::Read,
@@ -541,10 +621,12 @@ fn call_risk(ctx: &ToolContext, spec: &ToolSpec, args: &Value) -> Risk {
         "code_navigation" if action == "rename" => Risk::Write,
         // Starting a language server runs code of the project (build.rs,
         // proc-macros), as diagnostics does. Once it runs, looking is free.
-        "code_navigation" => match opt_str(args, "path").and_then(|path| ctx.guard.resolve(&path).ok()) {
-            Some(file) if lsp_to_start(ctx, &file.path) => Risk::Shell,
-            _ => Risk::Read,
-        },
+        "code_navigation" => {
+            match opt_str(args, "path").and_then(|path| ctx.guard.resolve(&path).ok()) {
+                Some(file) if lsp_to_start(ctx, &file.path) => Risk::Shell,
+                _ => Risk::Read,
+            }
+        }
         _ => spec.risk,
     }
 }
@@ -559,10 +641,19 @@ fn assess_mcp(tool: &crate::mcp::McpTool, args: &Value) -> Assessment {
     let why = if private::has_key(&args.to_string()) {
         Some("Cet appel contient ce qui ressemble à une clé.".into())
     } else {
-        (!tool.read_only).then(|| format!("« {} » n'est pas annoncé comme une simple lecture par son serveur.", tool.tool))
+        (!tool.read_only).then(|| {
+            format!(
+                "« {} » n'est pas annoncé comme une simple lecture par son serveur.",
+                tool.tool
+            )
+        })
     };
     Assessment {
-        risk: if tool.read_only { Risk::Network } else { Risk::Write },
+        risk: if tool.read_only {
+            Risk::Network
+        } else {
+            Risk::Write
+        },
         summary: format!("{} › {}", tool.server, tool.tool),
         invalid: None,
         why,
@@ -571,11 +662,18 @@ fn assess_mcp(tool: &crate::mcp::McpTool, args: &Value) -> Assessment {
 
 /// The folder a command runs in; None when the guard refuses it.
 fn command_folder(ctx: &ToolContext, args: &Value) -> Option<PathBuf> {
-    ctx.guard.resolve(&str_or(args, "cwd", ".")).ok().map(|cwd| cwd.path)
+    ctx.guard
+        .resolve(&str_or(args, "cwd", "."))
+        .ok()
+        .map(|cwd| cwd.path)
 }
 
 fn judged(ctx: &ToolContext, args: &Value) -> Option<consent::Verdict> {
-    Some(consent::judge(ctx, args["command"].as_str()?, &command_folder(ctx, args)?))
+    Some(consent::judge(
+        ctx,
+        args["command"].as_str()?,
+        &command_folder(ctx, args)?,
+    ))
 }
 
 /// The file among those a call names that a rule for the whole project does
@@ -589,7 +687,9 @@ fn apart(ctx: &ToolContext, name: &str, args: &Value, risk: Risk) -> Option<(Pat
             return None;
         } else if inside.is_none() {
             "Ce fichier est en dehors du projet.".to_string()
-        } else if inside.is_some_and(|path| path.components().any(|part| part.as_os_str() == ".git")) {
+        } else if inside
+            .is_some_and(|path| path.components().any(|part| part.as_os_str() == ".git"))
+        {
             "Git peut exécuter ce qui est écrit dans ce dossier.".to_string()
         } else {
             return None;
@@ -606,7 +706,15 @@ fn why(ctx: &ToolContext, spec: &ToolSpec, args: &Value, risk: Risk) -> Option<S
             None => Some("Agion n'a pas pu lire cette commande.".into()),
         };
     }
-    if matches!(spec.name, "web_search" | "fetch_url" | "http_request" | "browse" | "download_file" | "browser_session") {
+    if matches!(
+        spec.name,
+        "web_search"
+            | "fetch_url"
+            | "http_request"
+            | "browse"
+            | "download_file"
+            | "browser_session"
+    ) {
         if let Some(why) = private::leaves(ctx, args) {
             return Some(why);
         }
@@ -617,11 +725,23 @@ fn why(ctx: &ToolContext, spec: &ToolSpec, args: &Value, risk: Risk) -> Option<S
     let why = match (spec.name, risk) {
         (_, Risk::Read | Risk::Network) => return None,
         (_, Risk::Destructive) => "Elle supprime des fichiers.",
-        ("run_python", _) if ctx.sandbox_enabled && crate::sandbox::available() => "Ce script peut modifier les fichiers du projet.",
-        ("run_python", _) => "Ce script peut lire et modifier tes fichiers, sans bac à sable pour le retenir.",
-        ("diagnostics" | "code_navigation" | "inspect_artifact", _) => "Cela exécute du code du projet.",
-        ("write_file" | "edit_file" | "apply_patch" | "make_dir" | "move_path" | "office_create" | "office_edit", _) => "Elle modifie le projet. Tu pourras revenir en arrière.",
-        ("browse" | "browser_session", _) => "Cette page s'ouvre et agit dans un navigateur, sur ton ordinateur.",
+        ("run_python" | "speed_up", _) if ctx.sandbox_enabled && crate::sandbox::available() => {
+            "Ce script peut modifier les fichiers du projet."
+        }
+        ("run_python" | "speed_up", _) => {
+            "Ce script peut lire et modifier tes fichiers, sans bac à sable pour le retenir."
+        }
+        ("diagnostics" | "code_navigation" | "inspect_artifact", _) => {
+            "Cela exécute du code du projet."
+        }
+        (
+            "write_file" | "edit_file" | "apply_patch" | "make_dir" | "move_path" | "office_create"
+            | "office_edit",
+            _,
+        ) => "Elle modifie le projet. Tu pourras revenir en arrière.",
+        ("browse" | "browser_session", _) => {
+            "Cette page s'ouvre et agit dans un navigateur, sur ton ordinateur."
+        }
         ("http_request", _) => "Cette requête peut modifier des données sur ce site.",
         ("computer" | "screenshot", _) => "L'agent voit tout ce qui est ouvert à l'écran.",
         _ => "Cette action change quelque chose sur ton ordinateur.",
@@ -669,22 +789,50 @@ fn preview_name(ctx: &ToolContext, name: &str, raw: &str) -> Option<String> {
         return None;
     }
     let path = image::preview_path(ctx, raw)?;
-    Some(path.file_name().unwrap_or_default().to_string_lossy().to_string())
+    Some(
+        path.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string(),
+    )
 }
 
 /// inspect_artifact runs an HTML page's scripts in Chrome: it asks first, like browse.
 /// The files a call names, for the hooks and the instructions of a folder.
 pub fn action_paths(ctx: &ToolContext, name: &str, args: &Value) -> Vec<PathBuf> {
-    let fields = ToolRegistry::find(name).map_or(&[][..], |spec| spec.paths).iter().filter(|field| **field != "cwd");
-    let mut raw: Vec<String> = fields.filter_map(|field| args[*field].as_str().map(str::to_string)).collect();
+    let fields = ToolRegistry::find(name)
+        .map_or(&[][..], |spec| spec.paths)
+        .iter()
+        .filter(|field| **field != "cwd");
+    let mut raw: Vec<String> = fields
+        .filter_map(|field| args[*field].as_str().map(str::to_string))
+        .collect();
     if name == "apply_patch" {
         let lines = args["patch"].as_str().unwrap_or_default().lines();
-        let named = lines.filter_map(|line| line.strip_prefix("+++ ").or_else(|| line.strip_prefix("--- ")).or_else(|| line.strip_prefix("*** ").and_then(|line| line.split_once(": ")).map(|(_, path)| path)));
-        let named = named.map(|path| path.split('\t').next().unwrap_or(path).trim()).filter(|path| *path != "/dev/null");
-        raw.extend(named.map(|path| path.strip_prefix("a/").or_else(|| path.strip_prefix("b/")).unwrap_or(path).to_string()));
+        let named = lines.filter_map(|line| {
+            line.strip_prefix("+++ ")
+                .or_else(|| line.strip_prefix("--- "))
+                .or_else(|| {
+                    line.strip_prefix("*** ")
+                        .and_then(|line| line.split_once(": "))
+                        .map(|(_, path)| path)
+                })
+        });
+        let named = named
+            .map(|path| path.split('\t').next().unwrap_or(path).trim())
+            .filter(|path| *path != "/dev/null");
+        raw.extend(named.map(|path| {
+            path.strip_prefix("a/")
+                .or_else(|| path.strip_prefix("b/"))
+                .unwrap_or(path)
+                .to_string()
+        }));
         raw.dedup();
     }
-    raw.iter().filter_map(|path| ctx.guard.resolve(path).ok()).map(|resolved| resolved.path).collect()
+    raw.iter()
+        .filter_map(|path| ctx.guard.resolve(path).ok())
+        .map(|resolved| resolved.path)
+        .collect()
 }
 
 fn html_page(spec: &ToolSpec, args: &Value, paths: &ResolvedPaths, risk: Risk) -> Risk {
@@ -779,7 +927,11 @@ fn cap_json(content: String, max_chars: usize) -> String {
 
     // An error stays an error once cut; content that is not JSON reads as a success.
     let parsed = serde_json::from_str::<Value>(&content).ok();
-    let ok = parsed.as_ref().and_then(|value| value.get("ok")).cloned().unwrap_or(Value::Bool(true));
+    let ok = parsed
+        .as_ref()
+        .and_then(|value| value.get("ok"))
+        .cloned()
+        .unwrap_or(Value::Bool(true));
     // Keep the shape of the result (path, counts, errors...) and shorten what
     // is long, instead of replacing everything with an opaque preview.
     if let Some(result) = parsed.as_ref().and_then(|value| value.get("result")) {
@@ -865,7 +1017,12 @@ fn measure(value: &Value, lengths: &mut Vec<usize>) {
 
 fn longest_list(value: &Value) -> usize {
     match value {
-        Value::Array(items) => items.iter().map(longest_list).max().unwrap_or(0).max(items.len()),
+        Value::Array(items) => items
+            .iter()
+            .map(longest_list)
+            .max()
+            .unwrap_or(0)
+            .max(items.len()),
         Value::Object(map) => map.values().map(longest_list).max().unwrap_or(0),
         _ => 0,
     }
@@ -876,13 +1033,20 @@ fn cut(value: &Value, chars: usize, items: usize) -> Value {
     match value {
         Value::String(text) => json!(crate::context::cut_middle(text, chars)),
         Value::Array(list) => {
-            let mut kept: Vec<Value> = list.iter().take(items).map(|item| cut(item, chars, items)).collect();
+            let mut kept: Vec<Value> = list
+                .iter()
+                .take(items)
+                .map(|item| cut(item, chars, items))
+                .collect();
             if list.len() > items {
                 kept.push(json!({"_omitted": list.len() - items}));
             }
             Value::Array(kept)
         }
-        Value::Object(map) => map.iter().map(|(key, item)| (key.clone(), cut(item, chars, items))).collect(),
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, item)| (key.clone(), cut(item, chars, items)))
+            .collect(),
         other => other.clone(),
     }
 }

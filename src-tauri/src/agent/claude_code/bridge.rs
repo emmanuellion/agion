@@ -73,7 +73,8 @@ pub(super) async fn carry(
     (output, input): (impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin),
     mut lent: Option<mpsc::UnboundedReceiver<Called>>,
 ) {
-    let ((to_talk, for_talk), (to_agent, for_agent)) = (mpsc::unbounded_channel(), mpsc::unbounded_channel());
+    let ((to_talk, for_talk), (to_agent, for_agent)) =
+        (mpsc::unbounded_channel(), mpsc::unbounded_channel());
     let work = async move {
         let (mut said, mut output) = (said.lines(), output.lines());
         let mut out = Out::default();
@@ -125,17 +126,30 @@ pub(super) struct Desk {
 
 enum Asked {
     /// The hook of an action first. Its permission is asked then, with this.
-    Act { ticket: String, then: Option<Value> },
-    May { ticket: String },
-    Served { ticket: String },
+    Act {
+        ticket: String,
+        then: Option<Value>,
+    },
+    May {
+        ticket: String,
+    },
+    Served {
+        ticket: String,
+    },
     Edited,
     Ended,
 }
 
 pub(super) enum Told {
     /// `refused`: why the call must not be made.
-    Decided { ticket: String, refused: Option<String> },
-    Served { ticket: String, answer: Value },
+    Decided {
+        ticket: String,
+        refused: Option<String>,
+    },
+    Served {
+        ticket: String,
+        answer: Value,
+    },
     /// What a hook has to say of a change.
     Edited(String),
     /// Why it must go on. None: it may end.
@@ -145,9 +159,18 @@ pub(super) enum Told {
 impl Desk {
     /// Reads Agion's greeting: what it takes part in.
     pub(super) fn greeted(&mut self, request: &Value) {
-        self.serves = request["sdkMcpServers"].as_array().is_some_and(|servers| !servers.is_empty());
-        let events = request["hooks"].as_object().into_iter().flatten().flat_map(|(_, all)| all.as_array().into_iter().flatten());
-        self.hooks = events.flat_map(|hook| hook["hookCallbackIds"].as_array().into_iter().flatten()).filter_map(|id| id.as_str().map(str::to_string)).collect();
+        self.serves = request["sdkMcpServers"]
+            .as_array()
+            .is_some_and(|servers| !servers.is_empty());
+        let events = request["hooks"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .flat_map(|(_, all)| all.as_array().into_iter().flatten());
+        self.hooks = events
+            .flat_map(|hook| hook["hookCallbackIds"].as_array().into_iter().flatten())
+            .filter_map(|id| id.as_str().map(str::to_string))
+            .collect();
     }
 
     fn runs(&self, hook: &str) -> bool {
@@ -157,7 +180,8 @@ impl Desk {
     fn put(&mut self, asked: Asked, request: Value, out: &mut Out) {
         self.next += 1;
         let id = format!("b{}", self.next);
-        out.talk.push(json!({"type": "control_request", "request_id": id, "request": request}));
+        out.talk
+            .push(json!({"type": "control_request", "request_id": id, "request": request}));
         self.asked.insert(id, asked);
     }
 
@@ -177,12 +201,26 @@ impl Desk {
 
     fn act(&mut self, ticket: &str, name: &str, input: &Value, then: Option<Value>, out: &mut Out) {
         let hook = json!({"subtype": "hook_callback", "callback_id": ON_ACT, "input": {"tool_name": name, "tool_input": input}});
-        self.put(Asked::Act { ticket: ticket.into(), then }, hook, out);
+        self.put(
+            Asked::Act {
+                ticket: ticket.into(),
+                then,
+            },
+            hook,
+            out,
+        );
     }
 
     /// The same for one of Agion's tools, which only asks to start a command.
     /// False: it may be made at once.
-    fn ask_own(&mut self, ticket: &str, id: &str, name: &str, input: &Value, out: &mut Out) -> bool {
+    fn ask_own(
+        &mut self,
+        ticket: &str,
+        id: &str,
+        name: &str,
+        input: &Value,
+        out: &mut Out,
+    ) -> bool {
         if name == LAUNCH_THERE {
             self.ask(ticket, id, name, input, out);
         } else if self.runs(ON_ACT) {
@@ -195,7 +233,13 @@ impl Desk {
 
     /// Passes a message to the tool server of Agion.
     pub(super) fn serve(&mut self, ticket: &str, message: Value, out: &mut Out) {
-        self.put(Asked::Served { ticket: ticket.into() }, json!({"subtype": "mcp_message", "server_name": SERVER, "message": message}), out);
+        self.put(
+            Asked::Served {
+                ticket: ticket.into(),
+            },
+            json!({"subtype": "mcp_message", "server_name": SERVER, "message": message}),
+            out,
+        );
     }
 
     /// Tells a change that was made, for the user's hook.
@@ -209,31 +253,53 @@ impl Desk {
     pub(super) fn end(&mut self, out: &mut Out) -> bool {
         let runs = self.runs(ON_END);
         if runs {
-            self.put(Asked::Ended, json!({"subtype": "hook_callback", "callback_id": ON_END, "input": {}}), out);
+            self.put(
+                Asked::Ended,
+                json!({"subtype": "hook_callback", "callback_id": ON_END, "input": {}}),
+                out,
+            );
         }
         runs
     }
 
     pub(super) fn told(&mut self, line: &Value, out: &mut Out) -> Option<Told> {
         let answer = &line["response"]["response"];
-        let asked = self.asked.remove(line["response"]["request_id"].as_str()?)?;
+        let asked = self
+            .asked
+            .remove(line["response"]["request_id"].as_str()?)?;
         let note = &answer["hookSpecificOutput"];
         match asked {
             Asked::Act { ticket, then } => {
                 if note["permissionDecision"] == "deny" {
-                    let why = note["permissionDecisionReason"].as_str().unwrap_or("refusé par un hook");
-                    return Some(Told::Decided { ticket, refused: Some(why.into()) });
+                    let why = note["permissionDecisionReason"]
+                        .as_str()
+                        .unwrap_or("refusé par un hook");
+                    return Some(Told::Decided {
+                        ticket,
+                        refused: Some(why.into()),
+                    });
                 }
-                let Some(request) = then else { return Some(Told::Decided { ticket, refused: None }) };
+                let Some(request) = then else {
+                    return Some(Told::Decided {
+                        ticket,
+                        refused: None,
+                    });
+                };
                 self.may(ticket, request, out);
                 None
             }
             Asked::May { ticket } => {
-                let refused = (answer["behavior"] != "allow").then(|| answer["message"].as_str().unwrap_or("refusé").to_string());
+                let refused = (answer["behavior"] != "allow")
+                    .then(|| answer["message"].as_str().unwrap_or("refusé").to_string());
                 Some(Told::Decided { ticket, refused })
             }
-            Asked::Served { ticket } => Some(Told::Served { ticket, answer: answer["mcp_response"].clone() }),
-            Asked::Edited => note["additionalContext"].as_str().map(|text| Told::Edited(text.into())),
+            Asked::Served { ticket } => Some(Told::Served {
+                ticket,
+                answer: answer["mcp_response"].clone(),
+            }),
+            Asked::Edited => note["additionalContext"]
+                .as_str()
+                .map(|text| Told::Edited(text.into())),
             Asked::Ended => Some(Told::Ended(answer["reason"].as_str().map(str::to_string))),
         }
     }
@@ -241,7 +307,11 @@ impl Desk {
 
 /// Text and flag of an answer of the tool server.
 pub(super) fn answer_text(answer: &Value) -> (String, bool) {
-    let parts = answer["result"]["content"].as_array().into_iter().flatten().filter_map(|part| part["text"].as_str());
+    let parts = answer["result"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| part["text"].as_str());
     let text = parts.collect::<Vec<_>>().join("\n");
     match answer["error"]["message"].as_str() {
         Some(error) => (error.into(), true),
@@ -286,26 +356,42 @@ impl Voice {
 
     pub(super) fn delta(&mut self, thinks: bool, text: &str, out: &mut Out) {
         self.file(out);
-        let delta = if thinks { json!({"type": "thinking_delta", "thinking": text}) } else { json!({"type": "text_delta", "text": text}) };
-        out.talk.push(stream(json!({"type": "content_block_delta", "delta": delta})));
+        let delta = if thinks {
+            json!({"type": "thinking_delta", "thinking": text})
+        } else {
+            json!({"type": "text_delta", "text": text})
+        };
+        out.talk.push(stream(
+            json!({"type": "content_block_delta", "delta": delta}),
+        ));
     }
 
     pub(super) fn text(&mut self, text: &str, out: &mut Out) {
         self.file(out);
         if !text.trim().is_empty() {
-            out.talk.push(says(json!({"content": [{"type": "text", "text": text}]})));
+            out.talk
+                .push(says(json!({"content": [{"type": "text", "text": text}]})));
             self.open = true;
         }
     }
 
     /// Shown at once: the others of the same answer come as they start.
     pub(super) fn call(&mut self, id: &str, name: &str, input: &Value, out: &mut Out) {
-        out.talk.push(says(json!({"content": [{"type": "tool_use", "id": id, "name": name, "input": input}]})));
+        out.talk.push(says(
+            json!({"content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}),
+        ));
         self.open = true;
         self.file(out);
     }
 
-    pub(super) fn result(&mut self, id: &str, text: &str, failed: bool, details: Value, out: &mut Out) {
+    pub(super) fn result(
+        &mut self,
+        id: &str,
+        text: &str,
+        failed: bool,
+        details: Value,
+        out: &mut Out,
+    ) {
         self.open = false;
         out.talk.push(json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": text, "is_error": failed}]}, "parent_tool_use_id": null, "tool_use_result": details}));
     }
@@ -313,13 +399,17 @@ impl Voice {
     /// What an answer read and wrote, in Claude Code's fields.
     pub(super) fn count(&mut self, usage: &Value, out: &mut Out) {
         self.answers += 1;
-        out.talk.push(says(json!({"id": format!("a{}", self.answers), "usage": usage, "content": []})));
+        out.talk.push(says(
+            json!({"id": format!("a{}", self.answers), "usage": usage, "content": []}),
+        ));
     }
 
     /// How full the context is, for an agent that tells only that.
     pub(super) fn holds(&mut self, used: u64, window: u64, out: &mut Out) {
         self.window = window;
-        out.talk.push(says(json!({"usage": {"input_tokens": used}, "content": []})));
+        out.talk.push(says(
+            json!({"usage": {"input_tokens": used}, "content": []}),
+        ));
     }
 
     pub(super) fn end(&mut self, usage: Value, out: &mut Out) {
@@ -328,7 +418,11 @@ impl Voice {
     }
 
     fn windows(&self) -> Value {
-        if self.window > 0 { json!({"model": {"contextWindow": self.window}}) } else { json!({}) }
+        if self.window > 0 {
+            json!({"model": {"contextWindow": self.window}})
+        } else {
+            json!({})
+        }
     }
 
     pub(super) fn fail(&mut self, why: &str, limit: bool, usage: Value, out: &mut Out) {
@@ -355,7 +449,11 @@ const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", 
 pub(super) fn nearest<'a>(asked: &str, offered: &[&'a str]) -> Option<&'a str> {
     let rank = |level: &str| LEVELS.iter().position(|known| *known == level);
     let wanted = rank(asked)?;
-    offered.iter().filter_map(|level| Some((rank(level)?, *level))).min_by_key(|(rank, _)| (rank.abs_diff(wanted), *rank)).map(|(_, level)| level)
+    offered
+        .iter()
+        .filter_map(|level| Some((rank(level)?, *level)))
+        .min_by_key(|(rank, _)| (rank.abs_diff(wanted), *rank))
+        .map(|(_, level)| level)
 }
 
 /// A change to one file, as the parts it replaces.
@@ -368,7 +466,10 @@ fn edit(path: &str, hunks: &str) -> Value {
         }
         if parts.is_empty() {
             // The name of the file, over the first part.
-            if ["---", "+++", "diff ", "index ", "Index:", "==="].iter().any(|start| line.starts_with(start)) {
+            if ["---", "+++", "diff ", "index ", "Index:", "==="]
+                .iter()
+                .any(|start| line.starts_with(start))
+            {
                 continue;
             }
             parts.push(Default::default());
@@ -385,7 +486,10 @@ fn edit(path: &str, hunks: &str) -> Value {
             *new += &format!("{text}\n");
         }
     }
-    let mut edits: Vec<Value> = parts.iter().map(|(old, new)| json!({"old_string": old, "new_string": new})).collect();
+    let mut edits: Vec<Value> = parts
+        .iter()
+        .map(|(old, new)| json!({"old_string": old, "new_string": new}))
+        .collect();
     match edits.len() {
         1 => {
             let mut only = edits.remove(0);
@@ -398,10 +502,22 @@ fn edit(path: &str, hunks: &str) -> Value {
 
 /// Keeps of two versions of a text the lines that differ, and one around them.
 fn differing(old: &str, new: &str) -> (String, String) {
-    let (a, b): (Vec<&str>, Vec<&str>) = (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
+    let (a, b): (Vec<&str>, Vec<&str>) = (
+        old.split_inclusive('\n').collect(),
+        new.split_inclusive('\n').collect(),
+    );
     let start = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
     let most = a.len().min(b.len()) - start;
-    let end = a.iter().rev().zip(b.iter().rev()).take(most).take_while(|(a, b)| a == b).count();
+    let end = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take(most)
+        .take_while(|(a, b)| a == b)
+        .count();
     let (start, end) = (start.saturating_sub(1), end.saturating_sub(1));
-    (a[start..a.len() - end].concat(), b[start..b.len() - end].concat())
+    (
+        a[start..a.len() - end].concat(),
+        b[start..b.len() - end].concat(),
+    )
 }

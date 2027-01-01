@@ -18,7 +18,14 @@ import type { PushToast } from "./useToasts";
  * a finished run refreshes the list.
  */
 export function useSessions(toast: PushToast, settingsWorkspace: string | undefined) {
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [sessions, setList] = useState<SessionSummary[]>([]);
+  // Deleted for the user, still on the disk while it can be undone. Closing the
+  // app in the meantime deletes nothing.
+  const binned = useRef(new Set<string>());
+  const setSessions = useCallback(
+    (list: SessionSummary[]) => setList(list.filter((item) => !binned.current.has(item.id))),
+    [],
+  );
   const [revision, setRevision] = useState(0);
 
   const refreshSessions = useCallback(() => {
@@ -27,7 +34,7 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
       .listSessions()
       .then(setSessions)
       .catch(() => undefined);
-  }, []);
+  }, [setSessions]);
   // A long run dates its conversation as it goes, and midnight moves the others to "Hier".
   useEvery(() => api.listSessions().then(setSessions, () => undefined), 60_000, []);
   const run = useAgentRun(toast, refreshSessions);
@@ -79,7 +86,7 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
     },
     // The groups are read once, when the app starts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [openSession, show, keepSplits],
+    [openSession, show, keepSplits, setSessions],
   );
 
   /** New conversations without a message yet, by kind: the list does not show them. */
@@ -105,11 +112,13 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
         else if (!chat && folder) created = await api.setSessionWorkspace(created.id, folder);
         show(created);
         setSessions(await api.listSessions());
+        return created.id;
       } catch (cause) {
         toast("error", errorMessage(cause));
+        return null;
       }
     },
-    [folder, sessions, loaded, show, toast],
+    [folder, sessions, loaded, show, setSessions, toast],
   );
 
   const selectSession = useCallback(
@@ -173,7 +182,7 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
   const forget = useCallback(
     async (gone: string[]) => {
       try {
-        const list = await api.listSessions();
+        const list = (await api.listSessions()).filter((item) => !binned.current.has(item.id));
         if (list.length === 0) {
           latestOpen.current += 1;
           show(await api.createSession());
@@ -190,24 +199,56 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
         toast("error", errorMessage(cause));
       }
     },
-    [panes, splits, keepSplits, openSession, show, toast],
+    [panes, splits, keepSplits, openSession, show, setSessions, toast],
   );
 
+  /** The delay to undo is over: the files go. */
+  const empty = useCallback(
+    async (ids: string[]) => {
+      for (const id of ids) {
+        try {
+          await api.deleteSession(id);
+        } catch (cause) {
+          // Still there, so it is shown again.
+          toast("error", errorMessage(cause));
+        }
+        binned.current.delete(id);
+      }
+      refreshSessions();
+    },
+    [refreshSessions, toast],
+  );
+
+  // Undoing comes later: it must open with what is on screen by then.
+  const reopen = useRef(openSession);
+  reopen.current = openSession;
+
+  /** Takes conversations off the list. They are deleted once the offer to undo is gone. */
   const deleteSessions = useCallback(
     async (ids: string[]) => {
-      const gone: string[] = [];
-      try {
-        for (const id of ids) {
-          await api.deleteSession(id);
-          gone.push(id);
-        }
-      } catch (cause) {
-        toast("error", errorMessage(cause));
-      }
-      // What was deleted before a failure still leaves the screen.
-      if (gone.length > 0) await forget(gone);
+      if (ids.length === 0) return;
+      const seen = panes.find((id) => id === currentId && ids.includes(id));
+      const groups = splits;
+      ids.forEach((id) => binned.current.add(id));
+      await forget(ids);
+      const message =
+        ids.length > 1 ? `${ids.length} conversations supprimées.` : "Conversation supprimée.";
+      toast("info", message, {
+        label: "Annuler",
+        run: () => {
+          ids.forEach((id) => binned.current.delete(id));
+          refreshSessions();
+          keepSplits(groups);
+          if (seen) {
+            reopen
+              .current(seen, groups)
+              .catch((cause: unknown) => toast("error", errorMessage(cause)));
+          }
+        },
+        onLapse: () => void empty(ids),
+      });
     },
-    [forget, toast],
+    [currentId, empty, forget, keepSplits, panes, refreshSessions, splits, toast],
   );
 
   /** Ends a comparison: one conversation stays, or none. False when it could not, which is said. */
@@ -251,7 +292,7 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
         toast("error", errorMessage(cause));
       }
     },
-    [settingsWorkspace, run, toast],
+    [settingsWorkspace, run, setSessions, toast],
   );
 
   const pickWorkspace = useCallback(
@@ -283,7 +324,7 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
         return false;
       }
     },
-    [run, toast],
+    [run, setSessions, toast],
   );
 
   return {

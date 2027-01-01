@@ -121,6 +121,13 @@ export function stopSpeaking(id?: string) {
   setSpeaking(null);
 }
 
+const NO_VOICE = {
+  fr: "Aucune voix française installée",
+  en: "Aucune voix anglaise installée",
+};
+/** Whether what `speak` answered can be solved by adding a voice. */
+export const lacksVoice = (problem: string) => Object.values(NO_VOICE).includes(problem);
+
 /** Reads `markdown` aloud under the name `id`. Returns what prevents it, if something does. */
 export function speak(id: string, markdown: string, choice = settings): string | null {
   const speech = engine();
@@ -132,8 +139,7 @@ export function speak(id: string, markdown: string, choice = settings): string |
   const fits = localVoices().filter((voice) => voice.lang.toLowerCase().startsWith(language));
   // One picked for French reads English badly: the language comes first.
   const voice = fits.find((item) => item.voiceURI === choice.voice) ?? usualVoice(language, fits);
-  if (!voice)
-    return language === "fr" ? "Aucune voix française installée" : "Aucune voix anglaise installée";
+  if (!voice) return NO_VOICE[language];
 
   const parts = pieces(text).map((part) => {
     const utterance = new SpeechSynthesisUtterance(part);

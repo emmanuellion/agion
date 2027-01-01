@@ -69,14 +69,20 @@ pub fn steps(command: &str) -> Option<Vec<Vec<Word>>> {
             },
             '>' => {
                 // `2>` : the digit is not an argument.
-                if !reader.current.as_ref().is_some_and(|word| word.text.chars().all(|c| c.is_ascii_digit())) {
+                if !reader
+                    .current
+                    .as_ref()
+                    .is_some_and(|word| word.text.chars().all(|c| c.is_ascii_digit()))
+                {
                     reader.end_word()?;
                 }
                 reader.current = None;
                 redirect(&mut chars)?;
             }
             // A file the command reads, like any it names.
-            '<' if !matches!(chars.peek(), Some('<' | '(' | '&' | '>') | None) => reader.end_word()?,
+            '<' if !matches!(chars.peek(), Some('<' | '(' | '&' | '>') | None) => {
+                reader.end_word()?
+            }
             '#' if reader.current.is_none() => while chars.next_if(|c| *c != '\n').is_some() {},
             '*' => {
                 reader.push('*')?;
@@ -129,17 +135,24 @@ impl Reader {
         }
         let home = if rest.starts_with("{HOME}") {
             6
-        } else if rest.starts_with("HOME") && !rest[4..].starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+        } else if rest.starts_with("HOME")
+            && !rest[4..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
+        {
             4
         } else {
             0
         };
         if home > 0 {
             chars.nth(home - 1);
-            self.word().text.push_str(&dirs::home_dir()?.to_string_lossy());
+            self.word()
+                .text
+                .push_str(&dirs::home_dir()?.to_string_lossy());
             return Some(());
         }
-        rest.chars().next().is_none_or(|next| plain.contains(next)).then_some(())?;
+        rest.chars()
+            .next()
+            .is_none_or(|next| plain.contains(next))
+            .then_some(())?;
         self.push('$')
     }
 
@@ -175,7 +188,10 @@ fn redirect(chars: &mut Chars) -> Option<()> {
             chars.next_if_eq(&expected)?;
         }
     }
-    chars.peek().is_none_or(|next| " \t\n;&|".contains(*next)).then_some(())
+    chars
+        .peek()
+        .is_none_or(|next| " \t\n;&|".contains(*next))
+        .then_some(())
 }
 
 #[cfg(test)]
@@ -183,26 +199,47 @@ mod tests {
     use super::*;
 
     fn read(command: &str) -> Option<Vec<Vec<String>>> {
-        steps(command).map(|steps| steps.into_iter().map(|words| words.into_iter().map(|word| word.text).collect()).collect())
+        steps(command).map(|steps| {
+            steps
+                .into_iter()
+                .map(|words| words.into_iter().map(|word| word.text).collect())
+                .collect()
+        })
     }
 
     #[test]
     fn a_line_is_read_as_the_shell_reads_it() {
         for (command, expected) in [
             ("ls -la src", vec![vec!["ls", "-la", "src"]]),
-            ("cd a && npm test 2>&1 | tail -n 5", vec![vec!["cd", "a"], vec!["npm", "test"], vec!["tail", "-n", "5"]]),
+            (
+                "cd a && npm test 2>&1 | tail -n 5",
+                vec![
+                    vec!["cd", "a"],
+                    vec!["npm", "test"],
+                    vec!["tail", "-n", "5"],
+                ],
+            ),
             ("grep 'a b;rm' \"c d\"", vec![vec!["grep", "a b;rm", "c d"]]),
-            ("a >/dev/null 2>&1; b &>/dev/null || c", vec![vec!["a"], vec!["b"], vec!["c"]]),
+            (
+                "a >/dev/null 2>&1; b &>/dev/null || c",
+                vec![vec!["a"], vec!["b"], vec!["c"]],
+            ),
             ("# un mot\nls # rm -rf\npwd", vec![vec!["ls"], vec!["pwd"]]),
             ("awk '{print $1}' f", vec![vec!["awk", "{print $1}", "f"]]),
-            ("echo \"fin $?\" a\\ b ''", vec![vec!["echo", "fin 0", "a b", ""]]),
+            (
+                "echo \"fin $?\" a\\ b ''",
+                vec![vec!["echo", "fin 0", "a b", ""]],
+            ),
             ("grep \"x$\" a#b", vec![vec!["grep", "x$", "a#b"]]),
             ("r'm' -rf x", vec![vec!["rm", "-rf", "x"]]),
             ("a \\\n  b", vec![vec!["a", "b"]]),
             ("wc -l <a b", vec![vec!["wc", "-l", "a", "b"]]),
             ("test 2 -gt 1", vec![vec!["test", "2", "-gt", "1"]]),
         ] {
-            let expected: Vec<Vec<String>> = expected.into_iter().map(|words| words.into_iter().map(String::from).collect()).collect();
+            let expected: Vec<Vec<String>> = expected
+                .into_iter()
+                .map(|words| words.into_iter().map(String::from).collect())
+                .collect();
             assert_eq!(read(command), Some(expected), "{command}");
         }
         assert!(steps("ls *.rs").unwrap()[0][1].glob);
@@ -212,9 +249,38 @@ mod tests {
     #[test]
     fn what_it_cannot_be_sure_of_is_not_read() {
         for command in [
-            "echo $(rm x)", "echo `rm x`", "echo \"$(rm x)\"", "cat $FILE", "cat \"${X}\"", "ls > a", "ls >> a", "ls 2> a", "ls >/dev/nullx",
-            "cat <<EOF\na\nEOF", "cat <(rm x)", "cat <&3", "cat <>a", "sleep 9 & rm x", "(rm x)", "{ rm x; }", "ls a{b,c}", "ls ?", "ls [a]", "cat .*", "cat a/.e*", "! ls",
-            "ls ~bob", "ls\r rm", "ls 'a", "ls \"a", "ls \\", "a |& b", "echo $HOMER", "ls \u{1b}[2J", "echo $'\\x2f'", "echo $\"a\"",
+            "echo $(rm x)",
+            "echo `rm x`",
+            "echo \"$(rm x)\"",
+            "cat $FILE",
+            "cat \"${X}\"",
+            "ls > a",
+            "ls >> a",
+            "ls 2> a",
+            "ls >/dev/nullx",
+            "cat <<EOF\na\nEOF",
+            "cat <(rm x)",
+            "cat <&3",
+            "cat <>a",
+            "sleep 9 & rm x",
+            "(rm x)",
+            "{ rm x; }",
+            "ls a{b,c}",
+            "ls ?",
+            "ls [a]",
+            "cat .*",
+            "cat a/.e*",
+            "! ls",
+            "ls ~bob",
+            "ls\r rm",
+            "ls 'a",
+            "ls \"a",
+            "ls \\",
+            "a |& b",
+            "echo $HOMER",
+            "ls \u{1b}[2J",
+            "echo $'\\x2f'",
+            "echo $\"a\"",
         ] {
             assert_eq!(read(command), None, "{command}");
         }

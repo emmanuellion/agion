@@ -1,10 +1,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::Path;
 
 use crate::config::{Config, ModelProvider, LOCAL_CONNECTION};
 
+mod disk;
 mod request;
+pub use disk::*;
 pub use request::*;
 
 pub fn now_ms() -> i64 {
@@ -40,13 +41,13 @@ fn tool_call_type() -> String {
     "function".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FunctionCall {
     pub name: String,
     pub arguments: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolCall {
     pub id: String,
     #[serde(rename = "type", default = "tool_call_type")]
@@ -64,7 +65,7 @@ impl ToolCall {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
     /// system | user | assistant | tool
@@ -142,12 +143,18 @@ impl Message {
     }
 
     /// The meta of a message being sent: its joined files, and those it names with `@`.
-    pub fn join(&mut self, attachments: &[crate::attachments::Attachment], guard: &crate::security::PathGuard) {
+    pub fn join(
+        &mut self,
+        attachments: &[crate::attachments::Attachment],
+        guard: &crate::security::PathGuard,
+    ) {
         let mut meta = json!({});
         if !attachments.is_empty() {
             meta["attachments"] = json!(attachments);
         }
-        if let Some(files) = crate::mentions::expand(self.content.as_deref().unwrap_or_default(), guard) {
+        if let Some(files) =
+            crate::mentions::expand(self.content.as_deref().unwrap_or_default(), guard)
+        {
             meta["mentions"] = json!(files);
         }
         self.meta = Some(meta).filter(|meta| meta != &json!({}));
@@ -195,7 +202,11 @@ impl Message {
         if !attachments.is_empty() {
             content.push_str(&crate::attachments::prompt_lines(&attachments));
         }
-        if let Some(files) = self.meta.as_ref().and_then(|meta| meta["mentions"].as_str()) {
+        if let Some(files) = self
+            .meta
+            .as_ref()
+            .and_then(|meta| meta["mentions"].as_str())
+        {
             content.push_str(files);
         }
         if let Some(context) = self.context() {
@@ -267,7 +278,11 @@ impl SessionModel {
     /// The model and the effort of the settings.
     pub fn of(cfg: &Config) -> Self {
         let effort = cfg.agent.reasoning_effort.clone();
-        match cfg.model.active().filter(|_| cfg.model.provider == ModelProvider::Api) {
+        match cfg
+            .model
+            .active()
+            .filter(|_| cfg.model.provider == ModelProvider::Api)
+        {
             Some(profile) => Self {
                 profile: profile.id.clone(),
                 model: profile.model.clone(),
@@ -295,7 +310,10 @@ impl SessionModel {
         cfg.agent.reasoning_effort = self.effort.clone();
         if self.is_local() {
             if cfg.model_path.as_deref() != Some(self.model.as_str()) {
-                let name = Path::new(&self.model).file_stem().unwrap_or_default().to_string_lossy();
+                let name = std::path::Path::new(&self.model)
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy();
                 return Err(format!(
                     "Cette conversation utilise le model local « {name} », qui n'est plus chargé. Choisis-le de nouveau, ou un autre, sous la zone de saisie."
                 ));
@@ -303,12 +321,21 @@ impl SessionModel {
             cfg.model.provider = ModelProvider::Local;
             return Ok(());
         }
-        let Some(profile) = cfg.model.profiles.iter_mut().find(|profile| profile.id == self.profile) else {
+        let Some(profile) = cfg
+            .model
+            .profiles
+            .iter_mut()
+            .find(|profile| profile.id == self.profile)
+        else {
             return Err("La connexion de cette conversation n'existe plus. Choisis un autre model sous la zone de saisie.".into());
         };
         // Still the one set there: the settings of the connection hold.
         if profile.model != self.model {
-            let set = profile.models.iter().flatten().find(|set| set.name == self.model);
+            let set = profile
+                .models
+                .iter()
+                .flatten()
+                .find(|set| set.name == self.model);
             let window = set.map_or(self.context_window, |set| set.context_window);
             if window > 0 {
                 profile.context_window = window;
@@ -383,6 +410,12 @@ pub struct Session {
     /// The same request was given to other models: see `commands::compare`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comparison: Option<Comparison>,
+    /// Keeps it in the cache of its service during a pause: see `warm.rs`.
+    #[serde(default)]
+    pub keep_warm: bool,
+    /// When `warm.rs` last had it read again, after the last answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmed_at: Option<i64>,
 }
 
 /// What ties the conversations of one comparison together.
@@ -425,6 +458,26 @@ pub struct SessionSummary {
 }
 
 impl Session {
+    /// Its project in the usage report: the one it is filed in, else the name of its
+    /// folder. Empty for a free talk.
+    pub fn project(&self, default_workspace: &str) -> String {
+        if let Some(name) = self.collection.as_ref().filter(|name| !name.is_empty()) {
+            return name.clone();
+        }
+        if self.chat {
+            return String::new();
+        }
+        // A worktree is a copy: its repository is the project.
+        let folder = match &self.worktree {
+            Some(worktree) => worktree.repo.as_str(),
+            None => self.workspace.as_deref().unwrap_or(default_workspace),
+        };
+        std::path::Path::new(folder)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
     pub fn new(model: Option<String>) -> Self {
         let now = now_ms();
         Self {
@@ -450,6 +503,8 @@ impl Session {
             choice: None,
             goal: None,
             comparison: None,
+            keep_warm: false,
+            warmed_at: None,
         }
     }
 
@@ -486,7 +541,10 @@ impl Session {
             result: self.last_answer(),
             image: self.last_picture(),
             // Its project, whatever copy of it the conversation works in.
-            workspace: self.worktree.as_ref().map_or_else(|| self.workspace.clone(), |tree| tree.origin.clone()),
+            workspace: self
+                .worktree
+                .as_ref()
+                .map_or_else(|| self.workspace.clone(), |tree| tree.origin.clone()),
             chat: self.chat,
             collection: self.collection.clone(),
             pinned: self.pinned,
@@ -502,10 +560,19 @@ impl Session {
             .iter()
             .rev()
             .filter(|message| message.role == "assistant")
-            .find_map(|message| message.content.as_deref().filter(|text| !text.trim().is_empty()))
+            .find_map(|message| {
+                message
+                    .content
+                    .as_deref()
+                    .filter(|text| !text.trim().is_empty())
+            })
             .unwrap_or_default();
         // Enough to fill what is shown once the marks are gone.
-        let start: String = answer.chars().take(600).filter(|c| !matches!(c, '*' | '#' | '`' | '|')).collect();
+        let start: String = answer
+            .chars()
+            .take(600)
+            .filter(|c| !matches!(c, '*' | '#' | '`' | '|'))
+            .collect();
         let words = start.split_whitespace().collect::<Vec<_>>().join(" ");
         crate::tools::truncate_chars(&words, 180).0
     }
@@ -515,12 +582,21 @@ impl Session {
         self.messages
             .iter()
             .rev()
-            .filter(|message| message.role == "tool" && !message.name.as_deref().is_some_and(crate::tools::image::shows))
+            .filter(|message| {
+                message.role == "tool"
+                    // Looked at, not made.
+                    && !message
+                        .name
+                        .as_deref()
+                        .is_some_and(|name| name == "read_file" || crate::tools::image::shows(name))
+            })
             .filter_map(|message| message.content.as_deref())
             .filter(|content| content.contains("\"previews\""))
             .find_map(|content| {
                 let output: Value = serde_json::from_str(content).ok()?;
-                output["result"]["previews"][0]["path"].as_str().map(str::to_string)
+                output["result"]["previews"][0]["path"]
+                    .as_str()
+                    .map(str::to_string)
             })
     }
 
@@ -529,7 +605,7 @@ impl Session {
     }
 
     /// First passage of the user's or the assistant's words that contains
-    /// `needle` (already lower case), with some text around it.
+    /// `needle` (already through `memory::fold`), with some text around it.
     pub fn find_text(&self, needle: &str) -> Option<String> {
         const AROUND: usize = 40;
         self.messages
@@ -537,8 +613,9 @@ impl Session {
             .filter(|message| message.role == "user" || message.role == "assistant")
             .filter_map(|message| message.content.as_deref())
             .find_map(|text| {
-                let offset = text.to_lowercase().find(needle)?;
-                let start = crate::memory::char_index_of_lower(text, offset);
+                let (folded, places) = crate::memory::fold_with_places(text);
+                let offset = folded.find(needle)?;
+                let start = places[folded[..offset].chars().count()];
                 let length = needle.chars().count();
                 let snippet: String = text
                     .chars()
@@ -618,7 +695,10 @@ pub fn trim_history(history: &[Message], budget: usize, preserve_reasoning: bool
         .collect();
     let step = (budget / 4).max(1);
     let goal = tokens.saturating_sub(tokens.saturating_sub(budget).div_ceil(step) * step);
-    let recent = results.len().checked_sub(KEEP_RECENT_RESULTS).map_or(0, |first| results[first]);
+    let recent = results
+        .len()
+        .checked_sub(KEEP_RECENT_RESULTS)
+        .map_or(0, |first| results[first]);
     // Old messages first, then the arguments of the recent calls.
     for index in (0..recent).chain(recent..messages.len()) {
         if tokens <= goal || (index >= recent && tokens <= budget) {
@@ -633,59 +713,12 @@ pub fn trim_history(history: &[Message], budget: usize, preserve_reasoning: bool
         } else if !shorten_calls(&mut messages[index], "la suite est retirée du contexte") {
             continue;
         }
-        tokens = (tokens + message_tokens(&messages[index], preserve_reasoning)).saturating_sub(before);
+        tokens =
+            (tokens + message_tokens(&messages[index], preserve_reasoning)).saturating_sub(before);
         dropped += 1;
     }
 
     Trimmed { messages, dropped }
-}
-
-pub async fn save(dir: &Path, session: &Session) -> std::io::Result<()> {
-    if session.is_blank() {
-        return Ok(());
-    }
-    tokio::fs::create_dir_all(dir).await?;
-    let path = dir.join(format!("{}.json", session.id));
-    // Unique per write: two saves of one session must not share a file.
-    let tmp = dir.join(format!(".{}.{}.tmp", session.id, uuid::Uuid::new_v4()));
-    let data = serde_json::to_vec_pretty(session)?;
-    tokio::fs::write(&tmp, data).await?;
-    // rename replaces the target on Windows too: the old file stays until then.
-    if let Err(error) = tokio::fs::rename(&tmp, &path).await {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(error);
-    }
-    Ok(())
-}
-
-pub async fn delete(dir: &Path, id: &str) -> std::io::Result<()> {
-    let path = dir.join(format!("{id}.json"));
-    if path.exists() {
-        tokio::fs::remove_file(path).await?;
-    }
-    Ok(())
-}
-
-/// Synchronous variant used during app startup.
-pub fn load_all_sync(dir: &Path) -> Vec<Session> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut sessions = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        if let Ok(data) = std::fs::read(&path) {
-            if let Ok(mut session) = serde_json::from_slice::<Session>(&data) {
-                restore_draft(&mut session);
-                sessions.push(session);
-            }
-        }
-    }
-    sessions.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
-    sessions
 }
 
 /// llama-server rejects the whole request (HTTP 500) when a past call holds

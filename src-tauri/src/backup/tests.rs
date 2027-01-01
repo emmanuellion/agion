@@ -14,11 +14,16 @@ fn a_file_is_compared_with_its_state_before_the_conversation() {
     super::snapshot(data.path(), "s", &[&a], "écriture de fichier").unwrap();
     super::snapshot(data.path(), "s", &[&b], "écriture de fichier").unwrap();
 
-    let Some(Before::Saved(saved)) = before(data.path(), "s", &a, 0) else { panic!("a.txt") };
+    let Some(Before::Saved(saved)) = before(data.path(), "s", &a, 0) else {
+        panic!("a.txt")
+    };
     assert_eq!(std::fs::read_to_string(saved).unwrap(), "deux");
     assert_eq!(before(data.path(), "s", &b, 0), Some(Before::Missing));
     assert_eq!(before(data.path(), "rien", &a, 0), None);
-    let changed: Vec<_> = changed_since(data.path(), "s", 0).into_iter().map(|(_, path)| path).collect();
+    let changed: Vec<_> = changed_since(data.path(), "s", 0)
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect();
     assert_eq!(changed, [b, a]);
 }
 
@@ -32,7 +37,10 @@ fn a_command_counts_for_the_files_it_changed() {
     let ws = tempfile::tempdir().unwrap();
     let at = |name: &str| ws.path().join(name);
     let changed = || {
-        let mut paths: Vec<_> = changed_since(data.path(), "s", 0).into_iter().map(|(_, path)| path).collect();
+        let mut paths: Vec<_> = changed_since(data.path(), "s", 0)
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect();
         paths.sort();
         paths
     };
@@ -49,7 +57,10 @@ fn a_command_counts_for_the_files_it_changed() {
     std::fs::remove_file(at("deleted.txt")).unwrap();
     assert!(changed().is_empty(), "not known while it runs");
     drop(command);
-    assert_eq!(changed(), [at("change.txt"), at("deleted.txt"), at("new.txt")]);
+    assert_eq!(
+        changed(),
+        [at("change.txt"), at("deleted.txt"), at("new.txt")]
+    );
     // Undoing it puts the whole folder back: the list says so.
     assert_eq!(list(data.path())[0].paths, [ws.path().to_string_lossy()]);
 
@@ -65,15 +76,23 @@ fn a_command_in_a_folder_too_large_to_save_is_told_by_the_dates() {
     let old = ws.path().join("old.bin");
     let file = std::fs::File::create(&old).unwrap();
     file.set_len(MAX_BACKUP_BYTES + 1).unwrap();
-    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+        .unwrap();
     let command = watch(data.path(), "s", ws.path(), SHELL).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
     let new = ws.path().join("new.txt");
     std::fs::write(&new, "neuf").unwrap();
     drop(command);
-    let changed: Vec<_> = changed_since(data.path(), "s", 0).into_iter().map(|(_, path)| path).collect();
+    let changed: Vec<_> = changed_since(data.path(), "s", 0)
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect();
     assert_eq!(changed, std::slice::from_ref(&new));
-    assert_eq!(before(data.path(), "s", &new, 0), None, "what it was is not known");
+    assert_eq!(
+        before(data.path(), "s", &new, 0),
+        None,
+        "what it was is not known"
+    );
 }
 
 #[test]
@@ -95,8 +114,17 @@ fn an_operation_knows_its_conversation_and_whether_it_is_a_command() {
     let data = dir.path().join("data");
     snapshot(&data, &[&dir.path().join("a.txt")], "écriture de fichier").unwrap();
     snapshot(&data, &[&dir.path().join("work")], SHELL).unwrap();
-    let listed: Vec<_> = list(&data).into_iter().map(|entry| (entry.session, entry.command)).collect();
-    assert_eq!(listed, [("conversation".to_string(), true), ("conversation".to_string(), false)]);
+    let listed: Vec<_> = list(&data)
+        .into_iter()
+        .map(|entry| (entry.session, entry.command))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("conversation".to_string(), true),
+            ("conversation".to_string(), false)
+        ]
+    );
 }
 
 #[test]
@@ -178,7 +206,9 @@ fn the_history_lists_every_operation_and_undoes_the_chosen_one() {
     assert_eq!(std::fs::read_to_string(&other).unwrap(), "a0");
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), "v2");
     assert!(list(&data)[1].restored);
-    assert!(undo(&data, &history[1].id).unwrap_err().contains("déjà annulée"));
+    assert!(undo(&data, &history[1].id)
+        .unwrap_err()
+        .contains("déjà annulée"));
 
     // The oldest, over the later one.
     undo(&data, &history[2].id).unwrap();
@@ -201,7 +231,10 @@ fn snapshots_in_the_same_millisecond_are_undone_newest_first() {
     for step in (1..=30).rev() {
         let message = undo_last(&data).unwrap();
         assert!(message.ends_with(&format!(" : étape {step}")), "{message}");
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("v{}", step - 1));
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            format!("v{}", step - 1)
+        );
     }
 }
 
@@ -239,7 +272,11 @@ fn a_file_that_cannot_be_copied_is_reported_then_skipped() {
     snapshot(&data, &[&small], "modifier petit").unwrap();
     std::fs::write(&small, "après").unwrap();
     std::fs::write(&locked, "x").unwrap();
-    let _lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&locked).unwrap();
+    let _lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&locked)
+        .unwrap();
     snapshot(&data, &[&locked], "écrire verrou").unwrap();
 
     let error = undo_last(&data).unwrap_err();
@@ -287,7 +324,10 @@ fn undo_restores_a_folder_replaced_by_a_file_and_the_reverse() {
     std::fs::remove_file(&file).unwrap();
     std::fs::create_dir(&file).unwrap();
     undo_last(&data).unwrap();
-    assert_eq!(std::fs::read_to_string(folder.join("x.txt")).unwrap(), "dedans");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("x.txt")).unwrap(),
+        "dedans"
+    );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "texte");
     assert!(undo_last(&data).is_err());
 }

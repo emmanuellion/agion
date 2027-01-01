@@ -4,6 +4,259 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
+### Corrigé
+
+- Un long message qui défile dans la zone de saisie ne passe plus derrière la ligne du model et du projet.
+- Une image sortie du contexte peut être regardée à nouveau : Agion le conseillait à l'agent, puis
+  le comptait comme une boucle et arrêtait ses outils.
+- Sur Linux sans `tesseract`, l'agent ne se voit plus proposer de lire le texte d'une image.
+
+- Un agent qui relance deux commandes en alternance, avec toujours les mêmes sorties, est arrêté :
+  seule la répétition d'une même commande était vue, et il pouvait tourner jusqu'à la limite.
+- Un model qui tourne en rond, dans sa réflexion, sa réponse ou un appel d'outil, est arrêté en une à
+  deux minutes le plus souvent, au lieu de répéter les mêmes passages jusqu'à la limite de tokens
+  (6 à 9 minutes). Il est relancé avec un effort plus bas, deux fois au plus, et sa boucle ne repart
+  pas dans le contexte. Avec tous les modèles.
+
+### Ajouté
+
+- Une citation dans une réponse, comme le prompt que rend `/approfondir-prompt`, a un bouton qui copie
+  tout son texte en Markdown. Il reste visible pendant que tu la fais défiler, sans en sortir.
+- Un skill s'appelle aussi au milieu d'un message : `/` après une espace propose les skills, et le
+  premier nommé est coloré et transmis avec toute la demande. Un chemin n'appelle rien.
+- Un message qui appelle un skill le montre une fois envoyé : son `/nom` reste en couleur, et une ligne
+  dit quel skill l'agent a reçu. Avec Claude Code, rien ne le disait. Pour les nouveaux messages.
+- Page d'un provider : « Tester la connexion » fait répondre le model, ce qui vérifie aussi la clé, et
+  « Rafraîchir la liste » relit les models, jusque dans le sélecteur de la zone de saisie.
+- Un `/skill` reconnu change de couleur dans la zone de saisie : il sera appelé à l'envoi. Sans
+  couleur, son nom n'est que du texte.
+- Garder le cache pendant une pause : la flamme à côté du model, à activer par conversation. Agion
+  fait relire la conversation juste avant que le service l'oublie (toutes les 55 minutes avec
+  Claude Code, toutes les 4 minutes par API), pendant 4 heures au plus après ton dernier message.
+- Bilan d'usage dans les Réglages : tokens et coût par jour, par projet et par model sur 7, 30 ou
+  90 jours, ce que le cache a fait économiser, et si la flamme vaut le coup. Le projet n'est connu
+  que pour les appels faits à partir de cette version.
+- Agion peut apparaître comme activité sur ton profil Discord (Réglages, Général). Coupé au départ.
+  Tu choisis s'il dit que l'agent travaille, et s'il montre le nom du projet.
+- Après un long travail, Agion compare la réponse à la demande et renvoie l'agent, une fois, compléter
+  ce qui manque. Avec tous les modèles en ligne ; se coupe dans Réglages, Agent, Vérification.
+
+### Modifié
+
+- Auto-compact à 300 000 tokens par défaut, au lieu de 200 000. Un réglage déjà enregistré ne change pas.
+- Un agent qui répète un appel est prévenu, et ne perd ses outils qu'après 4 étapes de suite sans
+  rien de nouveau. Relancer une commande dont la sortie change, ou qui attend, n'est plus une boucle.
+- Dès la première étape sans rien de nouveau, l'agent est invité à changer de piste ou à répondre
+  avec ce qu'il a. S'il doit conclure, sa réponse reprend tout ce qu'il a établi.
+- L'agent écrit tôt une première version du fichier demandé, puis l'améliore. Il ne fige plus les
+  valeurs de l'exemple fourni, et essaie son programme sur d'autres cas.
+- L'agent ne défait plus son propre travail en faisant le ménage : il enlève ses essais, mais laisse
+  en place le résultat demandé et ce dont il a besoin pour marcher.
+- L'agent relit la demande avant de répondre, traite chacun de ses points et recopie les preuves
+  utiles. Il suit le code jusqu'aux fonctions en cause et essaie un autre moyen avant de renoncer.
+- Une commande prévue pour plus de 5 minutes part en arrière-plan au lieu d'être refusée. Une
+  commande arrêtée par son délai dit à l'agent comment lui donner plus de temps.
+
+## [0.5.6] - 2026-12-31
+
+### Corrigé
+
+- Une image regardée par l'agent s'affiche dans la conversation au lieu de « Aperçu indisponible »,
+  dans les conversations passées aussi, et s'ouvre en grand.
+- Une image lue par Claude Code s'affiche aussi, au lieu du texte « [image] ».
+
+## [0.5.5] - 2026-12-31
+
+### Corrigé
+
+- Un skill que tu crées est activé tout de suite, et s'appelle par son nom : « build-and-replace »
+  répond à `/build-and-replace`. Ceux créés avant aussi.
+- Un skill créé ou activé pendant que l'agent travaille répond dans la conversation en cours.
+
+## [0.5.4] - 2026-12-31
+
+### Modifié
+
+- Les réglages sont plus clairs : une ligne par réglage, son nom et son explication à gauche, son
+  contrôle à droite. Le titre et la croix ont leur barre, et les boutons d'enregistrement
+  n'apparaissent que s'il y a quelque chose à enregistrer.
+- Les listes de choix ne sont plus celles du système : elles s'ouvrent sous leur case, avec une
+  recherche quand elles sont longues.
+
+## [0.5.3] - 2026-12-31
+
+### Modifié
+
+- Fermer le terminal n'arrête plus rien : le site lancé par l'agent continue. Un bouton à part arrête
+  ce qui tourne dans l'onglet affiché.
+- Le bouton des pull requests quitte la barre du haut. Elles restent dans la palette de commandes.
+
+## [0.5.2] - 2026-12-30
+
+### Corrigé
+
+- Le terminal ne s'ouvre plus tout seul quand l'agent lance un site : il soulevait le champ d'écriture
+  et restait vide une fois le site arrêté. La sortie du site reste dans un onglet du terminal.
+- L'aperçu d'un site arrêté le dit, au lieu de rester blanc.
+
+## [0.5.1] - 2026-12-30
+
+### Modifié
+
+- Dans « Tâches planifiées », le model, l'effort et la validation se choisissent dans les mêmes menus
+  que dans une conversation, avec la recherche et les derniers models. « Comme mes réglages » reste en
+  tête de liste.
+
+## [0.5.0] - 2026-12-30
+
+### Ajouté
+
+- Agion sur un serveur Linux, sans fenêtre : les tâches planifiées partent même quand ton ordinateur
+  est éteint. Il redémarre tout seul, s'ouvre dans ton navigateur par SSH ou Tailscale avec une clé
+  d'accès, et n'est jamais ouvert sur internet. Installation dans `docs/SERVEUR.md`.
+- Chaque tâche planifiée peut avoir son propre model et son effort. Sans choix, elle suit les réglages.
+- Sous Linux, les commandes de l'agent tournent dans une sandbox et les API keys sont chiffrées.
+- Un skill chargé par Claude Code s'affiche avec son nom, au lieu de « Skill ».
+- Au premier lancement, Agion propose l'agent déjà connecté sur l'ordinateur (Claude Code, Codex…),
+  une API key, vérifiée avant de commencer, ou un model local à télécharger : Qwen3.5 4B (2,6 Go) ou
+  9B (5,3 Go), selon la mémoire.
+- Agion reste actif sans sa fenêtre quand le téléphone est relié, même sans tâche planifiée. Un
+  ordinateur qui reste allumé peut ainsi travailler pour toi.
+- Construction pour les Mac Intel, à partir de la prochaine version.
+- Les panneaux de droite se redimensionnent en glissant leur bordure, et l'arborescence à côté d'un
+  fichier aussi. La largeur est gardée ; un double-clic remet celle d'origine.
+- Désinstaller Agion sur macOS, depuis « Stockage » ou avec `npm run app:uninstall` : en gardant ses
+  données ou en supprimant tout, toujours par la Corbeille. `npm run app:install` installe la version
+  compilée à la place de l'ancienne.
+- Un clic sur une pièce jointe, avant l'envoi, la montre en grand : image, vidéo, son, PDF ou texte.
+  Les autres fichiers s'ouvrent avec leur application.
+- Dicter sans le model ou sans l'accès au micro, ou faire lire une réponse sans voix installée, ouvre
+  une fenêtre qui mène au bon réglage. Il explique quoi faire et ouvre la page du système.
+- « Autorisations de macOS », dans « Dossiers et autorisations » : quoi faire si macOS bloque Agion.
+- Quitter Agion pendant qu'une session travaille demande confirmation : annuler, quitter, ou quitter
+  quand tout est fini. Fermer ou redémarrer l'ordinateur n'est jamais retenu.
+- Un fichier glissé et tenu sur une conversation de la barre latérale l'ouvre, pour l'y déposer.
+- Accélérer un script Python lent : l'agent trouve la fonction qui prend le temps, en écrit une
+  version native en Rust ou avec Numba, et ne la garde que si elle donne les mêmes résultats sur
+  300 entrées aléatoires, en étant plus rapide. Le script d'origine ne change pas.
+- Garder sur le disque ce que le model local a déjà lu d'une conversation, en option dans « Model
+  local » : après un redémarrage ou un changement de conversation, il ne relit que la suite.
+  10 Go au plus, à vider dans « Stockage ».
+
+### Modifié
+
+- Les commandes shell et Python démarrent plus vite quand beaucoup de retours en arrière sont
+  gardés : la taille de chacun est notée une fois pour toutes, au lieu d'être recomptée à chaque
+  commande, et ce qu'une commande a changé se reconnaît à la date et à la taille des fichiers avant
+  d'aller lire leur contenu.
+- Quand deux connexions ont un model du même nom, Agion précise laquelle : dans les models récents,
+  sous le message, dans les listes de choix et les comparaisons.
+- Les models récents sont les mêmes dans toutes les conversations, avec une coche sur celui en cours.
+- L'agent reçoit la liste des fichiers du dossier avec ton premier message, quel que soit le modèle :
+  il ouvre directement les bons, sans commencer par la demander. Pas en discussion libre, ni dans ton
+  dossier personnel, ni quand tu valides chaque action. Claude Code et Codex gardent leur méthode.
+- L'agent groupe ses vérifications indépendantes dans une seule commande et ne relit plus un fichier
+  qu'il vient d'écrire.
+- Une demande d'autorisation ou une question attend ta réponse sans limite de temps, au lieu de cinq
+  minutes. Une tâche planifiée attend une heure.
+- Les réponses prouvées sont actives de base et discrètes : une ligne apparaît sous la réponse quand
+  la preuve manque, rien quand elle est là. Un réglage déjà enregistré ne change pas.
+- Sur macOS, Claude Code et Codex gardent leurs commandes dans leur propre sandbox. En sortir demande
+  ton accord ; avec « Sans validation », c'est refusé. Le réglage est dans « Dossiers et
+  autorisations » ; s'il est déjà enregistré, il ne change pas.
+- Réglages réorganisés : douze pages au lieu de dix-huit, avec des onglets. Les longues listes (actions
+  toujours autorisées, tools, models des subagents) se replient et se fouillent, et plus aucun réglage
+  n'est caché dessous. « Relecture » rejoint « Réponses et limites », les emplacements « Stockage », le
+  compteur de tokens et le minuteur du cache « Apparence ».
+- « Enregistrer et fermer » dans les réglages où l'on fait un choix avant de reprendre son travail :
+  général, models, réponses, limites, instructions, autorisations. Les autres pages restent ouvertes et
+  confirment l'enregistrement, comme Ctrl+S partout.
+- Dans les réglages, le trait glisse d'un onglet à l'autre et le contenu arrive du même côté.
+- Sur macOS, le workspace proposé à une nouvelle installation est `~/Agion`, hors de Documents. Celui
+  déjà enregistré ne change pas.
+
+### Corrigé
+
+- Aucun tool de l'agent ne peut plus ouvrir la clé qui chiffre les API keys, ni la clé d'accès d'un
+  serveur, même sans validation.
+- Une tâche planifiée qui n'a pas de place pour démarrer ne retient plus les suivantes.
+- Une commande lancée sans validation ne peut plus déplacer le dossier `.git` pour en mettre un autre à
+  sa place, avec ses propres hooks (macOS et Linux).
+- Sur macOS, Agion ne demande plus l'accès à Téléchargements, Bureau et Documents au lancement. Il n'y
+  cherche un model que depuis les réglages du model local, quand tu le demandes.
+- Sur macOS, Agion ne demande plus le mot de passe du Mac après chaque mise à jour : la clé qui protège
+  les API keys passe du trousseau à un fichier privé. macOS le demande une dernière fois pour la déplacer.
+- Dictée : si la transcription finale revient vide ou échoue, le texte déjà affiché pendant que tu
+  parlais est gardé. Si rien n'a été entendu, Agion le dit et nomme le micro utilisé.
+- Appuyer sur Échap pendant qu'on glisse un fichier au-dessus d'Agion n'arrête plus l'agent.
+- Remonter dans la conversation pendant que l'agent écrit ne ramène plus en bas : le moindre
+  défilement vers le haut arrête le suivi, et revenir à la fin le reprend.
+- On voit toujours que l'agent travaille : l'indicateur reste sous le texte déjà écrit, et Claude Code
+  annonce l'action qu'il prépare, par exemple un long fichier.
+- Côte à côte, écrire ou cliquer dans une conversation ne fait plus bouger l'autre : le panneau de
+  droite reste celui de la conversation où il a été ouvert, et « Une réponse est en cours dans… »
+  attend que tu écrives.
+- Après l'envoi d'un message, la conversation suit de nouveau la réponse jusqu'en bas.
+
+## [0.4.1] - 2026-12-30
+
+### Ajouté
+
+- Page « Stockage » dans les réglages : ce qu'Agion garde sur l'ordinateur (models, dictée,
+  conversations, copies de fichiers…), avec un bouton pour supprimer ou vider ce qui peut l'être.
+  Chaque suppression dit d'abord ce qui sera perdu.
+- Journal des erreurs : Agion note ses pannes et celles de sa fenêtre dans `logs/agion.log`, sans les
+  API keys. Après un arrêt brutal, il y indique au lancement suivant le rapport de macOS. Il s'ouvre
+  depuis la page « Stockage ».
+- ⌘F cherche dans la conversation et passe d'un passage à l'autre. Un résultat de la recherche de la
+  barre latérale s'ouvre directement au bon endroit.
+- Échap arrête l'agent. ⌘Entrée accepte ce qu'il demande, et le temps restant est affiché.
+- Un message en attente peut être repris pour le modifier, ou retiré.
+- Flèche haut, dans une zone vide, reprend ton dernier message. Les brouillons sont gardés après un
+  redémarrage.
+- « Copier » sous tes propres messages, et l'heure de chaque message au survol.
+- Groupe « Récents » dans le menu des models, zoom avec ⌘+, ⌘− et ⌘0, liste des raccourcis avec ⌘/.
+- Pastille sur l'icône du Dock quand l'agent attend une réponse.
+
+### Modifié
+
+- La dictée se charge quand tu commences à dicter, et non plus à l'ouverture d'Agion. Elle rend
+  la mémoire (environ 800 Mo) après 10 minutes sans dictée.
+- Pendant le travail de l'agent, chaque action s'ajoute à la suite d'un petit fichier au lieu de
+  réécrire toute la conversation. Mesuré sur une conversation de 7 Mo : 22 Mo écrits au lieu
+  de 1 537.
+- Les réponses prouvées sont désactivées de base, y compris sur une installation existante. Elles
+  s'activent dans Réglages, « Relecture » ; désactivées, plus rien ne s'affiche sous les réponses.
+- Le bouton « Tout copier » suit le défilement : il reste visible tant que le bloc l'est, sans en
+  sortir. La fin d'une longue ligne n'est plus cachée dessous. Une fois cliqué, il passe au vert et
+  affiche « Copié ».
+- Supprimer une conversation ne demande plus de confirmation : « Annuler » reste affiché 8 secondes.
+- Les messages d'erreur restent jusqu'à ce que tu les fermes. Les messages passent en haut de la
+  fenêtre pour ne plus couvrir la zone de texte.
+- Une conversation se rouvre là où tu l'avais laissée. Taille et position de la fenêtre, et barre
+  latérale masquée, sont retenues.
+- Écrire hors d'un champ écrit dans la zone de texte, et le curseur y revient après un menu.
+- Les recherches ignorent les accents.
+- « cache expiré » remplace « expiré », avec une explication au survol.
+
+### Corrigé
+
+- Un message resté sans réponse garde un bouton « Renvoyer », même une fois l'erreur masquée, la
+  conversation quittée ou Agion redémarré. Si l'agent avait commencé à travailler, « Relancer »
+  reprend où il en était. « Refaire la réponse » ne reste plus sous la réponse précédente.
+- Sur Mac, Agion pouvait se fermer d'un coup quand sa fenêtre abandonnait le chargement d'un
+  fichier. Une erreur interne n'arrête plus que la conversation touchée, qui propose « Relancer ».
+- Une API key manquante ou refusée est dite clairement, avec la page où la mettre, à la place d'une
+  erreur 401. Vaut pour tous les services.
+- L'erreur d'une conversation ne disparaît plus quand tu en ouvres une autre.
+- Une copie refusée par le système affiche « Copie impossible » au lieu de ne rien dire.
+- Tableaux des réponses : une colonne étroite ne coupe plus un nombre en deux. Un tableau trop large
+  défile dans son cadre. Espacements des titres, listes et citations revus.
+- Choisir un model avec Entrée ne rouvre plus le menu.
+- La fin d'une réponse n'est plus cachée quand la zone de texte grandit.
+
 ## [0.4.0] - 2026-12-29
 
 ### Ajouté
@@ -355,7 +608,7 @@ Toutes les évolutions notables d'Agion sont documentées ici.
   avec `use_tool` quand il en a besoin. Tous les outils restent proposés, même
   avec un petit contexte.
 - Terminal Windows : `%` se comporte comme dans une invite de commandes (`git log
-  --format="%H %s"` marche), `python` lance celui d'Agion s'il n'y en a pas
+--format="%H %s"` marche), `python` lance celui d'Agion s'il n'y en a pas
   d'autre et ses accents sont bien lus. `run_python` trouve les modules du projet
   et ne laisse plus de `__pycache__`.
 - Réglages, Modèles : le modèle local se retire depuis la liste des
@@ -815,7 +1068,16 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 - Installateur Windows cross-compilé, non exécuté dans l'environnement de build.
 - Modèle non inclus dans le dépôt ni dans la release.
 
-[Unreleased]: https://github.com/emmanuellion/agion/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/emmanuellion/agion/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/emmanuellion/agion/releases/tag/v0.6.0
+[0.5.6]: https://github.com/emmanuellion/agion/releases/tag/v0.5.6
+[0.5.5]: https://github.com/emmanuellion/agion/releases/tag/v0.5.5
+[0.5.4]: https://github.com/emmanuellion/agion/releases/tag/v0.5.4
+[0.5.3]: https://github.com/emmanuellion/agion/releases/tag/v0.5.3
+[0.5.2]: https://github.com/emmanuellion/agion/releases/tag/v0.5.2
+[0.5.1]: https://github.com/emmanuellion/agion/releases/tag/v0.5.1
+[0.5.0]: https://github.com/emmanuellion/agion/releases/tag/v0.5.0
+[0.4.1]: https://github.com/emmanuellion/agion/releases/tag/v0.4.1
 [0.4.0]: https://github.com/emmanuellion/agion/releases/tag/v0.4.0
 [0.3.0]: https://github.com/emmanuellion/agion/releases/tag/v0.3.0
 [0.2.0]: https://github.com/emmanuellion/agion/releases/tag/v0.2.0

@@ -14,7 +14,8 @@ fn paths(text: &str) -> Vec<String> {
     let mut before = ' ';
     for (at, letter) in text.char_indices() {
         // An address (moi@site.fr) is not a mention.
-        let starts = letter == '@' && (before.is_whitespace() || matches!(before, '(' | '\'' | '«'));
+        let starts =
+            letter == '@' && (before.is_whitespace() || matches!(before, '(' | '\'' | '«'));
         before = letter;
         if !starts {
             continue;
@@ -24,7 +25,9 @@ fn paths(text: &str) -> Vec<String> {
             Some(quoted) => quoted.split(['"', '\n']).next(),
             None => rest.split_whitespace().next(),
         };
-        if let Some(path) = path.filter(|path| !path.is_empty() && !found.iter().any(|known| known == path)) {
+        if let Some(path) =
+            path.filter(|path| !path.is_empty() && !found.iter().any(|known| known == path))
+        {
             found.push(path.to_string());
         }
     }
@@ -38,14 +41,28 @@ pub fn expand(text: &str, guard: &PathGuard) -> Option<String> {
     for written in paths(text) {
         // « regarde @a.txt, puis… »: the comma is not part of the name.
         let bare = written.trim_end_matches([',', '.', ';', ':', ')', '?', '!', '\'', '»']);
-        let there = |raw: &str| guard.resolve(raw).ok().map(|found| found.path).filter(|path| path.exists());
-        let Some(path) = there(&written).or_else(|| there(bare)) else { continue };
+        let there = |raw: &str| {
+            guard
+                .resolve(raw)
+                .ok()
+                .map(|found| found.path)
+                .filter(|path| path.exists())
+        };
+        let Some(path) = there(&written).or_else(|| there(bare)) else {
+            continue;
+        };
         if count == FILES {
-            out.push_str("\n(Les fichiers cités ensuite ne sont pas joints : lis-les avec tes outils.)");
+            out.push_str(
+                "\n(Les fichiers cités ensuite ne sont pas joints : lis-les avec tes outils.)",
+            );
             break;
         }
         count += 1;
-        out.push_str(&format!("\n\n## {}\n{}", guard.pretty(&path), content(&path)));
+        out.push_str(&format!(
+            "\n\n## {}\n{}",
+            guard.pretty(&path),
+            content(&path)
+        ));
     }
     (count > 0).then(|| format!("\n\n[Fichiers cités par l'utilisateur, tels qu'ils étaient à l'envoi du message.]{out}"))
 }
@@ -53,12 +70,18 @@ pub fn expand(text: &str, guard: &PathGuard) -> Option<String> {
 fn content(path: &std::path::Path) -> String {
     use std::io::Read;
     if path.is_dir() {
-        let Ok(read) = std::fs::read_dir(path) else { return "(dossier illisible)".into() };
+        let Ok(read) = std::fs::read_dir(path) else {
+            return "(dossier illisible)".into();
+        };
         let mut names: Vec<String> = read
             .flatten()
             .map(|entry| {
                 let folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
-                format!("{}{}", entry.file_name().to_string_lossy(), if folder { "/" } else { "" })
+                format!(
+                    "{}{}",
+                    entry.file_name().to_string_lossy(),
+                    if folder { "/" } else { "" }
+                )
             })
             .collect();
         names.sort();
@@ -67,7 +90,8 @@ fn content(path: &std::path::Path) -> String {
     }
     let mut bytes = Vec::new();
     // Four bytes a character at most: never the whole of a huge file.
-    let read = std::fs::File::open(path).and_then(|file| file.take(CHARS as u64 * 4).read_to_end(&mut bytes));
+    let read = std::fs::File::open(path)
+        .and_then(|file| file.take(CHARS as u64 * 4).read_to_end(&mut bytes));
     if read.is_err() {
         return "(fichier illisible)".into();
     }
@@ -76,7 +100,11 @@ fn content(path: &std::path::Path) -> String {
     }
     let whole = std::fs::metadata(path).is_ok_and(|meta| meta.len() <= bytes.len() as u64);
     let (text, cut) = crate::tools::truncate_chars(&String::from_utf8_lossy(&bytes), CHARS);
-    let more = if cut || !whole { "\n(La suite n'est pas jointe : lis-la avec read_file.)" } else { "" };
+    let more = if cut || !whole {
+        "\n(La suite n'est pas jointe : lis-la avec read_file.)"
+    } else {
+        ""
+    };
     format!("<contenu>\n{text}\n</contenu>{more}")
 }
 
@@ -102,13 +130,21 @@ pub fn search(root: &std::path::Path, query: &str) -> Vec<String> {
         seen < SEEN
     });
     found.sort();
-    found.into_iter().take(ROWS).map(|(_, _, path)| path).collect()
+    found
+        .into_iter()
+        .take(ROWS)
+        .map(|(_, _, path)| path)
+        .collect()
 }
 
 /// How well a path answers, the lowest first: its name starts with the words,
 /// holds them, its folders hold them, its letters follow in order.
 fn rank(path: &str, query: &str) -> Option<u8> {
-    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path);
+    let name = path
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(path);
     if name.starts_with(query) {
         return Some(0);
     }
@@ -119,7 +155,10 @@ fn rank(path: &str, query: &str) -> Option<u8> {
         return Some(2);
     }
     let mut letters = path.chars();
-    query.chars().all(|wanted| letters.any(|letter| letter == wanted)).then_some(3)
+    query
+        .chars()
+        .all(|wanted| letters.any(|letter| letter == wanted))
+        .then_some(3)
 }
 
 #[cfg(test)]
@@ -135,10 +174,16 @@ mod tests {
         std::fs::write(dir.path().join("c.bin"), [1u8, 0, 2]).unwrap();
         let guard = PathGuard::new(dir.path(), false);
 
-        let told = expand("Regarde @a.txt, puis @\"mon dossier/b.txt\" et @c.bin", &guard).unwrap();
+        let told = expand(
+            "Regarde @a.txt, puis @\"mon dossier/b.txt\" et @c.bin",
+            &guard,
+        )
+        .unwrap();
         assert!(told.contains("## a.txt\n<contenu>\nbonjour"), "{told}");
         assert!(told.contains("La suite n'est pas jointe") && told.contains("fichier binaire"));
-        assert!(expand("Voir @\"mon dossier\"", &guard).unwrap().contains("b.txt"));
+        assert!(expand("Voir @\"mon dossier\"", &guard)
+            .unwrap()
+            .contains("b.txt"));
         for text in ["moi@a.txt", "@media print", "rien", "@../ailleurs.txt"] {
             assert!(expand(text, &guard).is_none(), "{text}");
         }
@@ -153,7 +198,10 @@ mod tests {
         for file in ["app/chat/z.ts", "App.tsx", "node_modules/app/app.js"] {
             std::fs::write(dir.path().join(file), "").unwrap();
         }
-        assert_eq!(search(dir.path(), "app"), ["app/", "App.tsx", "app/chat/", "app/chat/z.ts"]);
+        assert_eq!(
+            search(dir.path(), "app"),
+            ["app/", "App.tsx", "app/chat/", "app/chat/z.ts"]
+        );
         assert_eq!(search(dir.path(), "zts"), ["app/chat/z.ts"]);
     }
 }

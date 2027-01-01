@@ -2,7 +2,7 @@ import { Trash2 } from "lucide-react";
 import type { ChatWidth, Palette, Starter, Theme } from "../../lib/types";
 import { told } from "../../lib/i18n";
 import { COLORS, PALETTES } from "../../lib/look";
-import { Section, Segmented, type TabProps } from "./fields";
+import { Field, Section, Segmented, Toggle, type TabProps } from "./fields";
 
 const THEMES: Array<{ id: Theme; label: string }> = [
   { id: "system", label: "Comme le système" },
@@ -19,18 +19,16 @@ const WIDTHS: Array<{ id: ChatWidth; label: string }> = [
 export function AppearanceTab({ draft, update }: TabProps) {
   return (
     <>
-      <Section title="Couleurs et affichage">
-        <div className="field">
-          <span className="field__label">Thème</span>
+      <Section>
+        <Field group label="Thème">
           <Segmented
             label="Thème"
             value={draft.ui.theme}
             options={THEMES}
             onChange={(theme) => update((config) => ({ ...config, ui: { ...config.ui, theme } }))}
           />
-        </div>
-        <div className="field">
-          <span className="field__label">Ambiance</span>
+        </Field>
+        <Field group label="Ambiance" wide>
           <div className="shades" role="radiogroup" aria-label="Ambiance">
             {PALETTES.map(({ id, label }) => (
               <label key={id} className="shade">
@@ -55,14 +53,13 @@ export function AppearanceTab({ draft, update }: TabProps) {
               </label>
             ))}
           </div>
-        </div>
+        </Field>
         <AccentField
           accent={draft.ui.accent}
           palette={draft.ui.palette}
           onChange={(accent) => update((config) => ({ ...config, ui: { ...config.ui, accent } }))}
         />
-        <div className="field">
-          <span className="field__label">Largeur de la conversation</span>
+        <Field group label="Largeur de la conversation" hint="Elle ne dépasse jamais la fenêtre.">
           <Segmented
             label="Largeur de la conversation"
             value={draft.ui.chat_width}
@@ -74,8 +71,26 @@ export function AppearanceTab({ draft, update }: TabProps) {
               }))
             }
           />
-          <span className="hint">Elle ne dépasse jamais la fenêtre.</span>
-        </div>
+        </Field>
+      </Section>
+
+      <Section title="En haut des conversations">
+        <Toggle
+          checked={draft.ui.token_counter}
+          onChange={(token_counter) =>
+            update((config) => ({ ...config, ui: { ...config.ui, token_counter } }))
+          }
+          label="Compteur de tokens"
+          description="Tokens envoyés, écrits et lus en cache. Un clic donne le détail par model et le coût."
+        />
+        <Toggle
+          checked={draft.ui.cache_meter}
+          onChange={(cache_meter) =>
+            update((config) => ({ ...config, ui: { ...config.ui, cache_meter } }))
+          }
+          label="Minuteur du cache"
+          description="Ce que le provider garde en cache, et le temps qu'il reste avant qu'il l'oublie. Rien pour un model local, dont le cache n'expire pas."
+        />
       </Section>
 
       <Section
@@ -105,8 +120,11 @@ function AccentField({
 }) {
   const own = accent !== "" && !COLORS.some(([, value]) => value === accent);
   return (
-    <div className="field">
-      <span className="field__label">Couleur principale</span>
+    <Field
+      group
+      label="Couleur principale"
+      hint="Pour les boutons et la sélection. Elle est foncée ou éclaircie si elle manque de contraste."
+    >
       <div className="swatches swatches--field" role="radiogroup" aria-label="Couleur principale">
         {[["Celle de l'ambiance", ""] as const, ...COLORS].map(([name, value]) => (
           <button
@@ -132,10 +150,7 @@ function AccentField({
           onChange={(event) => onChange(event.target.value)}
         />
       </div>
-      <span className="hint">
-        Pour les boutons et la sélection. Elle est foncée ou éclaircie si elle manque de contraste.
-      </span>
-    </div>
+    </Field>
   );
 }
 

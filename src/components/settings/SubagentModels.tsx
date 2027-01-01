@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { ChevronRight } from "lucide-react";
 import type { ApiProbe } from "../../lib/types";
 import {
   choiceLabel,
@@ -11,7 +10,7 @@ import {
   type ModelGroup,
 } from "../../lib/models";
 import { CustomAgents } from "./CustomAgents";
-import { Section, Toggle, patchAgent, type TabProps } from "./fields";
+import { Fold, Section, Toggle, patchAgent, type TabProps } from "./fields";
 
 type Draft = Pick<TabProps, "draft" | "update">;
 
@@ -96,11 +95,15 @@ export function SubagentModels({
         />
       </Section>
 
+      {enabled && (
+        <CustomAgents draft={draft} update={update} expert={expert} apiModels={apiModels} />
+      )}
+
       <Section
         title="Models des subagents"
         description="L'agent ne confie de mission qu'aux models autorisés ici."
       >
-        {!enabled && <p className="hint">Active d'abord les subagents, juste au-dessus.</p>}
+        {!enabled && <p className="hint">Active d'abord les subagents, au-dessus.</p>}
         {enabled && count === 0 && (
           <p className="hint">Aucun model : ajoute une connexion dans Models ou Providers.</p>
         )}
@@ -115,15 +118,15 @@ export function SubagentModels({
         )}
         {enabled && count > 0 && shown.length === 0 && <p className="hint">Aucun résultat.</p>}
         {enabled && shown.length > 0 && (
-          <div className="subagent-models">
+          <div className="folds">
             {shown.map(({ group, models }) => (
               // A search opens what it found.
-              <details key={group.id} open={query.trim() ? true : undefined}>
-                <summary>
-                  <ChevronRight size={15} aria-hidden />
-                  <span className="subagent-models__name">{group.name}</span>
-                  <span className="subagent-models__count">{allowedCount(draft, group)}</span>
-                </summary>
+              <Fold
+                key={group.id}
+                title={group.name}
+                count={allowedCount(draft, group)}
+                open={query.trim() !== ""}
+              >
                 {models.length > 1 && (
                   <AllowAll
                     draft={draft}
@@ -133,7 +136,7 @@ export function SubagentModels({
                     count={false}
                   />
                 )}
-                <div className="subagent-models__list" role="group" aria-label={group.name}>
+                <div className="folds__list" role="group" aria-label={group.name}>
                   {models.map((item) => (
                     <Toggle
                       key={item.model}
@@ -147,15 +150,11 @@ export function SubagentModels({
                     />
                   ))}
                 </div>
-              </details>
+              </Fold>
             ))}
           </div>
         )}
       </Section>
-
-      {enabled && (
-        <CustomAgents draft={draft} update={update} expert={expert} apiModels={apiModels} />
-      )}
     </>
   );
 }

@@ -1,0 +1,13 @@
+# Petit SWE-Atlas : 12 questions, 2 essais chacune, sur les 11 dépôts du banc. Mêmes signes que petit-tb.txt.
++ qa-6905333b74f22949d97ba9f0
++ qa-6905333b74f22949d97ba9c0
++ qa-6905333b74f22949d97ba9ba
++ qa-6905333b74f22949d97ba9c2
++ qa-6905333b74f22949d97ba999
++ qa-6905333b74f22949d97baa22
++ qa-6905333b74f22949d97ba9d2
++ qa-6905333b74f22949d97ba9ad
++ qa-6905333b74f22949d97baa19
+= qa-6905333b74f22949d97baa1d
+= qa-6905333b74f22949d97baa17
+= qa-6905333b74f22949d97baa27

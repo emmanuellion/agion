@@ -3,9 +3,9 @@
 use base64::Engine as _;
 use tauri::State;
 
+use super::sessions::workspace_of;
 use crate::local_path::PathInfo;
 use crate::state::AppState;
-use super::sessions::workspace_of;
 
 #[tauri::command]
 pub async fn local_path_info(
@@ -38,8 +38,15 @@ pub async fn preview_file(
     let allow_outside = !state.config.read().await.agent.restrict_to_workspace;
     let workspace = workspace_of(state.inner(), session_id.as_deref()).await;
     // The same limit as the agent's: the panel reads what the agent could read.
-    let resolved = crate::security::PathGuard::new(&workspace, allow_outside).resolve(&path)?;
-    tokio::task::spawn_blocking(move || crate::local_path::preview(&resolved.path))
+    let file = match crate::tools::image::kept(&state.paths.data_dir, &path) {
+        Some(file) => file,
+        None => {
+            crate::security::PathGuard::new(&workspace, allow_outside)
+                .resolve(&path)?
+                .path
+        }
+    };
+    tokio::task::spawn_blocking(move || crate::local_path::preview(&file))
         .await
         .map_err(|e| format!("lecture interrompue : {e}"))?
 }
@@ -54,8 +61,17 @@ pub async fn file_stamp(
 ) -> Result<Option<String>, String> {
     let allow_outside = !state.config.read().await.agent.restrict_to_workspace;
     let workspace = workspace_of(state.inner(), session_id.as_deref()).await;
-    let resolved = crate::security::PathGuard::new(&workspace, allow_outside).resolve(&path)?;
-    let Ok(meta) = std::fs::metadata(&resolved.path) else { return Ok(None) };
+    let file = match crate::tools::image::kept(&state.paths.data_dir, &path) {
+        Some(file) => file,
+        None => {
+            crate::security::PathGuard::new(&workspace, allow_outside)
+                .resolve(&path)?
+                .path
+        }
+    };
+    let Ok(meta) = std::fs::metadata(&file) else {
+        return Ok(None);
+    };
     Ok(Some(format!("{:?} {}", meta.modified().ok(), meta.len())))
 }
 
@@ -71,12 +87,14 @@ pub async fn file_before(
     let workspace = workspace_of(state.inner(), Some(&session_id)).await;
     let resolved = crate::security::PathGuard::new(&workspace, allow_outside).resolve(&path)?;
     let data_dir = state.paths.data_dir.clone();
-    tokio::task::spawn_blocking(move || match crate::backup::before(&data_dir, &session_id, &resolved.path, 0)? {
-        crate::backup::Before::Missing => Some(String::new()),
-        crate::backup::Before::Saved(saved) => crate::local_path::preview(&saved)
-            .ok()
-            .filter(|file| matches!(file.kind, "text" | "markdown") && !file.truncated)
-            .map(|file| file.content),
+    tokio::task::spawn_blocking(move || {
+        match crate::backup::before(&data_dir, &session_id, &resolved.path, 0)? {
+            crate::backup::Before::Missing => Some(String::new()),
+            crate::backup::Before::Saved(saved) => crate::local_path::preview(&saved)
+                .ok()
+                .filter(|file| matches!(file.kind, "text" | "markdown") && !file.truncated)
+                .map(|file| file.content),
+        }
     })
     .await
     .map_err(|e| format!("lecture interrompue : {e}"))
@@ -91,7 +109,10 @@ pub struct GitState {
 
 /// Branch of the conversation's folder, for the composer. None outside a repository.
 #[tauri::command]
-pub async fn git_state(state: State<'_, AppState>, session_id: String) -> Result<Option<GitState>, String> {
+pub async fn git_state(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Option<GitState>, String> {
     // `git status` can run filters named in the repository's own settings, which
     // a sandboxed agent can write: they would then run out of its sandbox.
     let count = !state.config.read().await.agent.sandbox_enabled;
@@ -101,7 +122,11 @@ pub async fn git_state(state: State<'_, AppState>, session_id: String) -> Result
 
 async fn read_git(folder: &std::path::Path, count: bool) -> Option<GitState> {
     let branch = git(folder, &["branch", "--show-current"]).await?;
-    let changed = if count { git(folder, &["status", "--porcelain"]).await } else { None };
+    let changed = if count {
+        git(folder, &["status", "--porcelain"]).await
+    } else {
+        None
+    };
     Some(GitState {
         branch: match branch.trim() {
             "" => "HEAD".into(),
@@ -134,7 +159,11 @@ pub(super) async fn program(
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GH_PROMPT_DISABLED", "1")
-        .stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
+        .stdin(if input.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
@@ -149,7 +178,10 @@ pub(super) async fn program(
             // A program that ended early says why in its own output.
             let _ = stdin.write_all(text.as_bytes()).await;
         }
-        child.wait_with_output().await.map_err(|e| format!("{name} : {e}"))
+        child
+            .wait_with_output()
+            .await
+            .map_err(|e| format!("{name} : {e}"))
     };
     let output = tokio::time::timeout(std::time::Duration::from_secs(seconds), run)
         .await
@@ -159,12 +191,20 @@ pub(super) async fn program(
     }
     let said = String::from_utf8_lossy(&output.stderr);
     let said = said.trim().trim_start_matches("fatal: ");
-    Err(if said.is_empty() { format!("{name} a échoué") } else { crate::tools::truncate_chars(said, 600).0 })
+    Err(if said.is_empty() {
+        format!("{name} a échoué")
+    } else {
+        crate::tools::truncate_chars(said, 600).0
+    })
 }
 
 /// Files of the conversation's folder for the `@` menu of the message box.
 #[tauri::command]
-pub async fn find_files(state: State<'_, AppState>, session_id: String, query: String) -> Result<Vec<String>, String> {
+pub async fn find_files(
+    state: State<'_, AppState>,
+    session_id: String,
+    query: String,
+) -> Result<Vec<String>, String> {
     let workspace = workspace_of(state.inner(), Some(&session_id)).await;
     tokio::task::spawn_blocking(move || crate::mentions::search(&workspace, &query))
         .await
@@ -180,7 +220,10 @@ pub struct ChangedFile {
 /// Files the agent changed in a conversation, the last one first, named as in
 /// the tree.
 #[tauri::command]
-pub async fn changed_files(state: State<'_, AppState>, session_id: String) -> Result<Vec<ChangedFile>, String> {
+pub async fn changed_files(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<ChangedFile>, String> {
     let workspace = workspace_of(state.inner(), Some(&session_id)).await;
     let data_dir = state.paths.data_dir.clone();
     tokio::task::spawn_blocking(move || {
@@ -189,7 +232,10 @@ pub async fn changed_files(state: State<'_, AppState>, session_id: String) -> Re
         crate::backup::changed_since(&data_dir, &session_id, 0)
             .into_iter()
             .filter(|(_, path)| seen.insert(path.clone()) && path.is_file())
-            .map(|(at, path)| ChangedFile { path: guard.pretty(&path), at })
+            .map(|(at, path)| ChangedFile {
+                path: guard.pretty(&path),
+                at,
+            })
             .collect()
     })
     .await
@@ -254,13 +300,8 @@ pub async fn add_attachment_data(
 
 #[tauri::command]
 pub async fn read_preview(state: State<'_, AppState>, path: String) -> Result<String, String> {
-    let root = state.paths.data_dir.join("previews");
-    let canonical_root =
-        std::fs::canonicalize(&root).map_err(|_| "dossier d'aperçus introuvable".to_string())?;
-    let canonical = std::fs::canonicalize(&path).map_err(|_| "aperçu introuvable".to_string())?;
-    if !canonical.starts_with(&canonical_root) {
-        return Err("aperçu hors du dossier autorisé".into());
-    }
+    let canonical =
+        crate::tools::image::kept(&state.paths.data_dir, &path).ok_or("aperçu introuvable")?;
     let metadata =
         std::fs::metadata(&canonical).map_err(|e| format!("aperçu inaccessible : {e}"))?;
     if metadata.len() > 12 * 1024 * 1024 {
@@ -278,6 +319,7 @@ pub async fn read_preview(state: State<'_, AppState>, path: String) -> Result<St
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
         "gif" => "image/gif",
+        "bmp" => "image/bmp",
         _ => "image/png",
     };
     Ok(format!(
@@ -309,7 +351,9 @@ pub async fn workspace_tree(
     let workspace = workspace_of(state.inner(), session_id.as_deref()).await;
     tokio::task::spawn_blocking(move || {
         let guard = crate::security::PathGuard::new(&workspace, allow_outside);
-        let root = guard.resolve(&path.unwrap_or_else(|| workspace.to_string_lossy().to_string()))?.path;
+        let root = guard
+            .resolve(&path.unwrap_or_else(|| workspace.to_string_lossy().to_string()))?
+            .path;
         let read = std::fs::read_dir(&root).map_err(|e| format!("dossier illisible : {e}"))?;
         let mut entries: Vec<TreeEntry> = read
             .flatten()
@@ -355,7 +399,9 @@ mod tests {
     async fn a_folder_says_its_branch_and_what_is_not_committed() {
         let dir = tempfile::tempdir().unwrap();
         // The temporary folder can itself be in a repository on some computers.
-        git(dir.path(), &["init", "--quiet", "--initial-branch=essai"]).await.unwrap();
+        git(dir.path(), &["init", "--quiet", "--initial-branch=essai"])
+            .await
+            .unwrap();
         std::fs::write(dir.path().join("a.txt"), "a").unwrap();
         let state = read_git(dir.path(), true).await.unwrap();
         assert_eq!((state.branch.as_str(), state.changed), ("essai", Some(1)));

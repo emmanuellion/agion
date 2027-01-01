@@ -33,6 +33,11 @@ struct Manifest {
     /// Files a command changed, known once it ended. None: not known.
     #[serde(default)]
     changed: Option<Vec<PathBuf>>,
+    /// Bytes this backup takes on disk, written once at its creation. None in
+    /// the older ones: `prune` then counts them itself. Without it every
+    /// snapshot walks every backup again, which a command pays for each time.
+    #[serde(default)]
+    bytes: Option<u64>,
 }
 
 /// The time in milliseconds, never twice the same in this process: undo sorts
@@ -95,11 +100,6 @@ fn prune(data_dir: &Path, limit: u64) {
     let Ok(read) = std::fs::read_dir(backups_dir(data_dir)) else {
         return;
     };
-    // Without its manifest yet, a recent one is being written by another agent.
-    let in_progress = |path: &Path| {
-        let age = std::fs::metadata(path).and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok());
-        !path.join("manifest.json").exists() && age.is_none_or(|age| age.as_secs() < 600)
-    };
     let mut backups: Vec<(bool, i64, u64, PathBuf)> = read
         .flatten()
         .map(|entry| entry.path())
@@ -107,8 +107,11 @@ fn prune(data_dir: &Path, limit: u64) {
         .map(|path| {
             let manifest = read_manifest(&path);
             let restored = manifest.as_ref().is_none_or(|manifest| manifest.restored);
-            let created_at = manifest.map_or(0, |manifest| manifest.created_at);
-            (!restored, created_at, dir_size(&path, u64::MAX), path)
+            let created_at = manifest.as_ref().map_or(0, |manifest| manifest.created_at);
+            let size = manifest
+                .and_then(|manifest| manifest.bytes)
+                .unwrap_or_else(|| dir_size(&path, u64::MAX));
+            (!restored, created_at, size, path)
         })
         .collect();
     backups.sort_by_key(|(pending, created_at, _, _)| (*pending, *created_at));
@@ -123,6 +126,39 @@ fn prune(data_dir: &Path, limit: u64) {
     }
 }
 
+/// Deletes the copies of every conversation, except those at work: their
+/// commands and their review still need them.
+pub fn clear(data_dir: &Path, working: &std::collections::HashSet<String>) -> Result<(), String> {
+    let mut failure = None;
+    for entry in std::fs::read_dir(backups_dir(data_dir))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = entry.path();
+        let kept = match read_manifest(&path) {
+            Some(manifest) => working.contains(&manifest.session),
+            None => in_progress(&path),
+        };
+        if kept || !path.is_dir() {
+            continue;
+        }
+        if let Err(error) = std::fs::remove_dir_all(&path) {
+            failure = Some(format!("suppression : {error}"));
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+/// Without its manifest yet, a recent one is being written by another agent.
+fn in_progress(path: &Path) -> bool {
+    let age = std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|at| at.elapsed().ok());
+    !path.join("manifest.json").exists() && age.is_none_or(|age| age.as_secs() < 600)
+}
+
 fn read_manifest(dir: &Path) -> Option<Manifest> {
     serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).ok()?).ok()
 }
@@ -131,7 +167,12 @@ fn read_manifest(dir: &Path) -> Option<Manifest> {
 /// them all back. Paths too large or impossible to copy are recorded without
 /// content: undo then reports the operation as not undoable instead of
 /// skipping it and reverting an older one.
-pub fn snapshot(data_dir: &Path, session: &str, paths: &[&Path], label: &str) -> std::io::Result<String> {
+pub fn snapshot(
+    data_dir: &Path,
+    session: &str,
+    paths: &[&Path],
+    label: &str,
+) -> std::io::Result<String> {
     let too_large = paths.iter().fold(0u64, |total, path| {
         total.saturating_add(dir_size(path, MAX_BACKUP_BYTES.saturating_sub(total)))
     }) > MAX_BACKUP_BYTES;
@@ -168,6 +209,9 @@ pub fn snapshot(data_dir: &Path, session: &str, paths: &[&Path], label: &str) ->
         session: session.to_string(),
         entries,
         changed: None,
+        // The copies are all there; the manifest itself is counted as nothing,
+        // being far below what the limit is about.
+        bytes: Some(dir_size(&root, u64::MAX)),
     };
     std::fs::write(
         root.join("manifest.json"),
@@ -184,21 +228,35 @@ pub struct Watched {
 }
 
 /// Saves `workspace` before a command and watches what the command changes.
-pub fn watch(data_dir: &Path, session: &str, workspace: &Path, label: &str) -> std::io::Result<Watched> {
+pub fn watch(
+    data_dir: &Path,
+    session: &str,
+    workspace: &Path,
+    label: &str,
+) -> std::io::Result<Watched> {
     let id = snapshot(data_dir, session, &[workspace], label)?;
-    Ok(Watched { dir: backups_dir(data_dir).join(id) })
+    Ok(Watched {
+        dir: backups_dir(data_dir).join(id),
+    })
 }
 
 impl Drop for Watched {
     fn drop(&mut self) {
-        let Some(mut manifest) = read_manifest(&self.dir) else { return };
-        manifest.changed = manifest.entries.first().and_then(|entry| changes(entry, manifest.created_at));
+        let Some(mut manifest) = read_manifest(&self.dir) else {
+            return;
+        };
+        manifest.changed = manifest
+            .entries
+            .first()
+            .and_then(|entry| changes(entry, manifest.created_at));
         if manifest.changed.is_none() {
             return;
         }
-        let written = serde_json::to_vec_pretty(&manifest).map_err(std::io::Error::other).and_then(|text| std::fs::write(self.dir.join("manifest.json"), text));
+        let written = serde_json::to_vec_pretty(&manifest)
+            .map_err(std::io::Error::other)
+            .and_then(|text| std::fs::write(self.dir.join("manifest.json"), text));
         if let Err(error) = written {
-            eprintln!("agion: changements d'une commande non enregistrés : {error}");
+            crate::note!("changements d'une commande non enregistrés : {error}");
         }
     }
 }
@@ -221,7 +279,10 @@ fn changes(entry: &Entry, since: i64) -> Option<Vec<PathBuf>> {
         if item.file_type().is_file() {
             let path = item.path();
             let changed = match (saved, path.strip_prefix(&entry.original)) {
-                (Some(saved), Ok(inside)) => !same(&saved.join(inside), path),
+                (Some(saved), Ok(inside)) => {
+                    let copy = saved.join(inside);
+                    !untouched(&copy, path) && !same(&copy, path)
+                }
                 _ => modified_since(path, since),
             };
             if changed {
@@ -245,14 +306,46 @@ fn changes(entry: &Entry, since: i64) -> Option<Vec<PathBuf>> {
     (!late).then_some(found)
 }
 
+/// `path` is no newer than the copy taken of it and still weighs the same:
+/// reading both files whole would only confirm they match. The size is looked
+/// at as well, as a command may write content and put an older date back on it.
+///
+/// The copy's own date is what it is compared to, not the time the snapshot was
+/// recorded under: that one is pushed forward to stay unique, so it can sit
+/// slightly ahead of the clock the files are dated by.
+///
+/// Linux dates files by a clock that moves every few milliseconds: there, the
+/// same date may hide a change made right after the copy. On macOS a copy keeps
+/// the date of its file.
+fn untouched(saved: &Path, path: &Path) -> bool {
+    let Ok((saved, path)) =
+        std::fs::metadata(saved).and_then(|a| Ok((a, std::fs::metadata(path)?)))
+    else {
+        return false;
+    };
+    let (Ok(copied), Ok(written)) = (saved.modified(), path.modified()) else {
+        return false;
+    };
+    let earlier = if cfg!(target_os = "linux") {
+        written < copied
+    } else {
+        written <= copied
+    };
+    saved.len() == path.len() && earlier
+}
+
 fn same(a: &Path, b: &Path) -> bool {
     let size = |path: &Path| std::fs::metadata(path).ok().map(|metadata| metadata.len());
     size(a) == size(b) && matches!((std::fs::read(a), std::fs::read(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 fn modified_since(path: &Path, since: i64) -> bool {
-    let modified = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
-    modified.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).is_some_and(|at| at.as_millis() as i64 >= since)
+    let modified = std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok();
+    modified
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .is_some_and(|at| at.as_millis() as i64 >= since)
 }
 
 /// Undo the most recent operation not undone yet.
@@ -358,19 +451,33 @@ pub fn list(data_dir: &Path) -> Vec<BackupInfo> {
 /// Files changed for a conversation since `since`, the last changed first.
 /// A command counts for the files it changed, or for none when they are not known.
 pub fn changed_since(data_dir: &Path, session: &str, since: i64) -> Vec<(i64, PathBuf)> {
-    let Ok(read) = std::fs::read_dir(backups_dir(data_dir)) else { return Vec::new() };
+    let Ok(read) = std::fs::read_dir(backups_dir(data_dir)) else {
+        return Vec::new();
+    };
     let mut manifests: Vec<Manifest> = read
         .flatten()
         .filter_map(|entry| read_manifest(&entry.path()))
-        .filter(|manifest| manifest.session == session && manifest.created_at >= since && !manifest.restored)
-        .filter(|manifest| manifest.changed.is_some() || !matches!(manifest.label.as_str(), SHELL | PYTHON))
+        .filter(|manifest| {
+            manifest.session == session && manifest.created_at >= since && !manifest.restored
+        })
+        .filter(|manifest| {
+            manifest.changed.is_some() || !matches!(manifest.label.as_str(), SHELL | PYTHON)
+        })
         .collect();
     manifests.sort_by_key(|manifest| std::cmp::Reverse(manifest.created_at));
     manifests
         .into_iter()
         .flat_map(|manifest| {
-            let paths = manifest.changed.unwrap_or_else(|| manifest.entries.into_iter().map(|entry| entry.original).collect());
-            paths.into_iter().map(move |path| (manifest.created_at, path))
+            let paths = manifest.changed.unwrap_or_else(|| {
+                manifest
+                    .entries
+                    .into_iter()
+                    .map(|entry| entry.original)
+                    .collect()
+            });
+            paths
+                .into_iter()
+                .map(move |path| (manifest.created_at, path))
         })
         .collect()
 }
@@ -385,20 +492,38 @@ pub struct Change {
 
 /// What every conversation changed since `since`, the last first.
 pub fn recent(data_dir: &Path, since: i64) -> Vec<Change> {
-    let Ok(read) = std::fs::read_dir(backups_dir(data_dir)) else { return Vec::new() };
+    let Ok(read) = std::fs::read_dir(backups_dir(data_dir)) else {
+        return Vec::new();
+    };
     let mut manifests: Vec<Manifest> = read
         .flatten()
         .filter_map(|entry| read_manifest(&entry.path()))
-        .filter(|manifest| !manifest.session.is_empty() && manifest.created_at >= since && !manifest.restored)
+        .filter(|manifest| {
+            !manifest.session.is_empty() && manifest.created_at >= since && !manifest.restored
+        })
         .collect();
     manifests.sort_by_key(|manifest| std::cmp::Reverse(manifest.created_at));
     manifests
         .into_iter()
         .map(|manifest| {
             let command = matches!(manifest.label.as_str(), SHELL | PYTHON);
-            let own = || manifest.entries.iter().map(|entry| entry.original.clone()).collect();
-            let paths = if command { manifest.changed.unwrap_or_default() } else { own() };
-            Change { session: manifest.session, command, paths }
+            let own = || {
+                manifest
+                    .entries
+                    .iter()
+                    .map(|entry| entry.original.clone())
+                    .collect()
+            };
+            let paths = if command {
+                manifest.changed.unwrap_or_default()
+            } else {
+                own()
+            };
+            Change {
+                session: manifest.session,
+                command,
+                paths,
+            }
         })
         .collect()
 }
@@ -421,16 +546,27 @@ pub fn before(data_dir: &Path, session: &str, path: &Path, since: i64) -> Option
         .filter(|manifest| manifest.session == session && manifest.created_at >= since)
         .collect();
     manifests.sort_by_key(|manifest| manifest.created_at);
-    manifests.iter().flat_map(|manifest| &manifest.entries).find_map(|entry| {
-        let inside = path.strip_prefix(&entry.original).ok()?;
-        if !entry.existed {
-            return Some(Before::Missing);
-        }
-        let saved = entry.backup.as_ref()?;
-        // Joining an empty path would add a separator, which no file accepts.
-        let saved = if inside.as_os_str().is_empty() { saved.clone() } else { saved.join(inside) };
-        Some(if saved.is_file() { Before::Saved(saved) } else { Before::Missing })
-    })
+    manifests
+        .iter()
+        .flat_map(|manifest| &manifest.entries)
+        .find_map(|entry| {
+            let inside = path.strip_prefix(&entry.original).ok()?;
+            if !entry.existed {
+                return Some(Before::Missing);
+            }
+            let saved = entry.backup.as_ref()?;
+            // Joining an empty path would add a separator, which no file accepts.
+            let saved = if inside.as_os_str().is_empty() {
+                saved.clone()
+            } else {
+                saved.join(inside)
+            };
+            Some(if saved.is_file() {
+                Before::Saved(saved)
+            } else {
+                Before::Missing
+            })
+        })
 }
 
 /// Puts back what `manifest` saved, then marks it as undone.
@@ -468,7 +604,12 @@ fn restore(root: &Path, manifest: &mut Manifest) -> Result<String, String> {
                 } else {
                     std::fs::remove_file(&entry.original)
                 };
-                removal.map_err(|e| format!("remplacement de « {} » impossible : {e}", entry.original.display()))?;
+                removal.map_err(|e| {
+                    format!(
+                        "remplacement de « {} » impossible : {e}",
+                        entry.original.display()
+                    )
+                })?;
             }
         }
         match (&entry.backup, entry.original.exists()) {

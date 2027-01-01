@@ -7,7 +7,9 @@
 use std::path::PathBuf;
 
 /// Runs the picker on its own thread and waits for its answer.
-async fn on_its_thread<T: Send + 'static>(pick: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+async fn on_its_thread<T: Send + 'static>(
+    pick: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         let _ = tx.send(pick());

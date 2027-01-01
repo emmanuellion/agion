@@ -49,7 +49,11 @@ fn validate(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
                 if !object.contains_key(key) {
                     // The names received: the model sees which one it got wrong.
                     let received: Vec<&str> = object.keys().map(String::as_str).collect();
-                    let received = if received.is_empty() { "rien".into() } else { received.join(", ") };
+                    let received = if received.is_empty() {
+                        "rien".into()
+                    } else {
+                        received.join(", ")
+                    };
                     return Err(format!("{path}.{key} est requis (reçu : {received})"));
                 }
             }
@@ -98,7 +102,10 @@ fn validate(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
 /// normalised. A model trained on them writes these ones.
 const ALIASES: [(&str, &[&str]); 6] = [
     ("command", &["cmd", "commandline", "script"]),
-    ("path", &["filepath", "file", "filename", "absolutepath", "targetfile"]),
+    (
+        "path",
+        &["filepath", "file", "filename", "absolutepath", "targetfile"],
+    ),
     ("cwd", &["workingdirectory", "workdir", "directory"]),
     ("content", &["contents", "text", "codecontent"]),
     ("timeout_secs", &["timeout", "timeoutms", "timeoutseconds"]),
@@ -109,23 +116,56 @@ const ALIASES: [(&str, &[&str]); 6] = [
 /// (`CommandLine` for `command`). Only an unknown name moves, and only to a
 /// property left empty. True when something changed.
 pub fn repair_names(definitions: &[Value], name: &str, arguments: &mut Value) -> bool {
-    let plain = |key: &str| -> String { key.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_lowercase() };
-    let Some(definition) = definitions.iter().find(|item| item["function"]["name"] == name) else { return false };
-    let Some(properties) = definition["function"]["parameters"]["properties"].as_object() else { return false };
-    let Some(object) = arguments.as_object_mut() else { return false };
-    let unknown: Vec<String> = object.keys().filter(|key| !properties.contains_key(*key)).cloned().collect();
+    let plain = |key: &str| -> String {
+        key.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_lowercase()
+    };
+    let Some(definition) = definitions
+        .iter()
+        .find(|item| item["function"]["name"] == name)
+    else {
+        return false;
+    };
+    let Some(properties) = definition["function"]["parameters"]["properties"].as_object() else {
+        return false;
+    };
+    let Some(object) = arguments.as_object_mut() else {
+        return false;
+    };
+    let unknown: Vec<String> = object
+        .keys()
+        .filter(|key| !properties.contains_key(*key))
+        .cloned()
+        .collect();
     let mut changed = false;
     for key in unknown {
         let written = plain(&key);
         let known = |property: &&String| {
-            plain(property) == written || ALIASES.iter().any(|(real, others)| *real == property.as_str() && others.contains(&written.as_str()))
+            plain(property) == written
+                || ALIASES.iter().any(|(real, others)| {
+                    *real == property.as_str() && others.contains(&written.as_str())
+                })
         };
-        let Some(real) = properties.keys().filter(|property| !object.contains_key(*property)).find(known) else { continue };
-        let Some(mut value) = object.remove(&key) else { continue };
+        let Some(real) = properties
+            .keys()
+            .filter(|property| !object.contains_key(*property))
+            .find(known)
+        else {
+            continue;
+        };
+        let Some(mut value) = object.remove(&key) else {
+            continue;
+        };
         if real == "timeout_secs" {
             // The others count in milliseconds.
             if let Some(number) = value.as_f64() {
-                let seconds = if number > 1000.0 || written.ends_with("ms") { number / 1000.0 } else { number };
+                let seconds = if number > 1000.0 || written.ends_with("ms") {
+                    number / 1000.0
+                } else {
+                    number
+                };
                 let most = properties[real]["maximum"].as_f64().unwrap_or(f64::MAX);
                 value = Value::from(seconds.ceil().clamp(1.0, most) as u64);
             }
@@ -227,12 +267,18 @@ mod tests {
 
     #[test]
     fn gives_back_their_name_to_neighbouring_arguments() {
-        let tools = [json!({"function": {"name": "run_command", "parameters": {"type": "object", "properties": {
+        let tools = [
+            json!({"function": {"name": "run_command", "parameters": {"type": "object", "properties": {
             "command": {"type": "string"}, "timeout_secs": {"type": "integer", "maximum": 300}, "cwd": {"type": "string"}
-        }, "required": ["command"]}}})];
-        let mut args = json!({"CommandLine": "npm test", "description": "tests", "timeout": 600_000});
+        }, "required": ["command"]}}}),
+        ];
+        let mut args =
+            json!({"CommandLine": "npm test", "description": "tests", "timeout": 600_000});
         assert!(repair_names(&tools, "run_command", &mut args));
-        assert_eq!(args, json!({"command": "npm test", "description": "tests", "timeout_secs": 300}));
+        assert_eq!(
+            args,
+            json!({"command": "npm test", "description": "tests", "timeout_secs": 300})
+        );
         // A name already there is never replaced.
         let mut both = json!({"command": "a", "cmd": "b"});
         assert!(!repair_names(&tools, "run_command", &mut both));

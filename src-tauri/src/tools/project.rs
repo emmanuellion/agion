@@ -254,7 +254,10 @@ pub(crate) fn rank(query: &str, texts: &[String]) -> Vec<usize> {
         // start_line carries the index: a text without words gives no chunk.
         add_chunk(&mut chunks, Path::new(""), index, text.clone());
     }
-    score(&terms, &chunks).into_iter().map(|(chunk, _)| chunks[chunk].start_line).collect()
+    score(&terms, &chunks)
+        .into_iter()
+        .map(|(chunk, _)| chunks[chunk].start_line)
+        .collect()
 }
 
 /// `search_text`: exact text or regex by default, ranking by meaning with

@@ -64,9 +64,13 @@ impl Drop for Connection {
 }
 
 pub(super) fn stderr_tail(process: &Process) -> String {
-    let text = process.stderr.lock().unwrap();
+    let text = process.stderr.held();
     let count = text.chars().count();
-    text.chars().skip(count.saturating_sub(600)).collect::<String>().trim().to_string()
+    text.chars()
+        .skip(count.saturating_sub(600))
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 pub(super) fn server_command(server: &McpServer) -> tokio::process::Command {
@@ -91,8 +95,15 @@ pub(super) fn server_command(server: &McpServer) -> tokio::process::Command {
 }
 
 pub(super) async fn open(server: &McpServer) -> Result<Connection, String> {
-    let secrets = server.headers.values().chain(server.env.values()).chain([&server.auth.token, &server.auth.client_secret]);
-    if secrets.into_iter().any(|value| crate::vault::is_closed(value)) {
+    let secrets = server
+        .headers
+        .values()
+        .chain(server.env.values())
+        .chain([&server.auth.token, &server.auth.client_secret]);
+    if secrets
+        .into_iter()
+        .any(|value| crate::vault::is_closed(value))
+    {
         return Err(crate::vault::LOCKED.into());
     }
     if server.is_http() {
@@ -110,11 +121,21 @@ pub(super) async fn open_stdio(server: &McpServer) -> Result<Connection, String>
         .spawn()
         .map_err(|e| format!("impossible de lancer « {command} » : {e}"))?;
     let stdin = child.stdin.take().ok_or("entrée du serveur indisponible")?;
-    let stdout = BufReader::new(child.stdout.take().ok_or("sortie du serveur indisponible")?);
+    let stdout = BufReader::new(
+        child
+            .stdout
+            .take()
+            .ok_or("sortie du serveur indisponible")?,
+    );
     let stderr = collect_stderr(&mut child);
     let mut conn = Connection {
         signature: signature(server),
-        link: Link::Stdio(Process { child, stdin, stdout, stderr }),
+        link: Link::Stdio(Process {
+            child,
+            stdin,
+            stdout,
+            stderr,
+        }),
         next_id: 1,
         tools: None,
         capabilities: Value::Null,
@@ -127,7 +148,11 @@ pub(super) async fn open_stdio(server: &McpServer) -> Result<Connection, String>
                 Link::Http(_) => String::new(),
             };
             kill(&mut conn);
-            return Err(if detail.is_empty() { error } else { format!("{error} — {detail}") });
+            return Err(if detail.is_empty() {
+                error
+            } else {
+                format!("{error} — {detail}")
+            });
         }
     }
     notify(&mut conn, "notifications/initialized").await?;
@@ -145,7 +170,7 @@ pub(super) fn collect_stderr(child: &mut Child) -> Arc<Mutex<String>> {
                 if n == 0 {
                     break;
                 }
-                keep_tail(&mut sink.lock().unwrap(), &String::from_utf8_lossy(&buffer[..n]));
+                keep_tail(&mut sink.held(), &String::from_utf8_lossy(&buffer[..n]));
             }
         });
     }
@@ -157,7 +182,9 @@ pub(super) fn keep_tail(text: &mut String, more: &str) {
     text.push_str(more);
     if text.len() > 8_000 {
         let cut = text.len() - 4_000;
-        let cut = (cut..text.len()).find(|&i| text.is_char_boundary(i)).unwrap_or(cut);
+        let cut = (cut..text.len())
+            .find(|&i| text.is_char_boundary(i))
+            .unwrap_or(cut);
         text.drain(..cut);
     }
 }
@@ -181,7 +208,13 @@ pub(super) async fn open_http(server: &McpServer) -> Result<Connection, String> 
         .map_err(|e| format!("client HTTP : {e}"))?;
     let mut conn = Connection {
         signature: signature(server),
-        link: Link::Http(Http { client, server: server.clone(), session: None, protocol: Some(MODERN.into()), broken: false }),
+        link: Link::Http(Http {
+            client,
+            server: server.clone(),
+            session: None,
+            protocol: Some(MODERN.into()),
+            broken: false,
+        }),
         next_id: 1,
         tools: None,
         capabilities: Value::Null,
@@ -193,21 +226,37 @@ pub(super) async fn open_http(server: &McpServer) -> Result<Connection, String> 
     }
     let id = conn.next_id;
     conn.next_id += 1;
-    let Link::Http(http) = &mut conn.link else { unreachable!() };
+    let Link::Http(http) = &mut conn.link else {
+        unreachable!()
+    };
     http.protocol = None;
     http.session = None;
-    let message = json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": initialize_params()});
-    let answer = tokio::time::timeout(START_TIMEOUT, http_exchange(http, &message, id, &mut conn.tools))
-        .await
-        .map_err(|_| format!("pas de réponse à initialize après {} s", START_TIMEOUT.as_secs()))??;
+    let message =
+        json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": initialize_params()});
+    let answer = tokio::time::timeout(
+        START_TIMEOUT,
+        http_exchange(http, &message, id, &mut conn.tools),
+    )
+    .await
+    .map_err(|_| {
+        format!(
+            "pas de réponse à initialize après {} s",
+            START_TIMEOUT.as_secs()
+        )
+    })??;
     match answer {
         Ok(result) => {
-            http.protocol = Some(result["protocolVersion"].as_str().unwrap_or(PROTOCOL).to_string());
+            http.protocol = Some(
+                result["protocolVersion"]
+                    .as_str()
+                    .unwrap_or(PROTOCOL)
+                    .to_string(),
+            );
             conn.capabilities = result["capabilities"].clone();
             notify(&mut conn, "notifications/initialized").await?;
         }
         // Stateless servers (Google Workspace) answer without a session: carry on.
-        Err(error) => eprintln!("agion: MCP {} sans initialize : {error}", server.name),
+        Err(error) => crate::note!("MCP {} sans initialize : {error}", server.name),
     }
     Ok(conn)
 }
@@ -223,14 +272,19 @@ pub(super) fn reply_to(message: &Value, tools: &mut Option<Vec<McpTool>>) -> Opt
     Some(match asked {
         "ping" => json!({"jsonrpc": "2.0", "id": their_id, "result": {}}),
         "roots/list" => json!({"jsonrpc": "2.0", "id": their_id, "result": {"roots": []}}),
-        _ => json!({"jsonrpc": "2.0", "id": their_id, "error": {"code": -32601, "message": "non pris en charge par Agion"}}),
+        _ => {
+            json!({"jsonrpc": "2.0", "id": their_id, "error": {"code": -32601, "message": "non pris en charge par Agion"}})
+        }
     })
 }
 
 /// The result of a response, or the error the server gave.
 pub(super) fn outcome(message: &Value) -> Result<Value, String> {
     match message.get("error") {
-        Some(error) => Err(error["message"].as_str().unwrap_or("erreur inconnue").to_string()),
+        Some(error) => Err(error["message"]
+            .as_str()
+            .unwrap_or("erreur inconnue")
+            .to_string()),
         None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
     }
 }
@@ -243,7 +297,11 @@ pub(super) async fn send(process: &mut Process, message: &Value) -> Result<(), S
         .write_all(line.as_bytes())
         .await
         .map_err(|e| format!("le serveur ne répond plus : {e}"))?;
-    process.stdin.flush().await.map_err(|e| format!("le serveur ne répond plus : {e}"))
+    process
+        .stdin
+        .flush()
+        .await
+        .map_err(|e| format!("le serveur ne répond plus : {e}"))
 }
 
 pub(super) async fn notify(conn: &mut Connection, method: &str) -> Result<(), String> {
@@ -266,8 +324,16 @@ pub(super) async fn request(
     conn.next_id += 1;
     let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
     let answer = match &mut conn.link {
-        Link::Stdio(process) => tokio::time::timeout(timeout, stdio_exchange(process, &message, id, &mut conn.tools)).await,
-        Link::Http(http) => tokio::time::timeout(timeout, http_exchange(http, &message, id, &mut conn.tools)).await,
+        Link::Stdio(process) => {
+            tokio::time::timeout(
+                timeout,
+                stdio_exchange(process, &message, id, &mut conn.tools),
+            )
+            .await
+        }
+        Link::Http(http) => {
+            tokio::time::timeout(timeout, http_exchange(http, &message, id, &mut conn.tools)).await
+        }
     };
     answer
         .map_err(|_| format!("pas de réponse à {method} après {} s", timeout.as_secs()))??
@@ -277,7 +343,12 @@ pub(super) async fn request(
 /// Outer error: the exchange failed. Inner: the server answered with an error.
 pub(super) type Exchange = Result<Result<Value, String>, String>;
 
-pub(super) async fn stdio_exchange(process: &mut Process, message: &Value, id: u64, tools: &mut Option<Vec<McpTool>>) -> Exchange {
+pub(super) async fn stdio_exchange(
+    process: &mut Process,
+    message: &Value,
+    id: u64,
+    tools: &mut Option<Vec<McpTool>>,
+) -> Exchange {
     send(process, message).await?;
     let mut line = String::new();
     loop {
@@ -306,22 +377,35 @@ pub(super) async fn stdio_exchange(process: &mut Process, message: &Value, id: u
 }
 
 /// One POST to an http server, with its session, version and credentials.
-pub(super) async fn http_post(http: &mut Http, message: &Value) -> Result<reqwest::Response, String> {
+pub(super) async fn http_post(
+    http: &mut Http,
+    message: &Value,
+) -> Result<reqwest::Response, String> {
     let request = http_request(http, message).await?;
-    let response = request.send().await.map_err(|e| format!("serveur injoignable : {e}"))?;
-    if let Some(session) = response.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+    let response = request
+        .send()
+        .await
+        .map_err(|e| format!("serveur injoignable : {e}"))?;
+    if let Some(session) = response
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+    {
         http.session = Some(session.to_string());
     }
     checked(http, response).await
 }
 
 /// The POST of `message`, with the server's headers, session, version and credentials.
-pub(super) async fn http_request(http: &Http, message: &Value) -> Result<reqwest::RequestBuilder, String> {
+pub(super) async fn http_request(
+    http: &Http,
+    message: &Value,
+) -> Result<reqwest::RequestBuilder, String> {
     let server = &http.server;
-    let mut request = http
-        .client
-        .post(server.url.trim())
-        .header(reqwest::header::ACCEPT, "application/json, text/event-stream");
+    let mut request = http.client.post(server.url.trim()).header(
+        reqwest::header::ACCEPT,
+        "application/json, text/event-stream",
+    );
     request = if http.protocol.as_deref() == Some(MODERN) {
         stamped(request, message)
     } else {
@@ -352,7 +436,10 @@ pub(super) async fn http_request(http: &Http, message: &Value) -> Result<reqwest
 
 /// A request of the 2026-07-28 version: without initialize, each one carries
 /// the version, client and capabilities, and names its method in the headers.
-pub(super) fn stamped(request: reqwest::RequestBuilder, message: &Value) -> reqwest::RequestBuilder {
+pub(super) fn stamped(
+    request: reqwest::RequestBuilder,
+    message: &Value,
+) -> reqwest::RequestBuilder {
     let Some(method) = message["method"].as_str() else {
         return request.json(message);
     };
@@ -363,7 +450,10 @@ pub(super) fn stamped(request: reqwest::RequestBuilder, message: &Value) -> reqw
         "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}
     });
     let mut request = request.header("Mcp-Method", method);
-    if let Some(name) = message["params"]["name"].as_str().filter(|_| method == "tools/call") {
+    if let Some(name) = message["params"]["name"]
+        .as_str()
+        .filter(|_| method == "tools/call")
+    {
         request = request.header("Mcp-Name", name);
     }
     request.json(&message)
@@ -371,7 +461,10 @@ pub(super) fn stamped(request: reqwest::RequestBuilder, message: &Value) -> reqw
 
 /// The response if the server accepted the request, else why not. A 404 on a
 /// session marks the link broken.
-pub(super) async fn checked(http: &mut Http, response: reqwest::Response) -> Result<reqwest::Response, String> {
+pub(super) async fn checked(
+    http: &mut Http,
+    response: reqwest::Response,
+) -> Result<reqwest::Response, String> {
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         return Err(auth_refused(&http.server, status));
@@ -401,7 +494,12 @@ pub(super) fn auth_refused(server: &McpServer, status: reqwest::StatusCode) -> S
 
 /// Sends a request over HTTP and reads its answer, as JSON or as a stream of
 /// server-sent events.
-pub(super) async fn http_exchange(http: &mut Http, message: &Value, id: u64, tools: &mut Option<Vec<McpTool>>) -> Exchange {
+pub(super) async fn http_exchange(
+    http: &mut Http,
+    message: &Value,
+    id: u64,
+    tools: &mut Option<Vec<McpTool>>,
+) -> Exchange {
     let response = http_post(http, message).await?;
     let is_stream = response
         .headers()
@@ -418,7 +516,9 @@ pub(super) async fn http_exchange(http: &mut Http, message: &Value, id: u64, too
         buffer.extend_from_slice(&chunk.map_err(|e| format!("flux interrompu : {e}"))?);
         while let Some(end) = event_end(&buffer) {
             let event: Vec<u8> = buffer.drain(..end).collect();
-            let Some(message) = event_message(&String::from_utf8_lossy(&event).replace("\r\n", "\n")) else {
+            let Some(message) =
+                event_message(&String::from_utf8_lossy(&event).replace("\r\n", "\n"))
+            else {
                 continue;
             };
             if message.get("method").is_some() {
@@ -437,16 +537,28 @@ pub(super) async fn http_exchange(http: &mut Http, message: &Value, id: u64, too
 
 /// Length of the first complete event in `buffer`, up to its blank line.
 pub(super) fn event_end(buffer: &[u8]) -> Option<usize> {
-    let lf = buffer.windows(2).position(|w| w == b"\n\n").map(|at| at + 2);
-    let crlf = buffer.windows(4).position(|w| w == b"\r\n\r\n").map(|at| at + 4);
+    let lf = buffer
+        .windows(2)
+        .position(|w| w == b"\n\n")
+        .map(|at| at + 2);
+    let crlf = buffer
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|at| at + 4);
     lf.into_iter().chain(crlf).min()
 }
 
 /// The answer to request `id` in a JSON body, alone or in a batch.
 pub(super) async fn json_answer(response: reqwest::Response, id: u64) -> Exchange {
-    let body: Value = response.json().await.map_err(|e| format!("réponse illisible : {e}"))?;
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|e| format!("réponse illisible : {e}"))?;
     let found = match &body {
-        Value::Array(items) => items.iter().find(|item| item["id"].as_u64() == Some(id)).cloned(),
+        Value::Array(items) => items
+            .iter()
+            .find(|item| item["id"].as_u64() == Some(id))
+            .cloned(),
         other => Some(other.clone()),
     };
     Ok(outcome(&found.ok_or("réponse sans résultat")?))

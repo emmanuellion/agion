@@ -36,7 +36,10 @@ pub(super) struct Over {
 impl Over {
     /// The run was already under way: it answers, then ends.
     pub(super) fn ending(&self) -> String {
-        format!("Limite atteinte : {}. L'agent conclut avec ce qu'il a.", self.what)
+        format!(
+            "Limite atteinte : {}. L'agent conclut avec ce qu'il a.",
+            self.what
+        )
     }
 
     pub(super) fn stopped(&self) -> String {
@@ -45,12 +48,22 @@ impl Over {
 
     /// Nothing was started.
     pub(super) fn refusal(&self) -> String {
-        format!("Limite atteinte : {}. Relève-la dans Réglages > Réponses et limites pour continuer.", self.what)
+        format!(
+            "Limite atteinte : {}. Relève-la dans Réglages > Réponses et limites pour continuer.",
+            self.what
+        )
     }
 }
 
 impl<'a> Watch<'a> {
-    pub(super) fn new(host: &'a dyn AgentHost, cfg: &'a Config, data_dir: &'a Path, session: &Session, id: &str, sub_agent: bool) -> Self {
+    pub(super) fn new(
+        host: &'a dyn AgentHost,
+        cfg: &'a Config,
+        data_dir: &'a Path,
+        session: &Session,
+        id: &str,
+        sub_agent: bool,
+    ) -> Self {
         let mut watch = Self {
             host,
             cfg,
@@ -77,7 +90,13 @@ impl<'a> Watch<'a> {
         spent
     }
 
-    fn spent(&self, limit: &SpendLimit, session: &Session, own: Usage, extra: u64) -> Option<(String, Spent)> {
+    fn spent(
+        &self,
+        limit: &SpendLimit,
+        session: &Session,
+        own: Usage,
+        extra: u64,
+    ) -> Option<(String, Spent)> {
         let run = || self.id.to_string();
         let since_start = || self.conversation(session, extra).since(&self.start);
         match limit.scope.as_str() {
@@ -88,11 +107,21 @@ impl<'a> Watch<'a> {
                 Some((jiff::Zoned::now().date().to_string(), spent))
             }
             "subagent" if self.sub_agent => {
-                let api = self.cfg.model.active().filter(|_| self.cfg.model.provider == ModelProvider::Api);
-                let (profile, model) = api.map_or(("local", ""), |profile| (&profile.id, &profile.model));
-                Some((run(), usage::spent_by_run(self.data_dir, profile, model, own)))
+                let api = self
+                    .cfg
+                    .model
+                    .active()
+                    .filter(|_| self.cfg.model.provider == ModelProvider::Api);
+                let (profile, model) =
+                    api.map_or(("local", ""), |profile| (&profile.id, &profile.model));
+                Some((
+                    run(),
+                    usage::spent_by_run(self.data_dir, profile, model, own),
+                ))
             }
-            "goal" if !self.sub_agent && goal::current(session).is_some() => Some((run(), since_start())),
+            "goal" if !self.sub_agent && goal::current(session).is_some() => {
+                Some((run(), since_start()))
+            }
             "task" if !self.sub_agent && self.host.unattended() => Some((run(), since_start())),
             _ => None,
         }
@@ -107,15 +136,29 @@ impl<'a> Watch<'a> {
     pub(super) fn check_with(&self, session: &Session, own: Usage, extra: u64) -> Option<Over> {
         let mut over = None;
         for limit in &self.cfg.limits {
-            let Some((key, spent)) = self.spent(limit, session, own, extra) else { continue };
-            let Some((used, unit)) = self.used(limit, &spent) else { continue };
-            let what = |bound: f64| format!("{} a utilisé {} {unit} sur {} {unit}", name(&limit.scope), number(used), number(bound));
+            let Some((key, spent)) = self.spent(limit, session, own, extra) else {
+                continue;
+            };
+            let Some((used, unit)) = self.used(limit, &spent) else {
+                continue;
+            };
+            let what = |bound: f64| {
+                format!(
+                    "{} a utilisé {} {unit} sur {} {unit}",
+                    name(&limit.scope),
+                    number(used),
+                    number(bound)
+                )
+            };
             if limit.stop > 0.0 && used >= limit.stop {
-                over = over.or(Some(Over { what: what(limit.stop) }));
+                over = over.or(Some(Over {
+                    what: what(limit.stop),
+                }));
             } else if limit.alert > 0.0 && used >= limit.alert {
                 let key = format!("{} {key} {} {}", limit.scope, limit.unit, limit.alert);
                 if TOLD.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
-                    self.host.alert(&self.session, format!("Alerte : {}.", what(limit.alert)));
+                    self.host
+                        .alert(&self.session, format!("Alerte : {}.", what(limit.alert)));
                 }
             }
         }
@@ -134,6 +177,18 @@ impl<'a> Watch<'a> {
             }
         }
     }
+}
+
+/// Whether a limit of the settings stops this conversation. The alerts are left
+/// for its next run, which tells them.
+pub(crate) fn is_passed(cfg: &Config, data_dir: &Path, session: &Session) -> bool {
+    let mut cfg = cfg.clone();
+    for limit in &mut cfg.limits {
+        limit.alert = 0.0;
+    }
+    Watch::new(&super::Nobody, &cfg, data_dir, session, &session.id, false)
+        .check(session, Usage::default())
+        .is_some()
 }
 
 fn name(scope: &str) -> &'static str {
@@ -168,6 +223,9 @@ mod tests {
 
     #[test]
     fn amounts_read_as_in_french() {
-        assert_eq!([number(1.5), number(3.0), number(950.0), number(1_234_567.0)], ["1,50", "3", "950", "1\u{202f}234\u{202f}567"]);
+        assert_eq!(
+            [number(1.5), number(3.0), number(950.0), number(1_234_567.0)],
+            ["1,50", "3", "950", "1\u{202f}234\u{202f}567"]
+        );
     }
 }

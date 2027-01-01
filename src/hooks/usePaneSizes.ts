@@ -2,6 +2,7 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent,
+  type MouseEvent,
   type PointerEvent,
   type RefObject,
 } from "react";
@@ -67,6 +68,8 @@ export function usePaneSizes(row: RefObject<HTMLElement | null>, panes: string[]
     edge: (at: number) => ({
       "aria-valuenow": Math.round(((own?.widths[at] ?? 1 / panes.length) / total) * 100),
       onPointerDown: (press: PointerEvent<HTMLElement>) => onPointerDown(press, at),
+      // Or the drag would select the text beside.
+      onMouseDown: (event: MouseEvent) => event.preventDefault(),
       onDoubleClick: () => keep(),
       onKeyDown: ({ key }: KeyboardEvent) => {
         const by = key === "ArrowLeft" ? -STEP : key === "ArrowRight" ? STEP : 0;

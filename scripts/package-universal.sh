@@ -48,8 +48,9 @@ AGION — Distribution macOS + Windows
    - Windows 10/11 x64 : exécuter Agion-Windows-x64-Setup.exe
      (SmartScreen : Informations complémentaires > Exécuter quand même,
      l'installateur n'est pas signé).
-3. Lancer Agion. Au premier démarrage, l'app détecte le modèle dans models/,
-   l'importe et démarre le serveur. Prévoir 10 à 60 secondes.
+3. Lancer Agion. Sur Windows, l'app détecte le modèle dans models/. Sur macOS,
+   cliquer sur « Choisir un fichier .gguf » et prendre celui de models/.
+   L'app l'importe et démarre le serveur. Prévoir 10 à 60 secondes.
 4. Une fois le modèle importé, ce dossier peut être supprimé.
 
 Les outils Word/Excel/PowerPoint sont prêts sans installation : le runtime

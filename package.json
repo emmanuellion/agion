@@ -1,7 +1,7 @@
 {
   "name": "agion",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.6.0",
   "type": "module",
   "description": "Agent de code et de bureau qui montre la preuve de ce qu'il dit",
   "scripts": {
@@ -14,6 +14,8 @@
     "check": "tsc --noEmit",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\"",
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\"",
+    "app:install": "sh scripts/install-macos.sh",
+    "app:uninstall": "sh scripts/uninstall-macos.sh",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
     "prepare:python": "node scripts/stage-python.mjs",
     "test": "vitest run --exclude \"llama.cpp-olala/**\" --exclude \"vendor/**\""

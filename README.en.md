@@ -6,13 +6,14 @@
 
 **The desktop AI agent that shows its evidence, with the model of your choice: on your computer, through an API, or with Claude Code, Codex and other agents.**
 
-[![Version](https://img.shields.io/badge/version-0.4.0-orange)](https://github.com/emmanuellion/agion/releases/latest)
+[![Version](https://img.shields.io/badge/version-0.6.0-orange)](https://github.com/emmanuellion/agion/releases/latest)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS-lightgrey)](#download)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB)](https://tauri.app)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 **[Download](https://github.com/emmanuellion/agion/releases/latest)** ·
 [Features](#features) ·
+[Benchmark](#benchmark) ·
 [Build](#build-from-source) ·
 [Français](README.md)
 
@@ -34,6 +35,29 @@ a local model, so do your messages; with an online model, they go to the provide
 
 The app speaks French and English. The other documents of this repository are in French.
 
+## Benchmark
+
+[Terminal-Bench 2.1](https://github.com/harbor-framework/terminal-bench-2-1): 87 terminal tasks, 3 runs
+each, judged by the benchmark's own tests. The same model for all, DeepSeek V4.1 Flash at high effort.
+
+| Agent | Runs passed | Pass rate |
+|---|---:|---:|
+| Prime Agent | 216 / 261 | 82.8% |
+| Oppi | 214 / 261 | 82.0% |
+| **Agion** | **210 / 261** | **80.5%** |
+| Claude Code | 202 / 261 | 77.4% |
+| Codex | 199 / 261 | 76.2% |
+| DeepSeek Harness | 193 / 261 | 73.9% |
+| Pi | 191 / 261 | 73.2% |
+| Oh My Pi | 178 / 261 | 68.2% |
+
+The other scores come from the [public leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard), which compares 29 agents: Agion would tie
+for 3rd place. Its run was done by its author, with version 0.4.1 and another service for the model,
+and was not submitted to the leaderboard. Gaps of a few points, as with Claude Code, may be chance.
+The leaderboard rejects passes where the agent had access to the answer; for Agion that check is our own,
+and without it Agion would be 11th.
+[Method and results (in French)](evals/results/2026-12-31-terminal-bench).
+
 ## Download
 
 | System | File |
@@ -50,17 +74,19 @@ The installers do not have a publisher certificate yet, so both systems warn you
 ### First launch
 
 1. Choose a model:
-   - **online**: paste a provider's key in **Settings, Models**;
    - **Claude Code, Codex, Command Code, Gemini CLI, OpenCode or Cursor**: if it is installed and
      signed in, Agion offers to use it;
-   - **local**: put a `.gguf` file in Downloads, Desktop, Documents or `~/Models`, and Agion finds it.
+   - **online**: paste a provider's key, and Agion checks it;
+   - **local**: Agion downloads Qwen3.5 (2.6 or 5.3 GB depending on your memory), or takes a `.gguf`
+     file: one found in `~/Models`, or one you choose. On Windows and Linux, it also looks in
+     Downloads, Desktop and Documents.
 2. Open a folder, or chat without one.
 3. Ask: “Find out why the tests fail and fix it”, “Make a spreadsheet of these expenses”,
    “Compare these three PDFs”.
 
 ## Features
 
-- **Answers with evidence.** Each “tested” or “checked” is compared with what actually ran: the command
+- **Answers with evidence** (on by default, shown only when in doubt). Each “tested” or “checked” is compared with what actually ran: the command
   succeeded and nothing changed since, it failed, it is older than the last change, or it does not
   exist. When the evidence is missing, the agent is asked once to check or to correct itself. It works
   with every model and agent. It shows what ran, not that the answer is true: a test can pass without
@@ -84,7 +110,7 @@ The installers do not have a publisher certificate yet, so both systems warn you
   of keys asks too, and a deletion asks every time.
 - **Sandbox** for Python, the shell and hooks: Seatbelt on macOS, AppContainer on Windows (off by
   default). It limits writing and the network, not reading.
-- **Keys and tokens are encrypted** by the macOS keychain or the Windows session.
+- **Keys and tokens are encrypted** in the settings, on macOS and Windows.
 - MCP servers and the sites the agent starts run with your rights, outside the sandbox.
 - In “No approval” mode, the agent acts alone.
 
@@ -101,7 +127,12 @@ macOS:
 git clone https://github.com/emmanuellion/agion && cd agion
 npm ci
 npm run app:build
+npm run app:install             # puts the build in Applications
+npm run app:uninstall           # removes it and keeps your data
+npm run app:uninstall -- --tout # also removes conversations, settings and models
 ```
+
+What is removed goes to the Trash.
 
 Windows:
 

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Config, Session, SessionModel, SessionSummary } from "./types";
-import { blockingRun, cacheLife, coldTokens } from "./runs";
+import { blockingRun, cacheLife, coldTokens, warmEvery } from "./runs";
 
 const config = (provider: string, parallel = 1) =>
   ({ model: { provider }, server: { parallel } }) as unknown as Config;
@@ -38,6 +38,10 @@ test("a heavy Claude conversation left for an hour is worth a summary first", ()
   expect(coldTokens(session(20_000), 2 * hour)).toBe(0);
   expect(coldTokens(session(), 2 * hour)).toBe(0);
   expect(coldTokens(null, hour)).toBe(0);
+  // Read again during the pause.
+  const warm = { ...session(200_000), warmed_at: hour };
+  expect(coldTokens(warm, 2 * hour - 1)).toBe(0);
+  expect(coldTokens(warm, 2 * hour + 1)).toBe(200_000);
 });
 
 test("a conversation on a service does not wait for one on this computer", () => {
@@ -62,4 +66,10 @@ test("each kind of service keeps its cache its own time, this computer without e
   expect(minutes(own({ model: "opus", base_url: "claude-code:" }))).toBe(60);
   expect(cacheLife(own({ model: "gpt", base_url: "http://localhost:1234/v1" }))).toBeNull();
   expect(cacheLife(own({}, "local"))).toBeNull();
+  // Only Claude Code and the caches asked for can be kept during a pause.
+  expect(warmEvery(own({ model: "opus", base_url: "claude-code:" }))).toBe(55);
+  expect(warmEvery(own({ model: "claude-opus", base_url }))).toBe(4);
+  expect(warmEvery(own({ model: "gpt", base_url }))).toBeNull();
+  expect(warmEvery(own({ model: "gpt", base_url: "codex:" }))).toBeNull();
+  expect(warmEvery(own({}, "local"))).toBeNull();
 });

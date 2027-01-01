@@ -16,6 +16,16 @@ pub fn canonicalize(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
+/// The key that opens the secrets of Agion, or its interface on a server. No tool
+/// reads it, whatever the user approves. Known by what is beside it, so a copy of
+/// the whole folder is refused too: a project may well have an `access.key`.
+pub fn is_own_key(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name == "vault.key" || name == "access.key")
+        && path.with_file_name("config.json").is_file()
+        && path.with_file_name("sessions").is_dir()
+}
+
 /// Resolves every path the model gives us and, in the restricted mode,
 /// guarantees it stays inside the workspace.
 #[derive(Clone, Debug)]
@@ -36,8 +46,7 @@ pub struct ResolvedPath {
 
 impl PathGuard {
     pub fn new(workspace: &Path, allow_outside: bool) -> Self {
-        let workspace =
-            canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+        let workspace = canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
         Self {
             workspace,
             allow_outside,
@@ -95,8 +104,8 @@ impl PathGuard {
             }
         }
 
-        let mut resolved = canonicalize(&existing)
-            .map_err(|e| format!("impossible de résoudre {raw} : {e}"))?;
+        let mut resolved =
+            canonicalize(&existing).map_err(|e| format!("impossible de résoudre {raw} : {e}"))?;
 
         // Refuse broken symlinks in the missing suffix: they would be created
         // or followed outside of the checked tree.
@@ -108,6 +117,13 @@ impl PathGuard {
                     resolved.display()
                 ));
             }
+        }
+
+        if is_own_key(&resolved) {
+            return Err(
+                "accès refusé : ce fichier est une clé d'Agion, aucun tool ne peut l'ouvrir."
+                    .into(),
+            );
         }
 
         if !self.allow_outside && !roots.iter().any(|root| is_within(root, &resolved)) {
@@ -213,7 +229,11 @@ mod tests {
     #[test]
     fn canonical_paths_have_no_verbatim_prefix() {
         let path = canonicalize(std::env::temp_dir()).unwrap();
-        assert!(!path.to_string_lossy().starts_with(r"\\?\"), "{}", path.display());
+        assert!(
+            !path.to_string_lossy().starts_with(r"\\?\"),
+            "{}",
+            path.display()
+        );
     }
 
     #[test]
@@ -222,9 +242,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let guard = PathGuard::new(&tmp, false);
         let inside = guard.resolve("notes/todo.txt").unwrap();
-        assert!(inside
-            .path
-            .starts_with(canonicalize(&tmp).unwrap()));
+        assert!(inside.path.starts_with(canonicalize(&tmp).unwrap()));
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
@@ -266,7 +284,13 @@ mod tests {
     fn refuses_network_paths_before_touching_them() {
         let workspace = tempfile::tempdir().unwrap();
         let guard = PathGuard::new(workspace.path(), true);
-        for raw in [r"\\evil.example\s\x", r"\\host@SSL\x", "//host/share/x", r"\\?\UNC\host\s", "~///evil.example/s/x"] {
+        for raw in [
+            r"\\evil.example\s\x",
+            r"\\host@SSL\x",
+            "//host/share/x",
+            r"\\?\UNC\host\s",
+            "~///evil.example/s/x",
+        ] {
             assert!(guard.resolve(raw).unwrap_err().contains("réseau"), "{raw}");
         }
         assert!(!is_network_path(r"\\?\C:\Users\x", &[]));
@@ -282,6 +306,29 @@ mod tests {
         std::fs::write(extra.path().join("ok.txt"), "x").unwrap();
         let guard =
             PathGuard::new(workspace.path(), false).allow_paths([extra.path().to_path_buf()]);
-        assert!(guard.resolve(&extra.path().join("ok.txt").to_string_lossy()).is_ok());
+        assert!(guard
+            .resolve(&extra.path().join("ok.txt").to_string_lossy())
+            .is_ok());
+    }
+
+    #[test]
+    fn no_tool_opens_the_keys_of_agion() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["vault.key", "access.key", "config.json"] {
+            std::fs::write(dir.path().join(name), "secret").unwrap();
+        }
+        let guard = PathGuard::new(dir.path(), true);
+        // A project with a file of that name.
+        assert!(guard.resolve("access.key").is_ok());
+        std::fs::create_dir(dir.path().join("sessions")).unwrap();
+        assert!(guard.resolve("access.key").is_err());
+        assert!(guard.resolve("sessions/../vault.key").is_err());
+        assert!(guard.resolve("config.json").is_ok());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("vault.key"), dir.path().join("lien"))
+                .unwrap();
+            assert!(guard.resolve("lien").is_err());
+        }
     }
 }

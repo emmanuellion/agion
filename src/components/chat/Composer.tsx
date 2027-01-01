@@ -11,10 +11,15 @@ import type {
   Skill,
 } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
-import { cn } from "../../lib/format";
+import { REMOTE } from "../../lib/host";
+import { cn, plain, skillCall, skillCommand } from "../../lib/format";
+import { isDraggingFiles } from "../../hooks/useFileDrop";
+import { hasOverlay, isEditable, isFreeEscape } from "../../lib/keyboard";
 import { told } from "../../lib/i18n";
 import { effortsOf } from "../../lib/efforts";
 import { useDictation } from "../../hooks/useDictation";
+import { warmEvery } from "../../lib/runs";
+import type { VoiceNeed } from "../../lib/voiceNeeds";
 import type { ModelChoice } from "../../lib/models";
 import {
   ApprovalMenu,
@@ -22,6 +27,7 @@ import {
   CompactMenu,
   ComposerNotes,
   EffortMenu,
+  KeepWarm,
   ModelMenu,
   SendButtons,
   StatusLine,
@@ -65,13 +71,20 @@ interface Props {
   onModelChange: (choice: ModelChoice) => void;
   /** Summarises the conversation for a model. Undefined while there is nothing to summarise. */
   onCompact?: (choice: ModelChoice) => void;
+  /** Whether the conversation stays in the cache of its service during the pauses. */
+  keepWarm?: boolean;
+  onKeepWarm?: (on: boolean) => void;
   onOpenSettings: (tab: SettingsTab) => void;
   /** Prompt size of the last request against the context budget. */
   context: { tokens: number; budget: number } | null;
   /** Conversation generating elsewhere when no other run can start: sending waits for it. */
   elsewhere: { id: string; title: string } | null;
   /** Messages written during the run, which it has not taken yet. */
-  queued?: string[];
+  queued?: Array<{ id: string; text: string }>;
+  /** Takes one back, to write it again or for good. */
+  onWithdraw?: (id: string, edit: boolean) => void;
+  /** Arrow up in the empty box: brings the last message back. */
+  onRecall?: () => void;
   onOpenSession: (id: string) => void;
   /** Files joined to the next message, already copied next to the conversation. */
   attachments: Attachment[];
@@ -80,10 +93,14 @@ interface Props {
   /** Content pasted from the clipboard, or read from an MCP resource, in base64. */
   onAttachData: (name: string, base64: string) => void;
   onRemoveAttachment: (path: string) => void;
+  /** Opens a joined file with its own application. */
+  onOpenPath: (path: string) => void;
   /** Files are dragged over the window: the box shows where they will land. */
   dropping: boolean;
   /** A failure to show the user, outside the composer. */
   onError: (message: string) => void;
+  /** The dictation has to be set up first. */
+  onVoiceNeed: (need: VoiceNeed) => void;
 }
 
 /** A pasted file's bytes in base64, without the data URL prefix. */
@@ -118,19 +135,26 @@ export function Composer({
   onAgentChange,
   onModelChange,
   onCompact,
+  keepWarm = false,
+  onKeepWarm,
   onOpenSettings,
   context,
   elsewhere,
   queued = [],
+  onWithdraw,
+  onRecall,
   onOpenSession,
   attachments,
   onAttachFiles,
   onAttachData,
   onRemoveAttachment,
+  onOpenPath,
   dropping,
   onError,
+  onVoiceNeed,
 }: Props) {
   const input = useRef<HTMLTextAreaElement>(null);
+  const painted = useRef<HTMLDivElement>(null);
   const filled = value.trim().length > 0 || attachments.length > 0;
   // Dictation: the voice becomes text at the end of what is already written.
   const insertDictation = useCallback(
@@ -148,7 +172,7 @@ export function Composer({
     },
     [value, onChange],
   );
-  const dictation = useDictation(config.ui.voice_language, insertDictation, onError);
+  const dictation = useDictation(config.ui.voice_language, insertDictation, onError, onVoiceNeed);
   const dictating = dictation.phase !== "idle";
   // While the user speaks, Enter stops the dictation and Escape gives it up,
   // wherever the focus is: the box must not send a half-written message.
@@ -170,8 +194,14 @@ export function Composer({
   }, [dictation.phase, dictation.stop, dictation.cancel]);
   // A message that starts with `/`: commands, skills and MCP prompts, picked in a list.
   const slash = /^\/([^\s]*)$/.exec(value);
-  const slashQuery = slash?.[1] ?? null;
-  const slashOpen = slashQuery !== null;
+  const slashOpen = slash !== null;
+  // In a sentence, just before the caret: only skills, the rest acts on the whole message.
+  const [caret, setCaret] = useState(0);
+  const inside =
+    slashOpen || /^\S/.test(value.slice(caret))
+      ? null
+      : /(?:^|\s)\/([^\s/]*)$/.exec(value.slice(0, caret));
+  const slashQuery = slash?.[1] ?? inside?.[1] ?? null;
   const [skills, setSkills] = useState<Skill[] | null>(null);
   const [slashData, setSlashData] = useState<{
     prompts: McpPrompt[];
@@ -182,18 +212,32 @@ export function Composer({
   const [asking, setAsking] = useState<McpPrompt | null>(null);
   const mcpEnabled = config.tools.mcp_servers.some((server) => server.enabled);
   const enabledIds = config.agent.enabled_skills;
+  const pluginsEnabled = config.plugins.some((plugin) => plugin.enabled);
+  const [pluginSkills, setPluginSkills] = useState<Array<{ id: string; name: string }>>([]);
+  const hasSlash = /(?:^|\s)\//.test(value);
   // Read at each opening: a skill can be made or imported in between.
   useEffect(() => {
-    if (!slashOpen) return;
+    if (!hasSlash) return;
     let live = true;
     api.listSkills().then(
       (found) => live && setSkills(found),
       () => live && setSkills((known) => known ?? []),
     );
+    if (pluginsEnabled)
+      api.listPlugins().then(
+        (found) =>
+          live &&
+          setPluginSkills(
+            found.flatMap((plugin) =>
+              plugin.skills.map(({ name }) => ({ id: `${plugin.name}:${name}`, name })),
+            ),
+          ),
+        () => {},
+      );
     return () => {
       live = false;
     };
-  }, [slashOpen, enabledIds]);
+  }, [hasSlash, enabledIds, pluginsEnabled]);
   useEffect(() => {
     if (!slashOpen || slashData !== null) return;
     let live = true;
@@ -220,8 +264,18 @@ export function Composer({
   useEffect(() => setSlashIndex(0), [slashQuery]);
   useEffect(() => setSlashClosed(false), [value]);
   const enabledSkills = (skills ?? []).filter((skill) => enabledIds.includes(skill.id));
-  const needle = (slashQuery ?? "").toLowerCase();
-  const matches = (text: string) => !needle || text.toLowerCase().includes(needle);
+  // The skill this message calls, shown in colour.
+  const activePlugins = config.plugins.filter((plugin) => plugin.enabled);
+  const callable = [
+    ...enabledSkills,
+    ...pluginSkills.filter(({ id }) =>
+      activePlugins.some((plugin) => id.startsWith(`${plugin.name}:`)),
+    ),
+  ];
+  const call = skillCall(value, callable);
+  const called = call !== null;
+  const needle = plain(slashQuery ?? "");
+  const matches = (text: string) => !needle || plain(text).includes(needle);
   const allSlashItems: SlashItem[] = [
     {
       id: "cmd:goal",
@@ -281,7 +335,7 @@ export function Composer({
     },
     ...enabledSkills.map((skill): SlashItem => ({
       id: `skill:${skill.id}`,
-      label: `/${skill.id}`,
+      label: skillCommand(skill),
       description: told(skill.description),
       source: "Agent",
       kind: "skill",
@@ -304,10 +358,29 @@ export function Composer({
       resource,
     })),
   ];
-  const slashItems = allSlashItems.filter(
-    (item) => matches(item.label) || matches(item.description) || matches(item.source),
+  const slashItems = allSlashItems.filter((item) =>
+    inside
+      ? item.kind === "skill" && matches(item.label)
+      : matches(item.label) || matches(item.description) || matches(item.source),
   );
-  const slashShown = slashOpen && !slashClosed && skills !== null && slashData !== null;
+  // In a sentence the menu stays away from a path, and from a skill already written in full.
+  const slashShown =
+    !slashClosed &&
+    skills !== null &&
+    (slashOpen
+      ? slashData !== null
+      : inside !== null && slashItems.length > 0 && !skillCall(`/${inside[1]}`, callable));
+  /** Puts `text` in place of what is typed from `start` to the caret. */
+  const insert = (start: number, text: string) => {
+    const next = start + text.length + 1;
+    onChange(`${value.slice(0, start)}${text} ${value.slice(caret).replace(/^ /, "")}`);
+    setCaret(next);
+    // Once the new text is there.
+    requestAnimationFrame(() => {
+      input.current?.focus();
+      input.current?.setSelectionRange(next, next);
+    });
+  };
   const insertPrompt = async (prompt: McpPrompt, values: Record<string, string>) => {
     try {
       onChange(await api.mcpGetPrompt(prompt.server, prompt.name, values));
@@ -337,7 +410,8 @@ export function Composer({
       return;
     }
     if (item.kind === "skill" && item.skill) {
-      onChange(`/${item.skill.id} `);
+      if (inside) return insert(caret - inside[1].length - 1, skillCommand(item.skill));
+      onChange(`${skillCommand(item.skill)} `);
       setSlashClosed(true);
       input.current?.focus();
       return;
@@ -353,7 +427,6 @@ export function Composer({
   };
 
   // `@` and the start of a path, just before the caret.
-  const [caret, setCaret] = useState(0);
   const at = /(?:^|\s)@([^\s"@]*)$/.exec(value.slice(0, caret));
   const wanted = at && sessionId && workspace ? at[1] : null;
   const [found, setFound] = useState<string[]>([]);
@@ -389,16 +462,8 @@ export function Composer({
   }));
   const pickFile = (item: SlashItem) => {
     const start = caret - (wanted?.length ?? 0);
-    const path = /\s/.test(item.id) ? `"${item.id}"` : item.id;
-    const next = start + path.length + 1;
-    onChange(`${value.slice(0, start)}${path} ${value.slice(caret).replace(/^ /, "")}`);
-    setCaret(next);
+    insert(start, /\s/.test(item.id) ? `"${item.id}"` : item.id);
     setFound([]);
-    // Once the new text is there.
-    requestAnimationFrame(() => {
-      input.current?.focus();
-      input.current?.setSelectionRange(next, next);
-    });
   };
   const menuShown = filesShown || slashShown;
   const menuItems = filesShown ? fileItems : slashItems;
@@ -417,19 +482,33 @@ export function Composer({
     }
   };
 
+  // The coloured text lies exactly over the one of the box, scrollbar left out.
+  const align = useCallback(() => {
+    const el = input.current;
+    const over = painted.current;
+    if (!el || !over) return;
+    over.style.width = `${el.clientWidth}px`;
+    over.scrollTop = el.scrollTop;
+  }, []);
   // The box grows with its text, up to a share of the window: a long message
   // must not push the bar out of sight. Read again when the width changes,
   // since the text then wraps on other lines.
   const fit = useCallback(() => {
     const el = input.current;
     if (!el) return;
+    // The box holds its height while the text is measured: the messages above would
+    // grow for an instant, and leave their end.
+    const box = el.parentElement!;
+    box.style.minHeight = `${box.offsetHeight}px`;
     el.style.height = "0px";
     const max = Math.min(240, Math.round(window.innerHeight * 0.3));
     el.style.height = `${Math.min(el.scrollHeight, max)}px`;
-  }, []);
+    box.style.minHeight = "";
+    align();
+  }, [align]);
   useEffect(() => {
     fit();
-  }, [value, fit]);
+  }, [value, called, fit]);
   useEffect(() => {
     const el = input.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -454,13 +533,50 @@ export function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [running, blocked]);
 
+  // Another conversation, or a new one: what comes next is to write in it.
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
+  useEffect(() => {
+    if (!focusedRef.current || isEditable(document.activeElement) || hasOverlay()) return;
+    if (document.querySelector('[role="alertdialog"]')) return;
+    input.current?.focus();
+  }, [sessionId]);
+
+  // A letter typed while nothing takes the keys goes to the message.
+  useEffect(() => {
+    if (!focused) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.isComposing) return;
+      // The space bar presses the button that has the focus, and scrolls the page.
+      if (event.key.length !== 1 || event.key === " ") return;
+      if (isEditable(document.activeElement) || hasOverlay()) return;
+      input.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [focused]);
+
+  const stop = useRef(onStop);
+  stop.current = onStop;
+  useEffect(() => {
+    if (!running || !focused) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (isFreeEscape(event, input.current) && !isDraggingFiles()) stop.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [running, focused]);
+
   return (
     <div className="composer">
       <ComposerNotes
         notice={notice}
         queued={queued}
+        onWithdraw={onWithdraw}
         // Its own run already shows on screen: only a run elsewhere is worth a line.
-        elsewhere={running ? null : elsewhere}
+        // And only once there is something to send: side by side, a message sent in one
+        // conversation would push the messages of the others.
+        elsewhere={running || !filled ? null : elsewhere}
         goal={goal}
         onClearGoal={onClearGoal}
         onShowComparison={onShowComparison}
@@ -494,6 +610,9 @@ export function Composer({
                 onChange={onAgentChange}
                 disabled={running}
               />
+              {onKeepWarm && (
+                <KeepWarm every={warmEvery(config)} on={keepWarm} onChange={onKeepWarm} />
+              )}
             </>
           }
           sessionId={sessionId}
@@ -524,58 +643,82 @@ export function Composer({
           />
         )}
         {dropping && <div className="composer__drop">Dépose les fichiers pour les joindre</div>}
-        <Attachments files={attachments} sessionId={sessionId} onRemove={onRemoveAttachment} />
-        <textarea
-          ref={input}
-          value={value}
-          rows={1}
-          placeholder={placeholderFor(notice !== null, blocked, running, chat)}
-          aria-label="Message"
-          title="Tape / pour appeler un skill, @ pour citer un fichier"
-          onChange={(event) => {
-            onChange(event.target.value);
-            setCaret(event.target.selectionStart);
-          }}
-          onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-          onPaste={(event) => {
-            // Copied text pastes as usual; a copied file or screenshot is joined instead.
-            const files = Array.from(event.clipboardData.files);
-            if (files.length === 0) return;
-            event.preventDefault();
-            for (const file of files) {
-              const name = file.name || `capture-${Date.now()}.${file.type.split("/")[1] || "png"}`;
-              void readBase64(file).then((data) => onAttachData(name, data));
-            }
-          }}
-          onKeyDown={(event) => {
-            if (menuShown && menuItems.length > 0) {
-              if (event.key === "ArrowDown") {
-                event.preventDefault();
-                setSlashIndex((index) => (index + 1) % menuItems.length);
-                return;
-              }
-              if (event.key === "ArrowUp") {
-                event.preventDefault();
-                setSlashIndex((index) => (index - 1 + menuItems.length) % menuItems.length);
-                return;
-              }
-              if (event.key === "Enter" || (event.key === "Tab" && !event.ctrlKey)) {
-                event.preventDefault();
-                pickItem(menuItems[Math.min(slashIndex, menuItems.length - 1)]);
-                return;
-              }
-            }
-            if (menuShown && event.key === "Escape") {
-              event.preventDefault();
-              closeMenu();
-              return;
-            }
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              if (canSend) onSend();
-            }
-          }}
+        <Attachments
+          files={attachments}
+          sessionId={sessionId}
+          onRemove={onRemoveAttachment}
+          onOpenPath={onOpenPath}
         />
+        <div className="composer__text">
+          <textarea
+            ref={input}
+            className={cn(called && "is-painted")}
+            value={value}
+            onScroll={align}
+            rows={1}
+            placeholder={placeholderFor(notice !== null, blocked, running, chat)}
+            aria-label="Message"
+            title="Tape / pour appeler un skill, @ pour citer un fichier"
+            onChange={(event) => {
+              onChange(event.target.value);
+              setCaret(event.target.selectionStart);
+            }}
+            onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+            onPaste={(event) => {
+              // Copied text pastes as usual; a copied file or screenshot is joined instead.
+              const files = Array.from(event.clipboardData.files);
+              if (files.length === 0) return;
+              event.preventDefault();
+              for (const file of files) {
+                const name =
+                  file.name || `capture-${Date.now()}.${file.type.split("/")[1] || "png"}`;
+                void readBase64(file).then((data) => onAttachData(name, data));
+              }
+            }}
+            onKeyDown={(event) => {
+              if (menuShown && menuItems.length > 0) {
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  setSlashIndex((index) => (index + 1) % menuItems.length);
+                  return;
+                }
+                if (event.key === "ArrowUp") {
+                  event.preventDefault();
+                  setSlashIndex((index) => (index - 1 + menuItems.length) % menuItems.length);
+                  return;
+                }
+                if (event.key === "Enter" || (event.key === "Tab" && !event.ctrlKey)) {
+                  event.preventDefault();
+                  pickItem(menuItems[Math.min(slashIndex, menuItems.length - 1)]);
+                  return;
+                }
+              }
+              if (menuShown && event.key === "Escape") {
+                event.preventDefault();
+                closeMenu();
+                return;
+              }
+              if (event.key === "ArrowUp" && !filled && value === "" && onRecall) {
+                event.preventDefault();
+                onRecall();
+                return;
+              }
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                if (canSend) onSend();
+              }
+            }}
+          />
+          {call && (
+            <div ref={painted} className="composer__painted" aria-hidden>
+              {call.before}
+              <span className="composer__call">{call.call}</span>
+              {call.after}
+              {/* Keeps the last line when it is empty. */}
+              {"\u200b"}
+            </div>
+          )}
+        </div>
         <div className="composer__bar">
           <div className="composer__options">
             <button
@@ -587,7 +730,7 @@ export function Composer({
             >
               <Paperclip size={14} aria-hidden />
             </button>
-            {config.ui.voice && (
+            {config.ui.voice && !REMOTE && (
               <MicButton
                 phase={dictation.phase}
                 onStart={() => void dictation.start()}

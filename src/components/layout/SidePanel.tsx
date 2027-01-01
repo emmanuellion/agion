@@ -8,6 +8,7 @@ import { told } from "../../lib/i18n";
 import { useSessionCost } from "../../hooks/useSessionCost";
 import { cn, formatDuration, formatNumber, formatTime, plural } from "../../lib/format";
 import type { SidePanelKind } from "./Topbar";
+import { PanelEdge } from "./PanelEdge";
 
 /** Figures of the conversation, shown above its actions. */
 export interface ConversationStats {
@@ -107,6 +108,7 @@ export function SidePanel({
 
   return (
     <aside className="panel" aria-label={TITLES[kind]}>
+      <PanelEdge kind="narrow" />
       <header className="panel__head">
         <h2>{TITLES[kind]}</h2>
         <button

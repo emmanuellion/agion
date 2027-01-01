@@ -32,7 +32,11 @@ fn the_first_request_and_the_context_survive_the_summary() {
     let mut session = Session::new(None);
     let mut first = user("OBJECTIF");
     first.set_context(Some("# Contexte actuel\n- Date : 2026-12-18"));
-    session.messages = vec![first, Message::assistant(Some("ok".into()), None, vec![]), user("suite")];
+    session.messages = vec![
+        first,
+        Message::assistant(Some("ok".into()), None, vec![]),
+        user("suite"),
+    ];
     session.compacted_summary = Some("fait".into());
     session.summary_through = 2;
     let sent = with_carried(carried(&session, 30_000).as_deref(), &session.messages[2..]);
@@ -57,13 +61,18 @@ async fn fake_model(status: &'static str, reply: &'static str) -> ChatClient {
                 request.extend_from_slice(&buffer[..read]);
                 let text = String::from_utf8_lossy(&request).to_string();
                 let Some((head, body)) = text.split_once("\r\n\r\n") else {
-                    if read == 0 { break; }
+                    if read == 0 {
+                        break;
+                    }
                     continue;
                 };
                 let length = head
                     .to_lowercase()
                     .lines()
-                    .find_map(|line| line.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                    .find_map(|line| {
+                        line.strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap())
+                    })
                     .unwrap_or(0);
                 if body.len() >= length || read == 0 {
                     break;
@@ -83,8 +92,12 @@ async fn fake_model(status: &'static str, reply: &'static str) -> ChatClient {
 fn long_session() -> Session {
     let mut session = Session::new(None);
     for index in 0..10 {
-        session.messages.push(user(&format!("u{index} {}", "x".repeat(600))));
-        session.messages.push(Message::assistant(Some("a".repeat(600)), None, vec![]));
+        session
+            .messages
+            .push(user(&format!("u{index} {}", "x".repeat(600))));
+        session
+            .messages
+            .push(Message::assistant(Some("a".repeat(600)), None, vec![]));
     }
     session
 }
@@ -96,7 +109,9 @@ fn long_results() -> Session {
     for index in 0..12 {
         let output = format!("début {index}\n{}\nfin {index}", "ligne\n".repeat(2_400));
         let result = json!({"ok": true, "result": {"exit_code": 0, "stdout": output}}).to_string();
-        session.messages.extend(called(&format!("c{index}"), &result));
+        session
+            .messages
+            .extend(called(&format!("c{index}"), &result));
     }
     session
 }
@@ -111,7 +126,20 @@ async fn old_results_are_shortened_before_anything_is_summarised() {
     let cfg = Config::default();
     macro_rules! prepare {
         ($folder:expr) => {
-            prepare(&client, &cfg, &mut session, "s", &[], 200_000, false, None, Path::new(""), $folder, &cancel).await
+            prepare(
+                &client,
+                &cfg,
+                &mut session,
+                "s",
+                &[],
+                200_000,
+                false,
+                None,
+                Path::new(""),
+                $folder,
+                &cancel,
+            )
+            .await
         };
     }
     assert!(!prepare!(None).shortened, "nowhere to keep them");
@@ -119,11 +147,19 @@ async fn old_results_are_shortened_before_anything_is_summarised() {
     assert!(prepared.shortened && prepared.summarized_messages == 0);
     let (old, last) = (&prepared.messages[3], prepared.messages.last().unwrap());
     let old = old["content"].as_str().unwrap().to_string();
-    assert!(old.contains("début 0") && old.contains("fin 0") && old.len() < 1_200, "{old}");
+    assert!(
+        old.contains("début 0") && old.contains("fin 0") && old.len() < 1_200,
+        "{old}"
+    );
     let path = old.rsplit("read_file : ").next().unwrap();
-    assert!(std::fs::read_to_string(path).unwrap().contains(&"ligne\n".repeat(2_400)));
+    assert!(std::fs::read_to_string(path)
+        .unwrap()
+        .contains(&"ligne\n".repeat(2_400)));
     assert!(last["content"].as_str().unwrap().len() > 14_000);
-    assert!(session.messages[2].content.as_ref().unwrap().len() > 14_000, "the conversation keeps them");
+    assert!(
+        session.messages[2].content.as_ref().unwrap().len() > 14_000,
+        "the conversation keeps them"
+    );
 
     // Nothing moves at the next steps: the cache of the service holds.
     let again = prepare!(Some(folder.path()));
@@ -132,7 +168,13 @@ async fn old_results_are_shortened_before_anything_is_summarised() {
 
     // Its copy is gone: whole again rather than lost.
     std::fs::remove_file(path).unwrap();
-    assert!(prepare!(Some(folder.path())).messages[3]["content"].as_str().unwrap().len() > 14_000);
+    assert!(
+        prepare!(Some(folder.path())).messages[3]["content"]
+            .as_str()
+            .unwrap()
+            .len()
+            > 14_000
+    );
 
     // An earlier message was edited: what comes next is not old.
     session.messages.truncate(3);
@@ -145,13 +187,22 @@ fn done(id: &str, name: &str, args: Value, result: Value) -> [Message; 2] {
     let call = crate::sessions::ToolCall::new(id.into(), name.into(), args.to_string());
     [
         Message::assistant(None, None, vec![call]),
-        Message::tool(id.into(), name.into(), json!({"ok": true, "result": result}).to_string()),
+        Message::tool(
+            id.into(),
+            name.into(),
+            json!({"ok": true, "result": result}).to_string(),
+        ),
     ]
 }
 
 fn read(id: &str, path: &str, (start, end): (u64, u64)) -> [Message; 2] {
     let content = format!("{path} {}", "ligne\n".repeat(400));
-    done(id, "read_file", json!({"path": path}), json!({"path": path, "content": content, "start_line": start, "end_line": end}))
+    done(
+        id,
+        "read_file",
+        json!({"path": path}),
+        json!({"path": path, "content": content, "start_line": start, "end_line": end}),
+    )
 }
 
 #[tokio::test]
@@ -166,45 +217,101 @@ async fn the_long_texts_of_old_calls_are_shortened_with_their_results() {
     for index in 0..12 {
         let path = format!("{index}.html");
         let args = json!({"path": path, "content": page(index)});
-        session.messages.extend(done(&index.to_string(), "write_file", args, json!({"path": path, "bytes": 1})));
+        session.messages.extend(done(
+            &index.to_string(),
+            "write_file",
+            args,
+            json!({"path": path, "bytes": 1}),
+        ));
     }
     // The texts of a list of edits, and those of a tool called through use_tool.
-    let edits = json!({"path": "0.html", "edits": [{"old_string": page(0), "new_string": "court"}]});
+    let edits =
+        json!({"path": "0.html", "edits": [{"old_string": page(0), "new_string": "court"}]});
     let edits = json!({"name": "edit_file", "arguments": edits});
-    let edited = done("e", "edit_file", edits, json!({"path": "0.html", "replacements": 1}));
+    let edited = done(
+        "e",
+        "edit_file",
+        edits,
+        json!({"path": "0.html", "replacements": 1}),
+    );
     session.messages.splice(3..3, edited);
     macro_rules! prepare {
         () => {
-            prepare(&client, &cfg, &mut session, "s", &[], 200_000, false, None, Path::new(""), Some(folder.path()), &cancel).await
+            prepare(
+                &client,
+                &cfg,
+                &mut session,
+                "s",
+                &[],
+                200_000,
+                false,
+                None,
+                Path::new(""),
+                Some(folder.path()),
+                &cancel,
+            )
+            .await
         };
     }
     let prepared = prepare!();
     assert!(prepared.shortened && prepared.summarized_messages == 0);
     let sent = |index: usize| -> Value {
-        let text = prepared.messages[index]["tool_calls"][0]["function"]["arguments"].as_str().unwrap();
+        let text = prepared.messages[index]["tool_calls"][0]["function"]["arguments"]
+            .as_str()
+            .unwrap();
         serde_json::from_str(text).expect("still JSON")
     };
     assert_eq!(sent(2)["path"], "0.html");
     let text = sent(2)["content"].as_str().unwrap().to_string();
-    assert!(text.starts_with("page 0") && text.chars().count() < 800, "{text}");
-    let path = text.rsplit("en entier dans ").next().unwrap().trim_end_matches(']');
-    assert!(std::fs::read_to_string(path).unwrap().contains(&page(0)), "readable as it was written");
+    assert!(
+        text.starts_with("page 0") && text.chars().count() < 800,
+        "{text}"
+    );
+    let path = text
+        .rsplit("en entier dans ")
+        .next()
+        .unwrap()
+        .trim_end_matches(']');
+    assert!(
+        std::fs::read_to_string(path).unwrap().contains(&page(0)),
+        "readable as it was written"
+    );
     let edit = &sent(4)["arguments"]["edits"][0];
-    assert!(edit["old_string"].as_str().unwrap().len() < 1_000 && edit["new_string"] == "court", "{edit}");
-    let last = &prepared.messages[prepared.messages.len() - 2]["tool_calls"][0]["function"]["arguments"];
-    assert!(last.as_str().unwrap().contains("fin 11"), "the latest call stays whole");
-    assert!(session.messages[1].tool_calls.as_ref().unwrap()[0].function.arguments.contains("fin 0"), "the conversation keeps it");
+    assert!(
+        edit["old_string"].as_str().unwrap().len() < 1_000 && edit["new_string"] == "court",
+        "{edit}"
+    );
+    let last =
+        &prepared.messages[prepared.messages.len() - 2]["tool_calls"][0]["function"]["arguments"];
+    assert!(
+        last.as_str().unwrap().contains("fin 11"),
+        "the latest call stays whole"
+    );
+    assert!(
+        session.messages[1].tool_calls.as_ref().unwrap()[0]
+            .function
+            .arguments
+            .contains("fin 0"),
+        "the conversation keeps it"
+    );
 
     // Written back as it is, that text is refused rather than put in a file.
     assert!(crate::sessions::holds_cut_text(&sent(2)) && crate::sessions::holds_cut_text(&sent(4)));
-    assert!(!crate::sessions::holds_cut_text(&json!({"content": page(0), "edits": [{"new_string": "… [{length} caractères en tout, coupé par Agion : {rest}]"}]})));
+    assert!(!crate::sessions::holds_cut_text(
+        &json!({"content": page(0), "edits": [{"new_string": "… [{length} caractères en tout, coupé par Agion : {rest}]"}]})
+    ));
 
     let again = prepare!();
     assert!(!again.shortened);
     assert_eq!(again.messages, prepared.messages);
     // Its copy is gone: whole again rather than lost.
     std::fs::remove_file(path).unwrap();
-    assert!(prepare!().messages[2]["tool_calls"][0]["function"]["arguments"].as_str().unwrap().contains("fin 0"));
+    assert!(
+        prepare!().messages[2]["tool_calls"][0]["function"]["arguments"]
+            .as_str()
+            .unwrap()
+            .contains("fin 0")
+    );
 }
 
 #[test]
@@ -212,19 +319,38 @@ fn a_read_goes_once_its_file_changed_or_was_read_again() {
     let folder = tempfile::tempdir().unwrap();
     let mut session = Session::new(None);
     session.messages.push(user("Corrige"));
-    let failed = Message::tool("f".into(), "edit_file".into(), json!({"ok": false, "error": "absent"}).to_string());
+    let failed = Message::tool(
+        "f".into(),
+        "edit_file".into(),
+        json!({"ok": false, "error": "absent"}).to_string(),
+    );
     for (index, group) in [
         read("changed", "a.rs", (1, 50)),
         read("partly", "b.rs", (1, 50)),
         read("again", "c.rs", (10, 20)),
         read("same", "d.rs", (1, 50)),
-        done("w", "write_file", json!({"path": "a.rs"}), json!({"path": "a.rs"})),
+        done(
+            "w",
+            "write_file",
+            json!({"path": "a.rs"}),
+            json!({"path": "a.rs"}),
+        ),
         read("b", "b.rs", (40, 90)),
         read("c", "c.rs", (1, 50)),
         [Message::assistant(None, None, vec![]), failed],
-        done("p", "apply_patch", json!({"patch": "…"}), json!({"cwd": ".", "files": ["e.rs", "f.rs"]})),
+        done(
+            "p",
+            "apply_patch",
+            json!({"patch": "…"}),
+            json!({"cwd": ".", "files": ["e.rs", "f.rs"]}),
+        ),
         read("late", "e.rs", (1, 50)),
-        done("d", "edit_file", json!({"path": "d.rs"}), json!({"path": "d.rs"})),
+        done(
+            "d",
+            "edit_file",
+            json!({"path": "d.rs"}),
+            json!({"path": "d.rs"}),
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -246,7 +372,10 @@ fn a_read_goes_once_its_file_changed_or_was_read_again() {
     // a.rs written, c.rs read again in whole, d.rs edited. Not b.rs, read again
     // in part only, nor e.rs, read after its change.
     assert_eq!(indices, [2, 6, 8], "{all:?}");
-    assert!(all[0].1.contains("a.rs") && all[0].1.contains("a changé"), "{all:?}");
+    assert!(
+        all[0].1.contains("a.rs") && all[0].1.contains("a changé"),
+        "{all:?}"
+    );
     assert!(all[1].1.contains("relues plus bas"), "{all:?}");
     // What comes after the last pass does not count: the cache would be lost.
     assert_eq!(sent(9), []);
@@ -286,7 +415,20 @@ async fn old_results_are_shortened_sooner_once_the_cache_has_expired() {
         }
         session.messages.push(user("Continue"));
         let cfg = profile(model, base_url);
-        let prepared = prepare(&client, &cfg, &mut session, "s", &[], 200_000, false, None, Path::new(""), Some(folder.path()), &cancel).await;
+        let prepared = prepare(
+            &client,
+            &cfg,
+            &mut session,
+            "s",
+            &[],
+            200_000,
+            false,
+            None,
+            Path::new(""),
+            Some(folder.path()),
+            &cancel,
+        )
+        .await;
         assert_eq!(prepared.shortened, expected, "{model} {base_url} {idle}");
         assert_eq!(prepared.summarized_messages, 0);
     }
@@ -294,17 +436,41 @@ async fn old_results_are_shortened_sooner_once_the_cache_has_expired() {
 
 #[tokio::test]
 async fn compaction_frees_enough_for_many_steps() {
-    let client = fake_model("200 OK", r#"{"choices":[{"message":{"content":"résumé"}}]}"#).await;
+    let client = fake_model(
+        "200 OK",
+        r#"{"choices":[{"message":{"content":"résumé"}}]}"#,
+    )
+    .await;
     let mut session = long_session();
     let cancel = AtomicBool::new(false);
-    let prepared = prepare(&client, &Config::default(), &mut session, "s", &[], 3000, false, None, std::path::Path::new(""), None, &cancel).await;
+    let prepared = prepare(
+        &client,
+        &Config::default(),
+        &mut session,
+        "s",
+        &[],
+        3000,
+        false,
+        None,
+        std::path::Path::new(""),
+        None,
+        &cancel,
+    )
+    .await;
     assert_eq!(session.compacted_summary.as_deref(), Some("résumé"));
     assert_eq!(prepared.summarized_messages, session.summary_through);
     // Well under the threshold: the next steps do not compact again.
-    assert!(prepared.tokens < 3000 * COMPACT_RATIO / 100 * 3 / 4, "{}", prepared.tokens);
+    assert!(
+        prepared.tokens < 3000 * COMPACT_RATIO / 100 * 3 / 4,
+        "{}",
+        prepared.tokens
+    );
     let system = prepared.messages[0]["content"].as_str().unwrap();
     assert_eq!(system, "s", "the system prompt must not change");
-    assert!(prepared.messages[1]["content"].as_str().unwrap().contains("u0"));
+    assert!(prepared.messages[1]["content"]
+        .as_str()
+        .unwrap()
+        .contains("u0"));
 }
 
 #[tokio::test]
@@ -313,9 +479,26 @@ async fn a_failed_summary_is_replaced_by_the_list_of_calls() {
     let mut session = long_session();
     session.messages.splice(1..1, called("a", "contenu"));
     let cancel = AtomicBool::new(false);
-    let prepared = prepare(&client, &Config::default(), &mut session, "s", &[], 3000, false, None, std::path::Path::new(""), None, &cancel).await;
+    let prepared = prepare(
+        &client,
+        &Config::default(),
+        &mut session,
+        "s",
+        &[],
+        3000,
+        false,
+        None,
+        std::path::Path::new(""),
+        None,
+        &cancel,
+    )
+    .await;
     assert!(prepared.summarized_messages > 0);
-    assert!(session.compacted_summary.as_deref().unwrap().contains("- read_file"));
+    assert!(session
+        .compacted_summary
+        .as_deref()
+        .unwrap()
+        .contains("- read_file"));
 }
 
 #[tokio::test]
@@ -329,22 +512,53 @@ async fn a_conversation_is_compacted_without_a_model_when_asked() {
     session.messages.push(user("OBJECTIF : corrige le panier"));
     session.messages.extend(read("r", "lu.rs", (1, 400)));
     session.messages.extend(read("r2", "panier.rs", (1, 400)));
-    session.messages.extend(done("w", "edit_file", json!({}), json!({"path": "panier.rs"})));
-    let [call, output] = done("t", "run_command", json!({}), json!({"exit_code": 101, "stdout": "raté"}));
-    session.messages.extend([call, output.with_meta(json!({"summary": "Exécuter « cargo test »"}))]);
+    session.messages.extend(done(
+        "w",
+        "edit_file",
+        json!({}),
+        json!({"path": "panier.rs"}),
+    ));
+    let [call, output] = done(
+        "t",
+        "run_command",
+        json!({}),
+        json!({"exit_code": 101, "stdout": "raté"}),
+    );
+    session.messages.extend([
+        call,
+        output.with_meta(json!({"summary": "Exécuter « cargo test »"})),
+    ]);
     let steps = json!({"items": [{"text": "Corriger", "status": "done"}, {"text": "Tester", "status": "in_progress"}]});
     let [call, plan] = done("p", "update_plan", json!({}), steps);
-    session.messages.extend([call, plan.with_meta(json!({"tool": "update_plan", "is_error": false}))]);
-    session.messages.push(Message::tool("f".into(), "fetch_url".into(), json!({"ok": false, "error": "page absente"}).to_string()));
-    session.messages.push(Message::assistant(Some("Le total oublie la remise.".into()), None, vec![]));
+    session.messages.extend([
+        call,
+        plan.with_meta(json!({"tool": "update_plan", "is_error": false})),
+    ]);
+    session.messages.push(Message::tool(
+        "f".into(),
+        "fetch_url".into(),
+        json!({"ok": false, "error": "page absente"}).to_string(),
+    ));
+    session.messages.push(Message::assistant(
+        Some("Le total oublie la remise.".into()),
+        None,
+        vec![],
+    ));
     for index in 0..4 {
         session.messages.push(user(&format!("suite {index}")));
-        session.messages.extend(called(&index.to_string(), &"x".repeat(12_000)));
+        session
+            .messages
+            .extend(called(&index.to_string(), &"x".repeat(12_000)));
     }
     let whole = session.clone();
 
-    let done = compact_with(None, &cfg, &mut session, &cancel, Some("remise de 12,5 %")).await.unwrap();
-    assert!(done.summarized_messages > 0 && done.after < done.before, "{done:?}");
+    let done = compact_with(None, &cfg, &mut session, &cancel, Some("remise de 12,5 %"))
+        .await
+        .unwrap();
+    assert!(
+        done.summarized_messages > 0 && done.after < done.before,
+        "{done:?}"
+    );
     let written = session.compacted_summary.clone().unwrap();
     for part in [
         "À garder en priorité : remise de 12,5 %",
@@ -357,20 +571,40 @@ async fn a_conversation_is_compacted_without_a_model_when_asked() {
     ] {
         assert!(written.contains(part), "{part} : {written}");
     }
-    assert!(carried(&session, 30_000).unwrap().contains("OBJECTIF : corrige le panier"));
+    assert!(carried(&session, 30_000)
+        .unwrap()
+        .contains("OBJECTIF : corrige le panier"));
 
     // Again later: one record of the whole, and what had to be kept stays.
     for index in 0..4 {
-        session.messages.extend(called(&format!("n{index}"), &"x".repeat(12_000)));
+        session
+            .messages
+            .extend(called(&format!("n{index}"), &"x".repeat(12_000)));
     }
     compact(&client, &cfg, &mut session, &cancel).await.unwrap();
     let again = session.compacted_summary.unwrap();
     assert_eq!(again.matches(RECORD).count(), 1, "{again}");
-    assert!(again.contains("remise de 12,5 %") && again.contains("panier.rs"), "{again}");
+    assert!(
+        again.contains("remise de 12,5 %") && again.contains("panier.rs"),
+        "{again}"
+    );
 
     // The same when the context is full in the middle of a run.
     let mut session = whole;
-    let prepared = prepare(&client, &cfg, &mut session, "s", &[], 12_000, false, None, Path::new(""), None, &cancel).await;
+    let prepared = prepare(
+        &client,
+        &cfg,
+        &mut session,
+        "s",
+        &[],
+        12_000,
+        false,
+        None,
+        Path::new(""),
+        None,
+        &cancel,
+    )
+    .await;
     assert!(prepared.summarized_messages > 0);
     assert!(session.compacted_summary.unwrap().contains(RECORD));
 }
@@ -382,31 +616,69 @@ async fn a_summary_cut_by_the_limit_is_completed() {
     let mut session = long_session();
     session.messages.splice(1..1, called("a", "contenu"));
     let cancel = AtomicBool::new(false);
-    prepare(&client, &Config::default(), &mut session, "s", &[], 3000, false, None, std::path::Path::new(""), None, &cancel).await;
+    prepare(
+        &client,
+        &Config::default(),
+        &mut session,
+        "s",
+        &[],
+        3000,
+        false,
+        None,
+        std::path::Path::new(""),
+        None,
+        &cancel,
+    )
+    .await;
     let summary = session.compacted_summary.unwrap();
     assert!(summary.starts_with("Objectif : tout lire.\n"), "{summary}");
-    assert!(summary.contains("- read_file") && !summary.contains("écr\n"), "{summary}");
+    assert!(
+        summary.contains("- read_file") && !summary.contains("écr\n"),
+        "{summary}"
+    );
     // A whole one is kept as it is.
     assert_eq!(checked(("court".into(), false), &[], 8_000), "court");
 }
 
 #[tokio::test]
 async fn a_compaction_asked_by_the_user_keeps_only_the_latest_exchanges() {
-    let client = fake_model("200 OK", r#"{"choices":[{"message":{"content":"résumé"}}]}"#).await;
+    let client = fake_model(
+        "200 OK",
+        r#"{"choices":[{"message":{"content":"résumé"}}]}"#,
+    )
+    .await;
     let cancel = AtomicBool::new(false);
     // Short enough: nothing is asked, nothing changes.
     let mut session = long_session();
-    let done = compact(&client, &Config::default(), &mut session, &cancel).await.unwrap();
-    assert_eq!((done.summarized_messages, done.before, session.summary_through), (0, done.after, 0));
+    let done = compact(&client, &Config::default(), &mut session, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            done.summarized_messages,
+            done.before,
+            session.summary_through
+        ),
+        (0, done.after, 0)
+    );
 
     for index in 0..5 {
-        session.messages.extend(called(&index.to_string(), &"x".repeat(30_000)));
+        session
+            .messages
+            .extend(called(&index.to_string(), &"x".repeat(30_000)));
     }
     // The answer alone would fit: the call before it is kept all the same.
-    session.messages.push(Message::assistant(Some("coupé".into()), None, vec![]));
+    session
+        .messages
+        .push(Message::assistant(Some("coupé".into()), None, vec![]));
     let length = session.messages.len();
-    let done = compact(&client, &Config::default(), &mut session, &cancel).await.unwrap();
-    assert_eq!((done.summarized_messages, session.summary_through), (length - 3, length - 3));
+    let done = compact(&client, &Config::default(), &mut session, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(
+        (done.summarized_messages, session.summary_through),
+        (length - 3, length - 3)
+    );
     assert_eq!(session.compacted_summary.as_deref(), Some("résumé"));
     assert!(done.after < done.before / 3, "{done:?}");
     // "Relancer" drops that answer, and the summary still holds.
@@ -414,7 +686,9 @@ async fn a_compaction_asked_by_the_user_keeps_only_the_latest_exchanges() {
     forget_stale_summary(&mut session);
     assert!(session.compacted_summary.is_some());
     // Asked again at once: nothing left to summarise.
-    let again = compact(&client, &Config::default(), &mut session, &cancel).await.unwrap();
+    let again = compact(&client, &Config::default(), &mut session, &cancel)
+        .await
+        .unwrap();
     assert_eq!(again.summarized_messages, 0);
 }
 
@@ -425,9 +699,14 @@ async fn a_refused_compaction_changes_nothing() {
     let mut session = long_session();
     session.messages.extend(called("a", &"x".repeat(30_000)));
     let cancel = AtomicBool::new(false);
-    let error = compact(&client, &Config::default(), &mut session, &cancel).await.unwrap_err();
+    let error = compact(&client, &Config::default(), &mut session, &cancel)
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("402"), "{error}");
-    assert_eq!((session.summary_through, session.compacted_summary), (0, None));
+    assert_eq!(
+        (session.summary_through, session.compacted_summary),
+        (0, None)
+    );
 }
 
 /// Asking again an early message leaves a summary that covers more than the history.
@@ -439,7 +718,20 @@ async fn a_summary_longer_than_the_history_is_forgotten() {
     session.summary_through = 6;
     session.messages.truncate(3);
     let cancel = AtomicBool::new(false);
-    let prepared = prepare(&client, &Config::default(), &mut session, "s", &[], 30_000, false, None, std::path::Path::new(""), None, &cancel).await;
+    let prepared = prepare(
+        &client,
+        &Config::default(),
+        &mut session,
+        "s",
+        &[],
+        30_000,
+        false,
+        None,
+        std::path::Path::new(""),
+        None,
+        &cancel,
+    )
+    .await;
     assert_eq!((session.summary_through, prepared.messages.len()), (0, 4));
 }
 
@@ -457,19 +749,41 @@ fn the_transcript_cuts_only_the_longest_messages_and_keeps_their_end() {
     assert_eq!(fair_share(&[10, 20, 30], 100), usize::MAX);
     assert_eq!(fair_share(&[10, 500, 600], 210), 100);
     let result = |text: String| Message::tool("1".into(), "read_file".into(), text);
-    let messages = [result(format!("{} montant : 40", "x".repeat(1_300))), result("montant : 77".into())];
+    let messages = [
+        result(format!("{} montant : 40", "x".repeat(1_300))),
+        result("montant : 77".into()),
+    ];
     let whole = transcript(None, &messages, 5_000);
-    assert!(whole.contains("montant : 40") && !whole.contains("[…]"), "{whole}");
+    assert!(
+        whole.contains("montant : 40") && !whole.contains("[…]"),
+        "{whole}"
+    );
     let cut = transcript(None, &messages, 600);
-    assert!(cut.contains("montant : 40") && cut.contains("montant : 77") && cut.contains("[…]"), "{cut}");
+    assert!(
+        cut.contains("montant : 40") && cut.contains("montant : 77") && cut.contains("[…]"),
+        "{cut}"
+    );
 }
 
 #[test]
 fn viewed_images_are_reserved_up_to_six() {
-    let image = |id: &str| Message::tool(id.into(), "view_image".into(), r#"{"ok":true,"result":{"image_id":"x.png"}}"#.into());
-    let failed = Message::tool("f".into(), "view_image".into(), r#"{"ok":false,"error":"introuvable"}"#.into());
+    let image = |id: &str| {
+        Message::tool(
+            id.into(),
+            "view_image".into(),
+            r#"{"ok":true,"result":{"image_id":"x.png"}}"#.into(),
+        )
+    };
+    let failed = Message::tool(
+        "f".into(),
+        "view_image".into(),
+        r#"{"ok":false,"error":"introuvable"}"#.into(),
+    );
     let mut history = vec![user("u"), image("1"), failed];
     assert_eq!(image_reserve(&history), crate::tools::image::IMAGE_TOKENS);
     history.extend((0..8).map(|index| image(&index.to_string())));
-    assert_eq!(image_reserve(&history), 6 * crate::tools::image::IMAGE_TOKENS);
+    assert_eq!(
+        image_reserve(&history),
+        6 * crate::tools::image::IMAGE_TOKENS
+    );
 }

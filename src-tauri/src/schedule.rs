@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{Emitter, Manager};
-use tauri_plugin_notification::NotificationExt;
+use tauri::Emitter;
+#[cfg(feature = "desktop")]
+use tauri::Manager;
 
 use crate::config::ScheduledTask;
 
@@ -55,7 +56,11 @@ impl LastRun {
         Self {
             at,
             session_id: outcome.as_ref().ok().cloned(),
-            state: if outcome.is_ok() { RunState::Running } else { RunState::Failed },
+            state: if outcome.is_ok() {
+                RunState::Running
+            } else {
+                RunState::Failed
+            },
             error: outcome.as_ref().err().cloned(),
         }
     }
@@ -75,10 +80,17 @@ pub fn load(data_dir: &Path) -> Runs {
 
 /// Files the last start of a task. With `known`, the tasks that no longer
 /// exist are forgotten. A run already filed is left as it is: it may be over.
-pub fn record(data_dir: &Path, id: &str, run: LastRun, known: Option<&[ScheduledTask]>) -> Result<(), String> {
+pub fn record(
+    data_dir: &Path,
+    id: &str,
+    run: LastRun,
+    known: Option<&[ScheduledTask]>,
+) -> Result<(), String> {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut runs = load(data_dir);
-    let filed = runs.get(id).is_some_and(|filed| filed.session_id.is_some() && filed.session_id == run.session_id);
+    let filed = runs
+        .get(id)
+        .is_some_and(|filed| filed.session_id.is_some() && filed.session_id == run.session_id);
     if !filed {
         runs.insert(id.to_string(), run);
     }
@@ -90,10 +102,17 @@ pub fn record(data_dir: &Path, id: &str, run: LastRun, known: Option<&[Scheduled
 
 /// Files how the run of a conversation ended, if a task started it. Once done,
 /// what the user goes on to ask there is no longer the task's.
-pub fn finish(data_dir: &Path, session_id: &str, state: RunState, error: Option<String>) -> Result<(), String> {
+pub fn finish(
+    data_dir: &Path,
+    session_id: &str,
+    state: RunState,
+    error: Option<String>,
+) -> Result<(), String> {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut runs = load(data_dir);
-    let filed = runs.values_mut().find(|run| run.session_id.as_deref() == Some(session_id));
+    let filed = runs
+        .values_mut()
+        .find(|run| run.session_id.as_deref() == Some(session_id));
     let Some(run) = filed.filter(|run| run.state != RunState::Done) else {
         return Ok(());
     };
@@ -126,13 +145,21 @@ pub fn next_due(task: &ScheduledTask, after: i64, zone: &TimeZone) -> Option<i64
         return Some(after + i64::from(task.hours.max(1)) * 3_600_000);
     }
     let time = parse_time(&task.time)?;
-    let mut date = jiff::Timestamp::from_millisecond(after).ok()?.to_zoned(zone.clone()).date();
+    let mut date = jiff::Timestamp::from_millisecond(after)
+        .ok()?
+        .to_zoned(zone.clone())
+        .date();
     // Eight days reach a task of one day a week, whatever the day `after` is.
     for _ in 0..8 {
         let weekday = date.weekday().to_monday_one_offset() as u8;
         if task.days.is_empty() || task.days.contains(&weekday) {
             // An hour the clocks skip that day is taken after the change.
-            let at = date.to_datetime(time).to_zoned(zone.clone()).ok()?.timestamp().as_millisecond();
+            let at = date
+                .to_datetime(time)
+                .to_zoned(zone.clone())
+                .ok()?
+                .timestamp()
+                .as_millisecond();
             if at > after {
                 return Some(at);
             }
@@ -157,20 +184,41 @@ pub fn is_due(task: &ScheduledTask, last: Option<i64>, now: i64, zone: &TimeZone
 /// nothing is caught up. The `since` the interface sends is never trusted.
 pub fn rebase(old: &[ScheduledTask], new: &mut [ScheduledTask], now: i64) {
     for task in new {
-        let kept = old.iter().find(|known| known.id == task.id).filter(|known| {
-            (known.enabled || !task.enabled)
-                && (&known.repeat, &known.time, &known.days, known.hours, &known.folder, &known.pattern)
-                    == (&task.repeat, &task.time, &task.days, task.hours, &task.folder, &task.pattern)
-        });
+        let kept = old
+            .iter()
+            .find(|known| known.id == task.id)
+            .filter(|known| {
+                (known.enabled || !task.enabled)
+                    && (
+                        &known.repeat,
+                        &known.time,
+                        &known.days,
+                        known.hours,
+                        &known.folder,
+                        &known.pattern,
+                    ) == (
+                        &task.repeat,
+                        &task.time,
+                        &task.days,
+                        task.hours,
+                        &task.folder,
+                        &task.pattern,
+                    )
+            });
         task.since = kept.map_or(now, |known| known.since);
     }
 }
 
 /// Whether Agion goes on without its window: the user asked for it, and a
-/// task waits for its time. Without such a task, closing the window quits.
+/// task waits for its time or a phone can ask for one. Else, closing the
+/// window quits.
 pub fn stays_alive(cfg: &crate::config::Config) -> bool {
     cfg.ui.keep_running
-        && cfg.scheduled_tasks.iter().any(|task| task.enabled && !task.prompt.trim().is_empty())
+        && (cfg.phone.enabled
+            || cfg
+                .scheduled_tasks
+                .iter()
+                .any(|task| task.enabled && !task.prompt.trim().is_empty()))
 }
 
 /// What a check asks of the app. Behind a trait: the rules of a check are
@@ -178,7 +226,7 @@ pub fn stays_alive(cfg: &crate::config::Config) -> bool {
 #[async_trait::async_trait]
 trait Launcher {
     /// Whether one more conversation can start generating right now.
-    async fn can_start(&self) -> bool;
+    async fn can_start(&self, task: &ScheduledTask) -> bool;
     /// Whether this conversation is still generating.
     async fn is_running(&self, session_id: &str) -> bool;
     /// Starts the task. Gives the id of its conversation.
@@ -188,14 +236,14 @@ trait Launcher {
 }
 
 struct AppLauncher {
-    app: tauri::AppHandle,
+    app: crate::AppHandle,
     state: crate::state::AppState,
 }
 
 #[async_trait::async_trait]
 impl Launcher for AppLauncher {
-    async fn can_start(&self) -> bool {
-        crate::commands::can_start_run(&self.state).await
+    async fn can_start(&self, task: &ScheduledTask) -> bool {
+        crate::commands::can_start_run(&self.state, task).await
     }
 
     async fn is_running(&self, session_id: &str) -> bool {
@@ -207,20 +255,33 @@ impl Launcher for AppLauncher {
     }
 
     fn failed(&self, task: &ScheduledTask, error: &str) {
-        let _ = self.app.emit("agion://task", json!({"name": task.name, "error": error}));
-        let title = if task.name.trim().is_empty() { "Tâche planifiée" } else { task.name.trim() };
+        let _ = self
+            .app
+            .emit("agion://task", json!({"name": task.name, "error": error}));
+        let title = if task.name.trim().is_empty() {
+            "Tâche planifiée"
+        } else {
+            task.name.trim()
+        };
         notify_unseen(&self.app, title, &format!("N'a pas pu démarrer : {error}"));
     }
 }
 
 /// A system notification for what nobody sees in a window put away.
-pub fn notify_unseen(app: &tauri::AppHandle, title: &str, body: &str) {
+#[cfg(feature = "desktop")]
+pub fn notify_unseen(app: &crate::AppHandle, title: &str, body: &str) {
     let seen = app.get_webview_window("main").is_some_and(|window| {
         window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false)
     });
     if !seen {
-        let _ = app.notification().builder().title(title).body(body).show();
+        crate::desktop::notify(app, title, body, None);
     }
+}
+
+/// A server has no screen: its journal keeps it, and an open interface shows it.
+#[cfg(not(feature = "desktop"))]
+pub fn notify_unseen(_: &crate::AppHandle, title: &str, body: &str) {
+    crate::note!("{title} : {body}");
 }
 
 /// One check: starts every task that is due at `now`. `started` holds the
@@ -236,7 +297,10 @@ async fn check(
 ) {
     let runs = load(data_dir);
     for task in tasks {
-        let last = runs.get(&task.id).map(|run| run.at).max(started.get(&task.id).copied());
+        let last = runs
+            .get(&task.id)
+            .map(|run| run.at)
+            .max(started.get(&task.id).copied());
         if !is_due(task, last, now, zone) {
             continue;
         }
@@ -244,9 +308,9 @@ async fn check(
             continue;
         }
         // Every place is taken, or the local model still loads: the task
-        // stays owed and is tried again at the next check.
-        if !launcher.can_start().await {
-            break;
+        // stays owed and is tried again at the next check. The next one may use another.
+        if !launcher.can_start(task).await {
+            continue;
         }
         let outcome = launcher.start(task).await;
         started.insert(task.id.clone(), now);
@@ -262,29 +326,53 @@ async fn still_running(launcher: &impl Launcher, runs: &Runs, task: &ScheduledTa
     }
 }
 
-fn file(launcher: &impl Launcher, data_dir: &Path, tasks: &[ScheduledTask], task: &ScheduledTask, outcome: &Result<String, String>, now: i64) {
+fn file(
+    launcher: &impl Launcher,
+    data_dir: &Path,
+    tasks: &[ScheduledTask],
+    task: &ScheduledTask,
+    outcome: &Result<String, String>,
+    now: i64,
+) {
     if let Err(error) = outcome {
         launcher.failed(task, error);
     }
     if let Err(error) = record(data_dir, &task.id, LastRun::new(now, outcome), Some(tasks)) {
-        eprintln!("agion: {error}");
+        crate::note!("{error}");
     }
 }
 
 /// The same for the tasks that wait for something to happen.
-async fn check_events(launcher: &impl Launcher, data_dir: &Path, tasks: &[ScheduledTask], triggers: &mut triggers::Triggers, now: i64) {
+async fn check_events(
+    launcher: &impl Launcher,
+    data_dir: &Path,
+    tasks: &[ScheduledTask],
+    triggers: &mut triggers::Triggers,
+    now: i64,
+) {
     let runs = load(data_dir);
-    for task in tasks.iter().filter(|task| triggers::is_event(task) && task.enabled && !task.prompt.trim().is_empty()) {
+    for task in tasks
+        .iter()
+        .filter(|task| triggers::is_event(task) && task.enabled && !task.prompt.trim().is_empty())
+    {
         let last = runs.get(&task.id);
         // A start that failed keeps its news for a later try.
-        let failed = last.is_some_and(|run| run.session_id.is_none() && (0..triggers::RETRY).contains(&(now - run.at)) && run.at >= task.since);
+        let failed = last.is_some_and(|run| {
+            run.session_id.is_none()
+                && (0..triggers::RETRY).contains(&(now - run.at))
+                && run.at >= task.since
+        });
         if failed || still_running(launcher, &runs, task).await {
             continue;
         }
         let own = || {
             let session = last.and_then(|run| run.session_id.as_deref());
             let changed = session.map(|session| crate::backup::changed_since(data_dir, session, 0));
-            changed.into_iter().flatten().map(|(_, path)| path).collect()
+            changed
+                .into_iter()
+                .flatten()
+                .map(|(_, path)| path)
+                .collect()
         };
         let events = match triggers.news(data_dir, task, own, now).await {
             triggers::Look::Nothing => continue,
@@ -294,7 +382,7 @@ async fn check_events(launcher: &impl Launcher, data_dir: &Path, tasks: &[Schedu
             }
             triggers::Look::News(events) => events,
         };
-        if !launcher.can_start().await {
+        if !launcher.can_start(task).await {
             triggers.again(task);
             continue;
         }
@@ -307,7 +395,7 @@ async fn check_events(launcher: &impl Launcher, data_dir: &Path, tasks: &[Schedu
 }
 
 /// Starts the tasks that are due, for as long as Agion runs.
-pub async fn watch(app: tauri::AppHandle, state: crate::state::AppState) {
+pub async fn watch(app: crate::AppHandle, state: crate::state::AppState) {
     let launcher = AppLauncher { app, state };
     let mut started: BTreeMap<String, i64> = BTreeMap::new();
     let mut triggers = triggers::Triggers::default();

@@ -16,8 +16,8 @@ use crate::llm::{ChatClient, ChatParams};
 use crate::sessions::Session;
 use crate::tools::hooks::Failure;
 
-/// What the reviewer answers when it has nothing to say.
-const NOTHING: &str = "RAS";
+use super::coverage::says_nothing;
+
 const PATIENCE: Duration = Duration::from_secs(300);
 /// In characters: a file, then all of them.
 const PER_FILE: usize = 16_000;
@@ -38,18 +38,40 @@ impl Reviewer {
     /// The reviewer of the settings, for the request this run answers.
     pub fn new(cfg: &Config, session: &Session) -> Option<Self> {
         cfg.agent.reviewer.as_ref()?;
-        let request = session.messages.iter().rev().find(|message| message.role == "user")?;
-        Some(Self { cfg: cfg.clone(), request: request.content.clone().unwrap_or_default() })
+        let request = session
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == "user")?;
+        Some(Self {
+            cfg: cfg.clone(),
+            request: request.content.clone().unwrap_or_default(),
+        })
     }
 
     /// Its remarks for the agent, or why it gave none. None when all is well.
-    pub async fn review(self, data_dir: &Path, session: &str, since: i64, files: &BTreeSet<PathBuf>) -> Option<Failure> {
+    pub async fn review(
+        self,
+        data_dir: &Path,
+        session: &str,
+        since: i64,
+        files: &BTreeSet<PathBuf>,
+    ) -> Option<Failure> {
         let changes = changes(data_dir, session, since, files);
         if changes.is_empty() {
             return None;
         }
-        let text = format!("# Demande\n\n{}\n\n# Changements\n\n{changes}", cut_middle(&self.request, PER_FILE));
-        let model = self.cfg.agent.reviewer.as_ref().map(|choice| choice.model.clone()).unwrap_or_default();
+        let text = format!(
+            "# Demande\n\n{}\n\n# Changements\n\n{changes}",
+            cut_middle(&self.request, PER_FILE)
+        );
+        let model = self
+            .cfg
+            .agent
+            .reviewer
+            .as_ref()
+            .map(|choice| choice.model.clone())
+            .unwrap_or_default();
         let answer = tokio::time::timeout(PATIENCE, self.ask(data_dir, session, &text))
             .await
             .unwrap_or_else(|_| Err("pas de réponse en cinq minutes".into()));
@@ -72,17 +94,29 @@ impl Reviewer {
 
     async fn ask(&self, data_dir: &Path, session: &str, text: &str) -> Result<String, String> {
         let mut cfg = self.cfg.clone();
-        let choice = self.cfg.agent.reviewer.as_ref().filter(|choice| !choice.is_local());
-        choice.ok_or("un model local ne peut pas relire")?.apply(&mut cfg)?;
+        let choice = self
+            .cfg
+            .agent
+            .reviewer
+            .as_ref()
+            .filter(|choice| !choice.is_local());
+        choice
+            .ok_or("un model local ne peut pas relire")?
+            .apply(&mut cfg)?;
         let profile = cfg.model.active().ok_or("sa connexion n'existe plus")?;
         if profile.program().is_some() {
             // Dropped with this future: the program stops with it.
             let cancel = AtomicBool::new(false);
-            return super::claude_code::ask_apart(profile, RULES, text, &cancel).await.map_err(|error| error.to_string());
+            return super::claude_code::ask_apart(profile, RULES, text, &cancel)
+                .await
+                .map_err(|error| error.to_string());
         }
         let client = ChatClient::for_profile(profile, reqwest::Client::new(), data_dir, session)?
             .with_log(CallLog::new(&cfg, data_dir, session, "subagent"));
-        let messages = [json!({"role": "system", "content": RULES}), json!({"role": "user", "content": text})];
+        let messages = [
+            json!({"role": "system", "content": RULES}),
+            json!({"role": "user", "content": text}),
+        ];
         let params = ChatParams {
             temperature: 0.2,
             top_p: 0.95,
@@ -91,17 +125,15 @@ impl Reviewer {
             reasoning_effort: cfg.agent.reasoning_effort.clone(),
             grammar: None,
         };
-        let (answer, _) = client.complete(&messages, &[], &params).await.map_err(|error| error.to_string())?;
+        let (answer, _) = client
+            .complete(&messages, &[], &params)
+            .await
+            .map_err(|error| error.to_string())?;
         match answer.trim() {
             "" => Err("réponse vide".into()),
             answer => Ok(answer.to_string()),
         }
     }
-}
-
-fn says_nothing(answer: &str) -> bool {
-    let answer = answer.trim().trim_matches(|c: char| !c.is_alphanumeric());
-    answer.eq_ignore_ascii_case(NOTHING)
 }
 
 /// What changed in each file since `since`: the passage before, then after.
@@ -118,20 +150,35 @@ fn changes(data_dir: &Path, session: &str, since: i64, files: &BTreeSet<PathBuf>
             false => Ok(String::new()),
         };
         // A picture, or a file that cannot be read: nothing to review in it.
-        let (Ok(before), Ok(after)) = (before, after) else { continue };
+        let (Ok(before), Ok(after)) = (before, after) else {
+            continue;
+        };
         if before == after {
             continue;
         }
         if told.len() > IN_ALL {
-            told.push_str(&format!("## {}\n\nModifié, non montré : trop de changements.\n\n", path.display()));
+            told.push_str(&format!(
+                "## {}\n\nModifié, non montré : trop de changements.\n\n",
+                path.display()
+            ));
             continue;
         }
         let (line, before, after) = passage(&before, &after);
-        let part = |text: String| if text.is_empty() { "(rien)".to_string() } else { cut_middle(&text, PER_FILE / 2) };
+        let part = |text: String| {
+            if text.is_empty() {
+                "(rien)".to_string()
+            } else {
+                cut_middle(&text, PER_FILE / 2)
+            }
+        };
         told.push_str(&format!(
             "## {} (ligne {line})\n\n<avant>\n{}\n</avant>\n<après>\n{}\n</après>\n\n",
             path.display(),
-            if was.is_some() { part(before) } else { "(inconnu : le fichier a pu exister, ne le crois pas nouveau)".into() },
+            if was.is_some() {
+                part(before)
+            } else {
+                "(inconnu : le fichier a pu exister, ne le crois pas nouveau)".into()
+            },
             part(after)
         ));
     }
@@ -146,9 +193,19 @@ fn passage(before: &str, after: &str) -> (usize, String, String) {
     let (old, new): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
     let shared = old.len().min(new.len());
     let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let end = old.iter().rev().zip(new.iter().rev()).take(shared - start).take_while(|(a, b)| a == b).count();
+    let end = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(shared - start)
+        .take_while(|(a, b)| a == b)
+        .count();
     let (start, end) = (start.saturating_sub(AROUND), end.saturating_sub(AROUND));
-    (start + 1, old[start..old.len() - end].join("\n"), new[start..new.len() - end].join("\n"))
+    (
+        start + 1,
+        old[start..old.len() - end].join("\n"),
+        new[start..new.len() - end].join("\n"),
+    )
 }
 
 #[cfg(test)]
@@ -162,11 +219,16 @@ mod tests {
         new[19] = "vingt".into();
         let (line, before, after) = passage(&old.join("\n"), &new.join("\n"));
         assert_eq!(line, 15);
-        assert!(before.starts_with("15\n") && before.ends_with("\n25") && before.contains("\n20\n"));
+        assert!(
+            before.starts_with("15\n") && before.ends_with("\n25") && before.contains("\n20\n")
+        );
         assert!(after.contains("\nvingt\n"));
         // Nothing before, a line repeated, then all removed: no overlap of the two ends.
         assert_eq!(passage("", "a\nb"), (1, String::new(), "a\nb".into()));
-        assert_eq!(passage("a\na", "a\na\na"), (1, "a\na".into(), "a\na\na".into()));
+        assert_eq!(
+            passage("a\na", "a\na\na"),
+            (1, "a\na".into(), "a\na\na".into())
+        );
         assert_eq!(passage("a", ""), (1, "a".into(), String::new()));
     }
 

@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
+import { REMOTE } from "../../lib/host";
 import { api, errorMessage } from "../../lib/api";
 import { told } from "../../lib/i18n";
 import { formatBytes, MAC } from "../../lib/format";
 import type { VoiceStatus } from "../../lib/types";
 import { localVoices, onVoices, speak, stopSpeaking, useSpeaking } from "../../lib/speech";
+import { openSystemPage, SYSTEM_PAGES } from "../../lib/voiceNeeds";
+import { Select } from "../ui/Select";
 import { Field, Section, Toggle, type TabProps } from "./fields";
 
 const LANGUAGES: Array<{ id: string; label: string }> = [
@@ -31,6 +34,8 @@ function describe(
         text: `${status.model} · ${DEVICES[status.device ?? ""] ?? "processeur"} · prêt`,
         tone: "ok",
       };
+    case "idle":
+      return { text: `${status.model} · installé, se charge quand tu dictes`, tone: "ok" };
     case "loading":
       return { text: `Chargement de ${status.model}…`, tone: "wait" };
     case "downloading":
@@ -55,7 +60,7 @@ function describe(
       };
     default:
       return wanted
-        ? { text: "Désactivé. Enregistre pour démarrer le moteur.", tone: "wait" }
+        ? { text: "Désactivé. Enregistre pour activer la dictée.", tone: "wait" }
         : { text: "Désactivé.", tone: "wait" };
   }
 }
@@ -89,40 +94,38 @@ function Reading({ draft, update }: Pick<TabProps, "draft" | "update">) {
         label="Voix"
         hint="Un texte dans une autre langue que celle de la voix choisie est lu par une voix de sa langue."
       >
-        <select
+        <Select
           value={speech_voice}
-          onChange={(event) => change({ speech_voice: event.target.value })}
-        >
-          <option value="">Automatique</option>
-          {speech_voice && !voices.some((voice) => voice.voiceURI === speech_voice) && (
-            <option value={speech_voice}>Voix introuvable sur cet ordinateur</option>
-          )}
-          {voices
-            .filter((voice) => /^(fr|en)/i.test(voice.lang))
-            .sort((a, b) => a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name))
-            .map((voice) => (
-              <option key={voice.voiceURI} value={voice.voiceURI}>
-                {voice.name}, {languages.of(voice.lang.replace("_", "-"))}
-              </option>
-            ))}
-        </select>
+          onChange={(voice) => change({ speech_voice: voice })}
+          options={[
+            { id: "", label: "Automatique" },
+            ...(speech_voice && !voices.some((voice) => voice.voiceURI === speech_voice)
+              ? [{ id: speech_voice, label: "Voix introuvable sur cet ordinateur" }]
+              : []),
+            ...voices
+              .filter((voice) => /^(fr|en)/i.test(voice.lang))
+              .sort((a, b) => a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name))
+              .map((voice) => ({
+                id: voice.voiceURI,
+                label: voice.name,
+                group: languages.of(voice.lang.replace("_", "-")),
+              })),
+          ]}
+        />
       </Field>
       <Field label="Vitesse de lecture">
-        <select
+        <Select
           value={speech_rate}
-          onChange={(event) => change({ speech_rate: Number(event.target.value) })}
-        >
-          {!SPEEDS.some(({ rate }) => rate === speech_rate) && (
-            <option value={speech_rate}>{speech_rate.toLocaleString("fr-FR")}</option>
-          )}
-          {SPEEDS.map(({ rate, label }) => (
-            <option key={rate} value={rate}>
-              {label}
-            </option>
-          ))}
-        </select>
+          onChange={(rate) => change({ speech_rate: rate })}
+          options={[
+            ...(SPEEDS.some(({ rate }) => rate === speech_rate)
+              ? []
+              : [{ id: speech_rate, label: speech_rate.toLocaleString("fr-FR") }]),
+            ...SPEEDS.map(({ rate, label }) => ({ id: rate, label })),
+          ]}
+        />
       </Field>
-      <div>
+      <div className="row">
         <button
           type="button"
           className="button"
@@ -137,18 +140,43 @@ function Reading({ draft, update }: Pick<TabProps, "draft" | "update">) {
         >
           {reading ? "Arrêter l'exemple" : "Écouter un exemple"}
         </button>
+        {!REMOTE && SYSTEM_PAGES.voices && (
+          <button
+            type="button"
+            className="button"
+            onClick={() => openSystemPage(SYSTEM_PAGES.voices!)}
+          >
+            Ouvrir les voix du système
+          </button>
+        )}
       </div>
       {problem && (
         <p className="form-error" role="alert">
           {problem}. Ajoute une voix dans les réglages du système.
         </p>
       )}
+      {MAC && (
+        <p className="hint">
+          Pour ajouter une voix : Réglages Système, Accessibilité, la partie sur la lecture du
+          contenu, puis la liste des voix du système.
+        </p>
+      )}
     </Section>
   );
 }
 
-/** Dictation: the microphone's voice becomes text, with Whisper kept loaded. */
-export function VoiceTab({ draft, update }: TabProps) {
+/** On a server, no dictation: its engine needs the graphics chip of a computer. */
+export function VoiceTab(props: TabProps) {
+  return (
+    <>
+      {!REMOTE && <Dictation {...props} />}
+      <Reading draft={props.draft} update={props.update} />
+    </>
+  );
+}
+
+/** Dictation: the microphone's voice becomes text, with Whisper. */
+function Dictation({ draft, update }: TabProps) {
   const [status, setStatus] = useState<VoiceStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const on = draft.ui.voice;
@@ -195,28 +223,20 @@ export function VoiceTab({ draft, update }: TabProps) {
           checked={on}
           onChange={(voice) => update((config) => ({ ...config, ui: { ...config.ui, voice } }))}
           label="Dicter à la voix"
-          description={`Le moteur reste chargé pendant qu'Agion tourne, pour répondre dès que tu arrêtes de parler. Il occupe ${mac ? "environ 750 Mo de mémoire" : "la carte graphique"} même quand tu ne dictes pas.`}
+          description={`Le moteur se charge quand tu commences à dicter, et occupe alors ${mac ? "environ 750 Mo de mémoire" : "la carte graphique"}. Après 10 minutes sans dictée, il se décharge.`}
         />
         <Field
           label="Langue"
           hint="Celle que tu parles. La détection automatique hésite sur les phrases courtes."
         >
-          <select
+          <Select
             value={draft.ui.voice_language}
             disabled={!on}
-            onChange={(event) =>
-              update((config) => ({
-                ...config,
-                ui: { ...config.ui, voice_language: event.target.value },
-              }))
+            options={LANGUAGES}
+            onChange={(voice_language) =>
+              update((config) => ({ ...config, ui: { ...config.ui, voice_language } }))
             }
-          >
-            {LANGUAGES.map((language) => (
-              <option key={language.id} value={language.id}>
-                {language.label}
-              </option>
-            ))}
-          </select>
+          />
         </Field>
       </Section>
       <Section
@@ -227,9 +247,38 @@ export function VoiceTab({ draft, update }: TabProps) {
             : "Whisper large-v3, le même que Swarm, sur la carte graphique."
         }
       >
-        <p className={`voice-state is-${state.tone}`} role="status">
-          {state.text}
-        </p>
+        <div className="action">
+          <p className={`voice-state is-${state.tone}`} role="status">
+            {state.text}
+          </p>
+          {status && mac && status.state === "missing" && (
+            <button
+              type="button"
+              className="button"
+              onClick={() => void act(api.voiceInstall, "downloading")}
+            >
+              Télécharger le model
+            </button>
+          )}
+          {status && mac && status.state === "downloading" && (
+            <button
+              type="button"
+              className="button"
+              onClick={() => void act(api.voiceRemove, "missing")}
+            >
+              Annuler le téléchargement
+            </button>
+          )}
+          {status && mac && ["idle", "ready", "error"].includes(status.state) && (
+            <button
+              type="button"
+              className="button"
+              onClick={() => void act(api.voiceRemove, "missing")}
+            >
+              Supprimer le model
+            </button>
+          )}
+        </div>
         {status?.state === "downloading" && (
           <progress
             className="meaning-progress"
@@ -243,44 +292,33 @@ export function VoiceTab({ draft, update }: TabProps) {
             {told(status.error)}
           </p>
         )}
-        {status?.state === "ready" && status.source && !mac && (
+        {(status?.state === "ready" || status?.state === "idle") && status.source && !mac && (
           <p className="hint">
             Installation trouvée : {status.source === "Swarm" ? "celle de Swarm" : "celle d'Agion"}.
           </p>
         )}
-        {status && mac && (
-          <div>
-            {status.state === "missing" && (
-              <button
-                type="button"
-                className="button"
-                onClick={() => void act(api.voiceInstall, "downloading")}
-              >
-                Télécharger le model
-              </button>
-            )}
-            {status.state === "downloading" && (
-              <button
-                type="button"
-                className="button"
-                onClick={() => void act(api.voiceRemove, "missing")}
-              >
-                Annuler le téléchargement
-              </button>
-            )}
-            {(status.state === "ready" || status.state === "error") && (
-              <button
-                type="button"
-                className="button"
-                onClick={() => void act(api.voiceRemove, "missing")}
-              >
-                Supprimer le model
-              </button>
-            )}
-          </div>
-        )}
       </Section>
-      <Reading draft={draft} update={update} />
+      <Section
+        title="Microphone"
+        description="Le système de l'ordinateur doit autoriser Agion à l'écouter. Il le demande à la première dictée."
+      >
+        <div className="action">
+          <p className="action__text">
+            {MAC
+              ? "Si tu as refusé : Réglages Système, Confidentialité et sécurité, Microphone, puis active Agion. S'il est déjà activé, désactive-le et réactive-le : macOS peut l'oublier après une mise à jour. Relance ensuite Agion."
+              : "Si la dictée est bloquée, autorise le microphone pour les applications de bureau dans les réglages de confidentialité du système."}
+          </p>
+          {SYSTEM_PAGES.microphone && (
+            <button
+              type="button"
+              className="button"
+              onClick={() => openSystemPage(SYSTEM_PAGES.microphone!)}
+            >
+              Ouvrir l'autorisation du microphone
+            </button>
+          )}
+        </div>
+      </Section>
     </>
   );
 }

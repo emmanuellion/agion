@@ -1,16 +1,18 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { AgentStatus, ApiProbe, Config, LocalAgent } from "../../lib/types";
 import type { Program } from "../../lib/models";
 import { api } from "../../lib/api";
+import { choicesOf, choose } from "../../lib/testSelect";
 import { ModelsTab } from "./ModelsTab";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("../../lib/api", () => ({
   api: {
     testApiConnection: vi.fn(),
+    testApiModel: vi.fn(),
     localAgents: vi.fn(async (): Promise<LocalAgent[]> => []),
     agentStatus: vi.fn(async (): Promise<AgentStatus | null> => null),
     pickFolder: vi.fn(async () => null),
@@ -272,7 +274,7 @@ test("a service that asks for a header gets it, on a new connection and on an ol
   render(<Connected profile={{}} seen={seen} />);
   openPage();
   expect(screen.queryByLabelText(/En-têtes HTTP/)).toBeNull();
-  fireEvent.change(screen.getByLabelText("Service"), { target: { value: "xAI (Grok)" } });
+  choose(screen.getByLabelText("Service"), "xAI (Grok)");
   expect(seen).toHaveBeenLastCalledWith({ "x-grok-conv-id": "{conversation}" });
   cleanup();
 
@@ -295,14 +297,14 @@ test("an address with a part of the user's own is asked for, and still known onc
   const seen = vi.fn();
   render(<Connected profile={{}} seen={seen} />);
   openPage();
-  fireEvent.change(screen.getByLabelText("Service"), { target: { value: "Azure OpenAI" } });
+  choose(screen.getByLabelText("Service"), "Azure OpenAI");
   const check = () => screen.getByRole<HTMLButtonElement>("button", { name: /Vérifier/ });
   expect(check().disabled).toBe(true);
   fireEvent.change(screen.getByLabelText(/Adresse de l'API/), {
     target: { value: "https://essai.openai.azure.com/openai/v1" },
   });
   expect(check().disabled).toBe(false);
-  expect(screen.getByLabelText<HTMLSelectElement>("Service").value).toBe("Azure OpenAI");
+  expect(screen.getByLabelText("Service").textContent).toBe("Azure OpenAI");
   expect(seen).toHaveBeenLastCalledWith({ "api-key": "{key}" });
 });
 
@@ -332,10 +334,10 @@ test("a provider brings all of its models, and a switch only says what the sub-a
   }
   render(<Stateful />);
   fireEvent.click(screen.getByRole("button", { name: "Ajouter un provider" }));
-  const services = screen.getByLabelText<HTMLSelectElement>("Provider");
+  const services = screen.getByLabelText("Provider");
   // The API of a single maker has its place in the other list.
-  expect([...services.options].map((option) => option.value)).not.toContain("DeepSeek");
-  fireEvent.change(services, { target: { value: "CommandCode" } });
+  expect(choicesOf(services)).not.toContain("DeepSeek");
+  choose(services, "CommandCode");
   const allow = await screen.findByRole<HTMLInputElement>("switch", { name: /^voit / });
   const provider = () => config.model.profiles[1];
   // Usable at once, with the first of the list, and nothing to pick.
@@ -381,6 +383,40 @@ test("a provider whose list cannot be read says so, and still takes a model by n
   expect(screen.getByRole("button", { name: "Retirer a/b" })).toBeTruthy();
 });
 
+test("a provider is tested by having its model answer, and its list is read again on demand", async () => {
+  const list = (...models: string[]) =>
+    ({ models, context_windows: {}, text_only: [], messages_only: [] }) as unknown as ApiProbe;
+  vi.mocked(api.testApiConnection).mockResolvedValue(list("a/b"));
+  vi.mocked(api.testApiModel).mockRejectedValueOnce("clé refusée").mockResolvedValueOnce(420);
+  const profile = { base_url: "https://openrouter.ai/api/v1", model: "a/b", models: [] };
+  render(<Connected profile={profile} seen={vi.fn()} />);
+  openPage();
+  await screen.findByText("Models disponibles : 1");
+
+  // The list is readable, the key is not good: the test says so.
+  const check = () => screen.getByRole("button", { name: "Tester la connexion" });
+  fireEvent.click(check());
+  expect(await screen.findByText("clé refusée")).toBeTruthy();
+  fireEvent.click(check());
+  expect(await screen.findByText("Connexion réussie : a/b a répondu en 420 ms.")).toBeTruthy();
+  expect(screen.queryByText("clé refusée")).toBeNull();
+
+  const refresh = () =>
+    fireEvent.click(screen.getByRole("button", { name: "Rafraîchir la liste" }));
+  vi.mocked(api.testApiConnection).mockResolvedValue(list("a/b", "c/d"));
+  refresh();
+  // The old list stays meanwhile.
+  expect(screen.getByRole("switch", { name: /^a\/b / })).toBeTruthy();
+  expect(await screen.findByRole("switch", { name: /^c\/d / })).toBeTruthy();
+  expect(api.testApiConnection).toHaveBeenLastCalledWith(expect.anything(), true);
+
+  // A failure is told, and loses nothing.
+  vi.mocked(api.testApiConnection).mockRejectedValue("503");
+  refresh();
+  expect(await screen.findByText("Liste illisible : 503")).toBeTruthy();
+  expect(screen.getByRole("switch", { name: /^c\/d / })).toBeTruthy();
+});
+
 const agent = (program: Program, accounts: AgentStatus[]): LocalAgent => ({
   program,
   accounts,
@@ -417,9 +453,9 @@ test("proposes each account of Claude Code, and connects them side by side", asy
   const saved = providersPage();
   fireEvent.click(await screen.findByRole("button", { name: "Utiliser Claude Code" }));
   // Its page opens, with the models of the account and no key to fill.
-  const model = await screen.findByLabelText<HTMLSelectElement>(/Model/);
-  await screen.findByRole("option", { name: "sonnet" });
-  expect(model.value).toBe("opus");
+  const model = await screen.findByLabelText(/Model/);
+  await waitFor(() => expect(choicesOf(model)).toContain("sonnet"));
+  expect(model.textContent).toBe("opus");
   expect(screen.queryByLabelText(/API key/)).toBeNull();
   fireEvent.change(screen.getByLabelText(/^Nom/), { target: { value: "Claude Pro" } });
 
@@ -491,7 +527,7 @@ test("connects the other agents of the computer, each beside its own accounts", 
   fireEvent.click(screen.getByRole("button", { name: "Tous les providers" }));
   const target = await screen.findByLabelText("Agent de ce dossier");
   expect(screen.queryByRole("button", { name: "Utiliser Codex" })).toBeNull();
-  fireEvent.change(target, { target: { value: "codex" } });
+  choose(target, "Codex");
   fireEvent.change(screen.getByPlaceholderText("~/.codex-perso"), { target: { value: "/x" } });
   vi.mocked(api.agentStatus).mockResolvedValue({ ...plus, config_dir: "/x" });
   fireEvent.click(screen.getByRole("button", { name: "Connecter" }));

@@ -12,7 +12,12 @@ use crate::state::AppState;
 
 pub(super) async fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
     // The hooks of the repository are not run by a click in Agion.
-    let mut all = vec!["-c", "core.hooksPath=/dev/null", "-c", "core.longpaths=true"];
+    let mut all = vec![
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.longpaths=true",
+    ];
     all.extend(args);
     program("git", folder, &all, None, 180).await
 }
@@ -31,21 +36,43 @@ pub(super) async fn start(state: &AppState, id: &str, throwaway: bool) -> Result
     if !throwaway && state.config.read().await.agent.sandbox_enabled {
         return Err("Une copie git ne marche pas avec le sandbox : l'agent ne pourrait pas y faire de commit.".into());
     }
-    let own = state.sessions.read().await.get(id).cloned().ok_or("session introuvable")?;
+    let own = state
+        .sessions
+        .read()
+        .await
+        .get(id)
+        .cloned()
+        .ok_or("session introuvable")?;
     if own.worktree.is_some() {
         return Err("Cette conversation a déjà sa copie.".into());
     }
     let folder = workspace_of(state, Some(id)).await;
-    let root = git(&folder, &["rev-parse", "--show-toplevel"]).await.map_err(|_| "Ce dossier n'est pas un dépôt git.")?;
+    let root = git(&folder, &["rev-parse", "--show-toplevel"])
+        .await
+        .map_err(|_| "Ce dossier n'est pas un dépôt git.")?;
     let root = Path::new(root.trim()).to_path_buf();
-    git(&root, &["rev-parse", "--verify", "HEAD"]).await.map_err(|_| "Ce dépôt n'a encore aucun commit.")?;
+    git(&root, &["rev-parse", "--verify", "HEAD"])
+        .await
+        .map_err(|_| "Ce dépôt n'a encore aucun commit.")?;
     // The conversation may work in a subfolder of the repository.
     let inside = git(&folder, &["rev-parse", "--show-prefix"]).await?;
 
-    let short: String = uuid::Uuid::new_v4().simple().to_string().chars().take(8).collect();
+    let short: String = uuid::Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(8)
+        .collect();
     let branch = format!("agion/{short}");
-    let name = root.file_name().map_or("projet".into(), |name| name.to_string_lossy().to_string());
-    let path = state.paths.data_dir.join("worktrees").join(&short).join(name);
+    let name = root
+        .file_name()
+        .map_or("projet".into(), |name| name.to_string_lossy().to_string());
+    let path = state
+        .paths
+        .data_dir
+        .join("worktrees")
+        .join(&short)
+        .join(name);
     let shown = path.to_string_lossy().to_string();
     git(&root, &["worktree", "add", "-b", &branch, &shown, "HEAD"]).await?;
 
@@ -81,8 +108,16 @@ pub async fn leave_worktree(state: State<'_, AppState>, id: String) -> Result<Se
 }
 
 pub(super) async fn leave(state: &AppState, id: &str) -> Result<Session, String> {
-    let own = state.sessions.read().await.get(id).cloned().ok_or("session introuvable")?;
-    let Some(worktree) = own.worktree else { return Err("Cette conversation n'a pas de copie.".into()) };
+    let own = state
+        .sessions
+        .read()
+        .await
+        .get(id)
+        .cloned()
+        .ok_or("session introuvable")?;
+    let Some(worktree) = own.worktree else {
+        return Err("Cette conversation n'a pas de copie.".into());
+    };
     // Windows does not remove the folder a terminal is in.
     crate::terminal::close(id);
     if Path::new(&worktree.path).exists() {
@@ -124,7 +159,15 @@ mod tests {
         for args in [
             &["init", "-q"][..],
             &["add", "."],
-            &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "un"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "un",
+            ],
         ] {
             git(&repo, args).await.unwrap();
         }
@@ -137,8 +180,14 @@ mod tests {
         let copy = start(&state, &session.id, false).await.unwrap();
         let work = copy.workspace.clone().unwrap();
         let tree = copy.worktree.clone().unwrap();
-        assert!(Path::new(&work).ends_with("projet/app") && Path::new(&work).join("a.txt").is_file());
-        assert_eq!(copy.summary().workspace, origin, "the list shows the project, not its copy");
+        assert!(
+            Path::new(&work).ends_with("projet/app") && Path::new(&work).join("a.txt").is_file()
+        );
+        assert_eq!(
+            copy.summary().workspace,
+            origin,
+            "the list shows the project, not its copy"
+        );
         assert!(start(&state, &session.id, false).await.is_err());
 
         std::fs::write(Path::new(&work).join("b.txt"), "deux").unwrap();
@@ -150,6 +199,11 @@ mod tests {
         let back = leave(&state, &session.id).await.unwrap();
         assert_eq!((back.workspace, back.worktree.is_none()), (origin, true));
         assert!(!Path::new(&tree.path).exists());
-        assert!(git(&repo, &["rev-parse", "--verify", &tree.branch]).await.is_ok(), "the branch stays");
+        assert!(
+            git(&repo, &["rev-parse", "--verify", &tree.branch])
+                .await
+                .is_ok(),
+            "the branch stays"
+        );
     }
 }

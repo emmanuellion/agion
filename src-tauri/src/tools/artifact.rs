@@ -90,7 +90,10 @@ mod tests {
     use super::*;
 
     fn ctx(dir: &std::path::Path) -> ToolContext {
-        ToolContext { python_enabled: true, ..crate::tools::test_context(dir) }
+        ToolContext {
+            python_enabled: true,
+            ..crate::tools::test_context(dir)
+        }
     }
 
     #[tokio::test]

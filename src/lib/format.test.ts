@@ -14,6 +14,7 @@ import {
   prettyJson,
   riskLabel,
   shortcut,
+  skillCall,
 } from "./format";
 
 /** Non-breaking spaces of French numbers, as plain spaces. */
@@ -140,4 +141,37 @@ test("a shortcut is written the way of the platform", async () => {
   vi.resetModules();
   const onMac = await import("./format");
   expect(onMac.shortcut("N")).toBe("⌘N");
+});
+
+test("a message calls the first enabled skill it names after a slash", () => {
+  const skills = [
+    { id: "skill-myatotug", name: "Build and replace" },
+    { id: "maths:somme", name: "somme" },
+    { id: "plan-2", name: "plan" },
+  ];
+  expect(skillCall(" /build-and-replace vite", skills)).toEqual({
+    before: " ",
+    call: "/build-and-replace",
+    after: " vite",
+  });
+  expect(skillCall("/Maths:Somme\n1 2", skills)?.call).toBe("/Maths:Somme");
+  expect(skillCall("/somme", skills)?.call).toBe("/somme");
+  expect(skillCall("Lis /tmp/a puis\nfais /somme, et /plan-2", skills)).toEqual({
+    before: "Lis /tmp/a puis\nfais ",
+    call: "/somme",
+    after: ", et /plan-2",
+  });
+  expect(skillCall("/plan fais /somme", skills)?.call).toBe("/somme");
+  for (const text of [
+    "",
+    "/",
+    "/build-and",
+    "/inconnu",
+    "/plan range",
+    "et/somme",
+    "`/somme`",
+    "/somme/a.md",
+    "/compact garde /somme",
+  ])
+    expect(skillCall(text, skills)).toBeNull();
 });

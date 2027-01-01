@@ -28,6 +28,10 @@
   align-self: center;
 }
 
+.thread__again {
+  align-self: start;
+}
+
 .turn {
   min-width: 0;
   font-size: var(--text-m);
@@ -55,6 +59,19 @@
   white-space: pre-wrap;
 }
 
+.bubble__call {
+  color: var(--accent);
+}
+
+.turn__skill {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
 .turn__actions {
   display: flex;
   gap: var(--s1);
@@ -69,7 +86,7 @@
   opacity: 1;
 }
 
-/* What an answer rests on: quiet when it holds, told apart by its icon and words too. */
+/* What the journal does not show of an answer. Nothing when it shows it all. */
 .proofs {
   display: grid;
   gap: var(--s1);
@@ -89,10 +106,6 @@
 .proofs__line svg {
   flex: none;
   margin-top: 0.2em;
-  color: var(--ok);
-}
-
-.proofs__line.is-doubt svg {
   color: var(--warn);
 }
 
@@ -196,6 +209,58 @@
   opacity: 1;
   pointer-events: auto;
   transform: translate(-50%, 0);
+}
+
+.turn__time {
+  align-self: center;
+  padding: 0 var(--s2);
+  color: var(--text-3);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ----- Search in the conversation: over the text, which it must not push */
+
+.find {
+  position: sticky;
+  top: var(--s2);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: min(400px, calc(100% - 2 * var(--s4)));
+  height: 40px;
+  margin: 0 var(--s4) -40px auto;
+  padding: 0 var(--s1) 0 var(--s2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-l);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow);
+}
+
+.find input {
+  flex: 1;
+  border-color: transparent;
+  background: none;
+}
+
+.find__count {
+  flex: none;
+  padding: 0 var(--s1);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+::highlight(agion-find) {
+  background-color: var(--accent-soft);
+  color: var(--text);
+}
+
+::highlight(agion-find-current) {
+  background-color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* ----- Empty conversation: greeting, composer and starters centred together */

@@ -87,15 +87,24 @@ fn read(answer: &str, messages: &[Message], changes: &[(i64, String)]) -> Vec<Pr
     }
     let runs = runs::of(messages);
     let admitted = claims::admits(answer);
-    let proofs = claims.into_iter().filter_map(|claim| prove(claim, &runs, changes));
+    let proofs = claims
+        .into_iter()
+        .filter_map(|claim| prove(claim, &runs, changes));
     proofs.map(|proof| Proof { admitted, ..proof }).collect()
 }
 
 fn prove(claim: Claim, runs: &[Run], changes: &[(i64, String)]) -> Option<Proof> {
     let kind = claim.kind;
     let since = |run: &Run| changed_after(run, runs, changes);
-    let own: Vec<&Run> = runs.iter().filter(|run| run.kinds.contains(&kind)).collect();
-    let fresh: Vec<&Run> = own.iter().copied().filter(|run| since(run).is_empty()).collect();
+    let own: Vec<&Run> = runs
+        .iter()
+        .filter(|run| run.kinds.contains(&kind))
+        .collect();
+    let fresh: Vec<&Run> = own
+        .iter()
+        .copied()
+        .filter(|run| since(run).is_empty())
+        .collect();
     let mut proof = Proof {
         kind,
         state: State::Missing,
@@ -109,7 +118,9 @@ fn prove(claim: Claim, runs: &[Run], changes: &[(i64, String)]) -> Option<Proof>
     };
     // A claim that does not say how is only told when nothing holds it.
     if matches!(kind, Kind::Look | Kind::Tried) {
-        let Some(last) = own.last() else { return Some(proof) };
+        let Some(last) = own.last() else {
+            return Some(proof);
+        };
         if !fresh.is_empty() {
             return None;
         }
@@ -121,20 +132,30 @@ fn prove(claim: Claim, runs: &[Run], changes: &[(i64, String)]) -> Option<Proof>
     // last one that ran on the files as they are.
     let fit = |run: &Run| {
         let counts = claim.about.iter().any(|number| run.counts(number));
-        let named = claim.tools.iter().any(|tool| run.command.contains(tool.as_str()));
+        let named = claim
+            .tools
+            .iter()
+            .any(|tool| run.command.contains(tool.as_str()));
         (counts, named, since(run).is_empty())
     };
     let top = own.iter().map(|run| fit(run)).max();
     let among: Vec<&&Run> = own.iter().filter(|run| Some(fit(run)) == top).collect();
     // One that cannot be read leaves the word to a success before it, not to a failure.
-    let clear = among.iter().rev().find(|run| run.outcome != Outcome::Unclear).filter(|run| run.outcome == Outcome::Passed);
+    let clear = among
+        .iter()
+        .rev()
+        .find(|run| run.outcome != Outcome::Unclear)
+        .filter(|run| run.outcome == Outcome::Passed);
     let best = match among.last() {
         Some(last) if last.outcome == Outcome::Unclear => clear.or(Some(last)),
         last => last,
     };
     let Some(best) = best else {
         // A script of its own may be what it calls a test.
-        let script = runs.iter().rev().find(|run| run.script && kind == Kind::Tests && since(run).is_empty());
+        let script = runs
+            .iter()
+            .rev()
+            .find(|run| run.script && kind == Kind::Tests && since(run).is_empty());
         if let Some(script) = script {
             proof.state = State::Unclear;
             proof.command = Some(shown(&script.command));
@@ -150,9 +171,18 @@ fn prove(claim: Claim, runs: &[Run], changes: &[(i64, String)]) -> Option<Proof>
         Outcome::Passed => State::Held,
         Outcome::Unclear => State::Unclear,
     };
-    proof.unseen = claim.numbers.into_iter().filter(|number| !runs.iter().any(|run| run.holds(number))).collect();
+    proof.unseen = claim
+        .numbers
+        .into_iter()
+        .filter(|number| !runs.iter().any(|run| run.holds(number)))
+        .collect();
     // The same command, run again since, tells the last word.
-    let last = |run: &Run| own.iter().rev().find(|other| other.command == run.command).is_some_and(|other| std::ptr::eq(*other, run));
+    let last = |run: &Run| {
+        own.iter()
+            .rev()
+            .find(|other| other.command == run.command)
+            .is_some_and(|other| std::ptr::eq(*other, run))
+    };
     proof.failed = fresh
         .iter()
         .find(|run| run.outcome == Outcome::Failed && run.command != best.command && last(run))
@@ -163,9 +193,15 @@ fn prove(claim: Claim, runs: &[Run], changes: &[(i64, String)]) -> Option<Proof>
 /// Files changed after `run`: what a check writes itself does not count.
 fn changed_after(run: &Run, runs: &[Run], changes: &[(i64, String)]) -> Vec<String> {
     let from = if run.apart { run.started } else { run.ended };
-    let by_check = |at: i64| runs.iter().any(|run| run.checks() && !run.apart && (run.started..=run.ended).contains(&at));
+    let by_check = |at: i64| {
+        runs.iter()
+            .any(|run| run.checks() && !run.apart && (run.started..=run.ended).contains(&at))
+    };
     let mut names: Vec<String> = Vec::new();
-    for (_, name) in changes.iter().filter(|(at, _)| *at > from && !by_check(*at)) {
+    for (_, name) in changes
+        .iter()
+        .filter(|(at, _)| *at > from && !by_check(*at))
+    {
         if !names.contains(name) && names.len() < SHOWN_FILES {
             names.push(name.clone());
         }
@@ -176,31 +212,65 @@ fn changed_after(run: &Run, runs: &[Run], changes: &[(i64, String)]) -> Vec<Stri
 fn shown(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let (cut, short) = crate::tools::truncate_chars(&line, SHOWN_CHARS);
-    if short { format!("{}…", cut.trim_end()) } else { cut }
+    if short {
+        format!("{}…", cut.trim_end())
+    } else {
+        cut
+    }
 }
 
 /// Files whose change makes no test run again.
 fn is_text(path: &Path) -> bool {
-    let extension = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-    ["md", "mdx", "txt", "rst", "adoc", "png", "jpg", "jpeg", "gif", "webp", "ico", "pdf", "docx", "xlsx", "pptx", "csv", "log"].contains(&extension.as_str())
+    let extension = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    [
+        "md", "mdx", "txt", "rst", "adoc", "png", "jpg", "jpeg", "gif", "webp", "ico", "pdf",
+        "docx", "xlsx", "pptx", "csv", "log",
+    ]
+    .contains(&extension.as_str())
 }
 
 /// The files of the project changed for this conversation, with their times.
 fn changes(data_dir: &Path, workspace: &Path, session: &Session) -> Vec<(i64, String)> {
-    let since = session.messages.iter().find(|message| message.role == "tool").map_or(i64::MAX, |message| message.created_at - 86_400_000);
-    let inside = |(at, path): (i64, PathBuf)| Some((at, path.strip_prefix(workspace).ok()?.to_string_lossy().replace('\\', "/")));
-    crate::backup::changed_since(data_dir, &session.id, since).into_iter().filter(|(_, path)| !is_text(path)).filter_map(inside).collect()
+    let since = session
+        .messages
+        .iter()
+        .find(|message| message.role == "tool")
+        .map_or(i64::MAX, |message| message.created_at - 86_400_000);
+    let inside = |(at, path): (i64, PathBuf)| {
+        Some((
+            at,
+            path.strip_prefix(workspace)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/"),
+        ))
+    };
+    crate::backup::changed_since(data_dir, &session.id, since)
+        .into_iter()
+        .filter(|(_, path)| !is_text(path))
+        .filter_map(inside)
+        .collect()
 }
 
 /// What the last answer of the conversation claims. None without an answer.
 fn of_last(session: &Session, data_dir: &Path, workspace: &Path) -> Vec<Proof> {
-    let Some(at) = last_answer(session) else { return Vec::new() };
+    let Some(at) = last_answer(session) else {
+        return Vec::new();
+    };
     let answer = session.messages[at].content.as_deref().unwrap_or_default();
     // Cheap first: most answers claim nothing.
     if claims::of(answer, true).is_empty() {
         return Vec::new();
     }
-    read(answer, &session.messages[..at], &changes(data_dir, workspace, session))
+    read(
+        answer,
+        &session.messages[..at],
+        &changes(data_dir, workspace, session),
+    )
 }
 
 fn last_answer(session: &Session) -> Option<usize> {
@@ -211,7 +281,12 @@ fn last_answer(session: &Session) -> Option<usize> {
 
 /// Keeps with the last answer what it rests on, and shows it. Gives what to
 /// tell the agent when the journal does not follow.
-pub async fn attach(host: &dyn AgentHost, session: &mut Session, data_dir: &Path, workspace: &Path) -> Option<String> {
+pub async fn attach(
+    host: &dyn AgentHost,
+    session: &mut Session,
+    data_dir: &Path,
+    workspace: &Path,
+) -> Option<String> {
     let at = last_answer(session)?;
     let proofs = of_last(session, data_dir, workspace);
     if proofs.is_empty() {
@@ -220,7 +295,10 @@ pub async fn attach(host: &dyn AgentHost, session: &mut Session, data_dir: &Path
     let message = &mut session.messages[at];
     message.meta.get_or_insert_with(|| json!({}))["proofs"] = json!(proofs);
     let message = message.clone();
-    host.emit(AgentEvent::Message { session_id: session.id.clone(), message });
+    host.emit(AgentEvent::Message {
+        session_id: session.id.clone(),
+        message,
+    });
     host.persist(session).await;
     gap(&proofs)
 }
@@ -248,12 +326,20 @@ fn gap(proofs: &[Proof]) -> Option<String> {
                 (State::Held | State::Unclear, _) => return None,
                 (State::Failed, _) if proof.admitted => return None,
                 (State::Failed, _) => format!("`{command}` a échoué la dernière fois"),
-                (State::Stale, Kind::Look | Kind::Tried) => format!("rien n'a été lancé ni relu depuis la modification de {changed}"),
-                (State::Stale, _) => format!("`{command}` date d'avant la modification de {changed}"),
+                (State::Stale, Kind::Look | Kind::Tried) => {
+                    format!("rien n'a été lancé ni relu depuis la modification de {changed}")
+                }
+                (State::Stale, _) => {
+                    format!("`{command}` date d'avant la modification de {changed}")
+                }
                 (State::Missing, Kind::Look | Kind::Tried) => "aucune action ne le montre".into(),
                 (State::Missing, _) => "aucune commande de ce type dans la conversation".into(),
             };
-            Some(format!("- {} (« {} ») : {why}.", name_of(proof.kind), proof.claim))
+            Some(format!(
+                "- {} (« {} ») : {why}.",
+                name_of(proof.kind),
+                proof.claim
+            ))
         })
         .collect();
     (!lines.is_empty()).then(|| {

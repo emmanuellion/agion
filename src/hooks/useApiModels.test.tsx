@@ -2,7 +2,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { ApiProfile } from "../lib/types";
-import { useApiModels } from "./useApiModels";
+import { shareModels, useApiModels } from "./useApiModels";
 
 const testApiConnection = vi.fn();
 vi.mock("../lib/api", () => ({
@@ -87,4 +87,25 @@ test("the models of the last time are there while the service does not answer", 
   expect(result.current.p1?.models).toEqual(["m"]);
   // The key stays in the settings file.
   expect(JSON.stringify(localStorage)).not.toContain("sk-secret");
+});
+
+test("a list refreshed in the settings replaces the one offered, for a saved connection only", async () => {
+  const probe = (model: string) => ({
+    models: [model],
+    context_windows: {},
+    text_only: [],
+    messages_only: [],
+    efforts: {},
+    latency_ms: 1,
+  });
+  testApiConnection.mockReset();
+  testApiConnection.mockResolvedValueOnce(probe("ancien"));
+  const { result } = renderHook(({ profiles }) => useApiModels(profiles), {
+    initialProps: { profiles: [profile("http://d")] },
+  });
+  await act(async () => {});
+  act(() => shareModels(profile("http://pas-enregistre"), probe("autre")));
+  expect(result.current.p1?.models).toEqual(["ancien"]);
+  act(() => shareModels(profile("http://d"), probe("nouveau")));
+  expect(result.current.p1?.models).toEqual(["nouveau"]);
 });

@@ -27,7 +27,10 @@ pub struct Plan {
 
 impl Plan {
     pub fn done(&self) -> usize {
-        self.steps.iter().filter(|step| step.status == "done").count()
+        self.steps
+            .iter()
+            .filter(|step| step.status == "done")
+            .count()
     }
 
     pub fn active(&self) -> Option<&Step> {
@@ -45,7 +48,10 @@ pub fn current(messages: &[Message]) -> Option<Plan> {
     let index = messages.iter().rposition(|message| {
         message.meta.as_ref().is_some_and(|meta| {
             meta.get("tool").and_then(Value::as_str) == Some("update_plan")
-                && !meta.get("is_error").and_then(Value::as_bool).unwrap_or(false)
+                && !meta
+                    .get("is_error")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
         })
     })?;
     let parsed: Value = serde_json::from_str(messages[index].content.as_deref()?).ok()?;
@@ -135,8 +141,12 @@ mod tests {
     use serde_json::json;
 
     fn plan_message(items: Value, is_error: bool) -> Message {
-        Message::tool("c1".into(), "update_plan".into(), json!({"ok": true, "result": {"items": items}}).to_string())
-            .with_meta(json!({"tool": "update_plan", "is_error": is_error}))
+        Message::tool(
+            "c1".into(),
+            "update_plan".into(),
+            json!({"ok": true, "result": {"items": items}}).to_string(),
+        )
+        .with_meta(json!({"tool": "update_plan", "is_error": is_error}))
     }
 
     fn assistant() -> Message {
@@ -179,7 +189,10 @@ mod tests {
         assert!(nudge(&messages).is_none());
         messages.push(assistant());
         let note = nudge(&messages).unwrap();
-        assert!(note.contains("2. [en cours] Écrire") && note.contains("update_plan"), "{note}");
+        assert!(
+            note.contains("2. [en cours] Écrire") && note.contains("update_plan"),
+            "{note}"
+        );
     }
 
     #[test]
@@ -199,6 +212,9 @@ mod tests {
         let mut session = Session::new(None);
         session.messages.push(plan_message(items(), false));
         let text = pending(&session).unwrap();
-        assert!(text.contains("1 sur 3 fait") && text.contains("Écrire"), "{text}");
+        assert!(
+            text.contains("1 sur 3 fait") && text.contains("Écrire"),
+            "{text}"
+        );
     }
 }

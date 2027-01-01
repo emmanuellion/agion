@@ -14,14 +14,23 @@ pub(super) async fn search_bing(query: &str, max: usize) -> Result<Vec<Value>, S
     if !resp.status().is_success() {
         return Err(format!("Bing a répondu {}", resp.status()));
     }
-    let mut results = parse_bing(&resp.text().await.map_err(|e| format!("lecture de la réponse : {e}"))?);
+    let mut results = parse_bing(
+        &resp
+            .text()
+            .await
+            .map_err(|e| format!("lecture de la réponse : {e}"))?,
+    );
     results.truncate(max);
     Ok(results)
 }
 
 pub(super) fn parse_bing(rss: &str) -> Vec<Value> {
     let field = |item: &str, name: &str| {
-        let text = item.split_once(&format!("<{name}>"))?.1.split_once(&format!("</{name}>"))?.0;
+        let text = item
+            .split_once(&format!("<{name}>"))?
+            .1
+            .split_once(&format!("</{name}>"))?
+            .0;
         // The HTML parser turns the entities back into characters.
         let text: String = Html::parse_fragment(text).root_element().text().collect();
         Some(normalize_ws(&text))
@@ -62,7 +71,9 @@ pub(super) async fn search_duckduckgo(query: &str, max: usize) -> Result<Vec<Val
         .map_err(|e| format!("lecture de la réponse : {e}"))?;
     // Searches in quick succession get an anti-bot page (often status 202).
     if status.as_u16() == 202 || is_anti_bot(&html) {
-        return Err("DuckDuckGo bloque un moment les recherches automatiques trop rapprochées".into());
+        return Err(
+            "DuckDuckGo bloque un moment les recherches automatiques trop rapprochées".into(),
+        );
     }
     let mut results = parse_duckduckgo(&html);
     if results.is_empty() {
@@ -177,7 +188,11 @@ pub(super) fn parse_duckduckgo_lite(html: &str) -> Vec<Value> {
     out
 }
 
-pub(super) async fn search_brave(ctx: &ToolContext, query: &str, max: usize) -> Result<Vec<Value>, String> {
+pub(super) async fn search_brave(
+    ctx: &ToolContext,
+    query: &str,
+    max: usize,
+) -> Result<Vec<Value>, String> {
     if ctx.tools.brave_api_key.trim().is_empty() {
         return Err("clé API Brave manquante dans les réglages".into());
     }
@@ -242,7 +257,11 @@ pub(super) async fn search_tavily(
     Ok((listed(&body["results"], "content", max), answer))
 }
 
-pub(super) async fn search_searxng(ctx: &ToolContext, query: &str, max: usize) -> Result<Vec<Value>, String> {
+pub(super) async fn search_searxng(
+    ctx: &ToolContext,
+    query: &str,
+    max: usize,
+) -> Result<Vec<Value>, String> {
     let base = ctx.tools.searxng_url.trim().trim_end_matches('/');
     if base.is_empty() {
         return Err("URL SearXNG manquante dans les réglages".into());

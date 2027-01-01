@@ -11,13 +11,20 @@ use crate::state::AppState;
 #[tauri::command]
 pub async fn list_sessions(state: State<'_, AppState>) -> Result<Vec<SessionSummary>, String> {
     let sessions = state.sessions.read().await;
-    let mut summaries: Vec<SessionSummary> = sessions.values().filter(|s| !s.is_blank()).map(|s| s.summary()).collect();
+    let mut summaries: Vec<SessionSummary> = sessions
+        .values()
+        .filter(|s| !s.is_blank())
+        .map(|s| s.summary())
+        .collect();
     summaries.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
     Ok(summaries)
 }
 
 #[tauri::command]
-pub async fn create_session(state: State<'_, AppState>, chat: Option<bool>) -> Result<Session, String> {
+pub async fn create_session(
+    state: State<'_, AppState>,
+    chat: Option<bool>,
+) -> Result<Session, String> {
     let session = new_session(state.inner(), None, None).await?;
     if chat != Some(true) {
         return Ok(session);
@@ -78,7 +85,13 @@ pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<()
         return Err("impossible de supprimer une conversation en cours de génération".into());
     }
     // Its git copy goes with it, unless it holds work that is nowhere else.
-    if state.sessions.read().await.get(&id).is_some_and(|session| session.worktree.is_some()) {
+    if state
+        .sessions
+        .read()
+        .await
+        .get(&id)
+        .is_some_and(|session| session.worktree.is_some())
+    {
         super::worktree::leave(state.inner(), &id).await?;
     }
     remove_session(state.inner(), &id).await
@@ -86,7 +99,9 @@ pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<()
 
 /// Forgets a conversation: its messages, its joined files, what it cost.
 pub(super) async fn remove_session(state: &AppState, id: &str) -> Result<(), String> {
-    state.sessions.write().await.remove(id);
+    let workspace = state.config.read().await.agent.workspace.clone();
+    let removed = state.sessions.write().await.remove(id);
+    let project = removed.map(|session| session.project(&workspace));
     crate::terminal::close(id);
     sessions::delete(&state.paths.sessions_dir, id)
         .await
@@ -94,8 +109,9 @@ pub(super) async fn remove_session(state: &AppState, id: &str) -> Result<(), Str
     if let Ok(dir) = crate::attachments::dir(&state.paths.data_dir, id) {
         let _ = tokio::fs::remove_dir_all(dir).await;
     }
-    crate::usage::forget_session(&state.paths.data_dir, id);
+    crate::usage::forget_session(&state.paths.data_dir, id, project);
     crate::meaning::forget(&state.paths.data_dir, id);
+    crate::kv::forget(state, id).await;
     Ok(())
 }
 
@@ -114,16 +130,27 @@ pub async fn duplicate_session(
 }
 
 async fn duplicate(state: &AppState, id: &str, before: Option<&str>) -> Result<Session, String> {
-    let mut copy = state.sessions.read().await.get(id).cloned().ok_or("session introuvable")?;
+    let mut copy = state
+        .sessions
+        .read()
+        .await
+        .get(id)
+        .cloned()
+        .ok_or("session introuvable")?;
     if let Some(message) = before {
         rewind(&mut copy, message)?;
     }
     copy.id = uuid::Uuid::new_v4().to_string();
-    copy.title = format!("{} (copie)", crate::tools::truncate_chars(copy.title.trim_end_matches(" (copie)"), 70).0);
+    copy.title = format!(
+        "{} (copie)",
+        crate::tools::truncate_chars(copy.title.trim_end_matches(" (copie)"), 70).0
+    );
     copy.created_at = crate::sessions::now_ms();
     copy.updated_at = copy.created_at;
     copy.usage = Default::default();
     copy.pinned = false;
+    copy.keep_warm = false;
+    copy.warmed_at = None;
     copy.draft = None;
     // Claude Code writes in its own copy: two conversations cannot share it.
     copy.claude = None;
@@ -138,9 +165,13 @@ async fn duplicate(state: &AppState, id: &str, before: Option<&str>) -> Result<S
     );
     if from.is_dir() {
         std::fs::create_dir_all(&to).map_err(|e| format!("copie des pièces jointes : {e}"))?;
-        for file in std::fs::read_dir(&from).map_err(|e| format!("copie des pièces jointes : {e}"))?.flatten() {
+        for file in std::fs::read_dir(&from)
+            .map_err(|e| format!("copie des pièces jointes : {e}"))?
+            .flatten()
+        {
             if file.file_type().is_ok_and(|kind| kind.is_file()) {
-                std::fs::copy(file.path(), to.join(file.file_name())).map_err(|e| format!("copie des pièces jointes : {e}"))?;
+                std::fs::copy(file.path(), to.join(file.file_name()))
+                    .map_err(|e| format!("copie des pièces jointes : {e}"))?;
             }
         }
         for message in &mut copy.messages {
@@ -155,16 +186,32 @@ async fn duplicate(state: &AppState, id: &str, before: Option<&str>) -> Result<S
             }
         }
     }
-    sessions::save(&state.paths.sessions_dir, &copy).await.map_err(|e| format!("création de la session : {e}"))?;
-    state.sessions.write().await.insert(copy.id.clone(), copy.clone());
+    sessions::save(&state.paths.sessions_dir, &copy)
+        .await
+        .map_err(|e| format!("création de la session : {e}"))?;
+    state
+        .sessions
+        .write()
+        .await
+        .insert(copy.id.clone(), copy.clone());
     Ok(copy)
 }
 
 /// The conversations of the agents of this computer, for the user to pick one.
 #[tauri::command]
 pub async fn list_agent_sessions(state: State<'_, AppState>) -> Result<Vec<import::Found>, String> {
-    let held = state.sessions.read().await.values().filter_map(|session| session.claude.as_ref()).map(|kept| kept.id.clone()).collect();
-    let (claude, mut found) = tokio::join!(tokio::task::spawn_blocking(import::list), others::sessions(&held));
+    let held = state
+        .sessions
+        .read()
+        .await
+        .values()
+        .filter_map(|session| session.claude.as_ref())
+        .map(|kept| kept.id.clone())
+        .collect();
+    let (claude, mut found) = tokio::join!(
+        tokio::task::spawn_blocking(import::list),
+        others::sessions(&held)
+    );
     found.extend(claude.map_err(|e| e.to_string())?);
     found.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
     Ok(found)
@@ -172,21 +219,37 @@ pub async fn list_agent_sessions(state: State<'_, AppState>) -> Result<Vec<impor
 
 /// Goes on in Agion with a conversation of an agent, which stays as it is.
 #[tauri::command]
-pub async fn import_agent_session(state: State<'_, AppState>, program: Program, id: String, config_dir: String) -> Result<Session, String> {
+pub async fn import_agent_session(
+    state: State<'_, AppState>,
+    program: Program,
+    id: String,
+    config_dir: String,
+) -> Result<Session, String> {
     let cfg = state.config.read().await.clone();
-    let (data, resources) = (state.paths.data_dir.clone(), state.paths.resource_dir.clone());
+    let (data, resources) = (
+        state.paths.data_dir.clone(),
+        state.paths.resource_dir.clone(),
+    );
     let session = if program == Program::ClaudeCode {
-        tokio::task::spawn_blocking(move || import::read(&cfg, &id, &config_dir, &data, &resources)).await.map_err(|e| e.to_string())??
+        tokio::task::spawn_blocking(move || import::read(&cfg, &id, &config_dir, &data, &resources))
+            .await
+            .map_err(|e| e.to_string())??
     } else {
         others::read(program, &cfg, &id, &config_dir, &data, &resources).await?
     };
-    sessions::save(&state.paths.sessions_dir, &session).await.map_err(|e| format!("création de la session : {e}"))?;
-    state.sessions.write().await.insert(session.id.clone(), session.clone());
+    sessions::save(&state.paths.sessions_dir, &session)
+        .await
+        .map_err(|e| format!("création de la session : {e}"))?;
+    state
+        .sessions
+        .write()
+        .await
+        .insert(session.id.clone(), session.clone());
     Ok(session)
 }
 
 /// Applies `change` to a stored session and saves it.
-pub(super) async fn edit_session(
+pub(crate) async fn edit_session(
     state: &AppState,
     id: &str,
     change: impl FnOnce(&mut Session) -> Result<(), String>,
@@ -208,7 +271,11 @@ pub(super) async fn edit_session(
 
 /// Goes back to just before this message of the user: it and all that followed go.
 #[tauri::command]
-pub async fn rewind_session(state: State<'_, AppState>, id: String, message_id: String) -> Result<Session, String> {
+pub async fn rewind_session(
+    state: State<'_, AppState>,
+    id: String,
+    message_id: String,
+) -> Result<Session, String> {
     if state.running.lock().await.contains(&id) {
         return Err("Cette conversation travaille : arrête-la d'abord.".into());
     }
@@ -230,7 +297,11 @@ fn rewind(session: &mut Session, message_id: &str) -> Result<(), String> {
     }
     session.shortened_through = session.shortened_through.min(at);
     // Claude Code keeps the conversation on its side: one that saw more starts afresh.
-    if session.claude.as_ref().is_some_and(|claude| claude.seen > at) {
+    if session
+        .claude
+        .as_ref()
+        .is_some_and(|claude| claude.seen > at)
+    {
         session.claude = None;
     }
     session.draft = None;
@@ -277,7 +348,9 @@ pub async fn set_session_workspace(
     }
     edit_session(state.inner(), &id, |session| {
         if session.worktree.is_some() {
-            return Err("Cette conversation a sa copie git : quitte-la avant de changer de dossier.".into());
+            return Err(
+                "Cette conversation a sa copie git : quitte-la avant de changer de dossier.".into(),
+            );
         }
         session.workspace = workspace;
         Ok(())
@@ -313,7 +386,9 @@ pub async fn set_session_goal(
     id: String,
     goal: Option<String>,
 ) -> Result<Session, String> {
-    let goal = goal.map(|goal| goal.trim().to_string()).filter(|goal| !goal.is_empty());
+    let goal = goal
+        .map(|goal| goal.trim().to_string())
+        .filter(|goal| !goal.is_empty());
     edit_session(state.inner(), &id, |session| {
         session.goal = goal;
         Ok(())
@@ -355,9 +430,24 @@ pub async fn set_session_pinned(
     .await
 }
 
+/// Keeps a conversation in the cache of its service during the pauses, or not.
+#[tauri::command]
+pub async fn set_session_keep_warm(
+    state: State<'_, AppState>,
+    id: String,
+    keep_warm: bool,
+) -> Result<Session, String> {
+    edit_session(state.inner(), &id, |session| {
+        session.keep_warm = keep_warm;
+        Ok(())
+    })
+    .await
+}
+
 /// A colour the interface can put in a style as it is: "#rrggbb", nothing else.
 fn is_color(text: &str) -> bool {
-    text.strip_prefix('#').is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    text.strip_prefix('#')
+        .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Colours a conversation in the list, or takes its colour off with None.
@@ -415,7 +505,11 @@ pub async fn rename_collection(
 /// scheduled tasks that start in it follow the name, or leave the project.
 pub(super) fn rename_project(cfg: &mut Config, index: usize, to: Option<String>) {
     let from = cfg.projects[index].name.clone();
-    for task in cfg.scheduled_tasks.iter_mut().filter(|task| task.project == from) {
+    for task in cfg
+        .scheduled_tasks
+        .iter_mut()
+        .filter(|task| task.project == from)
+    {
         task.project = to.clone().unwrap_or_default();
     }
     match to {
@@ -443,16 +537,25 @@ pub(super) async fn workspace_of(state: &AppState, session_id: Option<&str>) -> 
 pub(crate) fn folder_of(cfg: &Config, session: &Session) -> Option<String> {
     if session.chat {
         let held = cfg.agent.sandbox_enabled || cfg.agent.restrict_to_workspace;
-        return dirs::home_dir().filter(|_| !held).map(|home| home.to_string_lossy().to_string());
+        return dirs::home_dir()
+            .filter(|_| !held)
+            .map(|home| home.to_string_lossy().to_string());
     }
-    let project = || project_of(cfg, session).map(|project| project.workspace).filter(|path| !path.is_empty());
+    let project = || {
+        project_of(cfg, session)
+            .map(|project| project.workspace)
+            .filter(|path| !path.is_empty())
+    };
     session.workspace.clone().or_else(project)
 }
 
 /// Settings of the project a conversation is filed under, if it has some.
 pub(super) fn project_of(cfg: &Config, session: &Session) -> Option<config::ProjectConfig> {
     let name = session.collection.as_deref()?;
-    cfg.projects.iter().find(|project| project.name == name).cloned()
+    cfg.projects
+        .iter()
+        .find(|project| project.name == name)
+        .cloned()
 }
 
 /// A conversation whose messages contain the searched words.
@@ -469,7 +572,7 @@ pub async fn search_sessions(
     query: String,
 ) -> Result<Vec<SearchHit>, String> {
     const MAX_HITS: usize = 50;
-    let needle = query.trim().to_lowercase();
+    let needle = crate::memory::fold(query.trim());
     if needle.chars().count() < 2 {
         return Ok(Vec::new());
     }

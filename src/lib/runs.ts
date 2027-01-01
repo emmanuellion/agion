@@ -13,7 +13,8 @@ const HEAVY = 60_000;
 /** Tokens the next message makes Claude read again at full price, 0 when it is few. */
 export function coldTokens(session: Session | null, now: number): number {
   const tokens = session?.claude?.tokens ?? 0;
-  return session && tokens >= HEAVY && now - session.updated_at > COLD_AFTER ? tokens : 0;
+  const read = Math.max(session?.updated_at ?? 0, session?.warmed_at ?? 0);
+  return tokens >= HEAVY && now - read > COLD_AFTER ? tokens : 0;
 }
 
 /**
@@ -28,6 +29,17 @@ export function cacheLife(own: Config): number | null {
   if (!profile || isLocalUrl(profile.base_url)) return null;
   if (marksCache(profile)) return 5 * 60_000;
   return profile.model.toLowerCase().includes("deepseek") ? 24 * COLD_AFTER : COLD_AFTER;
+}
+
+/**
+ * How often Agion has the service read a paused conversation again, in minutes, so
+ * that it stays in its cache. Null where it cannot: see `warm.rs`.
+ */
+export function warmEvery(own: Config): number | null {
+  if (own.model.provider !== "api") return null;
+  if (agentOf(own, own.model.active_profile) === "claude-code") return 55;
+  const profile = activeProfile(own);
+  return profile && !isLocalUrl(profile.base_url) && marksCache(profile) ? 4 : null;
 }
 
 /** Its cache only holds what the requests mark, for five minutes. As `marks_cache`

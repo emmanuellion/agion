@@ -46,6 +46,7 @@ test("only the latest pictures of each page or document are kept", () => {
     call("browse", { url: "http://localhost:5173/", previews: picture("1.png") }),
     call("inspect_artifact", { path: "a.docx", previews: picture("2.png") }),
     call("view_image", { path: "x.png", previews: picture("3.png") }),
+    call("read_file", { text: "[image]", previews: picture("5.png") }),
     call("browse", { url: "http://localhost:5173/", previews: picture("4.png") }),
   ]);
   expect(work?.pictures.map((item) => item.path)).toEqual(["2.png", "4.png"]);

@@ -14,11 +14,13 @@ vi.mock("../../lib/api", () => ({
       get: (_api, name) => async () =>
         name === "getApiUsage"
           ? { models: [], reference: null }
-          : name === "fetchApiCredit"
-            ? null
-            : name === "phoneStatus"
+          : name === "getUsageReport"
+            ? { today: "2027-01-01", lines: [], prices: [], warm: [] }
+            : name === "fetchApiCredit"
               ? null
-              : [],
+              : name === "phoneStatus"
+                ? null
+                : [],
     },
   ),
   errorMessage: String,
@@ -131,7 +133,7 @@ test("what a provider has is found in the page of the providers", async () => {
   const model = { provider: "api", profiles: [{ ...profile, models: [] }], active_profile: "p1" };
   open(false, { ...CONFIG, model } as unknown as Config);
   type("crédit restant");
-  expect(found()[0].textContent).toBe("Consommation et créditProviders");
+  expect(found()[0].textContent).toBe("Consommation et créditModels et providers › Providers");
   fireEvent.click(found()[0]);
   await waitFor(() => expect(labels()).toContain("Consommation et crédit"));
 });
@@ -142,7 +144,7 @@ test("an advanced setting turns the advanced settings on", async () => {
   expect(advanced.checked).toBe(false);
   type("temperature");
   expect(found().map((button) => button.textContent)).toEqual([
-    "TemperatureRéponses et limites, avancé",
+    "TemperatureRéponses et limites › Réponses, avancé",
   ]);
   fireEvent.click(found()[0]);
   await waitFor(() => expect(labels()).toContain("Temperature"));

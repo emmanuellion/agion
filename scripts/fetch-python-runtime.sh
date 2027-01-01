@@ -7,7 +7,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TAG="20261201"
 VERSION="3.12.16"
 BASE="https://github.com/astral-sh/python-build-standalone/releases/download/${TAG}"
-MAC_ARCHIVE="cpython-${VERSION}+${TAG}-aarch64-apple-darwin-install_only.tar.gz"
+case "$(uname -m)" in x86_64) MAC_ARCH=x86_64 ;; *) MAC_ARCH=aarch64 ;; esac
+MAC_ARCHIVE="cpython-${VERSION}+${TAG}-${MAC_ARCH}-apple-darwin-install_only.tar.gz"
 WIN_ARCHIVE="cpython-${VERSION}+${TAG}-x86_64-pc-windows-msvc-install_only.tar.gz"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

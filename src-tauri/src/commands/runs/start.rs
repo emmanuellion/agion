@@ -16,10 +16,17 @@ pub(in crate::commands) async fn start_run(
     // Started by hand: the resume planned for a usage limit is no longer needed.
     state.resumes.lock().await.remove(&session_id);
     {
-        let own = state.sessions.read().await.get(&session_id).and_then(|session| session.choice.clone());
+        let own = state
+            .sessions
+            .read()
+            .await
+            .get(&session_id)
+            .and_then(|session| session.choice.clone());
         let (limit, local) = {
             let cfg = state.config.read().await;
-            let local = own.map_or(cfg.model.provider == ModelProvider::Local, |own| own.is_local());
+            let local = own.map_or(cfg.model.provider == ModelProvider::Local, |own| {
+                own.is_local()
+            });
             (run_limit(&cfg, local), local)
         };
         let same = same_kind(state, local).await;
@@ -60,7 +67,9 @@ pub(super) fn reserve_run(
     (limit, full): (usize, &'static str),
 ) -> Result<(), String> {
     if running.contains(session_id) {
-        return Err("Cette conversation génère déjà une réponse. Arrête-la ou attends la fin.".into());
+        return Err(
+            "Cette conversation génère déjà une réponse. Arrête-la ou attends la fin.".into(),
+        );
     }
     if running.intersection(same).count() >= limit {
         return Err(full.into());
@@ -72,7 +81,11 @@ pub(super) fn reserve_run(
 /// Settings of one run: those of the app, on the conversation's own model, in
 /// the folder and with the instructions of its project. `approval` replaces the
 /// approval mode for this run alone: the settings keep theirs.
-pub(super) fn run_config(cfg: &Config, session: &Session, approval: Option<config::ApprovalMode>) -> Result<Config, String> {
+pub(super) fn run_config(
+    cfg: &Config,
+    session: &Session,
+    approval: Option<config::ApprovalMode>,
+) -> Result<Config, String> {
     let mut cfg = cfg.clone();
     if let Some(choice) = &session.choice {
         choice.apply(&mut cfg)?;
@@ -114,12 +127,14 @@ pub(super) async fn prepare_and_spawn(
     // `/goal <objectif>` fixes the goal of the conversation, `/goal off` clears it.
     let (content, goal) = match content {
         Some(text) => match crate::skills::goal_command(&text) {
-            Some(crate::skills::GoalCommand::Set(goal)) => {
-                (Some(format!("Objectif de la conversation : {goal}")), Some(Some(goal)))
-            }
-            Some(crate::skills::GoalCommand::Clear) => {
-                (Some("L'objectif de la conversation est effacé.".to_string()), Some(None))
-            }
+            Some(crate::skills::GoalCommand::Set(goal)) => (
+                Some(format!("Objectif de la conversation : {goal}")),
+                Some(Some(goal)),
+            ),
+            Some(crate::skills::GoalCommand::Clear) => (
+                Some("L'objectif de la conversation est effacé.".to_string()),
+                Some(None),
+            ),
             None => (Some(text), None),
         },
         None => (None, None),
@@ -133,8 +148,18 @@ pub(super) async fn prepare_and_spawn(
         cfg.agent.plan_mode = true;
     }
     // Compared answers: every model works in the same folder, so none writes.
-    let asked = session.messages.iter().filter(|message| message.role == "user").count() + usize::from(content.is_some());
-    if asked == 1 && session.comparison.as_ref().is_some_and(|own| own.base.is_none()) {
+    let asked = session
+        .messages
+        .iter()
+        .filter(|message| message.role == "user")
+        .count()
+        + usize::from(content.is_some());
+    if asked == 1
+        && session
+            .comparison
+            .as_ref()
+            .is_some_and(|own| own.base.is_none())
+    {
         cfg.agent.plan_mode = true;
         cfg.run_question = true;
     }
@@ -148,7 +173,13 @@ pub(super) async fn prepare_and_spawn(
         .push(attachments_dir.to_string_lossy().to_string());
 
     for message in crate::plugins::apply(&mut cfg, &state.paths.data_dir) {
-        let _ = app.emit("agion://agent", AgentEvent::Warning { session_id: session_id.clone(), message });
+        let _ = app.emit(
+            "agion://agent",
+            AgentEvent::Warning {
+                session_id: session_id.clone(),
+                message,
+            },
+        );
     }
 
     fit_local_context(&mut cfg, &state.http).await;
@@ -166,7 +197,11 @@ pub(super) async fn prepare_and_spawn(
         }
         if let Some(message) = session.messages.last_mut() {
             let workspace = config::expand_tilde(&cfg.agent.workspace);
-            message.join(&attachments, &crate::security::PathGuard::new(&workspace, !cfg.agent.restrict_to_workspace));
+            message.join(
+                &attachments,
+                &crate::security::PathGuard::new(&workspace, !cfg.agent.restrict_to_workspace),
+            );
+            crate::skills::note_call(message, &state.paths.data_dir, &cfg.agent.enabled_skills);
         }
     }
     // Memory changes only once the disk has the message: a failed save
@@ -204,8 +239,12 @@ pub(super) async fn fit_local_context(cfg: &mut Config, http: &reqwest::Client) 
     let request = http
         .get(format!("{}/models", profile.base_url))
         .timeout(std::time::Duration::from_secs(3));
-    let Ok(response) = request.send().await else { return };
-    let Ok(value) = response.json::<serde_json::Value>().await else { return };
+    let Ok(response) = request.send().await else {
+        return;
+    };
+    let Ok(value) = response.json::<serde_json::Value>().await else {
+        return;
+    };
     let windows = crate::commands::models::parse_models(&value).context_windows;
     if let Some(&served) = windows.get(&profile.model) {
         if served >= 2_048 && served < profile.context_window as u64 {
@@ -217,7 +256,11 @@ pub(super) async fn fit_local_context(cfg: &mut Config, http: &reqwest::Client) 
 /// Whether the model in use is one of an agent of this computer, which then
 /// holds the conversation.
 pub(super) fn held_apart(cfg: &Config) -> bool {
-    cfg.model.provider == ModelProvider::Api && cfg.model.active().is_some_and(|profile| profile.program().is_some())
+    cfg.model.provider == ModelProvider::Api
+        && cfg
+            .model
+            .active()
+            .is_some_and(|profile| profile.program().is_some())
 }
 
 /// Client for the provider of the settings: the local server or the API.
@@ -228,10 +271,22 @@ pub(super) async fn chat_client(
     session_id: &str,
 ) -> Result<ChatClient, String> {
     let client = match cfg.model.provider {
-        ModelProvider::Local => local_client(app, state, session_id).await?,
+        ModelProvider::Local => {
+            let client = local_client(app, state, session_id).await?;
+            crate::kv::enter(state, session_id).await;
+            client
+        }
         ModelProvider::Api => {
-            let profile = cfg.model.active().ok_or("Aucun profil API n'est choisi dans les réglages.")?;
-            ChatClient::for_profile(profile, state.http.clone(), &state.paths.data_dir, session_id)?
+            let profile = cfg
+                .model
+                .active()
+                .ok_or("Aucun profil API n'est choisi dans les réglages.")?;
+            ChatClient::for_profile(
+                profile,
+                state.http.clone(),
+                &state.paths.data_dir,
+                session_id,
+            )?
         }
     };
     Ok(client.with_log(CallLog::new(cfg, &state.paths.data_dir, session_id, "main")))
@@ -289,9 +344,9 @@ pub(super) async fn wait_until_running(state: &AppState) -> Result<(), String> {
             }
             "starting" => return Err("Le model local met trop de temps à charger.".into()),
             _ => {
-                return Err(status
-                    .error
-                    .unwrap_or_else(|| "Le serveur local s'est arrêté pendant le chargement.".into()))
+                return Err(status.error.unwrap_or_else(|| {
+                    "Le serveur local s'est arrêté pendant le chargement.".into()
+                }))
             }
         }
     }
@@ -322,7 +377,10 @@ pub(super) fn record_message(session: &mut Session, content: Option<String>) -> 
                 .ok_or("aucun message à relancer")?;
             let steps = session.messages[last_user..]
                 .iter()
-                .rposition(|message| message.role != "assistant" || message.tool_calls.iter().flatten().next().is_some())
+                .rposition(|message| {
+                    message.role != "assistant"
+                        || message.tool_calls.iter().flatten().next().is_some()
+                })
                 .unwrap_or(0);
             session.messages.truncate(last_user + steps + 1);
             if let Some(claude) = &mut session.claude {

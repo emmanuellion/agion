@@ -29,6 +29,7 @@ export function newTask(): ScheduledTask {
     since: 0,
     project: "",
     approval: null,
+    choice: null,
   };
 }
 

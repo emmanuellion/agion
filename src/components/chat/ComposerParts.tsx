@@ -2,11 +2,13 @@ import { useState, type ReactNode } from "react";
 import {
   ArrowUp,
   FileText,
+  Flame,
   Folder,
   FoldVertical,
   GitBranch,
   Hexagon,
   Image as ImageIcon,
+  Pencil,
   ShieldCheck,
   Square,
   X,
@@ -37,10 +39,12 @@ import {
   modelsTab,
   type ModelChoice,
 } from "../../lib/models";
+import { recentModels } from "../../lib/recentModels";
 import { api } from "../../lib/api";
 import { formatTokens } from "../../lib/usage";
 import { useEvery } from "../../hooks/useEvery";
 import { Menu, type MenuItem } from "../ui/Menu";
+import { FileLook } from "./FileLook";
 import { ImageThumb } from "./Media";
 
 const APPROVALS: Array<MenuItem<ApprovalMode> & { short: string }> = [
@@ -72,6 +76,7 @@ const approvalOf = (mode: ApprovalMode) =>
 export function ComposerNotes({
   notice,
   queued,
+  onWithdraw,
   elsewhere,
   goal,
   onShowComparison,
@@ -79,7 +84,10 @@ export function ComposerNotes({
   onOpenSession,
 }: {
   notice: { text: string; action: string; run: () => void } | null;
-  queued: string[];
+  /** Messages the agent has not read yet. */
+  queued: Array<{ id: string; text: string }>;
+  /** Takes one back, to write it again or for good. */
+  onWithdraw?: (id: string, edit: boolean) => void;
   elsewhere: { id: string; title: string } | null;
   /** What the conversation aims at, set with `/goal`. */
   goal?: string | null;
@@ -118,10 +126,34 @@ export function ComposerNotes({
       )}
       {queued.length > 0 && (
         <ul className="composer__queued" aria-label="Messages en attente">
-          {queued.map((text, index) => (
-            <li key={index} title={text}>
+          {queued.map(({ id, text }) => (
+            <li key={id}>
               <span className="composer__queued-state">En attente</span>
-              <span className="composer__queued-text">{text}</span>
+              <span className="composer__queued-text" title={text}>
+                {text}
+              </span>
+              {onWithdraw && (
+                <>
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => onWithdraw(id, true)}
+                    title="Reprendre ce message pour le modifier"
+                    aria-label="Modifier"
+                  >
+                    <Pencil size={13} aria-hidden />
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => onWithdraw(id, false)}
+                    title="Retirer ce message"
+                    aria-label="Retirer"
+                  >
+                    <X size={13} aria-hidden />
+                  </button>
+                </>
+              )}
             </li>
           ))}
         </ul>
@@ -143,29 +175,42 @@ export function Attachments({
   files,
   sessionId,
   onRemove,
+  onOpenPath,
 }: {
   files: Attachment[];
   /** Conversation whose folder the files belong to, to read their picture. */
   sessionId?: string | null;
   onRemove: (path: string) => void;
+  /** Opens a file with its own application. */
+  onOpenPath: (path: string) => void;
 }) {
+  /** The file shown in large. */
+  const [look, setLook] = useState<Attachment | null>(null);
   if (files.length === 0) return null;
   return (
     <ul className="attachments" aria-label="Pièces jointes">
       {files.map((file) => (
-        <li key={file.path} className="attachment" title={file.path}>
-          {file.image ? (
-            <ImageThumb
-              path={file.path}
-              sessionId={sessionId ?? null}
-              className="attachment__thumb"
-              fallback={<ImageIcon size={14} aria-hidden />}
-            />
-          ) : (
-            <FileText size={14} aria-hidden />
-          )}
-          <span className="attachment__name">{file.name}</span>
-          <span className="attachment__size">{formatBytes(file.size)}</span>
+        <li key={file.path} className="attachment">
+          <button
+            type="button"
+            className="attachment__look"
+            onClick={() => setLook(file)}
+            aria-label={`Voir ${file.name} en grand`}
+            title={file.path}
+          >
+            {file.image ? (
+              <ImageThumb
+                path={file.path}
+                sessionId={sessionId ?? null}
+                className="attachment__thumb"
+                fallback={<ImageIcon size={14} aria-hidden />}
+              />
+            ) : (
+              <FileText size={14} aria-hidden />
+            )}
+            <span className="attachment__name">{file.name}</span>
+            <span className="attachment__size">{formatBytes(file.size)}</span>
+          </button>
           <button
             type="button"
             className="attachment__remove"
@@ -177,9 +222,30 @@ export function Attachments({
           </button>
         </li>
       ))}
+      {look && (
+        <FileLook
+          path={look.path}
+          name={look.name}
+          sessionId={sessionId ?? null}
+          onOpen={() => onOpenPath(look.path)}
+          onClose={() => setLook(null)}
+        />
+      )}
     </ul>
   );
 }
+
+/** For a scheduled task: a first entry that keeps what the settings say, whatever it becomes. */
+interface Follow {
+  /** The settings hold now: the button shows what they say. */
+  on: boolean;
+  onPick: () => void;
+}
+
+const FOLLOW = "follow";
+const FOLLOW_ITEM = { id: FOLLOW, label: "Comme mes réglages" } as const;
+
+const FollowMark = () => <span className="menu__detail">comme mes réglages</span>;
 
 /** How much the model thinks. */
 export function EffortMenu({
@@ -209,28 +275,61 @@ export function EffortMenu({
   );
 }
 
+/** Keeps the conversation in the cache of its service during the pauses. */
+export function KeepWarm({
+  every,
+  on,
+  onChange,
+}: {
+  /** Minutes between two readings. Null: this model does not need it, or cannot. */
+  every: number | null;
+  on: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  if (every === null) return null;
+  const how =
+    every < 10
+      ? "Garder le cache : pendant tes pauses, Agion fait relire la conversation toutes les 4 minutes environ, au prix du cache. Utile pour une pause de moins d'une heure : au-delà, ces relectures coûtent plus que de tout relire une fois. Arrêt 4 heures après ton dernier message, ou si Agion est fermé ou l'ordinateur en veille."
+      : "Garder le cache : pendant tes pauses, Agion fait relire la conversation toutes les 55 minutes environ, au prix du cache, pour que ton prochain message ne la relise pas au prix fort. Chaque relecture compte dans ton quota. Arrêt 4 heures après ton dernier message, ou si Agion est fermé ou l'ordinateur en veille.";
+  return (
+    <button
+      type="button"
+      className={cn("menu__trigger status__warm", on && "is-on")}
+      aria-pressed={on}
+      aria-label="Garder le cache"
+      title={how}
+      onClick={() => onChange(!on)}
+    >
+      <Flame size={13} aria-hidden />
+    </button>
+  );
+}
+
 /** What the agent may do without asking. */
 export function ApprovalMenu({
   agent,
   onChange,
   disabled,
+  follow,
 }: {
   agent: Config["agent"];
   onChange: (patch: Partial<Config["agent"]>) => void;
   /** A run keeps the settings it started with. */
   disabled: boolean;
+  follow?: Follow;
 }) {
   return (
-    <Menu
+    <Menu<ApprovalMode | typeof FOLLOW>
       label="Validation des actions"
-      value={agent.approval_mode}
-      items={APPROVALS}
-      onSelect={(approval_mode) => onChange({ approval_mode })}
+      value={follow?.on ? FOLLOW : agent.approval_mode}
+      items={follow ? [FOLLOW_ITEM, ...APPROVALS] : APPROVALS}
+      onSelect={(id) => (id === FOLLOW ? follow?.onPick() : onChange({ approval_mode: id }))}
       tone={agent.approval_mode === "auto_all" ? "warning" : "default"}
       disabled={disabled}
     >
       <ShieldCheck size={13} aria-hidden />
       {approvalOf(agent.approval_mode).short}
+      {follow?.on && <FollowMark />}
     </Menu>
   );
 }
@@ -243,6 +342,7 @@ export function ModelMenu({
   onModelChange,
   onOpenSettings,
   disabled,
+  follow,
 }: {
   config: Config;
   apiModels: Record<string, ApiProbe>;
@@ -250,8 +350,14 @@ export function ModelMenu({
   onModelChange: (choice: ModelChoice) => void;
   onOpenSettings: (tab: SettingsTab) => void;
   disabled: boolean;
+  follow?: Follow;
 }) {
-  const { choices, items, selection } = modelMenu(config, apiModels, localModels);
+  // The last models are read again each time the menu opens.
+  const [, setOpened] = useState(0);
+  const menu = modelMenu(config, apiModels, localModels);
+  const { choices, selection } = menu;
+  // Following the settings, no model of the list is the one picked.
+  const items = withRecent(follow?.on ? { ...menu, selection: FOLLOW } : menu);
   // Two accounts may have the same models: the name tells which one answers.
   const accounts = config.model.profiles.filter((item) => programOf(item.base_url));
   const account =
@@ -261,9 +367,10 @@ export function ModelMenu({
   return (
     <Menu
       label="Model"
-      value={selection}
-      items={items}
-      onSelect={(id) => onModelChange(choices.get(id)!)}
+      value={follow?.on ? FOLLOW : selection}
+      items={follow ? [FOLLOW_ITEM, ...items] : items}
+      onSelect={(id) => (id === FOLLOW ? follow?.onPick() : onModelChange(choices.get(id)!))}
+      onOpen={() => setOpened((count) => count + 1)}
       disabled={disabled}
       empty="Aucun model pour l'instant."
       search="Rechercher un model"
@@ -282,8 +389,11 @@ export function ModelMenu({
     >
       <Hexagon size={13} aria-hidden />
       <span className="composer__model">
-        {[activeModelName(config), account?.name].filter(Boolean).join(", ")}
+        {[activeModelName(config), choices.get(selection)?.origin ?? account?.name]
+          .filter(Boolean)
+          .join(", ")}
       </span>
+      {follow?.on && <FollowMark />}
     </Menu>
   );
 }
@@ -340,7 +450,12 @@ export function SendButtons({
   return (
     <>
       {running && (
-        <button type="button" className="composer__send is-stop" onClick={onStop}>
+        <button
+          type="button"
+          className="composer__send is-stop"
+          onClick={onStop}
+          title="Arrêter l'agent (Échap)"
+        >
           <Square size={11} fill="currentColor" aria-hidden />
           Arrêter
         </button>
@@ -386,6 +501,29 @@ function modelMenu(
       ? id({ profile: config.model.active_profile, model: activeProfile(config)?.model ?? "" })
       : id({ profile: LOCAL, model: config.model_path ?? "" });
   return { choices, items, selection };
+}
+
+/** A long list starts with the last models picked: the same ones in every conversation. */
+function withRecent({ choices, items, selection }: ReturnType<typeof modelMenu>) {
+  if (items.length <= 8) return items;
+  const recent = recentModels().flatMap((choice) => {
+    const id = `${choice.profile} ${choice.model}`;
+    const item = items.find((other) => other.id === id);
+    if (!item) return [];
+    const known = choices.get(id)!;
+    choices.set(`recent ${id}`, known);
+    // Away from its connection's heading, a name that two of them have says which.
+    return [
+      {
+        ...item,
+        id: `recent ${id}`,
+        detail: known.origin,
+        group: "Récents",
+        current: id === selection,
+      },
+    ];
+  });
+  return [...recent, ...items];
 }
 
 /** How full the model's context is; past 85 % the oldest exchanges get summarised. */

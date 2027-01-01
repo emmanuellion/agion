@@ -86,25 +86,60 @@ export function PluginsTab({ draft, update }: TabProps) {
   return (
     <>
       <Section
-        title="Plugins intégrés"
-        description="Livrés avec Agion. Désactivé, un plugin disparaît de l'application."
+        title="Installer un plugin"
+        description="Depuis GitHub, un autre dépôt Git en https, ou un dossier de l'ordinateur. Agion lit le format ouvert Agent Plugins et les plugins faits pour Claude Code ou Codex. N'installe que ce qui vient de quelqu'un de confiance."
       >
-        <Toggle
-          checked={draft.ui.token_counter}
-          onChange={(token_counter) =>
-            update((config) => ({ ...config, ui: { ...config.ui, token_counter } }))
-          }
-          label="Compteur de tokens"
-          description="En haut de chaque conversation : tokens envoyés, écrits et lus en cache. Un clic donne le détail par model et le coût."
-        />
-        <Toggle
-          checked={draft.ui.cache_meter}
-          onChange={(cache_meter) =>
-            update((config) => ({ ...config, ui: { ...config.ui, cache_meter } }))
-          }
-          label="Minuteur du cache"
-          description="En haut de chaque conversation : ce que le provider garde en cache, et le temps qu'il reste avant qu'il l'oublie. Rien pour un model local, dont le cache n'expire pas."
-        />
+        <form
+          className="field-row"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void install(source);
+          }}
+        >
+          <input
+            aria-label="Adresse du plugin"
+            placeholder="auteur/dépôt"
+            spellCheck={false}
+            value={source}
+            onChange={(event) => setSource(event.target.value)}
+          />
+          <button
+            type="submit"
+            className="button button--primary"
+            disabled={busy || !source.trim()}
+          >
+            {busy ? "Installation…" : "Installer"}
+          </button>
+          <button type="button" className="button" disabled={busy} onClick={() => void browse()}>
+            <FolderOpen size={15} aria-hidden />
+            Dossier…
+          </button>
+        </form>
+        {found.length > 0 && (
+          <>
+            <p className="hint">Il y a plusieurs plugins ici. Lequel installer ?</p>
+            <ul className="choices" aria-label="Plugins trouvés">
+              {found.map((item) => (
+                <li key={item.source}>
+                  <button
+                    type="button"
+                    className="choice"
+                    disabled={busy}
+                    onClick={() => void install(item.source)}
+                  >
+                    <span className="choice__name">{item.name}</span>
+                    <span className="choice__meta">{item.description}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {error && (
+          <p className="form-error" role="alert">
+            {error}
+          </p>
+        )}
       </Section>
 
       <Section
@@ -190,63 +225,6 @@ export function PluginsTab({ draft, update }: TabProps) {
             </div>
           );
         })}
-      </Section>
-
-      <Section
-        title="Installer un plugin"
-        description="Depuis GitHub, un autre dépôt Git en https, ou un dossier de l'ordinateur. Agion lit le format ouvert Agent Plugins et les plugins faits pour Claude Code ou Codex. N'installe que ce qui vient de quelqu'un de confiance."
-      >
-        <form
-          className="row"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void install(source);
-          }}
-        >
-          <input
-            aria-label="Adresse du plugin"
-            placeholder="auteur/dépôt"
-            spellCheck={false}
-            value={source}
-            onChange={(event) => setSource(event.target.value)}
-          />
-          <button
-            type="submit"
-            className="button button--primary"
-            disabled={busy || !source.trim()}
-          >
-            {busy ? "Installation…" : "Installer"}
-          </button>
-          <button type="button" className="button" disabled={busy} onClick={() => void browse()}>
-            <FolderOpen size={15} aria-hidden />
-            Dossier…
-          </button>
-        </form>
-        {found.length > 0 && (
-          <>
-            <p className="hint">Il y a plusieurs plugins ici. Lequel installer ?</p>
-            <ul className="choices" aria-label="Plugins trouvés">
-              {found.map((item) => (
-                <li key={item.source}>
-                  <button
-                    type="button"
-                    className="choice"
-                    disabled={busy}
-                    onClick={() => void install(item.source)}
-                  >
-                    <span className="choice__name">{item.name}</span>
-                    <span className="choice__meta">{item.description}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-        {error && (
-          <p className="form-error" role="alert">
-            {error}
-          </p>
-        )}
       </Section>
     </>
   );

@@ -42,42 +42,42 @@ export function Hooks({ draft, update }: Pick<TabProps, "draft" | "update">) {
             options={WHEN}
             onChange={(when) => change(index, { when })}
           />
-          <div className="grid">
-            <Field
-              label="Commande"
-              hint={
-                hook.when === "before"
-                  ? "{tool} est le nom du tool, {file} le fichier visé, {args} un fichier JSON avec tous les arguments. Un code de sortie autre que 0 bloque l'action."
-                  : "Lancée dans le workspace. {file} est remplacé par le fichier modifié."
+          <Field
+            label="Commande"
+            wide
+            hint={
+              hook.when === "before"
+                ? "{tool} est le nom du tool, {file} le fichier visé, {args} un fichier JSON avec tous les arguments. Un code de sortie autre que 0 bloque l'action."
+                : "Lancée dans le workspace. {file} est remplacé par le fichier modifié."
+            }
+          >
+            <input
+              value={hook.command}
+              placeholder={EXAMPLE[hook.when]}
+              spellCheck={false}
+              onChange={(event) => change(index, { command: event.target.value })}
+            />
+          </Field>
+          <Field
+            label="Fichiers concernés"
+            wide
+            hint={`Séparés par des virgules. Vide : ${hook.when === "before" ? "toutes les actions, commandes comprises" : "tous"}.`}
+          >
+            <input
+              // Free while typing: a trailing comma must not vanish.
+              defaultValue={hook.files.join(", ")}
+              placeholder="*.ts, *.tsx, src/**/*.css"
+              spellCheck={false}
+              onChange={(event) =>
+                change(index, {
+                  files: event.target.value
+                    .split(",")
+                    .map((filter) => filter.trim())
+                    .filter(Boolean),
+                })
               }
-            >
-              <input
-                value={hook.command}
-                placeholder={EXAMPLE[hook.when]}
-                spellCheck={false}
-                onChange={(event) => change(index, { command: event.target.value })}
-              />
-            </Field>
-            <Field
-              label="Fichiers concernés"
-              hint={`Séparés par des virgules. Vide : ${hook.when === "before" ? "toutes les actions, commandes comprises" : "tous"}.`}
-            >
-              <input
-                // Free while typing: a trailing comma must not vanish.
-                defaultValue={hook.files.join(", ")}
-                placeholder="*.ts, *.tsx, src/**/*.css"
-                spellCheck={false}
-                onChange={(event) =>
-                  change(index, {
-                    files: event.target.value
-                      .split(",")
-                      .map((filter) => filter.trim())
-                      .filter(Boolean),
-                  })
-                }
-              />
-            </Field>
-          </div>
+            />
+          </Field>
           <div className="row">
             <button
               type="button"

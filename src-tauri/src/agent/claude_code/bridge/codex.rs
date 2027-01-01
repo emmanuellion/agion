@@ -12,17 +12,30 @@ enum Wait {
     Thread,
     Turn(String),
     /// A message, or a note of Agion without id. Kept: it goes later if it is refused.
-    Steer { id: Option<String>, text: String, kept: bool },
+    Steer {
+        id: Option<String>,
+        text: String,
+        kept: bool,
+    },
 }
 
 /// A request of Codex that waits for Agion.
 enum Ask {
     /// Its request, the item, and the files still to be decided.
-    Approve { request: Value, item: String, left: usize },
+    Approve {
+        request: Value,
+        item: String,
+        left: usize,
+    },
     /// An MCP tool of the user.
     Elicit { request: Value },
     /// A tool of Agion.
-    Own { request: Value, call: String, name: String, args: Value },
+    Own {
+        request: Value,
+        call: String,
+        name: String,
+        args: Value,
+    },
 }
 
 pub(in super::super) struct Codex {
@@ -54,7 +67,13 @@ pub(in super::super) struct Codex {
 
 /// `[read, of it from cache, of it written to cache, written]`
 fn tokens(told: &Value) -> [u64; 4] {
-    ["inputTokens", "cachedInputTokens", "cacheWriteInputTokens", "outputTokens"].map(|field| told[field].as_u64().unwrap_or(0))
+    [
+        "inputTokens",
+        "cachedInputTokens",
+        "cacheWriteInputTokens",
+        "outputTokens",
+    ]
+    .map(|field| told[field].as_u64().unwrap_or(0))
 }
 
 fn usage([read, cached, kept, written]: [u64; 4]) -> Value {
@@ -63,18 +82,30 @@ fn usage([read, cached, kept, written]: [u64; 4]) -> Value {
 
 /// A command without the shell Codex runs it in: `/bin/zsh -lc '…'`.
 fn bare(command: &str) -> String {
-    let Some((shell, rest)) = command.split_once(" -lc ").or_else(|| command.split_once(" -c ")) else { return command.into() };
+    let Some((shell, rest)) = command
+        .split_once(" -lc ")
+        .or_else(|| command.split_once(" -c "))
+    else {
+        return command.into();
+    };
     if shell.contains(char::is_whitespace) || !shell.ends_with("sh") {
         return command.into();
     }
     let rest = rest.trim();
-    let quoted = |mark: char| rest.strip_prefix(mark).and_then(|rest| rest.strip_suffix(mark));
+    let quoted = |mark: char| {
+        rest.strip_prefix(mark)
+            .and_then(|rest| rest.strip_suffix(mark))
+    };
     if let Some(inside) = quoted('\'') {
         // How a quote is written inside: closed, escaped or in the other kind, opened again.
         return inside.replace("'\\''", "'").replace("'\"'\"'", "'");
     }
     match quoted('"') {
-        Some(inside) => inside.replace("\\\"", "\"").replace("\\$", "$").replace("\\`", "`").replace("\\\\", "\\"),
+        Some(inside) => inside
+            .replace("\\\"", "\"")
+            .replace("\\$", "$")
+            .replace("\\`", "`")
+            .replace("\\\\", "\\"),
         None => rest.into(),
     }
 }
@@ -85,21 +116,47 @@ fn calls(item: &Value) -> Vec<(String, String, Value)> {
     match item["type"].as_str().unwrap_or_default() {
         "commandExecution" => {
             let command = bare(item["command"].as_str().unwrap_or_default());
-            vec![(id, "Bash".into(), json!({"command": command, "cwd": item["cwd"]}))]
+            vec![(
+                id,
+                "Bash".into(),
+                json!({"command": command, "cwd": item["cwd"]}),
+            )]
         }
         "fileChange" => {
-            let changes = item["changes"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let changes = item["changes"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
             let one = |(at, change): (usize, &Value)| {
-                let id = if at == 0 { id.clone() } else { format!("{id}#{at}") };
-                let (path, diff) = (change["path"].as_str().unwrap_or_default(), change["diff"].as_str().unwrap_or_default());
+                let id = if at == 0 {
+                    id.clone()
+                } else {
+                    format!("{id}#{at}")
+                };
+                let (path, diff) = (
+                    change["path"].as_str().unwrap_or_default(),
+                    change["diff"].as_str().unwrap_or_default(),
+                );
                 match change["kind"]["type"].as_str() {
                     Some("add") => {
-                        let whole = if diff.starts_with("@@") { edit("", diff)["new_string"].clone() } else { json!(diff) };
-                        (id, "Write".into(), json!({"file_path": path, "content": whole}))
+                        let whole = if diff.starts_with("@@") {
+                            edit("", diff)["new_string"].clone()
+                        } else {
+                            json!(diff)
+                        };
+                        (
+                            id,
+                            "Write".into(),
+                            json!({"file_path": path, "content": whole}),
+                        )
                     }
                     Some("delete") => (id, "delete_path".into(), json!({"path": path})),
                     _ => match change["kind"]["move_path"].as_str() {
-                        Some(to) if diff.is_empty() => (id, "move_path".into(), json!({"source": path, "destination": to})),
+                        Some(to) if diff.is_empty() => (
+                            id,
+                            "move_path".into(),
+                            json!({"source": path, "destination": to}),
+                        ),
                         _ => (id, "Edit".into(), edit(path, diff)),
                     },
                 }
@@ -107,7 +164,11 @@ fn calls(item: &Value) -> Vec<(String, String, Value)> {
             changes.iter().enumerate().map(one).collect()
         }
         "mcpToolCall" => {
-            let name = format!("mcp__{}__{}", item["server"].as_str().unwrap_or_default(), item["tool"].as_str().unwrap_or_default());
+            let name = format!(
+                "mcp__{}__{}",
+                item["server"].as_str().unwrap_or_default(),
+                item["tool"].as_str().unwrap_or_default()
+            );
             vec![(id, name, item["arguments"].clone())]
         }
         "webSearch" => vec![(id, "WebSearch".into(), json!({"query": item["query"]}))],
@@ -126,7 +187,15 @@ fn outcome(item: &Value) -> (String, bool) {
                 _ => (output.into(), failed),
             }
         }
-        "fileChange" => (if failed { "La modification n'a pas été faite." } else { "Fait." }.into(), failed),
+        "fileChange" => (
+            if failed {
+                "La modification n'a pas été faite."
+            } else {
+                "Fait."
+            }
+            .into(),
+            failed,
+        ),
         "mcpToolCall" => match item["error"]["message"].as_str() {
             Some(error) => (error.into(), true),
             None => {
@@ -166,13 +235,21 @@ impl Codex {
     fn request(&mut self, wait: Wait, method: &str, params: Value, out: &mut Out) {
         self.next += 1;
         self.waits.insert(self.next, wait);
-        out.agent.push(json!({"id": self.next, "method": method, "params": params}));
+        out.agent
+            .push(json!({"id": self.next, "method": method, "params": params}));
     }
 
     /// Opens the conversation once the model and the tools are known.
     fn open(&mut self, out: &mut Out) {
         let ready = self.tools.is_some() && self.effort.is_some();
-        if !ready || self.thread.is_some() || self.over || self.waits.values().any(|wait| matches!(wait, Wait::Thread | Wait::Account)) {
+        if !ready
+            || self.thread.is_some()
+            || self.over
+            || self
+                .waits
+                .values()
+                .any(|wait| matches!(wait, Wait::Thread | Wait::Account))
+        {
             return;
         }
         let terms = &self.terms;
@@ -211,7 +288,11 @@ impl Codex {
             Some((id, copy)) => {
                 params["threadId"] = json!(id);
                 params["excludeTurns"] = json!(true);
-                if *copy { "thread/fork" } else { "thread/resume" }
+                if *copy {
+                    "thread/fork"
+                } else {
+                    "thread/resume"
+                }
             }
             None => {
                 params["dynamicTools"] = self.tools.clone().unwrap_or(json!([]));
@@ -227,8 +308,12 @@ impl Codex {
 
     /// Starts the next turn, on the first message that waits.
     fn go(&mut self, out: &mut Out) {
-        let Some(thread) = self.thread.clone().filter(|_| !self.works && !self.over) else { return };
-        let Some((id, text)) = self.waiting.pop_front() else { return };
+        let Some(thread) = self.thread.clone().filter(|_| !self.works && !self.over) else {
+            return;
+        };
+        let Some((id, text)) = self.waiting.pop_front() else {
+            return;
+        };
         self.works = true;
         let mut params = json!({"threadId": thread, "input": [{"type": "text", "text": text, "text_elements": []}]});
         if let Some(id) = &id {
@@ -237,7 +322,12 @@ impl Codex {
         if let Some(Some(effort)) = &self.effort {
             params["effort"] = json!(effort);
         }
-        self.request(Wait::Turn(id.unwrap_or_default()), "turn/start", params, out);
+        self.request(
+            Wait::Turn(id.unwrap_or_default()),
+            "turn/start",
+            params,
+            out,
+        );
     }
 
     /// Gives a text to the turn at work.
@@ -287,7 +377,12 @@ impl Codex {
         let mut all = serde_json::Map::new();
         let mut fullest: Option<(f64, Value)> = None;
         for window in ["primary", "secondary"].map(|name| &self.limits[name]) {
-            let (Some(used), minutes) = (window["usedPercent"].as_f64(), window["windowDurationMins"].as_u64().unwrap_or(0)) else { continue };
+            let (Some(used), minutes) = (
+                window["usedPercent"].as_f64(),
+                window["windowDurationMins"].as_u64().unwrap_or(0),
+            ) else {
+                continue;
+            };
             let name = match minutes {
                 300 => "five_hour".to_string(),
                 10_080 => "seven_day".to_string(),
@@ -307,7 +402,12 @@ impl Codex {
 
     fn answered(&mut self, wait: Wait, line: &Value, out: &mut Out) {
         let result = &line["result"];
-        let error = line.get("error").map(|error| error["message"].as_str().unwrap_or("erreur inconnue").to_string());
+        let error = line.get("error").map(|error| {
+            error["message"]
+                .as_str()
+                .unwrap_or("erreur inconnue")
+                .to_string()
+        });
         match wait {
             Wait::Hello => {
                 if let Some(error) = error {
@@ -328,10 +428,21 @@ impl Codex {
             }
             Wait::Models => {
                 let asked = &self.terms.model;
-                let model = result["data"].as_array().into_iter().flatten().find(|model| model["id"] == asked.as_str() || model["model"] == asked.as_str());
+                let model = result["data"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|model| {
+                        model["id"] == asked.as_str() || model["model"] == asked.as_str()
+                    });
                 let levels: Vec<&str> = model
                     .into_iter()
-                    .flat_map(|model| model["supportedReasoningEfforts"].as_array().into_iter().flatten())
+                    .flat_map(|model| {
+                        model["supportedReasoningEfforts"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                    })
                     .filter_map(|level| level["reasoningEffort"].as_str())
                     .collect();
                 self.effort = Some(nearest(&self.terms.effort, &levels).map(str::to_string));
@@ -346,15 +457,30 @@ impl Codex {
                     self.go(out);
                 }
                 (error, _) => {
-                    let error = error.unwrap_or_else(|| "il n'a pas ouvert la conversation.".into());
-                    let lost = self.terms.resume.is_some() && ["no rollout found", "not found", "invalid thread id"].iter().any(|sign| error.to_lowercase().contains(sign));
-                    self.fail(&if lost { format!("{LOST_THERE} : {error}") } else { error }, false, out);
+                    let error =
+                        error.unwrap_or_else(|| "il n'a pas ouvert la conversation.".into());
+                    let lost = self.terms.resume.is_some()
+                        && ["no rollout found", "not found", "invalid thread id"]
+                            .iter()
+                            .any(|sign| error.to_lowercase().contains(sign));
+                    self.fail(
+                        &if lost {
+                            format!("{LOST_THERE} : {error}")
+                        } else {
+                            error
+                        },
+                        false,
+                        out,
+                    );
                 }
             },
             Wait::Turn(id) => match error {
                 Some(error) => self.fail(&error, false, out),
                 None => {
-                    self.turn = self.turn.take().or_else(|| result["turn"]["id"].as_str().map(str::to_string));
+                    self.turn = self
+                        .turn
+                        .take()
+                        .or_else(|| result["turn"]["id"].as_str().map(str::to_string));
                     self.read(&id, out);
                     // Written before it began.
                     for (id, text) in std::mem::take(&mut self.waiting) {
@@ -386,18 +512,29 @@ impl Codex {
             "turn/started" => self.turn = params["turn"]["id"].as_str().map(str::to_string),
             "item/started" => match item["type"].as_str().unwrap_or_default() {
                 "userMessage" => {
-                    if let Some(id) = item["clientId"].as_str().filter(|id| self.sent.iter().any(|(sent, _)| sent == id)) {
+                    if let Some(id) = item["clientId"]
+                        .as_str()
+                        .filter(|id| self.sent.iter().any(|(sent, _)| sent == id))
+                    {
                         self.read(id, out);
                     }
                 }
-                "contextCompaction" => out.talk.push(json!({"type": "system", "subtype": "status", "status": "compacting"})),
+                "contextCompaction" => out
+                    .talk
+                    .push(json!({"type": "system", "subtype": "status", "status": "compacting"})),
                 // Its words come with its end.
                 "webSearch" => {}
                 _ => self.show(item, out),
             },
             "item/completed" => self.finished(item, out),
-            "item/agentMessage/delta" => self.voice.delta(false, params["delta"].as_str().unwrap_or_default(), out),
-            "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => self.voice.delta(true, params["delta"].as_str().unwrap_or_default(), out),
+            "item/agentMessage/delta" => {
+                self.voice
+                    .delta(false, params["delta"].as_str().unwrap_or_default(), out)
+            }
+            "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                self.voice
+                    .delta(true, params["delta"].as_str().unwrap_or_default(), out)
+            }
             "item/reasoning/summaryPartAdded" => self.voice.delta(true, "\n\n", out),
             "thread/tokenUsage/updated" => {
                 let told = &params["tokenUsage"];
@@ -412,7 +549,9 @@ impl Codex {
                 }
             }
             "account/rateLimits/updated" => self.windows(&params["rateLimits"], out),
-            "error" if params["willRetry"] == true => out.talk.push(json!({"type": "system", "subtype": "api_retry"})),
+            "error" if params["willRetry"] == true => out
+                .talk
+                .push(json!({"type": "system", "subtype": "api_retry"})),
             "turn/completed" => self.over_with(&params["turn"], out),
             _ => {}
         }
@@ -435,14 +574,25 @@ impl Codex {
 
     fn finished(&mut self, item: &Value, out: &mut Out) {
         if item["type"] == "agentMessage" {
-            return self.voice.text(item["text"].as_str().unwrap_or_default(), out);
+            return self
+                .voice
+                .text(item["text"].as_str().unwrap_or_default(), out);
         }
         self.show(item, out);
-        let Some(calls) = item["id"].as_str().and_then(|id| self.items.remove(id)) else { return };
+        let Some(calls) = item["id"].as_str().and_then(|id| self.items.remove(id)) else {
+            return;
+        };
         let (text, failed) = outcome(item);
-        let text = item["id"].as_str().and_then(|id| self.refused.remove(id)).unwrap_or(text);
+        let text = item["id"]
+            .as_str()
+            .and_then(|id| self.refused.remove(id))
+            .unwrap_or(text);
         for (id, name, input) in calls {
-            let details = if name == "Write" { json!({"type": "create"}) } else { Value::Null };
+            let details = if name == "Write" {
+                json!({"type": "create"})
+            } else {
+                Value::Null
+            };
             self.voice.result(&id, &text, failed, details, out);
             if !failed {
                 self.desk.edited(&name, &input, out);
@@ -466,7 +616,13 @@ impl Codex {
                     // The end of the fullest window is when it works again.
                     self.windows(&json!({"rateLimitReachedType": "usage"}), out);
                 }
-                self.fail(error["message"].as_str().unwrap_or("le travail s'est arrêté sur une erreur."), limit, out);
+                self.fail(
+                    error["message"]
+                        .as_str()
+                        .unwrap_or("le travail s'est arrêté sur une erreur."),
+                    limit,
+                    out,
+                );
             }
             Some("interrupted") => self.fail("le travail a été interrompu.", false, out),
             _ if !self.waiting.is_empty() => self.go(out),
@@ -545,12 +701,23 @@ impl Codex {
 
     fn decided(&mut self, ticket: String, refused: Option<String>, out: &mut Out) {
         match self.asks.remove(&ticket) {
-            Some(Ask::Approve { request, item, left }) => {
+            Some(Ask::Approve {
+                request,
+                item,
+                left,
+            }) => {
                 if let Some(why) = &refused {
                     self.refused.insert(item.clone(), why.clone());
                 }
                 if left > 1 {
-                    self.asks.insert(ticket, Ask::Approve { request, item, left: left - 1 });
+                    self.asks.insert(
+                        ticket,
+                        Ask::Approve {
+                            request,
+                            item,
+                            left: left - 1,
+                        },
+                    );
                     return;
                 }
                 let why = self.refused.get(&item).cloned();
@@ -561,17 +728,34 @@ impl Codex {
                 }
             }
             Some(Ask::Elicit { request }) => {
-                let action = if refused.is_some() { "decline" } else { "accept" };
+                let action = if refused.is_some() {
+                    "decline"
+                } else {
+                    "accept"
+                };
                 out.agent.push(json!({"id": request, "result": {"action": action, "content": if refused.is_some() { Value::Null } else { json!({}) }, "_meta": null}}));
                 if let Some(why) = refused {
                     self.steer(None, why, false, out);
                 }
             }
-            Some(Ask::Own { request, call, name, args }) => match refused {
+            Some(Ask::Own {
+                request,
+                call,
+                name,
+                args,
+            }) => match refused {
                 Some(why) => self.lent(&request, &call, why, true, out),
                 None => {
                     self.desk.serve(&ticket, own_call(&call, &name, &args), out);
-                    self.asks.insert(ticket, Ask::Own { request, call, name, args });
+                    self.asks.insert(
+                        ticket,
+                        Ask::Own {
+                            request,
+                            call,
+                            name,
+                            args,
+                        },
+                    );
                 }
             },
             None => {}
@@ -595,14 +779,21 @@ impl Bridge for Codex {
             "control_request" => {
                 self.desk.greeted(&line["request"]);
                 if self.desk.serves {
-                    self.desk.serve("tools", json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}), out);
+                    self.desk.serve(
+                        "tools",
+                        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+                        out,
+                    );
                 } else {
                     self.tools = Some(json!([]));
                     self.open(out);
                 }
             }
             "user" => {
-                let text = line["message"]["content"][0]["text"].as_str().unwrap_or_default().to_string();
+                let text = line["message"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
                 let id = line["uuid"].as_str().map(str::to_string);
                 if self.turn.is_some() {
                     self.steer(id, text, true, out);
@@ -615,7 +806,14 @@ impl Bridge for Codex {
                 Some(Told::Decided { ticket, refused }) => self.decided(ticket, refused, out),
                 Some(Told::Served { ticket, answer }) if ticket == "tools" => {
                     let tool = |tool: &Value| json!({"type": "function", "name": tool["name"], "description": tool["description"], "inputSchema": tool["inputSchema"]});
-                    self.tools = Some(answer["result"]["tools"].as_array().into_iter().flatten().map(tool).collect());
+                    self.tools = Some(
+                        answer["result"]["tools"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(tool)
+                            .collect(),
+                    );
                     self.open(out);
                 }
                 Some(Told::Served { ticket, answer }) => {
@@ -664,7 +862,9 @@ pub(in super::super) fn told_again(item: &Value) -> Vec<Value> {
     let mut out = Out::default();
     if item["type"] == "userMessage" {
         let parts = item["content"].as_array().into_iter().flatten();
-        let text: Vec<&str> = parts.map(|part| part["text"].as_str().unwrap_or("[image]")).collect();
+        let text: Vec<&str> = parts
+            .map(|part| part["text"].as_str().unwrap_or("[image]"))
+            .collect();
         return vec![json!({"type": "said", "text": text.join("\n")})];
     }
     let mut bridge = Codex::new(Terms::default());

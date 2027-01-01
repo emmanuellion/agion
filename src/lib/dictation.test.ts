@@ -8,7 +8,9 @@ vi.mock("./api", () => ({
   api: {
     voiceTranscribe: vi.fn(),
     voiceCancel: vi.fn(async () => {}),
+    logError: vi.fn(async () => {}),
     voiceStatus: vi.fn(async () => ({ state: "ready", size: null })),
+    voiceStart: vi.fn(async () => {}),
   },
   errorMessage: (cause: unknown) => String(cause),
 }));
@@ -63,7 +65,12 @@ beforeEach(() => {
   );
   Object.defineProperty(navigator, "mediaDevices", {
     configurable: true,
-    value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [track] })) },
+    value: {
+      getUserMedia: vi.fn(async () => ({
+        getTracks: () => [track],
+        getAudioTracks: () => [{ label: "Casque" }],
+      })),
+    },
   });
 });
 
@@ -78,6 +85,7 @@ function setup() {
     onPartial: vi.fn(),
     onFinal: vi.fn(),
     onError: vi.fn(),
+    onNeed: vi.fn(),
     onAnalyser: vi.fn(),
   };
   const dictation = new Dictation(handlers, () => "fr");
@@ -130,7 +138,7 @@ test("cancelling gives the microphone back and transcribes nothing", async () =>
   expect(handlers.onFinal).not.toHaveBeenCalled();
 });
 
-test("a refused microphone is said in plain words", async () => {
+test("a refused microphone leads to its setting", async () => {
   Object.defineProperty(navigator, "mediaDevices", {
     configurable: true,
     value: {
@@ -142,19 +150,26 @@ test("a refused microphone is said in plain words", async () => {
   const { dictation, handlers, phases } = setup();
   await dictation.start();
   expect(phases).toEqual(["starting", "idle"]);
-  expect(handlers.onError).toHaveBeenCalledWith(expect.stringContaining("microphone"));
+  expect(handlers.onNeed).toHaveBeenCalledWith("microphone");
+  expect(handlers.onError).not.toHaveBeenCalled();
   expect(dictation.current).toBe("idle");
 });
 
-test.each([
-  ["missing", /Télécharge d'abord le model/],
-  ["downloading", /se télécharge encore/],
-])("a model that is %s is said before the microphone opens", async (state, message) => {
-  status.mockResolvedValueOnce({ state, size: 574_041_195 } as VoiceStatus);
+test.each([574_041_195, null])("a missing model leads to its setting (%s)", async (size) => {
+  status.mockResolvedValueOnce({ state: "missing", size } as VoiceStatus);
   const { dictation, handlers, phases } = setup();
   await dictation.start();
   expect(phases).toEqual(["starting", "idle"]);
-  expect(handlers.onError).toHaveBeenCalledWith(expect.stringMatching(message));
+  expect(handlers.onNeed).toHaveBeenCalledWith("model");
+  expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+});
+
+test("a model still downloading is said before the microphone opens", async () => {
+  status.mockResolvedValueOnce({ state: "downloading", size: 574_041_195 } as VoiceStatus);
+  const { dictation, handlers, phases } = setup();
+  await dictation.start();
+  expect(phases).toEqual(["starting", "idle"]);
+  expect(handlers.onError).toHaveBeenCalledWith(expect.stringMatching(/se télécharge encore/));
   expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
 });
 
@@ -164,4 +179,56 @@ test("an engine whose state is unknown does not stop the dictation", async () =>
   await dictation.start();
   expect(phases).toEqual(["starting", "recording"]);
   dictation.cancel();
+});
+
+const answer = (text: string) => ({ text, language: "fr", elapsed_ms: 1 });
+
+/** Speaks long enough for one live text, then stops. */
+async function dictated(dictation: Dictation) {
+  vi.useFakeTimers();
+  try {
+    await dictation.start();
+    lastWorklet!.port.onmessage?.({ data: new Float32Array(1600).fill(0.25) });
+    await vi.advanceTimersByTimeAsync(1000);
+    await dictation.stop();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+test("the live text is kept when the final one is empty", async () => {
+  transcribe.mockResolvedValueOnce(answer("bonjour")).mockResolvedValueOnce(answer(""));
+  const { dictation, handlers } = setup();
+  await dictated(dictation);
+  expect(handlers.onFinal).toHaveBeenCalledWith("bonjour");
+  expect(handlers.onError).not.toHaveBeenCalled();
+});
+
+test("the live text is kept when the final transcription fails, and the failure is told", async () => {
+  transcribe.mockResolvedValueOnce(answer("bonjour")).mockRejectedValueOnce("panne");
+  const { dictation, handlers } = setup();
+  await dictated(dictation);
+  expect(handlers.onFinal).toHaveBeenCalledWith("bonjour");
+  expect(handlers.onError).toHaveBeenCalledWith("panne");
+});
+
+test("a dictation without any text names the microphone, and the journal has its level", async () => {
+  transcribe.mockResolvedValue(answer(""));
+  const { dictation, handlers } = setup();
+  await dictated(dictation);
+  expect(handlers.onError).toHaveBeenCalledWith(expect.stringContaining("Casque"));
+  expect(api.logError).toHaveBeenCalledWith(expect.stringMatching(/0\.1 s, niveau 0\.2500/));
+});
+
+test("a dictation cancelled while it is transcribed writes nothing", async () => {
+  let finish = (_: ReturnType<typeof answer>) => {};
+  transcribe.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+  const { dictation, handlers } = setup();
+  await dictation.start();
+  const stopped = dictation.stop();
+  dictation.cancel();
+  finish(answer("bonjour"));
+  await stopped;
+  expect(handlers.onFinal).not.toHaveBeenCalled();
+  expect(handlers.onError).not.toHaveBeenCalled();
 });

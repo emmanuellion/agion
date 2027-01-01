@@ -7,6 +7,7 @@ import { readDiff } from "../../lib/pullDiff";
 import type { Pull, PullDetail, PullList, PullNote, PullVerdict } from "../../lib/types";
 import { Markdown } from "../chat/Markdown";
 import { FileDiff } from "./FileDiff";
+import { PanelEdge } from "./PanelEdge";
 
 interface Props {
   sessionId: string | null;
@@ -71,6 +72,7 @@ export function PullsPanel({ sessionId, onClose, onOpenPath, onAnnotate }: Props
   }
   return (
     <aside className="panel" aria-label="Pull requests">
+      <PanelEdge kind="narrow" />
       <header className="panel__head">
         <h2>Pull requests</h2>
         <button
@@ -308,6 +310,7 @@ function PullView({
 
   return (
     <aside className="panel is-wide" aria-label={`Pull request ${number}`}>
+      <PanelEdge kind="wide" />
       <header className="panel__head">
         <button
           type="button"

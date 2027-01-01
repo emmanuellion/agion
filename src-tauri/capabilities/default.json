@@ -5,8 +5,14 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "core:window:allow-set-badge-count",
+    "core:webview:allow-set-webview-zoom",
     "notification:default",
     "opener:default",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "x-apple.systempreferences:*" }, { "url": "ms-settings:*" }]
+    },
     "opener:allow-reveal-item-in-dir",
     "autostart:default"
   ]

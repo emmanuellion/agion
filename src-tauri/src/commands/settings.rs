@@ -1,7 +1,8 @@
 //! Settings, skills, memory and the audit log, as the interface reads and saves them.
 
+use crate::AppHandle;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{Emitter, State};
 
 use crate::audit;
 use crate::config::{self, Config};
@@ -24,9 +25,10 @@ pub async fn list_tools() -> Result<Vec<ToolInfo>, String> {
 /// reloads the webview when it stops answering.
 #[tauri::command]
 pub async fn ui_seen(state: State<'_, AppState>) -> Result<(), String> {
-    state
-        .seen
-        .store(crate::sessions::now_ms() as u64, std::sync::atomic::Ordering::Relaxed);
+    state.seen.store(
+        crate::sessions::now_ms() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     Ok(())
 }
 
@@ -35,12 +37,30 @@ pub async fn list_skills(state: State<'_, AppState>) -> Result<Vec<crate::skills
     Ok(crate::skills::list(&state.paths.data_dir))
 }
 
+/// Saves a skill. A new one, sent without an id, is switched on at once.
 #[tauri::command]
 pub async fn save_skill(
+    app: AppHandle,
     state: State<'_, AppState>,
     skill: crate::skills::Skill,
 ) -> Result<crate::skills::Skill, String> {
-    crate::skills::save(&state.paths.data_dir, skill)
+    let new = skill.id.is_empty();
+    let skill = crate::skills::save(&state.paths.data_dir, skill)?;
+    if new {
+        switch_on(&app, &state, &skill.id).await?;
+    }
+    Ok(skill)
+}
+
+async fn switch_on(app: &AppHandle, state: &AppState, id: &str) -> Result<(), String> {
+    let mut config = state.config.read().await.clone();
+    if !config.agent.enabled_skills.iter().any(|known| known == id) {
+        config.agent.enabled_skills.push(id.into());
+        state.update_config(config).await?;
+        // The interface holds its own copy of the settings: it reads them again.
+        let _ = app.emit("agion://config", ());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -50,34 +70,44 @@ pub async fn delete_skill(state: State<'_, AppState>, id: String) -> Result<(), 
 
 /// The skills the other agents of this computer have.
 #[tauri::command]
-pub async fn list_other_skills(state: State<'_, AppState>) -> Result<Vec<crate::skills::import::Source>, String> {
+pub async fn list_other_skills(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::skills::import::Source>, String> {
     let data_dir = state.paths.data_dir.clone();
-    tokio::task::spawn_blocking(move || crate::skills::import::sources(&data_dir)).await.map_err(|e| e.to_string())
+    tokio::task::spawn_blocking(move || crate::skills::import::sources(&data_dir))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Copies a skill of another agent, switched on at once: it was picked to be used.
 #[tauri::command]
-pub async fn import_skill(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<crate::skills::Skill, String> {
+pub async fn import_skill(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<crate::skills::Skill, String> {
     let data_dir = state.paths.data_dir.clone();
-    let skill = tokio::task::spawn_blocking(move || crate::skills::import::import(&data_dir, &path)).await.map_err(|e| e.to_string())??;
-    let mut config = state.config.read().await.clone();
-    if !config.agent.enabled_skills.contains(&skill.id) {
-        config.agent.enabled_skills.push(skill.id.clone());
-        state.update_config(config).await?;
-        // The interface holds its own copy of the settings: it reads them again.
-        let _ = app.emit("agion://config", ());
-    }
+    let skill =
+        tokio::task::spawn_blocking(move || crate::skills::import::import(&data_dir, &path))
+            .await
+            .map_err(|e| e.to_string())??;
+    switch_on(&app, &state, &skill.id).await?;
     Ok(skill)
 }
 
 #[tauri::command]
-pub async fn list_plugins(state: State<'_, AppState>) -> Result<Vec<crate::plugins::Plugin>, String> {
+pub async fn list_plugins(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::plugins::Plugin>, String> {
     Ok(crate::plugins::list(&state.paths.data_dir))
 }
 
 /// Installs a plugin from a folder or a repository, or updates it.
 #[tauri::command]
-pub async fn install_plugin(state: State<'_, AppState>, source: String) -> Result<crate::plugins::Installed, String> {
+pub async fn install_plugin(
+    state: State<'_, AppState>,
+    source: String,
+) -> Result<crate::plugins::Installed, String> {
     crate::plugins::install(&state.paths.data_dir, &source).await
 }
 
@@ -126,7 +156,9 @@ pub async fn get_app_info(app: AppHandle, state: State<'_, AppState>) -> Result<
 }
 
 #[tauri::command]
-pub async fn list_memories(state: State<'_, AppState>) -> Result<Vec<crate::memory::MemoryEntry>, String> {
+pub async fn list_memories(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::memory::MemoryEntry>, String> {
     Ok(crate::memory::entries(&state.paths.data_dir))
 }
 

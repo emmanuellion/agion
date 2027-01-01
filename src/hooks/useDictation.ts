@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { VoiceNeed } from "../lib/voiceNeeds";
 import { Dictation, type DictationPhase } from "../lib/dictation";
 
 export interface DictationState {
@@ -15,13 +16,14 @@ export interface DictationState {
 }
 
 /**
- * The microphone of the composer. The engine is Whisper, loaded once by the
- * app; this only records, shows the levels and hands the text back.
+ * The microphone of the composer. The engine is Whisper, loaded by the first
+ * dictation; this only records, shows the levels and hands the text back.
  */
 export function useDictation(
   language: string,
   onFinal: (text: string) => void,
   onError: (message: string) => void,
+  onNeed: (need: VoiceNeed) => void,
 ): DictationState {
   const [phase, setPhase] = useState<DictationPhase>("idle");
   const [partial, setPartial] = useState("");
@@ -30,9 +32,11 @@ export function useDictation(
   const ref = useRef<Dictation | null>(null);
   const final = useRef(onFinal);
   const failed = useRef(onError);
+  const needed = useRef(onNeed);
   const lang = useRef(language);
   final.current = onFinal;
   failed.current = onError;
+  needed.current = onNeed;
   lang.current = language;
 
   const ensure = useCallback(() => {
@@ -49,6 +53,7 @@ export function useDictation(
             setPartial("");
             failed.current(message);
           },
+          onNeed: (need) => needed.current(need),
           onAnalyser: setAnalyser,
         },
         () => lang.current,

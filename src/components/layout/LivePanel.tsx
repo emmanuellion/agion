@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ExternalLink, RotateCw, X } from "lucide-react";
 import { api, errorMessage } from "../../lib/api";
+import { REMOTE } from "../../lib/host";
+import { PanelEdge } from "./PanelEdge";
 
 interface Props {
   /** Pages of the conversation: files of its folder, or addresses of a running site. */
@@ -14,6 +16,12 @@ interface Props {
   running: boolean;
   onClose: () => void;
 }
+
+/** What the tunnel to the server lacks to show this address. */
+export const forwarded = (url: string) => {
+  const port = new URL(url).port || "80";
+  return `-L ${port}:127.0.0.1:${port}`;
+};
 
 /** The page the agent works on, beside the conversation, kept up to date. */
 export function LivePanel({ pages, page, onPage, sessionId, changes, running, onClose }: Props) {
@@ -41,8 +49,26 @@ export function LivePanel({ pages, page, onPage, sessionId, changes, running, on
     frame.current?.contentWindow?.postMessage("agion-reload", "*");
   }, [changes]);
 
+  // A site stops with the agent's work: say so, rather than leave a blank page.
+  useEffect(() => {
+    if (!page?.startsWith("http")) return;
+    let current = true;
+    api
+      .livePage(page, sessionId)
+      .then((address) => {
+        if (!current) return;
+        setUrl(address);
+        setError(null);
+      })
+      .catch((cause) => current && setError(errorMessage(cause)));
+    return () => {
+      current = false;
+    };
+  }, [page, sessionId, changes, running]);
+
   return (
     <aside className="panel is-page" aria-label="Aperçu en direct">
+      <PanelEdge kind="wide" />
       <header className="panel__head">
         {pages.length > 1 ? (
           <select
@@ -88,6 +114,12 @@ export function LivePanel({ pages, page, onPage, sessionId, changes, running, on
           <X size={15} aria-hidden />
         </button>
       </header>
+      {REMOTE && url && (
+        <p className="panel__note is-tunnel">
+          Cette page vient du serveur. Si elle reste vide, relance ton tunnel SSH en y ajoutant{" "}
+          <code>{forwarded(url)}</code>
+        </p>
+      )}
       {error ? (
         <p className="panel__note is-error" role="alert">
           {error}

@@ -1,6 +1,6 @@
 [package]
 name = "agion"
-version = "0.4.0"
+version = "0.6.0"
 description = "Agion, agent de code et de bureau qui montre la preuve de ce qu'il dit"
 authors = ["Agion"]
 edition = "2021"
@@ -16,14 +16,14 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-# tray-icon: the way back to a window closed while a scheduled task waits.
-tauri = { version = "2", features = ["tray-icon"] }
-tauri-plugin-notification = "2"
-tauri-plugin-single-instance = "2"
-tauri-plugin-opener = "2"
-tauri-plugin-updater = "2"
+tauri = { version = "2", default-features = false, features = [] }
+tauri-plugin-notification = { version = "2", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
+tauri-plugin-updater = { version = "2", optional = true }
 # Opens Agion with the session, for the scheduled tasks.
-tauri-plugin-autostart = "2"
+tauri-plugin-autostart = { version = "2", optional = true }
+tauri-plugin-window-state = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "sync", "time", "fs", "io-util", "net", "signal"] }
@@ -56,23 +56,84 @@ arboard = { version = "3", default-features = false }
 # The terminal beside a conversation: ConPTY on Windows, a pty elsewhere.
 portable-pty = "0.9"
 # The folder picker, on its own thread: the dialog plugin's one never opened here.
-rfd = "0.18"
+rfd = { version = "0.18", optional = true }
+# The language of the computer, for what Discord shows.
+sys-locale = { version = "0.3", optional = true }
+# Serves the interface of the server version. On the hyper already in the tree.
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"], optional = true }
+
+[features]
+default = ["desktop"]
+# The app of a computer, with its window.
+desktop = [
+    "tauri/wry",
+    "tauri/compression",
+    "tauri/common-controls-v6",
+    "tauri/dynamic-acl",
+    "tauri/x11",
+    "tauri/dbus",
+    # The way back to a window closed while a scheduled task waits.
+    "tauri/tray-icon",
+    "dep:tauri-plugin-notification",
+    "dep:tauri-plugin-single-instance",
+    "dep:tauri-plugin-opener",
+    "dep:tauri-plugin-updater",
+    "dep:tauri-plugin-autostart",
+    "dep:tauri-plugin-window-state",
+    "dep:rfd",
+    "dep:sys-locale",
+]
+# Agion without a window, for a Linux server (docs/SERVEUR.md): the same
+# commands, reached by a browser. `test` is the runtime of Tauri that opens
+# nothing; `custom-protocol` puts the interface in the program.
+server = ["tauri/test", "tauri/custom-protocol", "tauri/compression", "dep:axum"]
+
+[[bin]]
+name = "agion"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "agion-server"
+path = "src/bin/agion-server.rs"
+required-features = ["server"]
 
 [profile.release]
 codegen-units = 1
 lto = true
 opt-level = "s"
-panic = "abort"
 strip = true
+# No `panic = "abort"`: with it, an exception of the macOS webview cannot be
+# caught, and closes Agion. It happened when an answer reached a request the
+# window had just given up.
 
 [dev-dependencies]
 tempfile = "3"
 
-[target.'cfg(target_os = "macos")'.dependencies]
-# Both already in the tree, through the TLS of reqwest and the updater: the
-# keys of the user, closed by the keychain (vault.rs).
+[target.'cfg(unix)'.dependencies]
+# Already in the tree through tokio and tempfile: the room left on the disk.
+rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+# Already in the tree through the TLS of reqwest: the keys of the user, closed
+# by vault.rs.
 ring = "0.17"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Already in the tree through the updater: the key the first versions of
+# vault.rs left in the keychain.
 security-framework = "3"
+# Already in the tree through tauri: the question asked before quitting.
+objc2 = "0.6"
+# Already in the tree through tauri: the notifications of the system.
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSObject",
+    "NSString",
+    "NSUserNotification",
+] }
 
 [target.'cfg(windows)'.dependencies]
 # Already in the tree through tauri: the AppContainer sandbox, and cmd output in the OEM code page.
@@ -82,6 +143,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Security_Isolation",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_JobObjects",
     "Win32_System_Pipes",

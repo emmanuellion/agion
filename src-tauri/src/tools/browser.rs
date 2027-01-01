@@ -89,7 +89,10 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         // a server the agent started in the background. Chrome gets the end of
         // the redirect chain, so it never follows a 302 to the local network.
         // shortcut: JS or meta-refresh navigation inside the page is not checked; block Chrome's network (proxy) if that matters.
-        url = crate::tools::web::follow_redirects(ctx, parsed, "text/html,*/*;q=0.8").await?.1.to_string();
+        url = crate::tools::web::follow_redirects(ctx, parsed, "text/html,*/*;q=0.8")
+            .await?
+            .1
+            .to_string();
     }
     let chrome = find_chrome().ok_or_else(|| {
         "Chrome/Edge/Chromium introuvable. Installe un navigateur Chromium pour utiliser browse.".to_string()
@@ -200,7 +203,10 @@ mod tests {
     #[tokio::test]
     async fn refuses_a_redirect_to_the_local_network() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = ToolContext { shell_enabled: true, ..crate::tools::test_context(dir.path()) };
+        let ctx = ToolContext {
+            shell_enabled: true,
+            ..crate::tools::test_context(dir.path())
+        };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
@@ -213,16 +219,25 @@ mod tests {
         });
         // A background job announcing the port opens it, as for a dev server.
         let command = if !crate::tools::shell::speaks_bash(false) {
-            format!(r"echo http://127.0.0.1:^{port} && %SystemRoot%\System32\PING.EXE -n 30 127.0.0.1 >NUL")
+            format!(
+                r"echo http://127.0.0.1:^{port} && %SystemRoot%\System32\PING.EXE -n 30 127.0.0.1 >NUL"
+            )
         } else {
             format!("printf 'http://127.0.0.1:%s\\n' {port} && sleep 30")
         };
-        let job = crate::tools::shell::run(&ctx, &json!({"command": command, "background": true, "wait_secs": 1}))
+        let job = crate::tools::shell::run(
+            &ctx,
+            &json!({"command": command, "background": true, "wait_secs": 1}),
+        )
+        .await
+        .unwrap();
+        let url = format!("http://127.0.0.1:{port}/");
+        let error = run(&ctx, &json!({"url": url, "action": "dom"}))
+            .await
+            .unwrap_err();
+        crate::tools::shell::status(&ctx, &json!({"job_id": job["job_id"], "action": "stop"}))
             .await
             .unwrap();
-        let url = format!("http://127.0.0.1:{port}/");
-        let error = run(&ctx, &json!({"url": url, "action": "dom"})).await.unwrap_err();
-        crate::tools::shell::status(&ctx, &json!({"job_id": job["job_id"], "action": "stop"})).await.unwrap();
         assert!(error.contains("192.168.1.1"), "{error}");
     }
 

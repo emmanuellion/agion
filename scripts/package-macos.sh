@@ -8,8 +8,8 @@
 # Usage:
 #   ./scripts/package-macos.sh /path/to/Olala-q5_k_m.gguf
 #
-# The app imports the GGUF automatically on first launch (hard link when the
-# model and the app data are on the same volume).
+# The user picks the GGUF on first launch: macOS asks for a permission before an
+# app looks in Downloads, Desktop or Documents, so Agion does not search there.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -47,18 +47,18 @@ ln "$MODEL" "$STAGE/models/$(basename "$MODEL")" 2>/dev/null || \
 cat > "$STAGE/LISEZMOI.txt" <<'EOF'
 AGION — Distribution macOS (Apple Silicon)
 
-1. Extraire ce dossier dans Téléchargements, le Bureau ou Documents.
-   Garde le dossier (et surtout le fichier .gguf) jusqu'au premier lancement.
+1. Extraire ce dossier où tu veux.
+   Garde-le (surtout le fichier .gguf) jusqu'au premier lancement.
 2. Ouvrir Agion_*.dmg, puis glisser Agion dans le dossier Applications.
 3. Lancer Agion. La première fois : clic droit sur Agion > Ouvrir
    (l'application n'est pas signée par Apple).
-4. Au premier lancement, Agion détecte le modèle dans models/, l'importe
-   et démarre le serveur automatiquement. Le premier démarrage peut prendre
-   10 à 30 secondes.
+4. Au premier lancement, clique sur « Choisir un fichier .gguf » et prends celui
+   du dossier models/. Agion l'importe et démarre le serveur : le premier
+   démarrage peut prendre 10 à 30 secondes.
 5. Une fois le modèle importé, tu peux supprimer ce dossier : Agion garde
    une copie (lien physique) dans ses données.
 
-Si le modèle n'est pas détecté : Réglages > Models > Parcourir,
+Pour le choisir plus tard : Réglages > Models > Parcourir,
 puis sélectionne le fichier .gguf.
 
 Configuration incluse : Olala 7A1B q5_k_m, CPU, ~5,6 Gio.

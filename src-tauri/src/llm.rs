@@ -10,8 +10,10 @@ use crate::calls::{Call, CallLog};
 use crate::config::Program;
 use crate::sessions::{ToolCall, Usage};
 
+mod looping;
 mod messages;
 mod stream;
+pub use looping::LOOPED;
 use stream::*;
 
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -44,6 +46,17 @@ pub enum LlmError {
         /// Seconds the server asked to wait (`Retry-After`).
         retry_after: Option<u64>,
     },
+    /// The connection `name` has no API key. `page`: where the settings keep it.
+    #[error(
+        "Il manque l'API key de « {name} » : colle-la dans Réglages, « {page} », puis relance."
+    )]
+    NoKey { name: String, page: &'static str },
+    #[error("L'API key de « {name} » est refusée : elle est fausse, expirée ou supprimée. Remplace-la dans Réglages, « {page} », puis relance. Réponse du service : {body}")]
+    BadKey {
+        name: String,
+        page: &'static str,
+        body: String,
+    },
     #[error("réponse du serveur invalide : {0}")]
     Parse(String),
     #[error("flux interrompu : {0}")]
@@ -57,7 +70,11 @@ pub enum LlmError {
     Program(Program, String),
     /// The plan of its account is used up, until `until` (epoch seconds) when known.
     #[error("{} : {message}", .program.name())]
-    Limit { program: Program, message: String, until: Option<i64> },
+    Limit {
+        program: Program,
+        message: String,
+        until: Option<i64>,
+    },
 }
 
 /// What servers say when the prompt is longer than their window.
@@ -85,9 +102,13 @@ impl LlmError {
         match self {
             _ if self.is_overflow() => 0,
             LlmError::Http(_) => 5,
-            LlmError::Api { status: 429, body, .. }
-                if body.contains("insufficient_quota") || body.contains("billing") => 0,
-            LlmError::Api { status: 408 | 429 | 500 | 502 | 503 | 529, .. } => 5,
+            LlmError::Api {
+                status: 429, body, ..
+            } if body.contains("insufficient_quota") || body.contains("billing") => 0,
+            LlmError::Api {
+                status: 408 | 429 | 500 | 502 | 503 | 529,
+                ..
+            } => 5,
             // Each try may write for minutes before it breaks again.
             LlmError::Stream(_) => 2,
             // Already five minutes of silence.
@@ -116,6 +137,8 @@ impl LlmError {
             LlmError::Cancelled => return None,
             LlmError::Http(_) => "connection".into(),
             LlmError::Api { status, .. } => format!("http_{status}"),
+            LlmError::NoKey { .. } => "missing_key".into(),
+            LlmError::BadKey { .. } => "http_401".into(),
             LlmError::Parse(_) => "invalid_response".into(),
             LlmError::Stream(_) => "stream_interrupted".into(),
             LlmError::Idle => "timeout".into(),
@@ -156,8 +179,10 @@ const OPTIONAL_PARAMS: [&str; 7] = [
 /// Header that keeps a conversation on the server which holds it in its cache,
 /// where the service spreads the requests over many. The other services that
 /// have one get it from the headers of their connection.
-const STICKY_HEADERS: [(&str, &str); 2] =
-    [("openrouter.ai", "x-session-id"), ("ai-gateway.vercel.sh", "x-session-affinity")];
+const STICKY_HEADERS: [(&str, &str); 2] = [
+    ("openrouter.ai", "x-session-id"),
+    ("ai-gateway.vercel.sh", "x-session-affinity"),
+];
 
 fn rejected_param(error_body: &str) -> Option<&'static str> {
     OPTIONAL_PARAMS
@@ -166,7 +191,9 @@ fn rejected_param(error_body: &str) -> Option<&'static str> {
 }
 
 fn has_image(message: &Value) -> bool {
-    message["content"].as_array().is_some_and(|parts| parts.iter().any(|part| part["type"] == "image_url"))
+    message["content"]
+        .as_array()
+        .is_some_and(|parts| parts.iter().any(|part| part["type"] == "image_url"))
 }
 
 /// The message with a word in place of each image.
@@ -182,7 +209,9 @@ fn without_images(message: &Value) -> Value {
 
 fn without_reasoning(message: &Value) -> Value {
     let mut message = message.clone();
-    message.as_object_mut().map(|fields| fields.remove("reasoning_content"));
+    message
+        .as_object_mut()
+        .map(|fields| fields.remove("reasoning_content"));
     message
 }
 
@@ -192,15 +221,25 @@ fn mark_cache(messages: &[Value]) -> Vec<Value> {
     let mut messages = messages.to_vec();
     let is = |role: &'static str| move |message: &Value| message["role"] == role;
     let rules = messages.iter().position(is("system"));
-    let previous = messages.iter().rposition(is("assistant")).and_then(|answer| answer.checked_sub(1));
-    for at in [rules, previous, messages.len().checked_sub(1)].into_iter().flatten() {
+    let previous = messages
+        .iter()
+        .rposition(is("assistant"))
+        .and_then(|answer| answer.checked_sub(1));
+    for at in [rules, previous, messages.len().checked_sub(1)]
+        .into_iter()
+        .flatten()
+    {
         let content = &mut messages[at]["content"];
         if let Some(text) = content.as_str() {
             *content = json!([{"type": "text", "text": text}]);
         }
         let texts = content.as_array_mut().into_iter().flatten();
         // A mark on an empty text is refused.
-        let mut written = texts.filter(|part| part["text"].as_str().is_some_and(|text| !text.trim().is_empty()));
+        let mut written = texts.filter(|part| {
+            part["text"]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty())
+        });
         if let Some(part) = written.next_back() {
             part["cache_control"] = json!({"type": "ephemeral"});
         }
@@ -260,10 +299,25 @@ pub struct ChatClient {
     marks: bool,
     /// Parameters this endpoint rejected, left out of the following requests.
     rejected: Arc<Mutex<HashSet<&'static str>>>,
+    /// Its name, and the page of the settings that keeps its key.
+    connection: Option<(String, &'static str)>,
     /// Where the tokens of each call are counted, for an API connection.
     meter: Option<Arc<Meter>>,
     /// Where each call is written down, for the tools that follow them.
     log: Option<Arc<CallLog>>,
+    /// The last request of the conversation itself, for `kv.rs`.
+    last: Arc<Mutex<Option<Value>>>,
+    /// The same one, where the cache must be asked for, for `warm.rs`.
+    asked: Arc<Mutex<Option<Asked>>>,
+}
+
+/// A request that can be sent again, and when it was.
+#[derive(Clone)]
+struct Asked {
+    at: i64,
+    messages: Vec<Value>,
+    tools: Vec<Value>,
+    params: ChatParams,
 }
 
 /// The API connection a client answers for, and the folder of its usage file.
@@ -282,16 +336,26 @@ pub fn connection_headers(
     key: &str,
     conversation: &str,
 ) -> Result<HeaderMap, String> {
-    if own.values().map(String::as_str).chain([key]).any(crate::vault::is_closed) {
+    if own
+        .values()
+        .map(String::as_str)
+        .chain([key])
+        .any(crate::vault::is_closed)
+    {
         return Err(format!("Connexion impossible : {}", crate::vault::LOCKED));
     }
     let mut headers = HeaderMap::new();
     let mut add = |name: &str, value: String| {
-        let invalid = || format!("En-tête « {name} » invalide : vérifie son nom et sa valeur dans la connexion.");
+        let invalid = || {
+            format!("En-tête « {name} » invalide : vérifie son nom et sa valeur dans la connexion.")
+        };
         let mut value = HeaderValue::from_str(&value).map_err(|_| invalid())?;
         // Kept out of the debug output: any of them may be a secret.
         value.set_sensitive(true);
-        headers.insert(HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid())?, value);
+        headers.insert(
+            HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid())?,
+            value,
+        );
         Ok::<_, String>(())
     };
     let mut own_key = false;
@@ -300,12 +364,36 @@ pub fn connection_headers(
             continue;
         }
         own_key |= value.contains("{key}") || name.eq_ignore_ascii_case("authorization");
-        add(name, value.replace("{key}", key).replace("{conversation}", conversation))?;
+        add(
+            name,
+            value
+                .replace("{key}", key)
+                .replace("{conversation}", conversation),
+        )?;
     }
     if !own_key && !key.is_empty() {
         add("authorization", format!("Bearer {key}"))?;
     }
     Ok(headers)
+}
+
+/// The service answered that way for want of a key: none was sent with `headers`.
+/// Asked after its answer only, as some services need no key.
+pub fn lacks_key(status: u16, body: &str, headers: &HeaderMap) -> bool {
+    let about_key = match status {
+        401 | 403 => true,
+        400 => ["api key", "api_key", "apikey", "api-key"]
+            .iter()
+            .any(|word| body.to_lowercase().contains(word)),
+        _ => false,
+    };
+    let carries = |(name, value): (&HeaderName, &HeaderValue)| {
+        !value.is_empty()
+            && ["auth", "key", "token"]
+                .iter()
+                .any(|word| name.as_str().contains(word))
+    };
+    about_key && !headers.iter().any(carries)
 }
 
 impl ChatClient {
@@ -323,8 +411,11 @@ impl ChatClient {
             cache_key: None,
             marks: false,
             rejected: Arc::default(),
+            connection: None,
             meter: None,
             log: None,
+            last: Arc::default(),
+            asked: Arc::default(),
         }
     }
 
@@ -344,8 +435,11 @@ impl ChatClient {
             cache_key: None,
             marks: false,
             rejected: Arc::default(),
+            connection: None,
             meter: None,
             log: None,
+            last: Arc::default(),
+            asked: Arc::default(),
         }
     }
 
@@ -358,7 +452,10 @@ impl ChatClient {
         session: &str,
     ) -> Result<Self, String> {
         if profile.base_url.is_empty() || profile.model.is_empty() {
-            return Err("Le profil API est incomplet : renseigne l'URL et le model dans les réglages.".into());
+            return Err(
+                "Le profil API est incomplet : renseigne l'URL et le model dans les réglages."
+                    .into(),
+            );
         }
         let key = if profile.api_key.is_empty() {
             std::env::var("AGION_API_KEY").unwrap_or_default()
@@ -367,11 +464,15 @@ impl ChatClient {
         };
         let mut own = profile.headers.clone();
         // The Messages address of Anthropic takes no bearer token.
-        if profile.base_url.contains("//api.anthropic.com") && !own.values().any(|value| value.contains("{key}")) {
+        if profile.base_url.contains("//api.anthropic.com")
+            && !own.values().any(|value| value.contains("{key}"))
+        {
             own.insert("x-api-key".into(), "{key}".into());
         }
         let mut headers = connection_headers(&own, &key, session)?;
-        let sticky = STICKY_HEADERS.iter().find(|(host, _)| profile.base_url.contains(host));
+        let sticky = STICKY_HEADERS
+            .iter()
+            .find(|(host, _)| profile.base_url.contains(host));
         if let (Some((_, name)), Ok(value)) = (sticky, HeaderValue::from_str(session)) {
             headers.entry(*name).or_insert(value);
         }
@@ -381,10 +482,19 @@ impl ChatClient {
             client.marks = profile.marks_cache();
         }
         if profile.speaks_messages() {
-            headers.entry("anthropic-version").or_insert(HeaderValue::from_static(messages::VERSION));
+            headers
+                .entry("anthropic-version")
+                .or_insert(HeaderValue::from_static(messages::VERSION));
             client.chat_url = format!("{}/messages", client.base_url);
             client.messages = true;
         }
+        // A provider and an API are not on the same page of the settings.
+        let page = if profile.models.is_some() {
+            "Providers"
+        } else {
+            "Models"
+        };
+        client.connection = Some((profile.name.clone(), page));
         Ok(client
             .with_headers(headers)
             .with_model(Some(profile.model.clone()))
@@ -427,7 +537,14 @@ impl ChatClient {
     }
 
     /// Writes down a call that ended, unless the user stopped it.
-    fn log(&self, params: &ChatParams, auxiliary: bool, started: Instant, first_token: Option<Duration>, outcome: Result<Usage, &LlmError>) {
+    fn log(
+        &self,
+        params: &ChatParams,
+        auxiliary: bool,
+        started: Instant,
+        first_token: Option<Duration>,
+        outcome: Result<Usage, &LlmError>,
+    ) {
         let Some(log) = &self.log else { return };
         let outcome = match outcome {
             Ok(usage) => Ok(usage),
@@ -449,7 +566,11 @@ impl ChatClient {
     fn sent_effort<'a>(&self, params: &'a ChatParams) -> Option<&'a str> {
         let rejected = self.rejected.lock().unwrap_or_else(|e| e.into_inner());
         let effort = params.reasoning_effort.as_str();
-        let field = if self.messages { "effort" } else { "reasoning_effort" };
+        let field = if self.messages {
+            "effort"
+        } else {
+            "reasoning_effort"
+        };
         let refused = rejected.contains(field) || effort == "none" && rejected.contains("none");
         (!refused).then_some(effort)
     }
@@ -472,6 +593,59 @@ impl ChatClient {
         self
     }
 
+    /// Remembers what the next request of the conversation will start with.
+    pub fn keep_request(&self, messages: &[Value], tools: &[Value], params: &ChatParams) {
+        let mut body = self.chat_body(messages, tools, params);
+        if let Some(fields) = body.as_object_mut() {
+            fields.remove("stream");
+            fields.remove("stream_options");
+            // Only the reading matters, and it refuses a grammar with tools.
+            fields.remove("grammar");
+        }
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(body);
+    }
+
+    pub fn last_request(&self) -> Option<Value> {
+        self.last.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Remembers a request of the conversation, when its service only caches what
+    /// is marked. The automatic caches are not kept alive.
+    pub fn keep_asked(&self, messages: &[Value], tools: &[Value], params: &ChatParams) {
+        if !self.messages && !self.marks {
+            return;
+        }
+        *self.asked.lock().unwrap_or_else(|e| e.into_inner()) = Some(Asked {
+            at: crate::sessions::now_ms(),
+            messages: messages.to_vec(),
+            tools: tools.to_vec(),
+            params: params.clone(),
+        });
+    }
+
+    /// When the request `read_again` sends was first sent.
+    pub fn asked_at(&self) -> Option<i64> {
+        let asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        asked.as_ref().map(|asked| asked.at)
+    }
+
+    /// Sends the last request again for a single token: the service reads it from
+    /// its cache, which starts a new life.
+    pub async fn read_again(&self) -> Result<Usage, LlmError> {
+        let asked = self.asked.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut asked = asked.ok_or_else(|| LlmError::Parse("aucune requête à relire".into()))?;
+        asked.params.max_tokens = 1;
+        let started = Instant::now();
+        let answer = self
+            .whole_answer(&asked.messages, &asked.tools, &asked.params)
+            .await;
+        let usage = answer.as_ref().map(|(usage, ..)| *usage);
+        self.log(&asked.params, true, started, None, usage);
+        let (usage, ..) = answer?;
+        self.count(usage);
+        Ok(usage)
+    }
+
     pub fn is_local(&self) -> bool {
         self.local
     }
@@ -489,6 +663,21 @@ impl ChatClient {
         match &self.api_key {
             Some(key) if !key.is_empty() => request.bearer_auth(key),
             _ => request,
+        }
+    }
+
+    /// What a refusal of the service means for the user.
+    fn refusal(&self, status: u16, body: String, retry_after: Option<u64>) -> LlmError {
+        match self.connection.clone() {
+            Some((name, page)) if lacks_key(status, &body, &self.headers) => {
+                LlmError::NoKey { name, page }
+            }
+            Some((name, page)) if status == 401 => LlmError::BadKey { name, page, body },
+            _ => LlmError::Api {
+                status,
+                body,
+                retry_after,
+            },
         }
     }
 
@@ -551,13 +740,39 @@ impl ChatClient {
     ) -> Result<(String, bool), LlmError> {
         let started = Instant::now();
         let answer = self.whole_answer(messages, tools, params).await;
-        self.log(params, true, started, None, answer.as_ref().map(|(usage, ..)| *usage));
+        self.log(
+            params,
+            true,
+            started,
+            None,
+            answer.as_ref().map(|(usage, ..)| *usage),
+        );
         let (usage, content, cut) = answer?;
         self.count(usage);
         match content.trim() {
             "" => Err(LlmError::Parse("réponse de résumé vide".into())),
             content => Ok((content.to_string(), cut)),
         }
+    }
+
+    /// Asks for one word, to know whether the service takes the key and the model.
+    /// The answer may be empty: a model that thinks first has no room left for it.
+    pub async fn ping(&self) -> Result<(), LlmError> {
+        let params = ChatParams {
+            temperature: 0.0,
+            top_p: 1.0,
+            max_tokens: 16,
+            reasoning_effort: "none".into(),
+            grammar: None,
+        };
+        let messages = [json!({"role": "user", "content": "Réponds seulement : ok"})];
+        let (usage, content, _) = self.whole_answer(&messages, &[], &params).await?;
+        self.count(usage);
+        // Some services put their error in an answer said to be fine.
+        if content.trim().is_empty() && usage.completion_tokens == 0 {
+            return Err(LlmError::Parse("aucune réponse du model".into()));
+        }
+        Ok(())
     }
 
     async fn whole_answer(
@@ -586,18 +801,27 @@ impl ChatClient {
                 continue;
             }
             let (body, _) = crate::tools::truncate_chars(body.trim(), 1200);
-            return Err(LlmError::Api { status, body, retry_after: None });
+            return Err(self.refusal(status, body, None));
         };
         let value: Value = resp
             .json()
             .await
             .map_err(|e| LlmError::Parse(e.to_string()))?;
         let (usage, (content, cut)) = if self.messages {
-            (messages::usage(&value["usage"], Usage::default()), messages::whole_answer(&value))
+            (
+                messages::usage(&value["usage"], Usage::default()),
+                messages::whole_answer(&value),
+            )
         } else {
             let choice = &value["choices"][0];
-            let content = choice["message"]["content"].as_str().unwrap_or_default().to_string();
-            (parse_usage(&value["usage"]), (content, choice["finish_reason"] == "length"))
+            let content = choice["message"]["content"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            (
+                parse_usage(&value["usage"]),
+                (content, choice["finish_reason"] == "length"),
+            )
         };
         Ok((usage, content, cut))
     }
@@ -615,7 +839,11 @@ impl ChatClient {
             && rejected_param(body).or(unnamed).is_some_and(|param| {
                 // Only that level is refused: a sub-agent shares this list, and
                 // must not take the effort of the conversation away.
-                let param = if effort == "none" && param == "reasoning_effort" { "none" } else { param };
+                let param = if effort == "none" && param == "reasoning_effort" {
+                    "none"
+                } else {
+                    param
+                };
                 self.rejected
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -628,8 +856,15 @@ impl ChatClient {
     /// shortcut: forgotten at the next message, which is refused once again for
     /// free; keep it by model if that wait shows.
     fn drop_refused(&self, status: u16, body: &str, messages: &[Value], effort: &str) -> bool {
-        let images = !overflows(body) && !matches!(status, 401 | 402 | 403 | 408 | 429) && messages.iter().any(has_image);
-        let leave_out = || self.rejected.lock().unwrap_or_else(|e| e.into_inner()).insert("images");
+        let images = !overflows(body)
+            && !matches!(status, 401 | 402 | 403 | 408 | 429)
+            && messages.iter().any(has_image);
+        let leave_out = || {
+            self.rejected
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert("images")
+        };
         images && body.to_lowercase().contains("image") && leave_out()
             || self.drop_reasoning(status, body, messages)
             || self.drop_rejected(status, body, effort)
@@ -656,8 +891,14 @@ impl ChatClient {
             && !self.messages
             && body.contains("reasoning_content")
             && !body.contains("passed back")
-            && messages.iter().any(|message| message.get("reasoning_content").is_some())
-            && self.rejected.lock().unwrap_or_else(|e| e.into_inner()).insert("reasoning_content")
+            && messages
+                .iter()
+                .any(|message| message.get("reasoning_content").is_some())
+            && self
+                .rejected
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert("reasoning_content")
     }
 
     fn drop_rejected_message(&self, body: &str) -> bool {
@@ -668,9 +909,16 @@ impl ChatClient {
             kept.clear();
             return true;
         }
-        let named = ["thinking", "effort"].into_iter().find(|param| body.contains(param));
+        let named = ["thinking", "effort"]
+            .into_iter()
+            .find(|param| body.contains(param));
         let param = named.or(body.contains("output_config").then_some("effort"));
-        param.is_some_and(|param| self.rejected.lock().unwrap_or_else(|e| e.into_inner()).insert(param))
+        param.is_some_and(|param| {
+            self.rejected
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(param)
+        })
     }
 
     fn chat_body(&self, messages: &[Value], tools: &[Value], params: &ChatParams) -> Value {
@@ -684,16 +932,30 @@ impl ChatClient {
         };
         if self.messages {
             let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-            return messages::request(self.model.as_deref(), messages, tools, params, &rejected, &kept);
+            return messages::request(
+                self.model.as_deref(),
+                messages,
+                tools,
+                params,
+                &rejected,
+                &kept,
+            );
         }
         let mut body = json!({"messages": messages, "stream": true});
         if rejected.contains("reasoning_content") {
             body["messages"] = messages.iter().map(without_reasoning).collect();
         }
-        if let Some(sent) = body["messages"].as_array().filter(|_| self.marks && !rejected.contains("cache_control")) {
+        if let Some(sent) = body["messages"]
+            .as_array()
+            .filter(|_| self.marks && !rejected.contains("cache_control"))
+        {
             body["messages"] = json!(mark_cache(sent));
         }
-        if let Some(key) = self.cache_key.as_ref().filter(|_| !rejected.contains("prompt_cache_key")) {
+        if let Some(key) = self
+            .cache_key
+            .as_ref()
+            .filter(|_| !rejected.contains("prompt_cache_key"))
+        {
             body["prompt_cache_key"] = json!(key);
         }
         if !rejected.contains("stream_options") {
@@ -749,7 +1011,13 @@ impl ChatClient {
                 on_delta(kind, text);
             })
             .await;
-        self.log(params, false, started, first_token, turn.as_ref().map(|turn| turn.usage));
+        self.log(
+            params,
+            false,
+            started,
+            first_token,
+            turn.as_ref().map(|turn| turn.usage),
+        );
         // An answer cut short carries no count: only finished calls are metered.
         if let Ok(turn) = &turn {
             self.count(turn.usage);
@@ -767,8 +1035,12 @@ impl ChatClient {
     ) -> Result<AssistantTurn, LlmError> {
         let resp = self.open_stream(messages, tools, params, cancel).await?;
         let mut stream = resp.bytes_stream();
-        let mut parser = SseParser { messages: self.messages, ..Default::default() };
+        let mut parser = SseParser {
+            messages: self.messages,
+            ..Default::default()
+        };
 
+        let mut watch = looping::LoopWatch::default();
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(LlmError::Cancelled);
@@ -789,16 +1061,26 @@ impl ChatClient {
                     if parser.push_bytes(&chunk, on_delta)? {
                         break;
                     }
+                    let (part, text) = parser.writing();
+                    if !parser.ended && watch.is_looping(part, text) {
+                        parser.cut_looping();
+                        break;
+                    }
                 }
             }
         }
 
         // A server that dies closes the connection like one that has finished.
         if !parser.ended {
-            return Err(LlmError::Stream("connexion fermée avant la fin de la réponse".into()));
+            return Err(LlmError::Stream(
+                "connexion fermée avant la fin de la réponse".into(),
+            ));
         }
         if let Some((id, answer)) = parser.to_keep() {
-            self.kept.lock().unwrap_or_else(|e| e.into_inner()).insert(id, answer);
+            self.kept
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id, answer);
         }
         parser.finish()
     }
@@ -851,7 +1133,7 @@ impl ChatClient {
                     "\nCe model veut relire son thinking : active « Renvoyer le thinking au model » dans le profil API.",
                 );
             }
-            return Err(LlmError::Api { status, body, retry_after });
+            return Err(self.refusal(status, body, retry_after));
         }
     }
 }

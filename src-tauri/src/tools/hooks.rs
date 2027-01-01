@@ -22,7 +22,8 @@ fn wants(ctx: &ToolContext, hook: &Hook, path: &Path) -> bool {
     hook.files.is_empty()
         || hook.files.iter().any(|filter| {
             let target = super::files::glob_target(filter, &ctx.workspace, path);
-            glob::Pattern::new(&filter.replace('\\', "/")).is_ok_and(|pattern| pattern.matches(&target))
+            glob::Pattern::new(&filter.replace('\\', "/"))
+                .is_ok_and(|pattern| pattern.matches(&target))
         })
 }
 
@@ -41,7 +42,9 @@ fn quoted(path: &Path) -> String {
 async fn run(ctx: &ToolContext, hook: &Hook, files: &[PathBuf], timeout: u64) -> Vec<String> {
     let commands: Vec<String> = if hook.command.contains("{file}") {
         let files = files.iter().filter(|path| path.is_file()).take(MAX_FILES);
-        files.map(|path| hook.command.replace("{file}", &quoted(path))).collect()
+        files
+            .map(|path| hook.command.replace("{file}", &quoted(path)))
+            .collect()
     } else {
         vec![hook.command.clone()]
     };
@@ -61,15 +64,27 @@ async fn failure(ctx: &ToolContext, command: &str, timeout: u64) -> Option<Strin
         Ok(done) => {
             let text = |field: &str| done[field].as_str().unwrap_or_default().trim().to_string();
             let output = format!("{}\n{}", text("stdout"), text("stderr"));
-            Some(format!("code {}\n{}", done["exit_code"], cut_middle(output.trim(), OUTPUT_CHARS)))
+            Some(format!(
+                "code {}\n{}",
+                done["exit_code"],
+                cut_middle(output.trim(), OUTPUT_CHARS)
+            ))
         }
         Err(error) => Some(error),
     }
 }
 
 /// The hooks of an action about to change something. Gives why it is refused.
-pub async fn before_action(ctx: &ToolContext, name: &str, args: &serde_json::Value) -> Option<String> {
-    let hooks: Vec<&Hook> = ctx.hooks.iter().filter(|hook| hook.when == HookWhen::Before).collect();
+pub async fn before_action(
+    ctx: &ToolContext,
+    name: &str,
+    args: &serde_json::Value,
+) -> Option<String> {
+    let hooks: Vec<&Hook> = ctx
+        .hooks
+        .iter()
+        .filter(|hook| hook.when == HookWhen::Before)
+        .collect();
     if hooks.is_empty() {
         return None;
     }
@@ -85,11 +100,19 @@ pub async fn before_action(ctx: &ToolContext, name: &str, args: &serde_json::Val
         let content = serde_json::json!({"tool": name, "args": args}).to_string();
         let ready = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&told, content));
         if let Err(error) = ready {
-            return Some(format!("un hook de l'utilisateur n'a pas pu vérifier cette action : {error}"));
+            return Some(format!(
+                "un hook de l'utilisateur n'a pas pu vérifier cette action : {error}"
+            ));
         }
-        let command = hook.command.replace("{tool}", name).replace("{args}", &quoted(&told));
+        let command = hook
+            .command
+            .replace("{tool}", name)
+            .replace("{args}", &quoted(&told));
         let each: Vec<String> = match command.contains("{file}") {
-            true => wanted.iter().map(|path| command.replace("{file}", &quoted(path))).collect(),
+            true => wanted
+                .iter()
+                .map(|path| command.replace("{file}", &quoted(path)))
+                .collect(),
             false => vec![command],
         };
         let mut refusal = None;
@@ -114,14 +137,27 @@ pub async fn before_action(ctx: &ToolContext, name: &str, args: &serde_json::Val
 pub async fn after_change(ctx: &ToolContext, files: &[PathBuf]) -> Vec<String> {
     let mut told = Vec::new();
     for hook in ctx.hooks.iter().filter(|hook| hook.when == HookWhen::Edit) {
-        let files: Vec<PathBuf> = files.iter().filter(|path| wants(ctx, hook, path)).cloned().collect();
+        let files: Vec<PathBuf> = files
+            .iter()
+            .filter(|path| wants(ctx, hook, path))
+            .cloned()
+            .collect();
         if files.is_empty() {
             continue;
         }
-        let read = || files.iter().map(|path| std::fs::read(path).ok()).collect::<Vec<_>>();
+        let read = || {
+            files
+                .iter()
+                .map(|path| std::fs::read(path).ok())
+                .collect::<Vec<_>>()
+        };
         let before = read();
         told.extend(run(ctx, hook, &files, 60).await);
-        for (path, _) in files.iter().zip(before.iter().zip(read())).filter(|(_, (before, after))| *before != after) {
+        for (path, _) in files
+            .iter()
+            .zip(before.iter().zip(read()))
+            .filter(|(_, (before, after))| *before != after)
+        {
             told.push(format!(
                 "Le hook `{}` a modifié {} après toi : relis-le avant de le modifier encore.",
                 hook.command,
@@ -156,14 +192,24 @@ impl AtEnd {
     /// Made when the run starts.
     pub fn new(reviewer: Option<Reviewer>) -> Self {
         let started = crate::sessions::now_ms();
-        Self { since: started, changed: BTreeSet::new(), relaunches: 0, started, reviewer }
+        Self {
+            since: started,
+            changed: BTreeSet::new(),
+            relaunches: 0,
+            started,
+            reviewer,
+        }
     }
 
     /// Called each time the agent is about to end. Nothing runs when no file
     /// changed since the last time: the same failure would come back.
     // shortcut: what a command left running in the background changed is not known.
     pub async fn run(&mut self, ctx: &ToolContext) -> Option<Failure> {
-        let hooks: Vec<&Hook> = ctx.hooks.iter().filter(|hook| hook.when == HookWhen::End).collect();
+        let hooks: Vec<&Hook> = ctx
+            .hooks
+            .iter()
+            .filter(|hook| hook.when == HookWhen::End)
+            .collect();
         if hooks.is_empty() && self.reviewer.is_none() {
             return None;
         }
@@ -171,10 +217,16 @@ impl AtEnd {
         let changed = crate::backup::changed_since(&ctx.data_dir, &ctx.session, self.since);
         // Each copy has its own time, the last one first: the clock could give that time again.
         self.since = changed.first()?.0 + 1;
-        self.changed.extend(changed.into_iter().map(|(_, path)| path));
+        self.changed
+            .extend(changed.into_iter().map(|(_, path)| path));
         let mut failed = Vec::new();
         for hook in hooks {
-            let files: Vec<PathBuf> = self.changed.iter().filter(|path| wants(ctx, hook, path)).cloned().collect();
+            let files: Vec<PathBuf> = self
+                .changed
+                .iter()
+                .filter(|path| wants(ctx, hook, path))
+                .cloned()
+                .collect();
             if !files.is_empty() {
                 failed.extend(run(ctx, hook, &files, 300).await);
             }
@@ -182,7 +234,9 @@ impl AtEnd {
         if failed.is_empty() {
             // Last: it reads what the hooks accept.
             let reviewer = self.reviewer.take()?;
-            return reviewer.review(&ctx.data_dir, &ctx.session, self.started, &self.changed).await;
+            return reviewer
+                .review(&ctx.data_dir, &ctx.session, self.started, &self.changed)
+                .await;
         }
         self.relaunches += 1;
         Some(Failure {
@@ -237,24 +291,57 @@ mod tests {
         let text = write("a & b $(c).txt");
         let told = after_change(&ctx, std::slice::from_ref(&text)).await;
         assert_eq!(told.len(), 1, "{told:?}");
-        assert!(told[0].contains("relis-le") && !std::fs::read_to_string(&text).unwrap().contains("avant"));
+        assert!(
+            told[0].contains("relis-le")
+                && !std::fs::read_to_string(&text).unwrap().contains("avant")
+        );
         let told = after_change(&ctx, &[write("src/a.rs"), write("a.rs")]).await;
-        assert!(told.len() == 1 && told[0].contains("code 3") && told[0].contains("faute"), "{told:?}");
+        assert!(
+            told.len() == 1 && told[0].contains("code 3") && told[0].contains("faute"),
+            "{told:?}"
+        );
     }
 
     #[tokio::test]
     async fn an_action_is_blocked_by_the_hook_that_refuses_it() {
         let dir = tempfile::tempdir().unwrap();
-        let find = if cfg!(windows) { "findstr interdit {args} && exit 1 || exit 0" } else { "! grep interdit {args}" };
-        let ctx = context(dir.path(), &[("exit 7", "*.lock", HookWhen::Before), (find, "", HookWhen::Before)]);
-        let write = |path: &str, content: &str| serde_json::json!({"path": path, "content": content});
-        assert_eq!(before_action(&ctx, "write_file", &write("a.txt", "permis")).await, None);
-        let why = before_action(&ctx, "write_file", &write("Cargo.lock", "permis")).await.unwrap();
+        let find = if cfg!(windows) {
+            "findstr interdit {args} && exit 1 || exit 0"
+        } else {
+            "! grep interdit {args}"
+        };
+        let ctx = context(
+            dir.path(),
+            &[
+                ("exit 7", "*.lock", HookWhen::Before),
+                (find, "", HookWhen::Before),
+            ],
+        );
+        let write =
+            |path: &str, content: &str| serde_json::json!({"path": path, "content": content});
+        assert_eq!(
+            before_action(&ctx, "write_file", &write("a.txt", "permis")).await,
+            None
+        );
+        let why = before_action(&ctx, "write_file", &write("Cargo.lock", "permis"))
+            .await
+            .unwrap();
         assert!(why.contains("code 7"), "{why}");
-        let why = before_action(&ctx, "run_command", &serde_json::json!({"command": "echo interdit"})).await.unwrap();
+        let why = before_action(
+            &ctx,
+            "run_command",
+            &serde_json::json!({"command": "echo interdit"}),
+        )
+        .await
+        .unwrap();
         assert!(why.contains("interdit"), "{why}");
         // Nothing of the arguments stays on the disk.
-        assert_eq!(std::fs::read_dir(crate::sandbox::scratch_dir(&ctx.data_dir)).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read_dir(crate::sandbox::scratch_dir(&ctx.data_dir))
+                .unwrap()
+                .count(),
+            0
+        );
     }
 
     #[tokio::test]
@@ -279,9 +366,13 @@ mod tests {
         ctx.shell_enabled = true;
         let mut end = AtEnd::new(None);
         let run = |command: &str| serde_json::json!({"command": command});
-        crate::tools::shell::run(&ctx, &run("echo rien")).await.unwrap();
+        crate::tools::shell::run(&ctx, &run("echo rien"))
+            .await
+            .unwrap();
         assert!(end.run(&ctx).await.is_none(), "it changed nothing");
-        crate::tools::shell::run(&ctx, &run("echo a> a.txt")).await.unwrap();
+        crate::tools::shell::run(&ctx, &run("echo a> a.txt"))
+            .await
+            .unwrap();
         assert!(end.run(&ctx).await.unwrap().again);
         assert!(end.run(&ctx).await.is_none(), "nothing changed since");
     }

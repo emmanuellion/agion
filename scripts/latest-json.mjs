@@ -10,7 +10,8 @@ const PLATFORMS = [
   // Without a suffix: an Agion that does not know how it was installed.
   ["-setup.exe", ["windows-x86_64-nsis", "windows-x86_64"]],
   [".msi", ["windows-x86_64-msi"]],
-  [".app.tar.gz", ["darwin-aarch64"]],
+  ["_aarch64.app.tar.gz", ["darwin-aarch64"]],
+  ["_x64.app.tar.gz", ["darwin-x86_64"]],
 ];
 
 /** `signatures`: name of each .sig file, and what it holds. */

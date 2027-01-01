@@ -3,6 +3,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ApiProbe, ApiProfile } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
 import { choiceOf, inUse, isLocalUrl, keepsReasoning } from "../../lib/models";
+import { Select } from "../ui/Select";
 import { Field, NumberField, Section, Toggle, type TabProps } from "./fields";
 import { pairsText, parsePairs } from "./McpServerForm";
 import { ProviderModels } from "./ProviderModels";
@@ -95,77 +96,86 @@ export function ApiProfileForm({
   return (
     <>
       <Section title={profile.name || "Nouvelle connexion"}>
-        <div className="grid">
-          <Field label={provider ? "Provider" : "Service"} wide={!expert}>
-            <select
-              value={services.find((item) => item === service)?.name ?? ""}
-              onChange={(event) => pickService(event.target.value)}
-            >
-              <option value="">
-                {provider ? "Autre provider compatible OpenAI" : "Autre service compatible OpenAI"}
-              </option>
-              {services.map((preset) => (
-                <option key={preset.name}>{preset.name}</option>
-              ))}
-            </select>
-          </Field>
-          {expert && (
-            <Field label="Nom affiché">
-              <input
-                value={profile.name}
-                onChange={(event) => onChange({ name: event.target.value })}
-              />
-            </Field>
-          )}
-          {/* A known service fills its address; only another service or expert mode asks for it. */}
-          {(expert || !service || incomplete(service.base_url)) && (
-            <Field
-              label="Adresse de l'API"
-              hint={
-                incomplete(profile.base_url)
-                  ? "Remplace le mot en majuscules par le tien : il est propre à ton compte."
-                  : "L'adresse de base, souvent terminée par /v1, sans /chat/completions."
-              }
-              wide
-            >
-              <input
-                value={profile.base_url}
-                placeholder="http://127.0.0.1:8080/v1"
-                spellCheck={false}
-                onChange={(event) => onChange({ base_url: event.target.value })}
-              />
-            </Field>
-          )}
-          <label className="field field--wide">
-            <span className="field__label">API key</span>
-            <input
-              type="password"
-              value={profile.api_key}
-              placeholder={onThisComputer ? "Pas de clé" : "sk-…"}
-              autoComplete="off"
-              onChange={(event) => onChange({ api_key: event.target.value })}
-            />
-            {/* The mark of vault.rs: the system refused to open the key. */}
-            {profile.api_key?.startsWith("agion-enc:") && (
-              <span className="hint" role="alert">
-                Le trousseau de l'ordinateur n'a pas laissé Agion ouvrir cette clé. Redémarre Agion
-                et accepte sa demande, ou saisis la clé à nouveau.
-              </span>
-            )}
-            <span className="hint">
-              {keyHint}
-              {expert && " Vide : la variable d'environnement AGION_API_KEY est utilisée."}
-            </span>
-          </label>
-          <HeadersField
-            key={service?.name ?? ""}
-            service={service}
-            headers={profile.headers ?? {}}
-            expert={expert}
-            onChange={(headers) => onChange({ headers })}
+        <Field label={provider ? "Provider" : "Service"}>
+          <Select
+            value={services.find((item) => item === service)?.name ?? ""}
+            options={[
+              {
+                id: "",
+                label: provider
+                  ? "Autre provider compatible OpenAI"
+                  : "Autre service compatible OpenAI",
+              },
+              ...services.map(({ name }) => ({ id: name, label: name })),
+            ]}
+            onChange={pickService}
           />
-        </div>
+        </Field>
+        {expert && (
+          <Field label="Nom affiché">
+            <input
+              value={profile.name}
+              onChange={(event) => onChange({ name: event.target.value })}
+            />
+          </Field>
+        )}
+        {/* A known service fills its address; only another service or expert mode asks for it. */}
+        {(expert || !service || incomplete(service.base_url)) && (
+          <Field
+            label="Adresse de l'API"
+            hint={
+              incomplete(profile.base_url)
+                ? "Remplace le mot en majuscules par le tien : il est propre à ton compte."
+                : "L'adresse de base, souvent terminée par /v1, sans /chat/completions."
+            }
+          >
+            <input
+              value={profile.base_url}
+              placeholder="http://127.0.0.1:8080/v1"
+              spellCheck={false}
+              onChange={(event) => onChange({ base_url: event.target.value })}
+            />
+          </Field>
+        )}
+        <Field
+          label="API key"
+          hint={
+            <>
+              {expert && "Vide : la variable d'environnement AGION_API_KEY est utilisée. "}
+              {keyHint}
+            </>
+          }
+        >
+          <input
+            type="password"
+            value={profile.api_key}
+            placeholder={onThisComputer ? "Pas de clé" : "sk-…"}
+            autoComplete="off"
+            onChange={(event) => onChange({ api_key: event.target.value })}
+          />
+        </Field>
+        {/* The mark of vault.rs: the key could not be opened. */}
+        {profile.api_key?.startsWith("agion-enc:") && (
+          <p className="form-error" role="alert">
+            Agion n'a pas pu ouvrir cette clé. Redémarre-le et accepte la demande de l'ordinateur
+            s'il en fait une, ou saisis la clé à nouveau.
+          </p>
+        )}
+        <HeadersField
+          key={service?.name ?? ""}
+          service={service}
+          headers={profile.headers ?? {}}
+          expert={expert}
+          onChange={(headers) => onChange({ headers })}
+        />
 
+        {provider && (
+          <ConnectionTest
+            // What it said holds for the connection it tried.
+            key={JSON.stringify([profile.base_url, profile.api_key, profile.headers])}
+            profile={profile}
+          />
+        )}
         {!provider && (
           <>
             <div className="field">
@@ -187,41 +197,36 @@ export function ApiProfileForm({
               {probeError && <p className="form-error">{probeError}</p>}
             </div>
 
-            <div className="grid">
-              <Field
-                label="Model"
-                hint={listed ? undefined : "Vérifie la connexion pour voir la liste des models."}
-                wide={!expert}
-              >
-                {listed ? (
-                  <select value={profile.model} onChange={(event) => pickModel(event.target.value)}>
-                    {listed.map((model) => (
-                      <option key={model}>{model}</option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    value={profile.model}
-                    placeholder="nom-du-modele"
-                    spellCheck={false}
-                    onChange={(event) =>
-                      onChange({ model: event.target.value, messages_api: false })
-                    }
-                  />
-                )}
-              </Field>
-              {expert && !local && (
-                <NumberField
-                  label="Context window"
-                  hint="En tokens. Remplie par la vérification quand le service la donne. Sert à décider quand résumer la conversation."
-                  value={profile.context_window}
-                  min={2048}
-                  max={2_000_000}
-                  step={1000}
-                  onChange={(context_window) => onChange({ context_window })}
+            <Field
+              label="Model"
+              hint={listed ? undefined : "Vérifie la connexion pour voir la liste des models."}
+            >
+              {listed ? (
+                <Select
+                  value={profile.model}
+                  options={listed.map((id) => ({ id, label: id }))}
+                  onChange={pickModel}
+                />
+              ) : (
+                <input
+                  value={profile.model}
+                  placeholder="nom-du-modele"
+                  spellCheck={false}
+                  onChange={(event) => onChange({ model: event.target.value, messages_api: false })}
                 />
               )}
-            </div>
+            </Field>
+            {expert && !local && (
+              <NumberField
+                label="Context window"
+                hint="En tokens. Remplie par la vérification quand le service la donne. Sert à décider quand résumer la conversation."
+                value={profile.context_window}
+                min={2048}
+                max={2_000_000}
+                step={1000}
+                onChange={(context_window) => onChange({ context_window })}
+              />
+            )}
           </>
         )}
       </Section>
@@ -263,6 +268,57 @@ export function ApiProfileForm({
         </Section>
       )}
     </>
+  );
+}
+
+/** Has the model in use of a provider answer, which also proves the key. */
+function ConnectionTest({ profile }: { profile: ApiProfile }) {
+  const [testing, setTesting] = useState(false);
+  const [result, setResult] = useState<{ model: string; ms: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const test = async () => {
+    setTesting(true);
+    setResult(null);
+    setError(null);
+    try {
+      let tried = profile;
+      if (!profile.model) {
+        // Its list may not be read yet: the first model of it does.
+        const probe = await api.testApiConnection(profile);
+        if (!probe.models[0]) throw "Ajoute d'abord un model par son nom, plus bas.";
+        tried = { ...profile, ...inUse(profile, choiceOf(profile, probe.models[0], probe)) };
+      }
+      setResult({ model: tried.model, ms: await api.testApiModel(tried) });
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <div className="field field--wide">
+      <div className="row">
+        <button
+          type="button"
+          className="button"
+          onClick={() => void test()}
+          disabled={testing || !profile.base_url.trim() || incomplete(profile.base_url)}
+        >
+          {testing ? "Test en cours" : "Tester la connexion"}
+        </button>
+        <span className="row__ok" role="status">
+          {result && `Connexion réussie : ${result.model} a répondu en ${result.ms} ms.`}
+        </span>
+      </div>
+      {error && (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      )}
+      <span className="hint">Envoie un court message au model : quelques tokens.</span>
+    </div>
   );
 }
 

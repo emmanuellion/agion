@@ -1,13 +1,25 @@
-
 #[test]
 fn a_proxy_in_the_environment_is_detected() {
     let env = |set: &'static [(&'static str, &'static str)]| {
-        move |name: &str| set.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string())
+        move |name: &str| {
+            set.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        }
     };
     assert!(!super::proxy_configured(env(&[])));
-    assert!(!super::proxy_configured(env(&[("HTTPS_PROXY", " "), ("NO_PROXY", "x")])));
-    assert!(super::proxy_configured(env(&[("https_proxy", "http://10.0.0.1:3128")])));
-    assert!(super::proxy_configured(env(&[("ALL_PROXY", "socks5://10.0.0.1")])));
+    assert!(!super::proxy_configured(env(&[
+        ("HTTPS_PROXY", " "),
+        ("NO_PROXY", "x")
+    ])));
+    assert!(super::proxy_configured(env(&[(
+        "https_proxy",
+        "http://10.0.0.1:3128"
+    )])));
+    assert!(super::proxy_configured(env(&[(
+        "ALL_PROXY",
+        "socks5://10.0.0.1"
+    )])));
 }
 
 #[test]
@@ -59,15 +71,30 @@ fn links_are_absolute_and_listed_once() {
         "<nav><a href='../aide'>Aide</a></nav><a href='page#x'>Page</a><a href='page'>Encore</a><a href='mailto:a@b.c'>Mail</a><a href='#haut'>Haut</a>",
         &base,
     );
-    assert_eq!(links, [json!({"text": "Aide", "url": "https://a.fr/aide"}), json!({"text": "Page", "url": "https://a.fr/doc/page"})]);
+    assert_eq!(
+        links,
+        [
+            json!({"text": "Aide", "url": "https://a.fr/aide"}),
+            json!({"text": "Page", "url": "https://a.fr/doc/page"})
+        ]
+    );
 }
 
 #[tokio::test]
 async fn an_api_call_never_reaches_the_local_network() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = crate::tools::test_context(dir.path());
-    for url in ["http://192.168.1.1/api", "http://127.0.0.1:9/", "file:///etc/hosts"] {
-        assert!(request(&ctx, &json!({"url": url, "method": "POST"})).await.is_err(), "{url}");
+    for url in [
+        "http://192.168.1.1/api",
+        "http://127.0.0.1:9/",
+        "file:///etc/hosts",
+    ] {
+        assert!(
+            request(&ctx, &json!({"url": url, "method": "POST"}))
+                .await
+                .is_err(),
+            "{url}"
+        );
     }
 }
 
@@ -198,15 +225,25 @@ async fn download_checks_the_target_before_any_request() {
         .await
         .unwrap_err();
     assert!(err.contains("existe déjà"), "{err}");
-    assert_eq!(std::fs::read_to_string(dir.join("old.txt")).unwrap(), "garde");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("old.txt")).unwrap(),
+        "garde"
+    );
 
     // A loopback URL without a background job is refused before any request.
-    let err = download(&ctx, &json!({"url": "http://127.0.0.1:9/f", "path": "new.txt"}))
-        .await
-        .unwrap_err();
+    let err = download(
+        &ctx,
+        &json!({"url": "http://127.0.0.1:9/f", "path": "new.txt"}),
+    )
+    .await
+    .unwrap_err();
     assert!(err.starts_with("adresse locale refusée"), "{err}");
     assert!(!dir.join("new.txt").exists());
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "rien de plus que sub et old.txt");
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        2,
+        "rien de plus que sub et old.txt"
+    );
 
     ctx.tools.fetch_enabled = false;
     let err = download(&ctx, &json!({"url": url, "path": "a.txt"}))
@@ -220,7 +257,9 @@ async fn download_checks_the_target_before_any_request() {
 async fn fetch_checks_the_target_before_any_request() {
     let dir = temp_dir();
     let mut ctx = test_ctx(&dir);
-    let err = fetch(&ctx, &json!({"url": "pas une url"})).await.unwrap_err();
+    let err = fetch(&ctx, &json!({"url": "pas une url"}))
+        .await
+        .unwrap_err();
     assert!(err.starts_with("URL invalide"), "{err}");
     let err = fetch(&ctx, &json!({"url": "http://localhost:9/"}))
         .await
@@ -234,7 +273,10 @@ async fn fetch_checks_the_target_before_any_request() {
     let err = fetch(&ctx, &json!({"url": "https://example.com"}))
         .await
         .unwrap_err();
-    assert_eq!(err, "la lecture de pages web est désactivée dans les réglages");
+    assert_eq!(
+        err,
+        "la lecture de pages web est désactivée dans les réglages"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -243,7 +285,9 @@ fn fetch_refuses_binary_content_types() {
     assert!(reject_non_text("text/html; charset=utf-8").is_ok());
     assert!(reject_non_text("application/json").is_ok());
     assert!(reject_non_text("application/octet-stream").is_ok());
-    assert!(reject_non_text("Application/PDF").unwrap_err().contains("PDF"));
+    assert!(reject_non_text("Application/PDF")
+        .unwrap_err()
+        .contains("PDF"));
     let err = reject_non_text("Image/PNG").unwrap_err();
     assert!(err.contains("non textuel (Image/PNG)"), "{err}");
     assert!(reject_non_text("video/mp4").is_err());
@@ -282,11 +326,18 @@ async fn raw_response(answer: &'static str) -> reqwest::Response {
 async fn save_atomically_writes_or_leaves_nothing() {
     let dir = temp_dir();
     let target = dir.join("f.bin");
-    let ok = raw_response("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: image/png\r\n\r\nhello").await;
+    let ok = raw_response(
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: image/png\r\n\r\nhello",
+    )
+    .await;
     assert_eq!(content_type_of(&ok), "image/png");
     assert_eq!(save_atomically(ok, &target).await.unwrap(), 5);
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "hello");
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "pas de fichier partiel");
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        1,
+        "pas de fichier partiel"
+    );
 
     // The server promises 100 bytes and hangs up after 3.
     let cut = raw_response("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc").await;
@@ -294,7 +345,11 @@ async fn save_atomically_writes_or_leaves_nothing() {
     let err = save_atomically(cut, &other).await.unwrap_err();
     assert!(err.starts_with("téléchargement interrompu"), "{err}");
     assert!(!other.exists());
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "pas de fichier partiel");
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        1,
+        "pas de fichier partiel"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 

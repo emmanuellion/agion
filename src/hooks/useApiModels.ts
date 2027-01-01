@@ -28,6 +28,13 @@ function store(profile: ApiProfile, probe: ApiProbe, profiles: ApiProfile[]) {
   }
 }
 
+const REFRESHED = "agion:models-refreshed";
+
+/** A list the user refreshed in the settings, for the selector of the input box. */
+export function shareModels(profile: ApiProfile, probe: ApiProbe) {
+  window.dispatchEvent(new CustomEvent(REFRESHED, { detail: { profile, probe } }));
+}
+
 /**
  * Models each API profile can use, asked from the service itself. Until it
  * answers, or when it cannot be reached, those it gave the last time.
@@ -63,8 +70,18 @@ export function useApiModels(profiles: ApiProfile[]): Record<string, ApiProbe> {
         })
         .catch(() => undefined);
     }
+    const refreshed = (event: Event) => {
+      const { profile, probe } = (event as CustomEvent<{ profile: ApiProfile; probe: ApiProbe }>)
+        .detail;
+      // The settings may hold a connection, or an address, not saved yet.
+      if (!profiles.some((item) => storageKey(item) === storageKey(profile))) return;
+      store(profile, probe, profiles);
+      setCatalogs((previous) => ({ ...previous, [profile.id]: probe }));
+    };
+    window.addEventListener(REFRESHED, refreshed);
     return () => {
       cancelled = true;
+      window.removeEventListener(REFRESHED, refreshed);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature]);

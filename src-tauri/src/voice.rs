@@ -1,6 +1,6 @@
 //! Dictation: the microphone's voice becomes text with Whisper large-v3,
-//! loaded once and kept ready while Agion runs. The heavy lifting happens in
-//! a worker that speaks newline-delimited JSON.
+//! loaded by the first dictation and freed after a while without any. The heavy
+//! lifting happens in a worker that speaks newline-delimited JSON.
 //!
 //! On Windows it is a Python script (faster-whisper / CTranslate2 on the GPU),
 //! and the installation of Swarm is reused when Agion has none of its own. On
@@ -16,10 +16,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+#[cfg(target_os = "macos")]
+use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use crate::download::ModelFile;
+use crate::panics::Held;
 use crate::state::AppState;
 
 #[cfg(windows)]
@@ -50,6 +53,9 @@ const LIVE_SECONDS: usize = 20;
 /// The model loads in a few seconds; a worker silent for longer is given up.
 const LOAD_PATIENCE: Duration = Duration::from_secs(180);
 const ANSWER_PATIENCE: Duration = Duration::from_secs(120);
+/// Without a dictation for this long, the model gives its memory back.
+const REST_AFTER: Duration = Duration::from_secs(10 * 60);
+const REST_CHECK: Duration = Duration::from_secs(60);
 const MISSING: &str = if cfg!(target_os = "macos") {
     "Le model de la dictée n'est pas encore téléchargé : va dans Réglages, « Voix »."
 } else {
@@ -59,7 +65,8 @@ const MISSING: &str = if cfg!(target_os = "macos") {
 /// What the settings page shows of the engine.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct VoiceStatus {
-    /// off | missing | downloading | loading | ready | error
+    /// off | missing | downloading | idle | loading | ready | error
+    /// `idle`: installed, and loaded by the next dictation.
     pub state: String,
     pub model: String,
     pub device: Option<String>,
@@ -100,9 +107,18 @@ struct Install {
 
 #[cfg(not(target_os = "macos"))]
 fn model_files_ok(dir: &Path) -> bool {
-    ["model.bin", "config.json", "tokenizer.json", "preprocessor_config.json"]
-        .iter()
-        .all(|name| fs::metadata(dir.join(name)).map(|m| m.len() > 0).unwrap_or(false))
+    [
+        "model.bin",
+        "config.json",
+        "tokenizer.json",
+        "preprocessor_config.json",
+    ]
+    .iter()
+    .all(|name| {
+        fs::metadata(dir.join(name))
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+    })
 }
 
 fn model_file(data_dir: &Path) -> PathBuf {
@@ -122,8 +138,18 @@ pub fn use_program(path: Option<PathBuf>) {
 fn find_install(data_dir: &Path) -> Option<Install> {
     let model = model_file(data_dir);
     // Without the program, the start fails and says so.
-    let program = PROGRAM.get().cloned().flatten().unwrap_or_else(|| "whisper-worker".into());
-    DOWNLOAD.is_some_and(|file| file.is_at(&model)).then_some(Install { program, model, source: "Agion" })
+    let program = PROGRAM
+        .get()
+        .cloned()
+        .flatten()
+        .unwrap_or_else(|| "whisper-worker".into());
+    DOWNLOAD
+        .is_some_and(|file| file.is_at(&model))
+        .then_some(Install {
+            program,
+            model,
+            source: "Agion",
+        })
 }
 
 #[cfg(target_os = "macos")]
@@ -137,20 +163,30 @@ fn worker_command(install: &Install, _data_dir: &Path) -> Result<Command, String
 #[cfg(not(target_os = "macos"))]
 fn find_install(data_dir: &Path) -> Option<Install> {
     let mut candidates: Vec<(PathBuf, PathBuf, &'static str)> = vec![(
-        data_dir.join("whisper-venv").join("Scripts").join("python.exe"),
+        data_dir
+            .join("whisper-venv")
+            .join("Scripts")
+            .join("python.exe"),
         data_dir.join("models").join(MODEL_ID),
         "Agion",
     )];
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         let swarm = local.join("Swarm");
         candidates.push((
-            swarm.join("whisper-venv").join("Scripts").join("python.exe"),
+            swarm
+                .join("whisper-venv")
+                .join("Scripts")
+                .join("python.exe"),
             swarm.join("models").join(MODEL_ID),
             "Swarm",
         ));
     }
     candidates.into_iter().find_map(|(program, model, source)| {
-        (program.is_file() && model_files_ok(&model)).then_some(Install { program, model, source })
+        (program.is_file() && model_files_ok(&model)).then_some(Install {
+            program,
+            model,
+            source,
+        })
     })
 }
 
@@ -206,8 +242,14 @@ impl Worker {
         let mut child = command
             .spawn()
             .map_err(|e| format!("Démarrage du moteur Whisper : {e}"))?;
-        let stdin = child.stdin.take().ok_or("Flux stdin Whisper indisponible")?;
-        let stdout = child.stdout.take().ok_or("Flux stdout Whisper indisponible")?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or("Flux stdin Whisper indisponible")?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or("Flux stdout Whisper indisponible")?;
         let (sender, lines) = mpsc::channel();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
@@ -305,7 +347,10 @@ impl Worker {
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_string(),
-                            elapsed_ms: value.get("elapsed_ms").and_then(Value::as_u64).unwrap_or(0),
+                            elapsed_ms: value
+                                .get("elapsed_ms")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0),
                         });
                     }
                     return Err(value
@@ -342,21 +387,20 @@ struct Engine {
     audio: Vec<f32>,
     session: u64,
     seq: u64,
+    /// When the worker last served.
+    used: Option<Instant>,
 }
 
+static ENGINE: Mutex<Engine> = Mutex::new(Engine {
+    worker: None,
+    audio: Vec::new(),
+    session: 0,
+    seq: 0,
+    used: None,
+});
+
 fn engine() -> MutexGuard<'static, Engine> {
-    static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
-    ENGINE
-        .get_or_init(|| {
-            Mutex::new(Engine {
-                worker: None,
-                audio: Vec::new(),
-                session: 0,
-                seq: 0,
-            })
-        })
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    ENGINE.held()
 }
 
 /// Apart from the engine, which is held while it loads or listens: what it is
@@ -364,7 +408,7 @@ fn engine() -> MutexGuard<'static, Engine> {
 static STATUS: Mutex<Option<VoiceStatus>> = Mutex::new(None);
 
 fn report(status: VoiceStatus) {
-    *STATUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(status);
+    *STATUS.held() = Some(status);
 }
 
 fn fail(error: &str, source: Option<&str>) {
@@ -376,7 +420,10 @@ fn fail(error: &str, source: Option<&str>) {
 }
 
 pub fn status() -> VoiceStatus {
-    STATUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone().unwrap_or_else(|| VoiceStatus::new("off"))
+    STATUS
+        .held()
+        .clone()
+        .unwrap_or_else(|| VoiceStatus::new("off"))
 }
 
 /// One download at a time.
@@ -384,24 +431,37 @@ static WORK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Asks the download under way to stop.
 static STOP: AtomicBool = AtomicBool::new(false);
 
-/// Downloads the model, then loads it.
+/// Downloads the model. The next dictation loads it.
 pub async fn install(state: AppState) {
     let Some(file) = DOWNLOAD else { return };
     let Ok(_work) = WORK.try_lock() else { return };
     let dir = state.paths.data_dir.clone();
-    let progress = |done| report(VoiceStatus { done, ..VoiceStatus::new("downloading") });
+    let progress = |done| {
+        report(VoiceStatus {
+            done,
+            ..VoiceStatus::new("downloading")
+        })
+    };
     progress(0);
     if let Err(error) = file.fetch(&model_file(&dir), &STOP, progress).await {
         // Still missing: the settings offer the download again.
-        report(VoiceStatus { error: Some(error), ..VoiceStatus::new("missing") });
+        report(VoiceStatus {
+            error: Some(error),
+            ..VoiceStatus::new("missing")
+        });
         return;
     }
-    // Turned off during the download: nothing to load.
+    // Turned off during the download.
     if !state.config.read().await.ui.voice {
         report(VoiceStatus::new("off"));
         return;
     }
-    let _ = tokio::task::spawn_blocking(move || start(&dir)).await;
+    let _ = tokio::task::spawn_blocking(move || look(&dir)).await;
+}
+
+/// Whether Agion downloaded the model itself, and so can delete it.
+pub fn removable() -> bool {
+    DOWNLOAD.is_some()
 }
 
 /// Removes the downloaded model, or gives its download up.
@@ -416,12 +476,15 @@ pub async fn remove(data_dir: &Path) -> Result<(), String> {
     let removed = fs::remove_file(model_file(data_dir));
     report(VoiceStatus::new("missing"));
     match removed {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!("suppression : {error}")),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("suppression : {error}"))
+        }
         _ => Ok(()),
     }
 }
 
 fn ensure_worker(engine: &mut Engine, data_dir: &Path) -> Result<(), String> {
+    engine.used = Some(Instant::now());
     if engine.worker.is_some() {
         return Ok(());
     }
@@ -433,7 +496,10 @@ fn ensure_worker(engine: &mut Engine, data_dir: &Path) -> Result<(), String> {
         return Err(MISSING.into());
     };
     let source = Some(install.source.to_string());
-    report(VoiceStatus { source: source.clone(), ..VoiceStatus::new("loading") });
+    report(VoiceStatus {
+        source: source.clone(),
+        ..VoiceStatus::new("loading")
+    });
     match Worker::spawn(&install, data_dir) {
         Ok(worker) => {
             report(VoiceStatus {
@@ -443,6 +509,7 @@ fn ensure_worker(engine: &mut Engine, data_dir: &Path) -> Result<(), String> {
                 ..VoiceStatus::new("ready")
             });
             engine.worker = Some(worker);
+            engine.used = Some(Instant::now());
             Ok(())
         }
         Err(error) => {
@@ -452,8 +519,47 @@ fn ensure_worker(engine: &mut Engine, data_dir: &Path) -> Result<(), String> {
     }
 }
 
-/// Loads the model and keeps it ready. Called at startup and when the user
-/// turns dictation back on.
+/// Says whether the engine is there, without loading it. Called at startup and
+/// when the user turns dictation back on.
+pub fn look(data_dir: &Path) -> VoiceStatus {
+    let engine = engine();
+    if engine.worker.is_none() && status().state != "downloading" {
+        report(match find_install(data_dir) {
+            Some(install) => idle(Some(install.source.into())),
+            None => VoiceStatus::new("missing"),
+        });
+    }
+    status()
+}
+
+fn idle(source: Option<String>) -> VoiceStatus {
+    VoiceStatus {
+        source,
+        ..VoiceStatus::new("idle")
+    }
+}
+
+/// Frees the model when no dictation used it for a while. Runs as long as Agion.
+pub async fn watch() {
+    loop {
+        tokio::time::sleep(REST_CHECK).await;
+        let _ = tokio::task::spawn_blocking(|| rest(REST_AFTER)).await;
+    }
+}
+
+fn rest(after: Duration) {
+    // Held while it loads or listens: it is not at rest.
+    let Ok(mut engine) = ENGINE.try_lock() else {
+        return;
+    };
+    if engine.worker.is_some() && engine.used.is_none_or(|used| used.elapsed() >= after) {
+        engine.worker = None;
+        report(idle(status().source));
+    }
+}
+
+/// Loads the model, as soon as the user takes the microphone: it is ready, or
+/// nearly, when they stop talking.
 pub fn start(data_dir: &Path) -> VoiceStatus {
     let mut engine = engine();
     let _ = ensure_worker(&mut engine, data_dir);
@@ -507,6 +613,7 @@ pub fn transcribe(
     };
     let worker = engine.worker.as_mut().expect("worker just ensured");
     let outcome = worker.transcribe(session, seq, last, language, beam, &audio);
+    engine.used = Some(Instant::now());
     if let Err(error) = &outcome {
         // A worker that failed or went silent is replaced on the next try.
         engine.worker = None;
@@ -561,12 +668,21 @@ mod tests {
     #[test]
     fn agions_own_install_wins_over_swarms() {
         let dir = tempfile::tempdir().unwrap();
-        let python = dir.path().join("whisper-venv").join("Scripts").join("python.exe");
+        let python = dir
+            .path()
+            .join("whisper-venv")
+            .join("Scripts")
+            .join("python.exe");
         let model = dir.path().join("models").join(MODEL_ID);
         fs::create_dir_all(python.parent().unwrap()).unwrap();
         fs::create_dir_all(&model).unwrap();
         fs::write(&python, "").unwrap();
-        for name in ["model.bin", "config.json", "tokenizer.json", "preprocessor_config.json"] {
+        for name in [
+            "model.bin",
+            "config.json",
+            "tokenizer.json",
+            "preprocessor_config.json",
+        ] {
             fs::write(model.join(name), "x").unwrap();
         }
         let found = find_install(dir.path()).unwrap();
@@ -594,22 +710,61 @@ mod tests {
         assert_eq!(missing.state, "missing");
         assert!(missing.size.is_some());
 
-        use_program(Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries").join(format!("whisper-worker-{}", env!("AGION_TARGET")))));
+        use_program(Some(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("binaries")
+                .join(format!("whisper-worker-{}", env!("AGION_TARGET"))),
+        ));
         fs::create_dir_all(model_file(dir.path()).parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(std::env::var("AGION_WHISPER_MODEL").unwrap(), model_file(dir.path())).unwrap();
+        std::os::unix::fs::symlink(
+            std::env::var("AGION_WHISPER_MODEL").unwrap(),
+            model_file(dir.path()),
+        )
+        .unwrap();
+        // Found, and not loaded before a dictation asks for it.
+        assert_eq!(look(dir.path()).state, "idle");
+        assert!(engine().worker.is_none());
+        let began = Instant::now();
         let ready = start(dir.path());
         assert_eq!(ready.state, "ready", "{:?}", ready.error);
+        println!("chargé en {:?}", began.elapsed());
 
         let sound = dir.path().join("voice.wav");
-        let said = Command::new("say").args(["--data-format=LEF32@16000", "-o"]).arg(&sound).arg("one two three").status().unwrap();
+        let said = Command::new("say")
+            .args(["--data-format=LEF32@16000", "-o"])
+            .arg(&sound)
+            .arg("one two three")
+            .status()
+            .unwrap();
         assert!(said.success());
         let bytes = fs::read(&sound).unwrap();
         let data = bytes.windows(4).position(|part| part == b"data").unwrap() + 8;
-        let samples = base64::engine::general_purpose::STANDARD.encode(&bytes[data..data + (bytes.len() - data) / 4 * 4]);
-        assert!(!transcribe(dir.path(), 7, &samples, "auto", false).unwrap().text.is_empty());
+        let samples = base64::engine::general_purpose::STANDARD
+            .encode(&bytes[data..data + (bytes.len() - data) / 4 * 4]);
+        assert!(!transcribe(dir.path(), 7, &samples, "auto", false)
+            .unwrap()
+            .text
+            .is_empty());
         let heard = transcribe(dir.path(), 7, "", "auto", true).unwrap();
-        assert!(!heard.text.is_empty() && !heard.language.is_empty(), "{heard:?}");
+        assert!(
+            !heard.text.is_empty() && !heard.language.is_empty(),
+            "{heard:?}"
+        );
         println!("{heard:?}");
+
+        // Just used: it stays. Unused for long: it goes, and comes back alone.
+        rest(REST_AFTER);
+        assert_eq!(status().state, "ready");
+        rest(Duration::ZERO);
+        assert_eq!(
+            (status().state.as_str(), status().source.as_deref()),
+            ("idle", Some("Agion"))
+        );
+        assert!(engine().worker.is_none());
+        assert!(!transcribe(dir.path(), 8, &samples, "auto", true)
+            .unwrap()
+            .text
+            .is_empty());
 
         stop();
         assert_eq!(status().state, "off");

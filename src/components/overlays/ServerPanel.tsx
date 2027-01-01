@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { REMOTE } from "../../lib/host";
 import type { Config, ServerStatus } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
 import { cn, formatNumber, modelDisplayName } from "../../lib/format";
@@ -139,7 +140,7 @@ export function ServerPanel({ status, config, onClose, onOpenSettings }: Props) 
 
         <div className="server__log-head">
           <h3>Journal</h3>
-          {status.log_path && (
+          {!REMOTE && status.log_path && (
             <button
               type="button"
               className="link"

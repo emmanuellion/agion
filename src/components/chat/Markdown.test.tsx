@@ -108,7 +108,31 @@ test("one click copies a whole block, not the inline code", async () => {
   vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
   render(<Markdown>{"Avec `npm test` :\n\n```\n  ligne 1\n\nligne 2\n```"}</Markdown>);
   fireEvent.click(screen.getByRole("button", { name: "Tout copier" }));
-  expect(await screen.findByRole("button", { name: "Copié" })).toBeTruthy();
+  expect((await screen.findByRole("button", { name: "Copié" })).textContent).toBe("Copié");
   expect(writeText).toHaveBeenCalledWith("  ligne 1\n\nligne 2");
+  vi.unstubAllGlobals();
+});
+
+test("a refused copy is said, not hidden", async () => {
+  const writeText = vi.fn().mockRejectedValue(new DOMException("denied", "NotAllowedError"));
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  render(<Markdown>{"```\ntexte\n```"}</Markdown>);
+  fireEvent.click(screen.getByRole("button", { name: "Tout copier" }));
+  await screen.findByRole("button", { name: "Copie impossible" });
+  expect(screen.queryByRole("button", { name: "Copié" })).toBeNull();
+  vi.unstubAllGlobals();
+});
+
+test("one click copies a whole quote as it was written, without its marks", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  const quote = "> Intro\n>\n> ## Règles\n> 1. **Lis** `a.md`\n>    - puis\n>\n> > cité";
+  render(<Markdown>{`Prompt réécrit\n\n${quote}\n\nSuite`}</Markdown>);
+  // One button: the quote inside has none of its own.
+  fireEvent.click(screen.getByRole("button", { name: "Tout copier" }));
+  await screen.findByRole("button", { name: "Copié" });
+  expect(writeText).toHaveBeenCalledWith(
+    "Intro\n\n## Règles\n1. **Lis** `a.md`\n   - puis\n\n> cité",
+  );
   vi.unstubAllGlobals();
 });

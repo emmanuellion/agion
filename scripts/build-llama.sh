@@ -62,11 +62,21 @@ CMAKE_ARGS=(
 )
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
-  CMAKE_ARGS+=(-DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON)
-  # Keep the bundle portable across Apple Silicon generations.
+  if [[ "$TARGET" == x86_64-* ]]; then
+    # The graphics chips of the Intel Macs are slower than their processor here.
+    CMAKE_ARGS+=(-DGGML_METAL=OFF -DCMAKE_OSX_ARCHITECTURES=x86_64)
+  else
+    CMAKE_ARGS+=(-DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON)
+  fi
+  # Keep the bundle portable across the Macs of a same architecture.
   CMAKE_ARGS+=(-DGGML_NATIVE=OFF)
 else
-  CMAKE_ARGS+=(-DGGML_METAL=OFF)
+  # Runs on other computers than this one, with no library to install.
+  CMAKE_ARGS+=(-DGGML_METAL=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF)
+  if [[ "$TARGET" == aarch64-* ]]; then
+    # What the ARM servers of the clouds all have, several times faster.
+    CMAKE_ARGS+=(-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod)
+  fi
 fi
 
 # shellcheck disable=SC2206

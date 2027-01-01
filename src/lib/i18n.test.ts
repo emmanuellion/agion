@@ -21,10 +21,13 @@ const [CATALOG] = Object.values(
 
 /** What reads like a sentence and is not one: classes, keys, commands. */
 const NOT_WORDS = [
-  /^(Escape|Enter|Tab|Delete)$/,
+  /^(Escape|Enter|Tab|Delete|Home|End)$/,
   /(^|\s)(is-\S+|\S+__\S+|\S+--\S+)(\s|$)/,
   /^(menu tokens cache|tool-risk risk-\{0\}|noreferrer noopener|sk-…|npm test)$/,
   /^(allow-scripts allow-same-origin allow-forms|color-mix\(.*\))$/,
+  /^(Files|http:\/\/127\.0\.0\.1:…|noopener noreferrer|sudo agion adresse|Notification)$/,
+  // For the journal, which is in French.
+  /^dictée sans texte, /,
   /^(npx prettier --write \{file\}|(codex|command-code|opencode auth|cursor-agent) login)$/,
 ];
 

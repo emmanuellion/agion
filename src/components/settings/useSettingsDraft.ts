@@ -3,7 +3,7 @@ import type { Config } from "../../lib/types";
 import { errorMessage } from "../../lib/api";
 
 /**
- * A copy of the configuration being edited: its save, kept open, with Ctrl+S,
+ * A copy of the configuration being edited: its save, also with Ctrl+S,
  * and the restart of the local server that some changes need.
  */
 export function useSettingsDraft(
@@ -12,6 +12,8 @@ export function useSettingsDraft(
   onRestartServer: () => Promise<unknown>,
 ) {
   const [draft, setDraft] = useState<Config>(() => structuredClone(config));
+  const latest = useRef(draft);
+  latest.current = draft;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dirty = JSON.stringify(draft) !== JSON.stringify(config);
@@ -19,15 +21,17 @@ export function useSettingsDraft(
   const [restarting, setRestarting] = useState(false);
   const [savedTick, setSavedTick] = useState(0);
 
-  // "Enregistré" stays two seconds, or until the next edit.
+  // "Enregistré" stays three seconds, or until the next edit.
   useEffect(() => {
     if (savedTick === 0) return;
-    const timer = window.setTimeout(() => setSavedTick(0), 2000);
+    const timer = window.setTimeout(() => setSavedTick(0), 3000);
     return () => window.clearTimeout(timer);
   }, [savedTick]);
 
-  const save = async () => {
-    if (saving || !dirty) return;
+  /** Whether all is stored, with nothing left to do here: no restart, nothing typed meanwhile. */
+  const save = async (): Promise<boolean> => {
+    if (saving || !dirty) return false;
+    let done = false;
     const sent = JSON.stringify(draft);
     setSaving(true);
     setError(null);
@@ -39,10 +43,12 @@ export function useSettingsDraft(
       );
       setRestart((value) => value || result.restart);
       setSavedTick((value) => value + 1);
+      done = !restart && !result.restart && JSON.stringify(latest.current) === sent;
     } catch (cause) {
       setError(errorMessage(cause));
     }
     setSaving(false);
+    return done;
   };
 
   const restartServer = async () => {

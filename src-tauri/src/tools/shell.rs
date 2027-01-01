@@ -14,7 +14,15 @@ fn batch_percents(command: &str) -> String {
         let name = name.split(':').next().unwrap_or_default();
         !name.is_empty()
             && (std::env::var_os(name).is_some()
-                || ["cd", "date", "time", "random", "errorlevel", "agion_workspace"].contains(&name.to_lowercase().as_str())
+                || [
+                    "cd",
+                    "date",
+                    "time",
+                    "random",
+                    "errorlevel",
+                    "agion_workspace",
+                ]
+                .contains(&name.to_lowercase().as_str())
                 || lower.contains("set ") && lower.contains(&format!("{}=", name.to_lowercase())))
     };
     let mut out = String::with_capacity(command.len() + 8);
@@ -40,16 +48,27 @@ type Envs = Vec<(String, String)>;
 /// What every command gets. Agion's Python comes last in PATH, so `python` works
 /// on a computer without one, and Python writes accents the way we read them.
 fn environment(ctx: &ToolContext, first: Option<std::path::PathBuf>) -> Result<Envs, String> {
-    let python = ctx.python_enabled.then(|| super::python::own_folder(ctx)).flatten();
+    let python = ctx
+        .python_enabled
+        .then(|| super::python::own_folder(ctx))
+        .flatten();
     #[cfg(windows)]
     if let Some(python) = &python {
         crate::sandbox::let_read(vec![python.clone()]);
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let path = std::env::join_paths(first.into_iter().chain(std::env::split_paths(&path)).chain(python))
-        .map_err(|e| format!("PATH invalide : {e}"))?;
+    let path = std::env::join_paths(
+        first
+            .into_iter()
+            .chain(std::env::split_paths(&path))
+            .chain(python),
+    )
+    .map_err(|e| format!("PATH invalide : {e}"))?;
     Ok(vec![
-        ("AGION_WORKSPACE".to_string(), ctx.workspace.to_string_lossy().to_string()),
+        (
+            "AGION_WORKSPACE".to_string(),
+            ctx.workspace.to_string_lossy().to_string(),
+        ),
         ("PATH".to_string(), path.to_string_lossy().to_string()),
         ("PYTHONIOENCODING".to_string(), "utf-8".to_string()),
         ("PYTHONDONTWRITEBYTECODE".to_string(), "1".to_string()),
@@ -67,8 +86,14 @@ fn sandbox_batch(
         .map_err(|e| format!("création du dossier de scripts impossible : {e}"))?;
     let name = format!("agion-shell-{}.cmd", uuid::Uuid::new_v4());
     let batch = scratch.join(&name);
-    std::fs::write(&batch, format!("@echo off\r\nchcp 65001 >nul\r\n{}\r\n", batch_percents(command)))
-        .map_err(|e| format!("écriture du script impossible : {e}"))?;
+    std::fs::write(
+        &batch,
+        format!(
+            "@echo off\r\nchcp 65001 >nul\r\n{}\r\n",
+            batch_percents(command)
+        ),
+    )
+    .map_err(|e| format!("écriture du script impossible : {e}"))?;
     let envs = environment(ctx, Some(scratch))?;
     Ok((name, batch, envs))
 }
@@ -77,7 +102,8 @@ fn sandbox_batch(
 /// without Git, or in its sandbox, where only cmd.exe starts.
 pub fn speaks_bash(sandbox_enabled: bool) -> bool {
     #[cfg(windows)]
-    return !(sandbox_enabled && crate::sandbox::available()) && crate::sandbox::git_bash().is_some();
+    return !(sandbox_enabled && crate::sandbox::available())
+        && crate::sandbox::git_bash().is_some();
     #[cfg(not(windows))]
     {
         let _ = sandbox_enabled;
@@ -87,7 +113,12 @@ pub fn speaks_bash(sandbox_enabled: bool) -> bool {
 
 /// The process of a command out of the Windows sandbox. The hooks of the user
 /// (`bash` false) keep the shell of their system.
-fn process(ctx: &ToolContext, command: &str, cwd: &std::path::Path, bash: bool) -> tokio::process::Command {
+fn process(
+    ctx: &ToolContext,
+    command: &str,
+    cwd: &std::path::Path,
+    bash: bool,
+) -> tokio::process::Command {
     #[cfg(windows)]
     if let Some(program) = crate::sandbox::git_bash().filter(|_| bash) {
         return crate::sandbox::bash_command(program, command);
@@ -95,8 +126,19 @@ fn process(ctx: &ToolContext, command: &str, cwd: &std::path::Path, bash: bool) 
     let writable = crate::sandbox::writable(cwd, &ctx.guard.workspace);
     // What the user did not have to approve is held tighter.
     let strict = bash && consent::judge(ctx, command, cwd).level <= consent::Level::Checks;
-    crate::sandbox::shell_command(command, writable, &ctx.data_dir, ctx.sandbox_enabled, strict)
+    crate::sandbox::shell_command(
+        command,
+        writable,
+        &ctx.data_dir,
+        ctx.sandbox_enabled,
+        strict,
+    )
 }
+
+/// Longest a command may hold a step.
+const MAX_TIMEOUT_SECS: u64 = 300;
+const INTERRUPTED: &str = "commande interrompue";
+const RUN_IT_LONGER: &str = "Si elle a besoin de plus de temps, relance-la avec background: true, puis attends-la avec command_status et wait_secs.";
 
 pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     if !ctx.shell_enabled {
@@ -111,22 +153,50 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     if !cwd.path.is_dir() {
         return Err("le dossier d'exécution n'existe pas".into());
     }
-    if args["background"].as_bool() == Some(true) {
+    // Longer than a step may last: it runs in the background instead of being
+    // refused, or killed on the way.
+    let long = u64_or(args, "timeout_secs", 60) > MAX_TIMEOUT_SECS;
+    if long || args["background"].as_bool() == Some(true) {
         let wait = u64_or(args, "wait_secs", 3).clamp(0, 30);
-        return jobs::start(ctx, &command, &cwd.path, wait, args["notify"].as_bool() == Some(true)).await;
+        return jobs::start(
+            ctx,
+            &command,
+            &cwd.path,
+            wait,
+            args["notify"].as_bool() == Some(true),
+        )
+        .await;
     }
-    let timeout_secs = u64_or(args, "timeout_secs", 60).clamp(1, 300);
+    let timeout_secs = u64_or(args, "timeout_secs", 60).clamp(1, MAX_TIMEOUT_SECS);
 
     // A shell command can modify many files; snapshot the workspace so the
     // global undo can restore the whole operation (bounded by backup limits).
     let reads = consent::judge(ctx, &command, &cwd.path).level == consent::Level::Reads;
-    let _watched = if reads { None } else { ctx.watch(crate::backup::SHELL) };
+    let _watched = if reads {
+        None
+    } else {
+        ctx.watch(crate::backup::SHELL)
+    };
 
-    execute(ctx, &command, &cwd.path, timeout_secs, true).await
+    execute(ctx, &command, &cwd.path, timeout_secs, true)
+        .await
+        .map_err(|error| {
+            if error.starts_with(INTERRUPTED) {
+                format!("{error}\n{RUN_IT_LONGER}")
+            } else {
+                error
+            }
+        })
 }
 
 /// Runs a command to its end, in the sandbox when it is on.
-pub(super) async fn execute(ctx: &ToolContext, command: &str, cwd: &std::path::Path, timeout_secs: u64, bash: bool) -> Result<Value, String> {
+pub(super) async fn execute(
+    ctx: &ToolContext,
+    command: &str,
+    cwd: &std::path::Path,
+    timeout_secs: u64,
+    bash: bool,
+) -> Result<Value, String> {
     #[cfg(windows)]
     if ctx.sandbox_enabled && crate::sandbox::available() {
         return run_sandboxed(ctx, command, cwd, timeout_secs).await;
@@ -136,7 +206,12 @@ pub(super) async fn execute(ctx: &ToolContext, command: &str, cwd: &std::path::P
 
 /// `run` in the Windows AppContainer.
 #[cfg(windows)]
-async fn run_sandboxed(ctx: &ToolContext, command: &str, cwd: &std::path::Path, timeout_secs: u64) -> Result<Value, String> {
+async fn run_sandboxed(
+    ctx: &ToolContext,
+    command: &str,
+    cwd: &std::path::Path,
+    timeout_secs: u64,
+) -> Result<Value, String> {
     let cwd_path = cwd.to_path_buf();
     let workspace = ctx.workspace.clone();
     let data_dir = ctx.data_dir.clone();
@@ -163,7 +238,12 @@ async fn run_sandboxed(ctx: &ToolContext, command: &str, cwd: &std::path::Path, 
     let _ = std::fs::remove_file(&batch);
     let output = output.map_err(|error| format!("tâche sandbox interrompue : {error}"))??;
     let Some(status) = output.status else {
-        return Err(timed_out("commande interrompue", timeout_secs, &output.stdout, &output.stderr));
+        return Err(timed_out(
+            INTERRUPTED,
+            timeout_secs,
+            &output.stdout,
+            &output.stderr,
+        ));
     };
     let (stdout, stderr, truncated) = decoded(&output.stdout, &output.stderr);
     Ok(json!({
@@ -180,7 +260,13 @@ async fn run_sandboxed(ctx: &ToolContext, command: &str, cwd: &std::path::Path, 
 }
 
 /// `run` out of the Windows sandbox, within the timeout.
-async fn run_plain(ctx: &ToolContext, command: &str, cwd: &std::path::Path, timeout_secs: u64, bash: bool) -> Result<Value, String> {
+async fn run_plain(
+    ctx: &ToolContext,
+    command: &str,
+    cwd: &std::path::Path,
+    timeout_secs: u64,
+    bash: bool,
+) -> Result<Value, String> {
     let mut cmd = process(ctx, command, cwd, bash);
     cmd.current_dir(cwd)
         .env_remove("AGION_API_KEY")
@@ -199,7 +285,12 @@ async fn run_plain(ctx: &ToolContext, command: &str, cwd: &std::path::Path, time
         Err(e) => Err(format!("impossible de lancer la commande : {e}")),
         Ok(out) => {
             let Some(status) = out.status else {
-                return Err(timed_out("commande interrompue", timeout_secs, &out.stdout, &out.stderr));
+                return Err(timed_out(
+                    INTERRUPTED,
+                    timeout_secs,
+                    &out.stdout,
+                    &out.stderr,
+                ));
             };
             let (stdout, stderr, truncated) = decoded(&out.stdout, &out.stderr);
             Ok(json!({
@@ -233,7 +324,10 @@ pub(super) fn timed_out(what: &str, secs: u64, stdout: &[u8], stderr: &[u8]) -> 
     let written = format!("{}\n{}", stdout.trim(), stderr.trim());
     match written.trim() {
         "" => format!("{what} après {secs}s, sans avoir rien écrit"),
-        written => format!("{what} après {secs}s. Sortie jusque-là :\n{}", cut_middle(written, 4_000)),
+        written => format!(
+            "{what} après {secs}s. Sortie jusque-là :\n{}",
+            cut_middle(written, 4_000)
+        ),
     }
 }
 

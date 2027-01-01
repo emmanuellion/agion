@@ -1,0 +1,16 @@
+# Petit Terminal-Bench : 14 tâches, 3 essais chacune. « + » : tâche à faire progresser. « = » : tâche acquise, pour voir une régression.
+# Toujours les mêmes : changer la liste rend les anciens passages incomparables.
++ gcode-to-text
++ make-mips-interpreter
++ torch-pipeline-parallelism
++ count-dataset-tokens
++ financial-document-processor
++ model-extraction-relu-logits
++ pytorch-model-cli
++ dna-assembly
++ overfull-hbox
++ raman-fitting
+= cancel-async-tasks
+= sqlite-with-gcov
+= write-compressor
+= adaptive-rejection-sampler

@@ -36,7 +36,10 @@ fn is_image(name: &str) -> bool {
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp")
+    matches!(
+        extension.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
+    )
 }
 
 /// Bare file name, without folders or characters Windows refuses.
@@ -44,7 +47,13 @@ fn clean_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let cleaned: String = base
         .chars()
-        .map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c })
+        .map(|c| {
+            if c.is_control() || "<>:\"|?*".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     let cleaned = cleaned.trim().trim_matches('.').to_string();
     if cleaned.is_empty() {
@@ -113,7 +122,8 @@ pub fn add_data(dir: &Path, name: &str, bytes: &[u8]) -> Result<Attachment, Stri
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("dossier des pièces jointes : {e}"))?;
     let target = free_path(dir, &clean_name(name));
-    std::fs::write(&target, bytes).map_err(|e| format!("enregistrement de la pièce jointe : {e}"))?;
+    std::fs::write(&target, bytes)
+        .map_err(|e| format!("enregistrement de la pièce jointe : {e}"))?;
     Ok(describe(&target, bytes.len() as u64))
 }
 
@@ -124,7 +134,8 @@ pub fn validate(dir: &Path, attachments: Vec<Attachment>) -> Result<Vec<Attachme
         .into_iter()
         .map(|attachment| {
             let inside = root.as_ref().is_some_and(|root| {
-                crate::security::canonicalize(&attachment.path).is_ok_and(|path| path.starts_with(root))
+                crate::security::canonicalize(&attachment.path)
+                    .is_ok_and(|path| path.starts_with(root))
             });
             if inside {
                 Ok(attachment)

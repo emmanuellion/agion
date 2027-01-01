@@ -11,17 +11,29 @@ fn always_allowing_covers_what_was_shown_and_nothing_more() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir(tmp.path().join("web")).unwrap();
     let ctx = test_context(tmp.path());
-    let rule = |name: &str, args: Value| rules(&ctx, name, args).map(|rules| rules.offered().clone());
-    let exact = |command: &str, cwd: &str| rules(&ctx, "run_command", json!({"command": command, "cwd": cwd})).unwrap().exact;
+    let rule =
+        |name: &str, args: Value| rules(&ctx, name, args).map(|rules| rules.offered().clone());
+    let exact = |command: &str, cwd: &str| {
+        rules(&ctx, "run_command", json!({"command": command, "cwd": cwd}))
+            .unwrap()
+            .exact
+    };
     let push = exact("git push", ".");
     assert!(push.covers(&exact(" git push ", ".")));
-    for other in ["git push && touch a", "git push\ntouch a", "git push x", "git"] {
+    for other in [
+        "git push && touch a",
+        "git push\ntouch a",
+        "git push x",
+        "git",
+    ] {
         assert!(!push.covers(&exact(other, ".")), "{other}");
     }
     // The same words in another folder run another project.
     assert!(!push.covers(&exact("git push", "web")));
 
-    let post = |url: &str, method: &str| rule("http_request", json!({"url": url, "method": method})).unwrap();
+    let post = |url: &str, method: &str| {
+        rule("http_request", json!({"url": url, "method": method})).unwrap()
+    };
     let api = post("https://api.test/a?x=1", "post");
     assert!(api.covers(&post("https://api.test/b", "POST")));
     assert!(!api.covers(&post("https://api.test/a", "DELETE")));
@@ -32,21 +44,38 @@ fn always_allowing_covers_what_was_shown_and_nothing_more() {
     assert!(write("a.txt").covers(&write("web/b.txt")));
     // In this project only.
     let elsewhere = tempfile::tempdir().unwrap();
-    let there = rules(&test_context(elsewhere.path()), "write_file", json!({"path": "a.txt", "content": "x"})).unwrap();
+    let there = rules(
+        &test_context(elsewhere.path()),
+        "write_file",
+        json!({"path": "a.txt", "content": "x"}),
+    )
+    .unwrap();
     assert!(!write("a.txt").covers(there.offered()));
     // A file that holds keys, or that Git runs, is allowed alone.
-    for (path, other) in [(".env", ".env.local"), (".git/hooks/pre-commit", ".git/config")] {
+    for (path, other) in [
+        (".env", ".env.local"),
+        (".git/hooks/pre-commit", ".git/config"),
+    ] {
         assert!(!write("a.txt").covers(&write(path)), "{path}");
         assert!(write(path).covers(&write(path)), "{path}");
-        assert!(!write(path).covers(&write(other)) && !write(path).covers(&write("a.txt")), "{path}");
+        assert!(
+            !write(path).covers(&write(other)) && !write(path).covers(&write("a.txt")),
+            "{path}"
+        );
     }
     // Asked each time: what deletes, what holds a key, what is refused anyway.
     for (name, args) in [
         ("delete_path", json!({"path": "a.txt"})),
         ("write_file", json!({"path": "../a.txt", "content": "x"})),
         ("run_command", json!({"command": "rm a.txt"})),
-        ("run_command", json!({"command": "curl -H 'Authorization: Bearer sk-abcdefghijklmnopqrstuvwxyz123456' x"})),
-        ("http_request", json!({"url": "https://a.fr", "headers": {"x": "ghp_9dK2mQ7rT4vW8yZ1bN6cX3fH5jL0pS2uA7eG"}})),
+        (
+            "run_command",
+            json!({"command": "curl -H 'Authorization: Bearer sk-abcdefghijklmnopqrstuvwxyz123456' x"}),
+        ),
+        (
+            "http_request",
+            json!({"url": "https://a.fr", "headers": {"x": "ghp_9dK2mQ7rT4vW8yZ1bN6cX3fH5jL0pS2uA7eG"}}),
+        ),
     ] {
         assert!(rule(name, args).is_none(), "{name}");
     }
@@ -66,7 +95,10 @@ fn always_allowing_a_command_covers_its_kind() {
     let chained = of("cargo run && git commit -m x");
     assert_eq!(chained.kinds.len(), 2);
     assert_eq!(chained.offered(), &chained.exact);
-    assert!(chained.kinds.iter().any(|kind| run.covers(kind)) && !chained.kinds.iter().all(|kind| run.covers(kind)));
+    assert!(
+        chained.kinds.iter().any(|kind| run.covers(kind))
+            && !chained.kinds.iter().all(|kind| run.covers(kind))
+    );
     // The kind is not the command of the same name.
     assert!(!run.covers(&of("cargo run").exact));
 }
@@ -82,14 +114,33 @@ fn a_call_asks_with_a_reason_or_goes_alone() {
         ("list_dir", json!({"path": "."}), ""),
         ("fetch_url", json!({"url": "https://a.fr"}), ""),
         ("read_file", json!({"path": ".env"}), ".env"),
-        ("write_file", json!({"path": "a.txt", "content": "x"}), "revenir en arrière"),
-        ("write_file", json!({"path": ".git/hooks/x", "content": "x"}), "Git"),
+        (
+            "write_file",
+            json!({"path": "a.txt", "content": "x"}),
+            "revenir en arrière",
+        ),
+        (
+            "write_file",
+            json!({"path": ".git/hooks/x", "content": "x"}),
+            "Git",
+        ),
         ("delete_path", json!({"path": "a.txt"}), "supprime"),
-        ("http_request", json!({"url": "https://a.fr", "method": "POST"}), "site"),
+        (
+            "http_request",
+            json!({"url": "https://a.fr", "method": "POST"}),
+            "site",
+        ),
         ("run_command", json!({"command": "rm a.txt"}), "rm"),
     ] {
         let why = ToolRegistry::assess(&ctx, name, &args).why;
-        assert!(if word.is_empty() { why.is_none() } else { why.as_ref().is_some_and(|why| why.contains(word)) }, "{name} {args}: {why:?}");
+        assert!(
+            if word.is_empty() {
+                why.is_none()
+            } else {
+                why.as_ref().is_some_and(|why| why.contains(word))
+            },
+            "{name} {args}: {why:?}"
+        );
     }
 }
 
@@ -100,28 +151,83 @@ fn the_risk_follows_the_action() {
     std::fs::write(tmp.path().join("a.kt"), "x").unwrap();
     let ctx = test_context(tmp.path());
     for (name, args, risk, mutates) in [
-        ("http_request", json!({"url": "https://a.fr"}), Risk::Network, false),
-        ("http_request", json!({"url": "https://a.fr", "method": "delete"}), Risk::Write, true),
-        ("browser_session", json!({"action": "open"}), Risk::Write, false),
-        ("browser_session", json!({"action": "read"}), Risk::Read, false),
-        ("browser_session", json!({"action": "click"}), Risk::Write, true),
-        ("browser_session", json!({"action": "fill"}), Risk::Write, true),
+        (
+            "http_request",
+            json!({"url": "https://a.fr"}),
+            Risk::Network,
+            false,
+        ),
+        (
+            "http_request",
+            json!({"url": "https://a.fr", "method": "delete"}),
+            Risk::Write,
+            true,
+        ),
+        (
+            "browser_session",
+            json!({"action": "open"}),
+            Risk::Write,
+            false,
+        ),
+        (
+            "browser_session",
+            json!({"action": "read"}),
+            Risk::Read,
+            false,
+        ),
+        (
+            "browser_session",
+            json!({"action": "click"}),
+            Risk::Write,
+            true,
+        ),
+        (
+            "browser_session",
+            json!({"action": "fill"}),
+            Risk::Write,
+            true,
+        ),
         ("clipboard", json!({"action": "read"}), Risk::Write, false),
         ("clipboard", json!({"action": "write"}), Risk::Write, true),
         ("screenshot", json!({}), Risk::Write, false),
         ("computer", json!({"action": "look"}), Risk::Write, false),
         ("computer", json!({"action": "click"}), Risk::Shell, true),
         // No server for this language: nothing to start.
-        ("code_navigation", json!({"action": "references", "path": "a.kt"}), Risk::Read, false),
-        ("code_navigation", json!({"action": "rename", "path": "a.kt"}), Risk::Write, true),
+        (
+            "code_navigation",
+            json!({"action": "references", "path": "a.kt"}),
+            Risk::Read,
+            false,
+        ),
+        (
+            "code_navigation",
+            json!({"action": "rename", "path": "a.kt"}),
+            Risk::Write,
+            true,
+        ),
         ("query_data", json!({"path": "a.csv"}), Risk::Read, false),
+        (
+            "speed_up",
+            json!({"action": "profile", "path": "a.py"}),
+            Risk::Shell,
+            true,
+        ),
         ("office_edit", json!({"path": "a.docx"}), Risk::Write, true),
         ("delegate", json!({"task": "x"}), Risk::Read, false),
-        ("delegate", json!({"task": "x", "write": true}), Risk::Read, true),
+        (
+            "delegate",
+            json!({"task": "x", "write": true}),
+            Risk::Read,
+            true,
+        ),
     ] {
         let found = ToolRegistry::assess(&ctx, name, &args).risk;
         assert_eq!(found, risk, "{name} {args}");
-        assert_eq!(ToolRegistry::mutates(&ctx, name, &args), mutates, "{name} {args}");
+        assert_eq!(
+            ToolRegistry::mutates(&ctx, name, &args),
+            mutates,
+            "{name} {args}"
+        );
     }
 }
 
@@ -158,12 +264,18 @@ fn a_capped_result_uses_the_room_it_has() {
         let log = format!("{}ECHEC", "ligne \"x\"\n".repeat(size));
         let nested = received(json!({"result": {"stdout": log, "stderr": "", "exit_code": 101}}));
         let stdout = nested["result"]["stdout"].as_str().unwrap();
-        assert!(stdout.chars().count() > 10_000, "{size} : {}", stdout.chars().count());
+        assert!(
+            stdout.chars().count() > 10_000,
+            "{size} : {}",
+            stdout.chars().count()
+        );
         assert!(stdout.starts_with("ligne") && stdout.ends_with("ECHEC"));
         assert_eq!(nested["result"]["exit_code"], 101);
     }
     // Many short items: whole ones are kept, and the rest is counted.
-    let matches: Vec<Value> = (0..200).map(|line| json!({"line": line, "text": "y".repeat(300)})).collect();
+    let matches: Vec<Value> = (0..200)
+        .map(|line| json!({"line": line, "text": "y".repeat(300)}))
+        .collect();
     let found = received(json!({"matches": matches, "count": 200}));
     let kept = found["matches"].as_array().unwrap();
     assert!(kept.len() > 35, "{}", kept.len());
@@ -187,7 +299,11 @@ fn a_long_error_stays_an_error_once_capped() {
 fn inspecting_an_html_page_asks_first_but_changes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let ctx = test_context(tmp.path());
-    let page = ToolRegistry::assess(&ctx, "inspect_artifact", &json!({"path": "site/Index.HTML"}));
+    let page = ToolRegistry::assess(
+        &ctx,
+        "inspect_artifact",
+        &json!({"path": "site/Index.HTML"}),
+    );
     assert_eq!(page.risk, Risk::Write);
     let doc = ToolRegistry::assess(&ctx, "inspect_artifact", &json!({"path": "rapport.docx"}));
     assert_eq!(doc.risk, Risk::Read);
@@ -221,7 +337,11 @@ fn diagnostics_is_always_a_command() {
     let tmp = tempfile::tempdir().unwrap();
     let ctx = test_context(tmp.path());
     // The language server runs build scripts and proc-macros: code execution.
-    let file = ToolRegistry::assess(&ctx, "diagnostics", &serde_json::json!({"path": "src/main.rs"}));
+    let file = ToolRegistry::assess(
+        &ctx,
+        "diagnostics",
+        &serde_json::json!({"path": "src/main.rs"}),
+    );
     assert_eq!(file.risk, Risk::Shell);
     assert!(ToolRegistry::mutates(&ctx, "diagnostics", &json!({})));
     let project = ToolRegistry::assess(&ctx, "diagnostics", &serde_json::json!({}));
@@ -232,7 +352,11 @@ fn diagnostics_is_always_a_command() {
 fn browse_asks_first_but_changes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let ctx = test_context(tmp.path());
-    let call = ToolRegistry::assess(&ctx, "browse", &serde_json::json!({"url": "https://example.com"}));
+    let call = ToolRegistry::assess(
+        &ctx,
+        "browse",
+        &serde_json::json!({"url": "https://example.com"}),
+    );
     assert_eq!(call.risk, Risk::Write);
     assert!(!ToolRegistry::mutates(&ctx, "browse", &json!({})));
 }
@@ -240,12 +364,26 @@ fn browse_asks_first_but_changes_nothing() {
 #[tokio::test]
 async fn search_text_ranks_by_meaning_on_request() {
     let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(tmp.path().join("a.rs"), "fn calculate_total() -> i32 { 42 }
-").unwrap();
-    std::fs::write(tmp.path().join("b.md"), "Notes de réunion.
-").unwrap();
+    std::fs::write(
+        tmp.path().join("a.rs"),
+        "fn calculate_total() -> i32 { 42 }
+",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("b.md"),
+        "Notes de réunion.
+",
+    )
+    .unwrap();
     let ctx = test_context(tmp.path());
-    let exact = ToolRegistry::execute(&ctx, "search_text", &serde_json::json!({"query": "calculate_total"}), 20_000).await;
+    let exact = ToolRegistry::execute(
+        &ctx,
+        "search_text",
+        &serde_json::json!({"query": "calculate_total"}),
+        20_000,
+    )
+    .await;
     assert!(!exact.is_error, "{}", exact.content);
     let meaning = ToolRegistry::execute(
         &ctx,

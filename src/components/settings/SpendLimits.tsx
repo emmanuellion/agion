@@ -1,4 +1,5 @@
 import type { SpendLimit } from "../../lib/types";
+import { Select } from "../ui/Select";
 import { Section } from "./fields";
 
 const SCOPES: Array<{ id: SpendLimit["scope"]; label: string; hint: string; timed?: boolean }> = [
@@ -73,24 +74,13 @@ export function SpendLimits({
                 </span>
               </span>
               <span role="cell">
-                <select
+                <Select
                   value={unit.id}
-                  aria-label={`Mesure, ${scope.label.toLowerCase()}`}
+                  label={`Mesure, ${scope.label.toLowerCase()}`}
+                  options={UNITS.filter((item) => item.id !== "minutes" || scope.timed)}
                   // An amount of money means nothing in tokens: both start over.
-                  onChange={(event) =>
-                    change(scope.id, {
-                      unit: event.target.value as SpendLimit["unit"],
-                      alert: 0,
-                      stop: 0,
-                    })
-                  }
-                >
-                  {UNITS.filter((item) => item.id !== "minutes" || scope.timed).map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.label}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(id) => change(scope.id, { unit: id, alert: 0, stop: 0 })}
+                />
               </span>
               {amount("alert", "M'alerter à")}
               {amount("stop", "Arrêter à")}

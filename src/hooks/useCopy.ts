@@ -1,20 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 
-/** Copies a text, and says so for a moment. */
+/** Copies a text, and says for a moment whether it did: the clipboard can refuse. */
 export function useCopy(text: string) {
-  const [copied, setCopied] = useState(false);
+  const [outcome, setOutcome] = useState<"copied" | "failed" | null>(null);
   const timer = useRef<number>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      return; // The clipboard can be unavailable.
-    }
-    setCopied(true);
+    const copied = await navigator.clipboard.writeText(text).then(
+      () => true,
+      () => false,
+    );
+    setOutcome(copied ? "copied" : "failed");
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setCopied(false), 1500);
+    timer.current = window.setTimeout(() => setOutcome(null), copied ? 1500 : 4000);
   };
-  return { copied, copy };
+  return { copied: outcome === "copied", failed: outcome === "failed", copy };
 }

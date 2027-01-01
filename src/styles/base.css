@@ -162,7 +162,8 @@ pre {
   color: var(--text-2);
   transition:
     background var(--dur-fast),
-    color var(--dur-fast);
+    color var(--dur-fast),
+    transform var(--dur-fast) var(--ease-out);
 }
 
 /* The target is larger than the drawing. */
@@ -210,11 +211,31 @@ pre {
   background: none;
   color: var(--text-2);
   font-size: var(--text-xs);
+  transition: transform var(--dur-fast) var(--ease-out);
 }
 
 .ghost:hover {
   background: var(--surface);
   color: var(--text);
+}
+
+.icon-button:active:not(:disabled),
+.ghost:active:not(:disabled),
+.menu__trigger:active:not(:disabled) {
+  transform: scale(calc(1 - 0.03 * var(--motion)));
+}
+
+/* Wide rows: the same push, smaller, or their ends would visibly jump. */
+.menu__item:active:not(:disabled),
+.session__open:active:not(:disabled) {
+  transform: scale(calc(1 - 0.015 * var(--motion)));
+}
+
+.button__key {
+  margin-left: 2px;
+  font-family: inherit;
+  font-size: var(--text-xs);
+  opacity: 0.75;
 }
 
 /* ----- Form controls */

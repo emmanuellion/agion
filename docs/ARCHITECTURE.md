@@ -41,8 +41,10 @@ L'interface charge ensuite config, sessions, modèles détectés et statut serve
 Au démarrage, si `model_path` est vide ou pointe vers un fichier disparu,
 `AppState::new` appelle `config::auto_import_model` :
 
-1. scan peu profond de `Téléchargements`, `Bureau`, `Documents`, `~/Models`,
-   `~/models` et du dossier `models/` d'Agion ;
+1. scan peu profond de `~/Models`, `~/models`, du dossier personnel et du dossier
+   `models/` d'Agion ; hors macOS, aussi de `Téléchargements`, `Bureau` et
+   `Documents`. macOS demande une autorisation pour ces trois dossiers : ils n'y
+   sont lus qu'à la demande, depuis les réglages du model local ;
 2. sélection selon la plateforme (bf16/Metal sur macOS, q5/q6 sur Windows) ;
 3. lien physique vers `app_data/models/` (copie si le volume diffère) ;
 4. application de réglages sûrs (`-ngl 0` pour un modèle quantifié, cache KV
@@ -50,7 +52,7 @@ Au démarrage, si `model_path` est vide ou pointe vers un fichier disparu,
 5. sauvegarde de la config, puis démarrage normal du serveur.
 
 C'est ce qui rend le zip de distribution autonome : le `.gguf` est posé à côté
-de l'installateur, l'app le trouve au premier lancement, puis le dossier extrait
+de l'installateur, l'app le trouve au premier lancement (sur macOS, l'utilisateur le choisit), puis le dossier extrait
 peut être supprimé (le lien physique conserve les données).
 
 ### Un message
@@ -90,9 +92,12 @@ Run::drive
 |---|---|
 | `lib.rs` | builder Tauri, plugins, auto-start, arrêt à la fermeture |
 | `state.rs` | `AppState`, chemins, chargement config/sessions |
+| `panics.rs` | une panne dans une tâche arrête cette tâche, pas l'application : `caught` et `watched` autour des exécutions, `held` pour reprendre un verrou laissé par une panne |
+| `journal.rs` | journal des erreurs, `logs/agion.log` (l'ancien dans `agion.1.log`) : macro `note!`, pannes, arrêt brutal vu au lancement suivant ; secrets retirés par `redact.rs`. La fenêtre y écrit par `log_error` (`src/lib/journal.ts`) |
+| `storage.rs` | place occupée par partie et par modèle, ce qui se vide ; les commandes sont dans `commands/storage.rs` |
 | `config.rs` | schéma des préférences, normalisation, découverte GGUF |
 | `terminal.rs` | terminal de l'utilisateur, un pseudo-terminal par conversation, fermé avec elle ou avec l'app |
-| `commands.rs`, `commands/` | commandes IPC, un module par domaine : `runs` (exécutions, `TauriHost`, tâches planifiées), `sessions`, `models`, `mcp`, `files`, `terminal`, `settings`, `dialog`, `pulls`, `voice`, `worktree`, `compare`, `meaning` |
+| `commands.rs`, `commands/` | commandes IPC, un module par domaine : `runs` (exécutions, `TauriHost`, tâches planifiées), `sessions`, `models`, `mcp`, `files`, `terminal`, `settings`, `dialog`, `pulls`, `voice`, `worktree`, `compare`, `meaning`, `storage` |
 | `commands/runs/` | `host` (pont entre la boucle et la fenêtre), `start` (préparation et lancement d'une exécution) |
 | `config/` | `models` (découverte et caractéristiques des modèles), `normalize` (valeurs corrigées à la lecture) |
 | `agent/mod.rs` | boucle agent, garde-fous, sous-agents, hôte abstrait |
@@ -105,12 +110,17 @@ Run::drive
 | `schedule/triggers.rs` | tâches lancées par un événement : fichier déposé (stable sur deux regards), pull request ouverte, CI en échec (par `gh`). Le premier regard note ce qui existe (`triggers.json`) sans rien lancer ; dix lancements par heure au plus |
 | `commands/compare.rs` | même demande à 2, 3 ou 4 modèles, une conversation chacun, et une copie git chacun s'ils modifient ; les changements gardés arrivent dans le projet sans commit |
 | `meaning.rs` | recherche par le sens : téléchargement du modèle (URL et SHA-256 fixés), index, recherche |
-| `voice.rs` | dictée : moteur gardé chargé, un processus qui échange du JSON par lignes. Windows : `worker/whisper_worker.py` ; macOS : `worker/whisper_worker.cpp`, lié à whisper.cpp |
-| `download.rs` | téléchargement d'un modèle dont l'URL, la taille et le SHA-256 sont fixés, pour `meaning.rs` et `voice.rs` |
+| `usage.rs`, `usage/` | consommation par connexion, jour et model (`usage.json`) ; `report.rs` garde en plus 90 jours par conversation, d'où le projet, et ce que la flamme a coûté et évité |
+| `warm.rs`, `agent/claude_code/ping.rs` | cache gardé pendant les pauses, pour les conversations choisies (`Session::keep_warm`) |
+| `discord.rs` | activité affichée sur le profil Discord, par le canal local de l'application Discord ; coupée par défaut |
+| `voice.rs` | dictée : moteur chargé à la première dictée et libéré après 10 minutes sans, un processus qui échange du JSON par lignes. Windows : `worker/whisper_worker.py` ; macOS : `worker/whisper_worker.cpp`, lié à whisper.cpp |
+| `starter.rs` | model local proposé au premier lancement : Qwen3.5 4B ou 9B selon la mémoire, réglages de départ |
+| `download.rs` | téléchargement d'un modèle dont l'URL, la taille et le SHA-256 sont fixés, pour `meaning.rs`, `voice.rs` et `starter.rs` |
 | `agent/on_demand.rs` | outils courants envoyés en entier, les autres en une ligne avec `use_tool` ; la liste ne change pas pendant une exécution, pour garder le cache du modèle |
 | `skills.rs`, `skills/import.rs` | skills de l'utilisateur ; recherche de ceux des autres agents (`~/.<agent>/skills`, `~/.config/<agent>/skills`, comptes et plugins de Claude Code) et copie avec leurs fichiers |
 | `plugins.rs` | plugins : lecture des formats, installation, ajout de leurs skills et serveurs MCP à la configuration d'une exécution |
-| `agent/proofs.rs`, `proofs/` | réponses prouvées : `claims` trouve ce que la réponse dit avoir vérifié, `runs` ce que le journal en montre (commande, résultat, fichiers changés depuis). Aucune requête au modèle pour comparer ; si la preuve manque, l'affirmation lui est renvoyée une fois (`agent.prove_answers`) |
+| `agent/coverage.rs` | après plus de 6 étapes, un appel à part ne voit que la demande et la réponse, et dit ce qui manque ; l'agent est renvoyé une fois, avec le doute de `proofs` s'il y en a un. Même réglage (`agent.check_claims`), pas avec un model local. Un échec de l'appel ne retient jamais la réponse |
+| `agent/proofs.rs`, `proofs/` | réponses prouvées : `claims` trouve ce que la réponse dit avoir vérifié, `runs` ce que le journal en montre (commande, résultat, fichiers changés depuis). Aucune requête au modèle pour comparer ; si la preuve manque, l'affirmation lui est renvoyée une fois. Actif de base (`agent.check_claims`) ; la fenêtre n'affiche que les doutes |
 | `agent/prompt.rs` | prompt système, assemblé selon les outils offerts |
 | `context.rs` | comptage de tokens, allègement des vieux messages (`context/cuts.rs`), compaction, écartement des vieux tours |
 | `agent/claude_code.rs` | conversations tenues par le programme Claude Code de l'utilisateur, lancé tel quel : échange en JSON par lignes, validations et copies de fichiers d'Agion, messages lus en cours de travail, `delegate` d'Agion à la place de ses propres agents, `launch_site` et `command_status` pour que ses sites tournent dans `tools/shell/jobs.rs`, `other_sessions` et `tell_session`, reprise |
@@ -119,16 +129,21 @@ Run::drive
 | `agent/claude_code/others.rs` | les autres agents (`config::Program`) : où est chacun, comment il démarre, ses comptes, models et sessions, questions à part |
 | `agent/claude_code/bridge.rs`, `bridge/` | traduit leur protocole dans les lignes de Claude Code, que `talk` lit sans savoir qui parle : `codex` (`codex app-server`), `acp` (Agent Client Protocol : Command Code, Gemini CLI, OpenCode, Cursor), `lent` (outils d'Agion servis en MCP sur 127.0.0.1, derrière un chemin secret, le temps d'une réponse) |
 | `llm/stream.rs` | lecture du flux de réponse |
+| `llm/looping.rs` | repère une réponse qui tourne en rond |
 | `mcp/transport.rs` | échange avec un serveur MCP, stdio ou HTTP |
 | `sessions/request.rs` | messages envoyés au modèle |
 | `tools/web/`, `tools/shell/jobs.rs` | moteurs de recherche, réseau et HTML ; commandes en arrière-plan |
 | `llm.rs` | client HTTP SSE, repli sur les paramètres refusés par une API |
 | `llm/messages.rs` | même client au format Messages d'Anthropic, pour les modèles servis seulement ainsi (`ApiProfile.messages_api`) |
-| `sessions.rs` | messages, budget de contexte, persistance atomique |
+| `sessions.rs` | messages, budget de contexte |
+| `sessions/disk.rs` | persistance atomique : `<id>.json`, et pendant une exécution `<id>.steps.jsonl`, où chaque étape ajoute ses seuls changements. Le fichier entier est réécrit à la fin ; après un arrêt brutal, les étapes sont rejouées à la lecture |
 | `tools/lean.rs` | ce que le modèle lit d'un résultat d'outil ; la conversation garde le JSON complet pour l'interface |
 | `tools/hooks.rs` | hooks de l'utilisateur, après une modification (`edit`) ou avant la fin (`end`, trois relances au plus), ou avant une action qu'une erreur bloque (`before`) ; Claude Code les appelle par `hook_callback`. Les fichiers changés par une commande ou par Python comptent pour ceux de la fin, sauf ceux d'une commande laissée en arrière-plan |
 | `tools/computer.rs` | souris et clavier, par l'API de Windows |
 | `peers.rs` | conversations qui travaillent sur le même projet : `other_sessions`, `tell_session` (par la file des messages lus en cours de travail) et avis de fichier changé par deux d'entre elles |
+| `desktop.rs` | ce qui demande une fenêtre : plugins, icône de la barre des menus, retour de la fenêtre (feature `desktop`) |
+| `remote.rs`, `bin/agion-server.rs` | Agion sans fenêtre pour un serveur (feature `server`) : mêmes commandes, servies en HTTP sur 127.0.0.1 derrière une clé d'accès, événements dans un flux. `src/lib/remote.ts` prend dans le navigateur la place du pont de Tauri. Voir [SERVEUR.md](SERVEUR.md) |
+| `sandbox.rs` | sandbox des commandes : Seatbelt sous macOS, AppContainer sous Windows, bubblewrap sous Linux |
 | `phone.rs`, `phone.html` | page pour le téléphone, servie sur le réseau local |
 | `mentions.rs` | fichiers cités par `@` dans un message |
 | `tools/mod.rs` | types `ToolSpec`, `ToolRegistry`, plafonnement des sorties |
@@ -137,7 +152,7 @@ Run::drive
 | `tools/private.rs` | fichiers de clés et forme d'une clé : les lire demande un accord, et une nouvelle adresse web aussi ensuite |
 | `tools/*.rs` | implémentations |
 | `security.rs` | `PathGuard` et confinement |
-| `vault.rs` | clés chiffrées dans les fichiers : trousseau de macOS et AES-256-GCM, DPAPI sous Windows, en clair sous Linux et en développement |
+| `vault.rs` | clés chiffrées dans les fichiers : AES-256-GCM sous macOS et Linux avec la clé dans `vault.key`, DPAPI sous Windows, en clair en développement |
 | `server.rs` | `ServerManager`, arguments, health-check, logs |
 | `events.rs` | types d'événements et statut serveur |
 | `audit.rs` | écriture JSONL |
@@ -152,7 +167,7 @@ Run::drive
 |---|---|---|
 | `get_config` / `save_config` | — / `config` | `Config` |
 | `get_app_info` | — | version, chemins, binaire, statut |
-| `list_models` | — | candidats |
+| `list_models` | `everywhere` | candidats |
 | `server_start` / `server_stop` / `server_restart` | — | `ServerStatus` |
 | `server_status` / `server_logs` | — / `limit` | statut / texte |
 | `list_sessions` / `create_session` / `get_session` | — / — / `id` | sessions |
@@ -164,6 +179,9 @@ Run::drive
 | `cancel_run` | `sessionId` | — |
 | `resolve_approval` | `callId`, `allow` | — |
 | `get_audit_tail` | `limit` | texte |
+| `get_usage_report` | — | 90 jours de tokens par jour, connexion, model et projet, les prix, la flamme |
+| `get_storage` / `empty_storage` / `delete_model` | — / `part` / `path` | place occupée, mesurée après l'action |
+| `log_error` | `text` | — |
 
 Les arguments Rust `snake_case` sont exposés en `camelCase` côté JavaScript par Tauri.
 
@@ -188,15 +206,16 @@ Un modèle, surtout un petit comme Olala 7A1B, peut :
 Garde-fous :
 
 1. **Cache des lectures** : un appel en lecture identique à un précédent reçoit le même résultat, avec une note. Toute écriture vide ce cache, pour qu'une relecture après modification voie le nouveau contenu.
-2. **Écritures répétées** : un appel modifiant identique est refusé à la troisième fois.
-3. **Fin des outils** : après deux répétitions, quatre étapes finies sur la même erreur ou quatre fois la même modification de fichier, le modèle doit répondre. Les outils restent dans la requête et une consigne est ajoutée à la fin : les retirer ferait relire tout le prompt au serveur, et certains modèles écrivent alors leur appel en texte. Un appel fait quand même est refusé.
+2. **Écritures répétées** : un appel modifiant identique est refusé à la troisième fois. Une commande l'est aussi, seule ou en alternance avec d'autres, si rien de nouveau n'est sorti entre-temps : une commande inédite, une sortie qui change ou une modification remettent les comptes à zéro.
+3. **Fin des outils** : après quatre étapes de suite faites seulement d'appels répétés, quatre étapes finies sur la même erreur ou quatre fois la même modification de fichier, le modèle doit répondre. Les outils restent dans la requête et une consigne est ajoutée à la fin : les retirer ferait relire tout le prompt au serveur, et certains modèles écrivent alors leur appel en texte. Un appel fait quand même est refusé.
 4. **Réponse répétée** : un contenu identique au précédent est traité comme final.
 5. **Dernière étape** : même consigne, pour conclure.
 6. **Historique cohérent** : un appel ignoré n'est jamais stocké sans son résultat.
 7. **Réponse coupée** : si la limite de tokens tronque les arguments d'un appel, le modèle est invité à écrire en plusieurs fois. Même message quand les arguments arrivent vides.
-8. **Appel écrit en texte** : il n'est pas exécuté, une note le remplace dans l'historique, et le modèle est relancé une fois.
-9. **Panne du modèle** : un flux cassé, ou fermé sans marque de fin, est relancé (`restarted`). Les surcharges sont réessayées cinq fois, en respectant `Retry-After` jusqu'à deux minutes. Si le run s'arrête, le texte déjà écrit reste dans la conversation.
-10. **Cause de fin** : `run_finished` la donne (`answer`, `length`, `step_limit`, `loop`, `text_call`) et `audit.jsonl` la garde, erreurs et annulations comprises.
+8. **Réponse en boucle** : `llm/looping.rs` lit la réponse pendant qu'elle arrive et coupe le flux quand trois tranches de 2 000 mots de suite sont faites de passages déjà écrits : pour moitié dans la réflexion, à 95 % dans le texte ou les arguments d'un appel, car un fichier peut se répéter. Une réflexion est aussi coupée au-delà de 350 000 octets. Le tour finit par `looped` : seul le début est gardé, les appels sont abandonnés, et le modèle est relancé deux fois au plus, avec un effort `low`.
+9. **Appel écrit en texte** : il n'est pas exécuté, une note le remplace dans l'historique, et le modèle est relancé une fois.
+10. **Panne du modèle** : un flux cassé, ou fermé sans marque de fin, est relancé (`restarted`). Les surcharges sont réessayées cinq fois, en respectant `Retry-After` jusqu'à deux minutes. Si le run s'arrête, le texte déjà écrit reste dans la conversation.
+11. **Cause de fin** : `run_finished` la donne (`answer`, `length`, `looped`, `step_limit`, `loop`, `text_call`) et `audit.jsonl` la garde, erreurs et annulations comprises.
 
 Chaque requête au modèle finie ou en échec, sous-agents et résumés compris, ajoute une ligne à `calls/AAAA-MM.jsonl` (`calls.rs`). Ce format est lu par des outils extérieurs : y ajouter des champs, ne pas en renommer.
 
@@ -235,7 +254,7 @@ réponse réservée est plafonnée au quart de la fenêtre. Avant chaque requêt
   conversation résumée et la requête renvoyée ;
 - un résultat d'outil est plafonné à environ un tiers du budget.
 
-Le budget s'arrête à `agent.context_limit` (200 000 tokens), même si la fenêtre du
+Le budget s'arrête à `agent.context_limit` (300 000 tokens par défaut), même si la fenêtre du
 modèle est plus grande : chaque étape relit toute la conversation. Claude Code reçoit
 la même limite (`--autocompact`).
 
@@ -268,6 +287,18 @@ Chaque service est aidé à le retrouver, selon ce qu'il documente (`llm.rs`) :
   retomber sur le même serveur ;
 - un champ refusé est retiré et la requête renvoyée ;
 - un serveur local garde son cache tout seul, et les agents de l'ordinateur gèrent le leur.
+
+Une conversation peut être gardée en cache pendant une pause (`warm.rs`, bouton à côté du
+model) : juste avant la fin de sa durée, elle est relue pour un mot.
+
+- Claude Code : `--resume --fork-session --no-session-persistence` avec les options de la dernière
+  exécution. Rien ne s'ajoute à la conversation, et toute action est refusée ;
+- Claude par API et les services où le cache se demande : la dernière requête repart telle quelle,
+  avec `max_tokens: 1`. Les caches automatiques et les autres agents ne sont pas concernés ;
+- ce qu'il faut relire reste en mémoire : après un redémarrage d'Agion, il faut un message ;
+- arrêt 4 heures après le dernier message, à une limite de dépense, après deux échecs, ou dès
+  qu'une relecture montre que le cache était perdu (elle a coûté le prix fort, une fois) ;
+- `Session::warmed_at` garde l'heure de la dernière relecture, pour `is_cold` et le minuteur.
 
 ## Outils
 

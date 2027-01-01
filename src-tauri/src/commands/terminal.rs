@@ -17,7 +17,9 @@ pub async fn terminal_open(
 ) -> Result<(), String> {
     let folder = workspace_of(state.inner(), Some(&session_id)).await;
     tokio::task::spawn_blocking(move || {
-        crate::terminal::open(&session_id, &folder, cols, rows, move |bytes| drop(output.send(Response::new(bytes))))
+        crate::terminal::open(&session_id, &folder, cols, rows, move |bytes| {
+            drop(output.send(Response::new(bytes)))
+        })
     })
     .await
     .map_err(|e| format!("terminal interrompu : {e}"))?

@@ -13,6 +13,8 @@ release/*.zip
 release/*.zip.sha256
 release/*.exe
 release/*.dmg
+release/*.tar.gz
+release/*.tar.gz.sha256
 release/Agion-*/
 vendor/python/
 vendor/whisper.cpp/

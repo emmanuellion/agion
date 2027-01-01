@@ -79,3 +79,38 @@ jobs:
             echo "::error title=Rust tests::$text"
           done
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+  server:
+    name: Linux server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri
+
+      - name: System libraries
+        run: sudo apt-get update -q && sudo apt-get install -y -q libwebkit2gtk-4.1-dev bubblewrap
+
+      # The installer gives this right to Agion's own copy of bubblewrap.
+      - name: Allow sandboxes
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      # The interface is built and tested by the other jobs.
+      - name: Placeholders for the interface and Python
+        run: |
+          mkdir -p dist src-tauri/resources/python
+          echo '<!doctype html><title>Agion</title>' > dist/index.html
+
+      - name: Rust tests
+        env:
+          AGION_NEEDS_SANDBOX: "1"
+        run: cargo test --no-fail-fast --manifest-path src-tauri/Cargo.toml --no-default-features --features server
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --no-default-features --features server --all-targets -- -D warnings

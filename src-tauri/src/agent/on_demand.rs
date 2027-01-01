@@ -14,8 +14,23 @@ pub(super) const USE_TOOL: &str = "use_tool";
 
 /// Sent whole: what most tasks use.
 const CORE: [&str; 17] = [
-    "list_dir", "read_file", "write_file", "edit_file", "find_files", "search_text", "run_command", "run_python",
-    "web_search", "fetch_url", "read_document", "view_image", "update_plan", "ask_user", "delegate", "remember", "load_skill",
+    "list_dir",
+    "read_file",
+    "write_file",
+    "edit_file",
+    "find_files",
+    "search_text",
+    "run_command",
+    "run_python",
+    "web_search",
+    "fetch_url",
+    "read_document",
+    "view_image",
+    "update_plan",
+    "ask_user",
+    "delegate",
+    "remember",
+    "load_skill",
 ];
 /// Under this many characters of definitions, a list would save too little.
 const WORTH_IT: usize = 4_000;
@@ -32,7 +47,13 @@ fn is_core(tool: &Value) -> bool {
 /// What a tool is for, in a line: its first sentence.
 fn line(tool: &Value) -> String {
     let text = tool["function"]["description"].as_str().unwrap_or_default();
-    let first = text.lines().next().unwrap_or_default().split(". ").next().unwrap_or_default();
+    let first = text
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .split(". ")
+        .next()
+        .unwrap_or_default();
     let mut short = first.trim_end_matches(['.', ' ']).to_string();
     if short.chars().count() > LINE_CHARS {
         short = short.chars().take(LINE_CHARS).collect();
@@ -45,7 +66,12 @@ fn line(tool: &Value) -> String {
 /// The definitions sent to the model, out of all those it may use.
 pub(super) fn sent(all: &[Value]) -> Vec<Value> {
     let (core, rare): (Vec<&Value>, Vec<&Value>) = all.iter().partition(|tool| is_core(tool));
-    if rare.iter().map(|tool| tool.to_string().chars().count()).sum::<usize>() < WORTH_IT {
+    if rare
+        .iter()
+        .map(|tool| tool.to_string().chars().count())
+        .sum::<usize>()
+        < WORTH_IT
+    {
         return all.to_vec();
     }
     let lines: Vec<String> = rare.iter().map(|tool| line(tool)).collect();
@@ -78,8 +104,12 @@ pub(super) fn active(sent: &[Value]) -> bool {
 
 /// The manual of a tool that was not sent whole.
 pub(super) fn manual(all: &[Value], wanted: &str) -> Option<Value> {
-    let tool = all.iter().find(|tool| name(tool) == wanted && !is_core(tool))?;
-    Some(json!({"name": wanted, "description": tool["function"]["description"], "arguments": tool["function"]["parameters"]}))
+    let tool = all
+        .iter()
+        .find(|tool| name(tool) == wanted && !is_core(tool))?;
+    Some(
+        json!({"name": wanted, "description": tool["function"]["description"], "arguments": tool["function"]["parameters"]}),
+    )
 }
 
 /// What a call to `use_tool` asks for.
@@ -111,11 +141,21 @@ mod tests {
     #[test]
     fn rare_tools_are_a_line_and_the_common_ones_stay_whole() {
         let long = format!("Gère le dépôt. {}", "Détail. ".repeat(600));
-        let all = [tool("read_file", "Lit un fichier."), tool("git", &long), tool("mcp__crm__find", "[MCP crm] Cherche un client")];
+        let all = [
+            tool("read_file", "Lit un fichier."),
+            tool("git", &long),
+            tool("mcp__crm__find", "[MCP crm] Cherche un client"),
+        ];
         let sent = sent(&all);
-        assert_eq!(sent.iter().map(name).collect::<Vec<_>>(), ["read_file", USE_TOOL]);
+        assert_eq!(
+            sent.iter().map(name).collect::<Vec<_>>(),
+            ["read_file", USE_TOOL]
+        );
         let text = sent[1]["function"]["description"].as_str().unwrap();
-        assert!(text.ends_with("- git : Gère le dépôt\n- mcp__crm__find : [MCP crm] Cherche un client"), "{text}");
+        assert!(
+            text.ends_with("- git : Gère le dépôt\n- mcp__crm__find : [MCP crm] Cherche un client"),
+            "{text}"
+        );
         assert_eq!(manual(&all, "git").unwrap()["description"], long);
         assert!(manual(&all, "read_file").is_none() && manual(&all, "nope").is_none());
     }
@@ -129,18 +169,31 @@ mod tests {
     #[test]
     fn a_line_is_cut_between_words() {
         let text = line(&tool("x", &"mot ".repeat(100)));
-        assert!(text.chars().count() < LINE_CHARS + 10 && text.ends_with("mot…"), "{text}");
+        assert!(
+            text.chars().count() < LINE_CHARS + 10 && text.ends_with("mot…"),
+            "{text}"
+        );
     }
 
     #[test]
     fn arguments_are_read_as_an_object_or_as_text() {
         let call = ToolCall::new("c".into(), USE_TOOL.into(), String::new());
-        for args in [json!({"name": "git", "arguments": {"action": "status"}}), json!({"name": "git", "arguments": "{\"action\":\"status\"}"})] {
-            let Ok(Asked::Run(run)) = read(&call, &args) else { panic!("{args}") };
+        for args in [
+            json!({"name": "git", "arguments": {"action": "status"}}),
+            json!({"name": "git", "arguments": "{\"action\":\"status\"}"}),
+        ] {
+            let Ok(Asked::Run(run)) = read(&call, &args) else {
+                panic!("{args}")
+            };
             assert_eq!((run.id.as_str(), run.function.name.as_str()), ("c", "git"));
-            assert_eq!(serde_json::from_str::<Value>(&run.function.arguments).unwrap()["action"], "status");
+            assert_eq!(
+                serde_json::from_str::<Value>(&run.function.arguments).unwrap()["action"],
+                "status"
+            );
         }
-        assert!(matches!(read(&call, &json!({"name": "git"})), Ok(Asked::Manual(name)) if name == "git"));
+        assert!(
+            matches!(read(&call, &json!({"name": "git"})), Ok(Asked::Manual(name)) if name == "git")
+        );
         assert!(read(&call, &json!({})).is_err());
     }
 }

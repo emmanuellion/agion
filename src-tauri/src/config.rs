@@ -93,6 +93,8 @@ pub struct ScheduledTask {
     pub project: String,
     /// Approval mode of the run it starts. None follows the settings.
     pub approval: Option<ApprovalMode>,
+    /// Model and effort of its conversations. None follows the settings.
+    pub choice: Option<crate::sessions::SessionModel>,
 }
 
 impl Default for ScheduledTask {
@@ -111,6 +113,7 @@ impl Default for ScheduledTask {
             since: 0,
             project: String::new(),
             approval: None,
+            choice: None,
         }
     }
 }
@@ -213,8 +216,14 @@ pub enum Program {
 }
 
 impl Program {
-    pub const ALL: [Program; 6] =
-        [Program::ClaudeCode, Program::Codex, Program::CommandCode, Program::Gemini, Program::OpenCode, Program::Cursor];
+    pub const ALL: [Program; 6] = [
+        Program::ClaudeCode,
+        Program::Codex,
+        Program::CommandCode,
+        Program::Gemini,
+        Program::OpenCode,
+        Program::Cursor,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -247,9 +256,7 @@ impl Program {
 
 /// Whether a URL points at this computer.
 pub fn is_loopback(url: &str) -> bool {
-    let rest = url
-        .split_once("://")
-        .map_or(url, |(_, rest)| rest);
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let host = rest.split('/').next().unwrap_or("");
     let host = match host.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or(""),
@@ -293,14 +300,18 @@ impl ApiProfile {
 
     /// Cleans the models set at a provider, and takes on the one in use.
     fn normalize_models(&mut self) {
-        let known = PROVIDER_HOSTS.iter().any(|host| self.base_url.contains(&format!("//{host}/")));
+        let known = PROVIDER_HOSTS
+            .iter()
+            .any(|host| self.base_url.contains(&format!("//{host}/")));
         if self.models.is_none() && known {
             self.models = Some(vec![ProviderModel {
                 name: self.model.clone(),
                 context_window: self.context_window,
             }]);
         }
-        let Some(models) = &mut self.models else { return };
+        let Some(models) = &mut self.models else {
+            return;
+        };
         let mut names = std::collections::HashSet::new();
         models.retain_mut(|model| {
             model.name = model.name.trim().to_string();
@@ -396,6 +407,8 @@ pub struct ServerConfig {
     pub startup_timeout_secs: u64,
     /// Minutes without use after which the model is unloaded; 0 keeps it loaded.
     pub idle_unload_minutes: u32,
+    /// Keeps on the disk what the model has read of the conversations, see `kv.rs`.
+    pub disk_cache: bool,
     /// Steps per message for this model; 0 = LOCAL_STEPS, as a local profile.
     pub max_steps: u32,
     /// Answer length for this model; 0 = automatic, a quarter of `ctx`.
@@ -420,6 +433,7 @@ impl Default for ServerConfig {
             mmproj: String::new(),
             startup_timeout_secs: 300,
             idle_unload_minutes: 0,
+            disk_cache: false,
             max_steps: 0,
             max_tokens: 0,
         }
@@ -442,7 +456,8 @@ pub struct AllowRule {
 impl AllowRule {
     /// Whether this rule was given for the same thing, however it is worded.
     pub fn covers(&self, other: &Self) -> bool {
-        (&self.tool, &self.target) == (&other.tool, &other.target) && (self.folder.is_empty() || self.folder == other.folder)
+        (&self.tool, &self.target) == (&other.tool, &other.target)
+            && (self.folder.is_empty() || self.folder == other.folder)
     }
 }
 
@@ -521,7 +536,7 @@ pub struct AgentConfig {
     pub reasoning_effort: String,
     /// Enables the `run_command` tool.
     pub shell_enabled: bool,
-    /// Runs Python and shell under a macOS Seatbelt sandbox (network denied).
+    /// Runs Python and shell in the sandbox of the system (network denied).
     pub sandbox_enabled: bool,
     /// Claude Code and Codex keep their commands in their own sandbox, on macOS.
     pub sandbox_agents: bool,
@@ -560,8 +575,9 @@ pub struct AgentConfig {
     pub fallback: Option<crate::sessions::SessionModel>,
     /// Reads the changes of a request before the agent ends. None: nobody does.
     pub reviewer: Option<crate::sessions::SessionModel>,
-    /// Sends the agent back once when its answer claims a check the journal does not show.
-    pub prove_answers: bool,
+    /// Sends the agent back once when its answer says « tested » and the journal does
+    /// not show it, then tells so under the answer if the doubt remains.
+    pub check_claims: bool,
     /// What the user wants every conversation to know: who they are, how to answer.
     pub custom_instructions: String,
 }
@@ -580,11 +596,11 @@ impl Default for AgentConfig {
             max_tokens: 0,
             reasoning_effort: "medium".to_string(),
             shell_enabled: false,
-            // macOS Seatbelt is validated. Windows AppContainer is experimental:
+            // Seatbelt and bubblewrap are validated. Windows AppContainer is experimental:
             // GitHub runners expose no usable backend, so do not enable it by
             // default and break Python/shell on unsupported Windows hosts.
-            sandbox_enabled: cfg!(target_os = "macos"),
-            sandbox_agents: false,
+            sandbox_enabled: cfg!(any(target_os = "macos", target_os = "linux")),
+            sandbox_agents: true,
             structured_tools: false,
             plan_mode: false,
             python_enabled: true,
@@ -598,11 +614,11 @@ impl Default for AgentConfig {
             enabled_skills: Vec::new(),
             preserve_reasoning: false,
             max_tool_output_chars: 16_000,
-            context_limit: 200_000,
+            context_limit: 300_000,
             compact_without_model: false,
             fallback: None,
             reviewer: None,
-            prove_answers: true,
+            check_claims: true,
             custom_instructions: String::new(),
         }
     }
@@ -716,7 +732,7 @@ pub struct UiConfig {
     pub accent: String,
     /// A short sound when an answer ends or waits for a decision.
     pub sounds: bool,
-    /// Dictation: the microphone's voice becomes text with Whisper, kept loaded.
+    /// Dictation: the microphone's voice becomes text with Whisper.
     pub voice: bool,
     /// Language Whisper listens for: "fr", "en" or "auto".
     pub voice_language: String,
@@ -724,6 +740,14 @@ pub struct UiConfig {
     pub speech_voice: String,
     /// Speed of the reading, from 0.5 to 2.
     pub speech_rate: f64,
+    /// Agion appears as an activity on the Discord profile.
+    pub discord: bool,
+    /// The activity says whether the agent works.
+    pub discord_status: bool,
+    /// The activity names the project the agent works on.
+    pub discord_project: bool,
+    /// Discord application the activity is shown under: it gives its name and its picture.
+    pub discord_app: String,
 }
 
 fn french() -> String {
@@ -732,7 +756,10 @@ fn french() -> String {
 
 impl Default for UiConfig {
     fn default() -> Self {
-        let starter = |label: &str, text: &str| Starter { label: label.into(), text: text.into() };
+        let starter = |label: &str, text: &str| Starter {
+            label: label.into(),
+            text: text.into(),
+        };
         Self {
             language: "system".to_string(),
             theme: "system".to_string(),
@@ -749,6 +776,10 @@ impl Default for UiConfig {
             voice_language: "auto".to_string(),
             speech_voice: String::new(),
             speech_rate: 1.0,
+            discord: false,
+            discord_status: true,
+            discord_project: false,
+            discord_app: String::new(),
             starters: vec![
                 starter(
                     "Ranger mes fichiers",
@@ -796,8 +827,14 @@ pub enum ApprovalMode {
     AutoAll,
 }
 
+/// Not in Documents on macOS: creating it there asks for a permission at the first launch.
 pub fn default_workspace() -> PathBuf {
-    dirs::document_dir()
+    let documents = if cfg!(target_os = "macos") {
+        None
+    } else {
+        dirs::document_dir()
+    };
+    documents
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Agion")
@@ -847,13 +884,14 @@ impl Config {
         match self.model.provider {
             ModelProvider::Local => {
                 !self.server.mmproj.trim().is_empty()
-                    || self
-                        .server
-                        .extra_args
-                        .iter()
-                        .any(|arg| matches!(arg.trim(), "--mmproj" | "-mm" | "--mmproj-url" | "-mmu"))
+                    || self.server.extra_args.iter().any(|arg| {
+                        matches!(arg.trim(), "--mmproj" | "-mm" | "--mmproj-url" | "-mmu")
+                    })
             }
-            ModelProvider::Api => self.model.active().is_some_and(|profile| !profile.text_only),
+            ModelProvider::Api => self
+                .model
+                .active()
+                .is_some_and(|profile| !profile.text_only),
         }
     }
 
@@ -867,7 +905,8 @@ impl Config {
             Some(profile) if profile.is_local() => profile.keep_reasoning,
             Some(profile) => {
                 let asked = profile.model.to_lowercase().contains("deepseek");
-                !profile.drop_reasoning && (self.agent.preserve_reasoning || profile.keep_reasoning || asked)
+                !profile.drop_reasoning
+                    && (self.agent.preserve_reasoning || profile.keep_reasoning || asked)
             }
             None => self.agent.preserve_reasoning,
         }
@@ -878,7 +917,9 @@ impl Config {
     // shortcut: documented durations, by family of models; a setting per provider if one differs.
     pub fn cache_life(&self) -> Option<i64> {
         const MINUTE: i64 = 60_000;
-        let profile = self.active_api_profile().filter(|profile| !profile.is_local())?;
+        let profile = self
+            .active_api_profile()
+            .filter(|profile| !profile.is_local())?;
         let model = profile.model.to_lowercase();
         Some(if profile.speaks_messages() || profile.marks_cache() {
             // What `cache_control: ephemeral` asks for.
@@ -895,14 +936,21 @@ impl Config {
     /// The model that takes over at a usage limit, unless it is the one in use.
     pub fn takes_over(&self) -> Option<&crate::sessions::SessionModel> {
         let current = crate::sessions::SessionModel::of(self);
-        self.agent.fallback.as_ref().filter(|other| (&other.profile, &other.model) != (&current.profile, &current.model))
+        self.agent
+            .fallback
+            .as_ref()
+            .filter(|other| (&other.profile, &other.model) != (&current.profile, &current.model))
     }
 
     /// Steps per message. A local model has its own (0 = LOCAL_STEPS);
     /// a remote one may override the agent setting.
     pub fn max_steps(&self) -> u32 {
         if self.model.provider == ModelProvider::Local {
-            return if self.server.max_steps == 0 { LOCAL_STEPS } else { self.server.max_steps };
+            return if self.server.max_steps == 0 {
+                LOCAL_STEPS
+            } else {
+                self.server.max_steps
+            };
         }
         match self.active_api_profile() {
             Some(profile) if profile.is_local() && profile.max_steps == 0 => LOCAL_STEPS,
@@ -932,8 +980,18 @@ impl Config {
 
     /// Every value that may be a key or a token: closed in the file (vault.rs).
     fn secrets(&mut self) -> Vec<&mut String> {
-        let Self { model, tools, phone, plugins, .. } = self;
-        let mut all = vec![&mut tools.brave_api_key, &mut tools.tavily_api_key, &mut phone.token];
+        let Self {
+            model,
+            tools,
+            phone,
+            plugins,
+            ..
+        } = self;
+        let mut all = vec![
+            &mut tools.brave_api_key,
+            &mut tools.tavily_api_key,
+            &mut phone.token,
+        ];
         for profile in &mut model.profiles {
             all.push(&mut profile.api_key);
             all.extend(profile.headers.values_mut());
@@ -942,7 +1000,11 @@ impl Config {
             all.extend([&mut server.auth.token, &mut server.auth.client_secret]);
             all.extend(server.env.values_mut().chain(server.headers.values_mut()));
         }
-        all.extend(plugins.iter_mut().flat_map(|plugin| plugin.variables.values_mut()));
+        all.extend(
+            plugins
+                .iter_mut()
+                .flat_map(|plugin| plugin.variables.values_mut()),
+        );
         all
     }
 
@@ -1006,8 +1068,11 @@ impl Config {
 /// The settings in the text of a file, their keys opened. None: not readable.
 pub fn parse(data: &[u8]) -> Option<Config> {
     // Notepad and PowerShell 5.1 write a UTF-8 BOM that serde_json rejects.
-    let mut cfg: Config = serde_json::from_slice(data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data)).ok()?;
-    cfg.secrets().into_iter().for_each(|value| *value = crate::vault::reveal(value));
+    let mut cfg: Config =
+        serde_json::from_slice(data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data)).ok()?;
+    cfg.secrets()
+        .into_iter()
+        .for_each(|value| *value = crate::vault::reveal(value));
     Some(cfg)
 }
 
@@ -1050,7 +1115,9 @@ pub fn save(path: &std::path::Path, cfg: &Config) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let mut cfg = cfg.clone();
-    cfg.secrets().into_iter().for_each(|value| *value = crate::vault::close(value));
+    cfg.secrets()
+        .into_iter()
+        .for_each(|value| *value = crate::vault::close(value));
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(&cfg)?)?;
     #[cfg(unix)]

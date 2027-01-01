@@ -25,9 +25,16 @@ pub(super) fn client(public_only: bool) -> Result<reqwest::Client, String> {
 
 /// Whether reqwest will use a proxy from the environment (the variables it reads).
 pub(super) fn proxy_configured(var: impl Fn(&str) -> Option<String>) -> bool {
-    ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
-        .iter()
-        .any(|name| var(name).is_some_and(|value| !value.trim().is_empty()))
+    [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|name| var(name).is_some_and(|value| !value.trim().is_empty()))
 }
 
 /// Resolver that drops every non-public address.
@@ -41,7 +48,9 @@ impl reqwest::dns::Resolve for PublicResolver {
                 .filter(|addr| is_public_ip(addr.ip()))
                 .collect();
             if addrs.is_empty() {
-                return Err(format!("adresse privée ou réservée refusée ({})", name.as_str()).into());
+                return Err(
+                    format!("adresse privée ou réservée refusée ({})", name.as_str()).into(),
+                );
             }
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })

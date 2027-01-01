@@ -13,7 +13,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
 }));
 vi.mock("../lib/api", () => ({
-  api: { getSession: vi.fn(), sendMessage: vi.fn() },
+  api: { getSession: vi.fn(), sendMessage: vi.fn(), withdrawMessage: vi.fn() },
   errorMessage: String,
 }));
 
@@ -92,13 +92,13 @@ test("an answer that starts again forgets what was shown", async () => {
   const frame = () => act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
   act(() => emit(event({ type: "delta", kind: "content", text: "Je comm" })));
   await frame();
-  expect(result.current.live?.content).toBe("Je comm");
+  expect(result.current.live.read("a")?.content).toBe("Je comm");
 
   act(() => emit(event({ type: "restarted" })));
-  expect(result.current.live).toBeNull();
+  expect(result.current.live.read("a")).toBeNull();
   act(() => emit(event({ type: "delta", kind: "content", text: "Je commence" })));
   await frame();
-  expect(result.current.live?.content).toBe("Je commence");
+  expect(result.current.live.read("a")?.content).toBe("Je commence");
 });
 
 test("the end of a run clears its progress, keeps its speeds and reloads the conversation", async () => {
@@ -141,7 +141,7 @@ test("an error stops the run and is shown, a cancellation is only told", async (
   expect(result.current.progress).toBeNull();
 
   act(() => {
-    result.current.setError(null);
+    result.current.dismissError();
     emit(event({ type: "run_started", messages: [] }));
     emit(event({ type: "error", message: "Arrêté", cancelled: true }));
   });
@@ -169,14 +169,14 @@ test("a message sent during the run waits until the run takes it", async () => {
   const { result } = await shown();
   act(() => emit(event({ type: "run_started", messages: [message("m1", "user", "Bonjour")] })));
   // The backend says it queued the message: the conversation was generating.
-  vi.mocked(api.sendMessage).mockResolvedValue(true);
+  vi.mocked(api.sendMessage).mockResolvedValue("m2");
   let sent = false;
   await act(async () => {
     sent = await result.current.send("Et trie par date");
   });
   expect(sent).toBe(true);
   expect(api.sendMessage).toHaveBeenCalledWith("a", "Et trie par date", []);
-  expect(result.current.queued).toEqual([{ text: "Et trie par date", attachments: [] }]);
+  expect(result.current.queued).toEqual([{ id: "m2", text: "Et trie par date", attachments: [] }]);
   expect(result.current.running).toBe(true);
 
   // A word from another conversation is not the one that waits.
@@ -199,13 +199,19 @@ test("a message sent during the run waits until the run takes it", async () => {
 test("a message the run never took is still there when the run ends, to be given back", async () => {
   const { result } = await shown();
   act(() => emit(event({ type: "run_started", messages: [] })));
-  vi.mocked(api.sendMessage).mockResolvedValue(true);
+  vi.mocked(api.sendMessage).mockResolvedValue("m9");
   await act(async () => {
     await result.current.send("Trop tard");
   });
   act(() => emit(event({ type: "error", message: "Arrêté", cancelled: true })));
   expect(result.current.running).toBe(false);
-  expect(result.current.queued).toEqual([{ text: "Trop tard", attachments: [] }]);
+  expect(result.current.queued).toEqual([{ id: "m9", text: "Trop tard", attachments: [] }]);
+  // Taken back too late, it stays; in time, it goes.
+  vi.mocked(api.withdrawMessage).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  await act(async () => expect(await result.current.withdraw("m9")).toBe(false));
+  expect(result.current.queued).toHaveLength(1);
+  await act(async () => expect(await result.current.withdraw("m9")).toBe(true));
+  expect(result.current.queued).toEqual([]);
   act(() => result.current.dropQueued("a"));
   expect(result.current.queued).toEqual([]);
 });

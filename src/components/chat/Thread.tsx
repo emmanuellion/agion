@@ -1,4 +1,13 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type WheelEvent,
+} from "react";
 import {
   ArrowDown,
   Check,
@@ -8,14 +17,18 @@ import {
   History,
   Image as ImageIcon,
   RotateCw,
+  Sparkles,
   Square,
   Volume2,
 } from "lucide-react";
 import type { Message } from "../../lib/types";
-import type { LiveTurn } from "../../hooks/useAgentRun";
+import { useLive, type LiveFeed, type LiveTurn } from "../../lib/liveFeed";
 import { useCopy } from "../../hooks/useCopy";
-import { cn, formatTime } from "../../lib/format";
-import { canSpeak, speak, stopSpeaking, useSpeaking } from "../../lib/speech";
+import { cn, formatMoment, plain } from "../../lib/format";
+import { findRanges, highlight } from "../../lib/find";
+import type { VoiceNeed } from "../../lib/voiceNeeds";
+import { canSpeak, lacksVoice, speak, stopSpeaking, useSpeaking } from "../../lib/speech";
+import { FindBar } from "./FindBar";
 import { Markdown } from "./Markdown";
 import { ImageThumb } from "./Media";
 import { Proofs } from "./Proofs";
@@ -24,6 +37,18 @@ import { agentOf, inBackground, isAgentCall, toldByAgion, type SubAgent } from "
 import { AgentFleet } from "./AgentFleet";
 import { ToolGroup } from "./ToolRow";
 import { WorkCard } from "./WorkCard";
+
+/** What the user wrote, with the `/skill` it called in colour. */
+function Said({ text, call }: { text: string; call?: [number, number] }) {
+  if (!call) return <>{text}</>;
+  return (
+    <>
+      {text.slice(0, call[0])}
+      <span className="bubble__call">{text.slice(...call)}</span>
+      {text.slice(call[1])}
+    </>
+  );
+}
 
 type Block =
   | { kind: "user" | "assistant"; key: string; message: Message }
@@ -114,7 +139,7 @@ const PAGE = 80;
 interface Props {
   sessionId: string | null;
   messages: Message[];
-  live: LiveTurn | null;
+  live: LiveFeed;
   /** Sub-agents at work. */
   agents?: SubAgent[];
   running: boolean;
@@ -125,9 +150,14 @@ interface Props {
   empty: React.ReactNode;
   /** Shown among the messages, at the time it was asked for. The model never sees it. */
   note?: { at: number; content: React.ReactNode } | null;
+  /** What is searched for in the conversation, while the search is open. */
+  find?: { query: string; asked: number } | null;
+  onFind?: (query: string | null) => void;
   /** Changes when files may have changed. */
   revision?: number;
   onOpenPath: (path: string) => void;
+  /** No voice of this computer can read an answer. */
+  onVoiceNeed?: (need: VoiceNeed) => void;
   onShowPage?: (page: string) => void;
   onUndo?: (undo: Undo) => void;
   /** Goes back to just before this message of the user. */
@@ -149,8 +179,11 @@ export function Thread({
   error,
   empty,
   note = null,
+  find = null,
+  onFind = () => {},
   revision = 0,
   onOpenPath,
+  onVoiceNeed,
   onShowPage = () => {},
   onUndo = () => {},
   onRewind,
@@ -175,9 +208,25 @@ export function Thread({
   // and catches up once they are back at the end.
   const latest = Math.max(0, blocks.length - PAGE);
   const [from, setFrom] = useState({ sessionId, at: latest });
-  if (from.sessionId !== sessionId || from.at > latest || (pinned && latest - from.at > PAGE)) {
+  /** Where each conversation was left, when it was not at its end. */
+  const places = useRef(new Map<string, { at: number; top: number }>());
+  if (from.sessionId !== sessionId) {
+    const place = places.current.get(sessionId ?? "");
+    setFrom({ sessionId, at: Math.min(place?.at ?? latest, latest) });
+    setPinned(!place);
+  } else if (from.at > latest || (pinned && !find && latest - from.at > PAGE)) {
     setFrom({ sessionId, at: latest });
   }
+  /** Where the thread was last seen: a scroll is told up or down from it. */
+  const lastTop = useRef(0);
+  /** The end of the thread at that time. */
+  const lastEnd = useRef(0);
+  /** Moves the thread for the app: this scroll is not taken for one of the user. */
+  const moveTo = (el: HTMLElement, top: number) => {
+    el.scrollTop = top;
+    lastTop.current = el.scrollTop;
+    lastEnd.current = el.scrollHeight - el.clientHeight;
+  };
   /** Distance to the end before earlier messages come in above: what is read stays in place. */
   const fromEnd = useRef<number | null>(null);
   const showEarlier = () => {
@@ -188,7 +237,7 @@ export function Thread({
   };
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && fromEnd.current !== null) el.scrollTop = el.scrollHeight - fromEnd.current;
+    if (el && fromEnd.current !== null) moveTo(el, el.scrollHeight - fromEnd.current);
     fromEnd.current = null;
   }, [from]);
   // The conversation seen at work: only its card comes in with a movement.
@@ -198,10 +247,17 @@ export function Thread({
     else if (watched.current !== sessionId) watched.current = null;
   }, [running, sessionId]);
   const lastAssistant = [...blocks].reverse().find((block) => block.kind === "assistant")?.key;
+  // A request can stay without its answer long after its error box is gone: hidden,
+  // stopped, or lost with the window. Read from the messages, so it can always be asked again.
+  const last = messages[messages.length - 1];
+  const answered = last?.role === "assistant" && Boolean(last.content) && !last.tool_calls?.length;
+  const unanswered = Boolean(last) && !answered && !running && !error;
+  /** The message to send again; undefined when the agent had started to work on it. */
+  const unsent = unanswered && last.role === "user" && !toldByAgion(last) ? last.id : undefined;
 
   const toBottom = () => {
     const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el) moveTo(el, el.scrollHeight);
   };
 
   // "Derniers messages" glides down with an ease-in-out; any wheel, touch or key stops it.
@@ -215,6 +271,7 @@ export function Thread({
     const distance = el.scrollHeight - el.clientHeight - from;
     if (distance <= 0 || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       toBottom();
+      setPinned(true);
       return;
     }
     // Longer trips take a little longer, never more than half a second.
@@ -226,19 +283,81 @@ export function Thread({
       // The target is read each frame: a streamed answer keeps growing.
       el.scrollTop = from + (el.scrollHeight - el.clientHeight - from) * eased;
       if (t < 1) glide.current = requestAnimationFrame(frame);
+      else setPinned(true);
     };
     glide.current = requestAnimationFrame(frame);
   };
   useEffect(() => stopGlide, []);
 
-  // Opening a conversation always starts at its end.
-  useEffect(() => {
-    setPinned(true);
+  // A conversation opens where it was left, else at its end.
+  const drawn = useRef(sessionId);
+  useLayoutEffect(() => {
+    stopGlide();
+    drawn.current = sessionId;
+    const place = places.current.get(sessionId ?? "");
+    if (place && scroller.current) moveTo(scroller.current, place.top);
   }, [sessionId]);
 
   useLayoutEffect(() => {
     if (pinned) toBottom();
-  }, [pinned, messages, live, agents, activity, error]);
+  }, [pinned, messages, agents, activity, error]);
+
+  // What came in below while the user reads higher up.
+  const written = messages.length + (useLive(live, sessionId, hasText) ? 1 : 0);
+  const [read, setRead] = useState({ sessionId, written });
+  if (read.sessionId !== sessionId || (pinned && read.written !== written)) {
+    setRead({ sessionId, written });
+  }
+  const news = !pinned && written > read.written;
+
+  // Search: each passage that holds the words, and the one shown.
+  const words = find?.query.trim() ?? "";
+  const found = useMemo(() => {
+    const wanted = plain(words);
+    if (!wanted) return [];
+    return blocks.flatMap((block) => {
+      if (block.kind !== "user" && block.kind !== "assistant") return [];
+      const count = plain(block.message.content ?? "").split(wanted).length - 1;
+      return Array.from({ length: count }, (_, nth) => ({ key: block.key, nth }));
+    });
+    // The blocks are made again at each render; they follow the messages.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [words, stored]);
+  const [seen, setSeen] = useState<{ key: string; nth: number } | null>(null);
+  const seenAt = found.findIndex(({ key, nth }) => key === seen?.key && nth === seen.nth);
+  const foundAt = Math.max(0, seenAt);
+  const target = found[foundAt]?.key ?? null;
+  const nth = found[foundAt]?.nth ?? 0;
+  const step = (by: number) => {
+    if (found.length > 0) setSeen(found[(foundAt + by + found.length) % found.length]);
+  };
+  const targetAt = target ? blocks.findIndex((block) => block.key === target) : -1;
+  if (targetAt !== -1 && targetAt < from.at) setFrom({ sessionId, at: targetAt });
+  const asked = find?.asked;
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el || !target) return;
+    const turn = el.querySelector(`[data-message="${CSS.escape(target)}"]`);
+    if (!turn) return;
+    stopGlide();
+    setPinned(false);
+    const place = (findRanges(turn, words)[nth] ?? turn).getBoundingClientRect();
+    moveTo(el, el.scrollTop + place.top - el.getBoundingClientRect().top - el.clientHeight / 3);
+  }, [target, nth, words, asked]);
+  // The passages on screen are marked again when what is drawn changes.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !words) return;
+    const ranges = [...el.querySelectorAll("[data-message]")].map((turn) => ({
+      id: turn.getAttribute("data-message"),
+      ranges: findRanges(turn, words),
+    }));
+    highlight(
+      ranges.flatMap((turn) => turn.ranges),
+      ranges.find((turn) => turn.id === target)?.ranges[nth] ?? null,
+    );
+    return () => highlight([], null);
+  }, [words, target, nth, stored, from]);
 
   // What was just asked for comes in at the end: go and see it.
   useEffect(() => {
@@ -251,8 +370,13 @@ export function Thread({
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
+    let height = el.clientHeight;
     const observer = new ResizeObserver(() => {
+      // The message box grew: what is read goes up with it, and comes back down with it.
+      const lost = height - el.clientHeight;
+      height = el.clientHeight;
       if (pinnedRef.current) toBottom();
+      else if (lost) moveTo(el, el.scrollTop + lost);
     });
     observer.observe(el);
     // A picture read after its answer makes the messages longer.
@@ -264,14 +388,49 @@ export function Thread({
     <div
       className="thread"
       ref={scroller}
-      onWheel={stopGlide}
+      onWheel={(event) => {
+        stopGlide();
+        // Before the scroll itself: text coming in meanwhile would undo it.
+        if (pinned && leavesEnd(event)) {
+          pinnedRef.current = false;
+          setPinned(false);
+        }
+      }}
       onTouchStart={stopGlide}
       onKeyDown={stopGlide}
       onScroll={(event) => {
         const el = event.currentTarget;
-        setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
+        const moved = el.scrollTop - lastTop.current;
+        lastTop.current = el.scrollTop;
+        const end = el.scrollHeight - el.clientHeight;
+        const resized = end !== lastEnd.current;
+        lastEnd.current = end;
+        const left = end - el.scrollTop;
+        // Sending a message makes the thread shorter, then longer: it moves up without
+        // the user, and must still follow the answer.
+        if (pinned && moved < 0 && left > 1 && resized) return toBottom();
+        // Any move up leaves the end, however small; only a move down comes back to it.
+        // Text made shorter by a change of size moves it up too, but leaves it at the end.
+        const atEnd = pinned ? moved >= 0 || left <= 1 : moved > 0 && left < 24;
+        // Only a real change: React keeps a repeated value aside and plays it again over
+        // the one set when the conversation changes, which lost the place left.
+        if (atEnd !== pinned) setPinned(atEnd);
+        if (!sessionId || drawn.current !== sessionId) return;
+        if (atEnd) places.current.delete(sessionId);
+        else places.current.set(sessionId, { at: from.at, top: el.scrollTop });
       }}
     >
+      {find && (
+        <FindBar
+          query={find.query}
+          asked={find.asked}
+          onQuery={onFind}
+          at={foundAt}
+          count={found.length}
+          onStep={step}
+          onClose={() => onFind(null)}
+        />
+      )}
       <div className="thread__column">
         {blocks.length === 0 && !running && !error && empty}
 
@@ -338,7 +497,7 @@ export function Thread({
           if (block.kind === "user") {
             const files = block.message.meta?.attachments ?? [];
             return (
-              <div className="turn turn--user" key={block.key}>
+              <div className="turn turn--user" key={block.key} data-message={block.key}>
                 {files.length > 0 && (
                   <ul className="attachments attachments--sent" aria-label="Pièces jointes">
                     {files.map((file) => (
@@ -366,12 +525,31 @@ export function Thread({
                   </ul>
                 )}
                 {block.message.content && (
-                  <div className="bubble" title={formatTime(block.message.created_at)}>
-                    {block.message.content}
+                  <div className="bubble">
+                    <Said text={block.message.content} call={block.message.meta?.skill_call} />
                   </div>
                 )}
-                {onRewind && !running && (
-                  <div className="turn__actions">
+                {block.message.meta?.skill_name && (
+                  <p className="turn__skill">
+                    <Sparkles size={13} aria-hidden />
+                    Skill « {block.message.meta.skill_name} » transmis à l'agent
+                  </p>
+                )}
+                <div className={cn("turn__actions", block.message.id === unsent && "is-pinned")}>
+                  <Moment at={block.message.created_at} />
+                  {block.message.id === unsent && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={onRegenerate}
+                      title="Renvoyer ce message, resté sans réponse"
+                    >
+                      <RotateCw size={13} aria-hidden />
+                      Renvoyer
+                    </button>
+                  )}
+                  {block.message.content && <CopyText text={block.message.content} />}
+                  {onRewind && !running && (
                     <button
                       type="button"
                       className="ghost"
@@ -381,19 +559,19 @@ export function Thread({
                       <History size={13} aria-hidden />
                       Revenir ici
                     </button>
-                    {onBranch && (
-                      <button
-                        type="button"
-                        className="ghost"
-                        onClick={() => onBranch(block.message)}
-                        title="Reprendre d'ici dans une copie : cette conversation et les fichiers ne changent pas"
-                      >
-                        <GitBranch size={13} aria-hidden />
-                        Dupliquer d'ici
-                      </button>
-                    )}
-                  </div>
-                )}
+                  )}
+                  {onBranch && onRewind && !running && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => onBranch(block.message)}
+                      title="Reprendre d'ici dans une copie : cette conversation et les fichiers ne changent pas"
+                    >
+                      <GitBranch size={13} aria-hidden />
+                      Dupliquer d'ici
+                    </button>
+                  )}
+                </div>
               </div>
             );
           }
@@ -402,29 +580,45 @@ export function Thread({
               key={block.key}
               message={block.message}
               onOpenPath={onOpenPath}
-              onRegenerate={block.key === lastAssistant && !running ? onRegenerate : undefined}
+              onVoiceNeed={onVoiceNeed}
+              onRegenerate={
+                block.key === lastAssistant && answered && !running ? onRegenerate : undefined
+              }
             />
           );
         })}
 
         {running && (
           <div className="turn turn--assistant" aria-live="polite">
-            {live?.reasoning && (
-              <Reasoning text={live.reasoning} open={!live.content} label="Thinking en cours" />
-            )}
-            {live?.content && (
-              <Markdown onOpenPath={onOpenPath} live>
-                {live.content}
-              </Markdown>
-            )}
-            {/* The sub-agents say what they do themselves. */}
-            {agents.length === 0 && (activity || !live?.content) && (
+            <LiveAnswer
+              feed={live}
+              sessionId={sessionId}
+              onOpenPath={onOpenPath}
+              onGrow={() => {
+                if (pinnedRef.current) toBottom();
+              }}
+            />
+            {/* Under its text too: it may be done, and a long file on its way.
+                The sub-agents say what they do themselves. */}
+            {agents.length === 0 && (
               <div className="activity">
                 <span className="spinner" role="img" aria-label="L'agent travaille" />
                 {activity ? <span className="activity__text">{activity}</span> : <WaitingWords />}
               </div>
             )}
           </div>
+        )}
+
+        {unanswered && !unsent && (
+          <button
+            type="button"
+            className="button button--small thread__again"
+            onClick={onRegenerate}
+            title="Le travail s'est arrêté avant la réponse : le reprendre où il en est"
+          >
+            <RotateCw size={13} aria-hidden />
+            Relancer
+          </button>
         )}
 
         {error && (
@@ -451,10 +645,23 @@ export function Thread({
         aria-hidden={pinned}
       >
         <ArrowDown size={14} aria-hidden />
-        Derniers messages
+        {news ? "Nouveau message" : "Derniers messages"}
       </button>
     </div>
   );
+}
+
+/** Whether this turn of the wheel moves the thread up, and not a box inside it. */
+function leavesEnd({ currentTarget, target, deltaX, deltaY, ctrlKey }: WheelEvent<HTMLElement>) {
+  if (ctrlKey || deltaY >= 0 || Math.abs(deltaX) > -deltaY || currentTarget.scrollTop <= 0) {
+    return false;
+  }
+  let at = target instanceof Element ? target : null;
+  while (at && at !== currentTarget) {
+    if (at.scrollTop > 0) return false;
+    at = at.parentElement;
+  }
+  return true;
 }
 
 const WAITING_WORDS = [
@@ -474,7 +681,7 @@ const WAITING_WORDS = [
   "Le café coule…",
 ];
 
-/** What shows while the model has written no answer yet: another word every few seconds. */
+/** What shows while the agent works without saying on what: another word every few seconds. */
 function WaitingWords() {
   const [index, setIndex] = useState(() => Math.floor(Math.random() * WAITING_WORDS.length));
   useEffect(() => {
@@ -495,6 +702,40 @@ function WaitingWords() {
     <span key={index} className="activity__text activity__text--word" aria-hidden>
       {WAITING_WORDS[index]}
     </span>
+  );
+}
+
+const hasText = (turn: LiveTurn | null) => Boolean(turn?.content);
+const whole = (turn: LiveTurn | null) => turn;
+
+/** The answer being written: the only part of the thread drawn again at each frame. */
+function LiveAnswer({
+  feed,
+  sessionId,
+  onOpenPath,
+  onGrow,
+}: {
+  feed: LiveFeed;
+  sessionId: string | null;
+  onOpenPath: (path: string) => void;
+  /** Its text changed. */
+  onGrow: () => void;
+}) {
+  const live = useLive(feed, sessionId, whole);
+  const growRef = useRef(onGrow);
+  growRef.current = onGrow;
+  useLayoutEffect(() => growRef.current(), [live]);
+  return (
+    <>
+      {live?.reasoning && (
+        <Reasoning text={live.reasoning} open={!live.content} label="Thinking en cours" />
+      )}
+      {live?.content && (
+        <Markdown onOpenPath={onOpenPath} live>
+          {live.content}
+        </Markdown>
+      )}
+    </>
   );
 }
 
@@ -522,21 +763,45 @@ function Reasoning({ text, open, label }: { text: string; open?: boolean; label:
   );
 }
 
+/** When a message was written; its date in full on hover. */
+function Moment({ at }: { at: number }) {
+  return (
+    <time
+      className="turn__time"
+      dateTime={new Date(at).toISOString()}
+      title={formatMoment(at, true)}
+    >
+      {formatMoment(at)}
+    </time>
+  );
+}
+
+function CopyText({ text }: { text: string }) {
+  const { copied, failed, copy } = useCopy(text);
+  return (
+    <button type="button" className="ghost" onClick={() => void copy()}>
+      {copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
+      {copied ? "Copié" : failed ? "Copie impossible" : "Copier"}
+    </button>
+  );
+}
+
 // Memoised so a streamed token does not re-parse the Markdown of finished answers.
 const AssistantTurn = memo(function AssistantTurn({
   message,
   onOpenPath,
+  onVoiceNeed,
   onRegenerate,
 }: {
   message: Message;
   onOpenPath: (path: string) => void;
+  onVoiceNeed?: (need: VoiceNeed) => void;
   onRegenerate?: () => void;
 }) {
   /** Why the answer cannot be read aloud, shown for a moment. */
   const [mute, setMute] = useState<string | null>(null);
   const reading = useSpeaking() === message.id;
   const content = message.content ?? "";
-  const { copied, copy } = useCopy(content);
   // Out of sight, nothing would stop the voice any more.
   useEffect(() => () => stopSpeaking(message.id), [message.id]);
 
@@ -544,21 +809,19 @@ const AssistantTurn = memo(function AssistantTurn({
     if (reading) return stopSpeaking();
     const problem = speak(message.id, content);
     if (!problem) return;
+    if (onVoiceNeed && lacksVoice(problem)) return onVoiceNeed("voice");
     setMute(problem);
     window.setTimeout(() => setMute(null), 2500);
   };
 
   return (
-    <div className="turn turn--assistant">
+    <div className="turn turn--assistant" data-message={message.id}>
       {message.reasoning_content && <Reasoning text={message.reasoning_content} label="Thinking" />}
       {content && <Markdown onOpenPath={onOpenPath}>{content}</Markdown>}
       {message.meta?.proofs && <Proofs proofs={message.meta.proofs} />}
       {content && (
         <div className={cn("turn__actions", onRegenerate && "is-pinned")}>
-          <button type="button" className="ghost" onClick={() => void copy()}>
-            {copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
-            {copied ? "Copié" : "Copier"}
-          </button>
+          <CopyText text={content} />
           {canSpeak() && (
             <button type="button" className="ghost" onClick={listen}>
               {reading ? <Square size={13} aria-hidden /> : <Volume2 size={13} aria-hidden />}
@@ -571,6 +834,7 @@ const AssistantTurn = memo(function AssistantTurn({
               Refaire la réponse
             </button>
           )}
+          <Moment at={message.created_at} />
         </div>
       )}
     </div>

@@ -4,9 +4,9 @@
 
 use serde_json::{json, Value};
 
-use super::{str_arg, ToolContext};
 #[cfg(windows)]
 use super::opt_str;
+use super::{str_arg, ToolContext};
 
 /// Width of the picture: most models shrink a larger one by themselves, and
 /// their coordinates would then be those of an image we do not know.
@@ -36,14 +36,29 @@ pub async fn run(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     }
     let file = super::image::new_preview_dir(ctx)?.join("ecran.png");
     let request = json!({"action": "capture", "target": file.to_string_lossy(), "all_screens": false, "width": WIDTH});
-    let taken = super::python::own_script(ctx, include_str!("image_tools.py"), &request, std::time::Duration::from_secs(60))
-        .await
-        .map_err(|error| format!("{} : {error}", if looks(&action) { "capture impossible" } else { "action faite, mais capture impossible" }))?;
+    let taken = super::python::own_script(
+        ctx,
+        include_str!("image_tools.py"),
+        &request,
+        std::time::Duration::from_secs(60),
+    )
+    .await
+    .map_err(|error| {
+        format!(
+            "{} : {error}",
+            if looks(&action) {
+                "capture impossible"
+            } else {
+                "action faite, mais capture impossible"
+            }
+        )
+    })?;
     let mut value = super::image::view(ctx, &json!({"path": file.to_string_lossy()}))?;
     value["done"] = json!(action);
     value["width"] = taken["width"].clone();
     value["height"] = taken["height"].clone();
-    value["note"] = json!("L'écran est joint juste après ce résultat. Donne x et y en pixels de cette image.");
+    value["note"] =
+        json!("L'écran est joint juste après ce résultat. Donne x et y en pixels de cette image.");
     Ok(value)
 }
 
@@ -74,7 +89,8 @@ mod windows {
     use windows_sys::Win32::Foundation::{HWND, POINT};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetAncestor, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, WindowFromPoint, GA_ROOT, SM_CXSCREEN, SM_CYSCREEN,
+        GetAncestor, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
+        WindowFromPoint, GA_ROOT, SM_CXSCREEN, SM_CYSCREEN,
     };
 
     pub fn act(action: &str, args: &Value) -> Result<(), String> {
@@ -99,7 +115,10 @@ mod windows {
                 // Programs follow a hand, not a jump.
                 let moved = (1..=10).try_for_each(|step| {
                     pause(20);
-                    go_anywhere((from.0 + (to.0 - from.0) * step / 10, from.1 + (to.1 - from.1) * step / 10))
+                    go_anywhere((
+                        from.0 + (to.0 - from.0) * step / 10,
+                        from.1 + (to.1 - from.1) * step / 10,
+                    ))
                 });
                 // Let go whatever happened: a button left down would hold the user's mouse.
                 let released = send(&[mouse(up, 0)]);
@@ -113,7 +132,9 @@ mod windows {
             "type" => {
                 let text = str_arg(args, "text")?;
                 if text.chars().count() > 5_000 {
-                    return Err("texte trop long (5 000 caractères) : passe par le presse-papiers".into());
+                    return Err(
+                        "texte trop long (5 000 caractères) : passe par le presse-papiers".into(),
+                    );
                 }
                 for unit in text.replace("\r\n", "\n").encode_utf16() {
                     // Checked each time: the user may come back to Agion meanwhile.
@@ -121,7 +142,10 @@ mod windows {
                     match unit {
                         0x0A => press(&[VK_RETURN])?,
                         0x09 => press(&[VK_TAB])?,
-                        _ => send(&[key(0, unit, KEYEVENTF_UNICODE), key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)])?,
+                        _ => send(&[
+                            key(0, unit, KEYEVENTF_UNICODE),
+                            key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+                        ])?,
                     }
                     pause(2);
                 }
@@ -179,26 +203,60 @@ mod windows {
     }
 
     fn mouse(flags: MOUSE_EVENT_FLAGS, data: i32) -> INPUT {
-        let mi = MOUSEINPUT { dx: 0, dy: 0, mouseData: data as _, dwFlags: flags, time: 0, dwExtraInfo: 0 };
-        INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } }
+        let mi = MOUSEINPUT {
+            dx: 0,
+            dy: 0,
+            mouseData: data as _,
+            dwFlags: flags,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+        INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 { mi },
+        }
     }
 
     fn key(code: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
-        let ki = KEYBDINPUT { wVk: code, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 };
-        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }
+        let ki = KEYBDINPUT {
+            wVk: code,
+            wScan: scan,
+            dwFlags: flags,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 { ki },
+        }
     }
 
     /// Presses the keys in order, then lets them go in the other.
     fn press(codes: &[VIRTUAL_KEY]) -> Result<(), String> {
         // The arrows and their neighbours: without it, they are those of the number pad.
-        let flags = |code: VIRTUAL_KEY| if matches!(code, 0x21..=0x28 | 0x2D | 0x2E | 0x5B) { KEYEVENTF_EXTENDEDKEY } else { 0 };
+        let flags = |code: VIRTUAL_KEY| {
+            if matches!(code, 0x21..=0x28 | 0x2D | 0x2E | 0x5B) {
+                KEYEVENTF_EXTENDEDKEY
+            } else {
+                0
+            }
+        };
         let down = codes.iter().map(|code| key(*code, 0, flags(*code)));
-        let up = codes.iter().rev().map(|code| key(*code, 0, flags(*code) | KEYEVENTF_KEYUP));
+        let up = codes
+            .iter()
+            .rev()
+            .map(|code| key(*code, 0, flags(*code) | KEYEVENTF_KEYUP));
         send(&down.chain(up).collect::<Vec<_>>())
     }
 
     fn send(inputs: &[INPUT]) -> Result<(), String> {
-        let sent = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+        let sent = unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            )
+        };
         if sent as usize == inputs.len() {
             return Ok(());
         }
@@ -207,10 +265,16 @@ mod windows {
 
     /// `ctrl+shift+s`, `enter`, `f5`…
     pub(super) fn keys(text: &str) -> Result<Vec<VIRTUAL_KEY>, String> {
-        let parts = text.split('+').map(str::trim).filter(|part| !part.is_empty());
+        let parts = text
+            .split('+')
+            .map(str::trim)
+            .filter(|part| !part.is_empty());
         let codes = parts.map(|part| {
             let name = part.to_lowercase();
-            let function = name.strip_prefix('f').and_then(|number| number.parse::<u16>().ok()).filter(|n| (1..=24).contains(n));
+            let function = name
+                .strip_prefix('f')
+                .and_then(|number| number.parse::<u16>().ok())
+                .filter(|n| (1..=24).contains(n));
             Ok(match name.as_str() {
                 "ctrl" | "control" => VK_CONTROL,
                 "shift" | "maj" => VK_SHIFT,
@@ -236,7 +300,9 @@ mod windows {
                 _ if name.encode_utf16().count() == 1 => {
                     let found = unsafe { VkKeyScanW(name.encode_utf16().next().unwrap_or(0)) };
                     if found == -1 {
-                        return Err(format!("la touche « {part} » n'est pas sur ce clavier : utilise l'action type"));
+                        return Err(format!(
+                            "la touche « {part} » n'est pas sur ce clavier : utilise l'action type"
+                        ));
                     }
                     (found & 0xFF) as VIRTUAL_KEY
                 }
@@ -244,7 +310,11 @@ mod windows {
             })
         });
         let codes = codes.collect::<Result<Vec<_>, String>>()?;
-        if codes.is_empty() { Err("aucune touche".into()) } else { Ok(codes) }
+        if codes.is_empty() {
+            Err("aucune touche".into())
+        } else {
+            Ok(codes)
+        }
     }
 }
 

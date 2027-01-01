@@ -1,11 +1,25 @@
 import { useEffect, useMemo, useState } from "react";
-import type { ApiProbe, Comparison, Config, ModelCandidate, SessionModel } from "../../lib/types";
+import type {
+  ApiProbe,
+  ApiProfile,
+  Comparison,
+  Config,
+  ModelCandidate,
+  SessionModel,
+} from "../../lib/types";
 import type { RunMark } from "../../hooks/useAgentRun";
 import { api, errorMessage } from "../../lib/api";
 import { told } from "../../lib/i18n";
 import { effortsOf, fitEffort } from "../../lib/efforts";
-import { cn, formatDuration, modelDisplayName, plural } from "../../lib/format";
-import { LOCAL, modelGroups, sessionModel, withModel, type ModelChoice } from "../../lib/models";
+import { cn, formatDuration, plural } from "../../lib/format";
+import {
+  LOCAL,
+  choiceLabel,
+  modelGroups,
+  sessionModel,
+  withModel,
+  type ModelChoice,
+} from "../../lib/models";
 import { readDiff } from "../../lib/pullDiff";
 import { formatTokens, sessionCostFigure, sessionTokens } from "../../lib/usage";
 import { Markdown } from "../chat/Markdown";
@@ -16,12 +30,17 @@ import { Dialog } from "../ui/Dialog";
 
 const MAX_MODELS = 4;
 
-const nameOf = (choice: SessionModel | null) =>
-  !choice
-    ? "Model inconnu"
-    : choice.profile === LOCAL
-      ? modelDisplayName(choice.model).replace(/\.gguf$/i, "")
-      : choice.model;
+const nameOf = (choice: SessionModel | null) => (choice ? choiceLabel(choice) : "Model inconnu");
+
+/** Names of the models compared, with their connection for those that have the same. */
+function namesOf(entries: Comparison["entries"], profiles: ApiProfile[]): string[] {
+  const names = entries.map((entry) => nameOf(entry.choice));
+  return names.map((name, index) => {
+    if (names.indexOf(name) === names.lastIndexOf(name)) return name;
+    const origin = profiles.find((item) => item.id === entries[index].choice?.profile)?.name;
+    return origin ? `${name}, ${origin}` : name;
+  });
+}
 
 /** What to ask, to which models, and whether they may change the project. */
 export function CompareForm({
@@ -185,6 +204,7 @@ export function CompareForm({
 /** What each model answered, changed, took and cost. */
 export function ComparisonDialog({
   id,
+  profiles,
   runs,
   onOpenSession,
   onOpenPath,
@@ -192,6 +212,8 @@ export function ComparisonDialog({
   onClose,
 }: {
   id: string;
+  /** The connections, to tell two models of the same name. */
+  profiles: ApiProfile[];
   runs: Record<string, RunMark>;
   onOpenSession: (id: string) => void;
   onOpenPath: (path: string, sessionId: string) => void;
@@ -202,6 +224,7 @@ export function ComparisonDialog({
   const [shown, setShown] = useState<Comparison | null>(null);
   const [error, setError] = useState<string | null>(null);
   const working = shown?.entries.some((entry) => entry.running) ?? true;
+  const names = shown ? namesOf(shown.entries, profiles) : [];
 
   useEffect(() => {
     let current = true;
@@ -237,9 +260,10 @@ export function ComparisonDialog({
       )}
       {shown && (
         <div className="compare__columns" style={{ "--columns": shown.entries.length } as object}>
-          {shown.entries.map((entry) => (
+          {shown.entries.map((entry, index) => (
             <Column
               key={entry.session_id}
+              name={names[index]}
               entry={entry}
               copies={shown.copies}
               waiting={Boolean(runs[entry.session_id]?.approval)}
@@ -272,6 +296,7 @@ export function ComparisonDialog({
 }
 
 function Column({
+  name,
   entry,
   copies,
   waiting,
@@ -281,6 +306,7 @@ function Column({
   onKeep,
   onError,
 }: {
+  name: string;
   entry: Comparison["entries"][number];
   copies: boolean;
   waiting: boolean;
@@ -295,7 +321,6 @@ function Column({
   const { input, cached, output } = sessionTokens(entry.cost, undefined);
   const tokens = input + cached + output;
   const cost = sessionCostFigure(entry.cost);
-  const name = nameOf(entry.choice);
   const state = !entry.running
     ? entry.answer
       ? "Terminé"

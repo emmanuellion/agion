@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { SubAgent } from "../../lib/agents";
 import type { Message } from "../../lib/types";
+import { createLiveFeed } from "../../lib/liveFeed";
 import { Thread } from "./Thread";
 
 beforeEach(() =>
@@ -39,7 +40,7 @@ const thread = (messages: Message[], agents: SubAgent[]) => (
   <Thread
     sessionId="s"
     messages={messages}
-    live={null}
+    live={createLiveFeed()}
     agents={agents}
     running
     activity="Déléguer"

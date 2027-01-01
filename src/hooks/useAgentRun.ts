@@ -12,12 +12,8 @@ import type {
 } from "../lib/types";
 import { follow, toldByAgion, type SubAgent } from "../lib/agents";
 import { told } from "../lib/i18n";
+import { createLiveFeed, type LiveTurn } from "../lib/liveFeed";
 import type { PushToast } from "./useToasts";
-
-export interface LiveTurn {
-  content: string;
-  reasoning: string;
-}
 
 interface Progress {
   step: number;
@@ -43,8 +39,6 @@ export interface RunMark {
   approval?: ApprovalRequest;
   /** Asked meanwhile by other sub-agents: shown one after the other. */
   later?: ApprovalRequest[];
-  /** Why a run failed while its conversation was not shown. */
-  message?: string;
 }
 
 /** `mark` without the request `callId`, answered or expired: the next one shows. */
@@ -57,6 +51,7 @@ function answered(mark: RunMark, callId: string): RunMark {
 
 /** A message written while the conversation generates. */
 export interface QueuedMessage {
+  id: string;
   text: string;
   attachments: Attachment[];
 }
@@ -65,7 +60,6 @@ export interface QueuedMessage {
 interface View {
   session: Session | null;
   messages: Message[];
-  live: LiveTurn | null;
   /** Sub-agents whose result is not in the messages yet. */
   agents: SubAgent[];
   progress: Progress | null;
@@ -73,19 +67,16 @@ interface View {
   /** Speeds of the last run, in tokens per second. */
   speed: Speed | null;
   activity: string | null;
-  error: string | null;
 }
 
 const NOTHING: View = {
   session: null,
   messages: [],
-  live: null,
   agents: [],
   progress: null,
   context: null,
   speed: null,
   activity: null,
-  error: null,
 };
 const IDLE = { activity: null, progress: null };
 
@@ -105,6 +96,10 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
   runsRef.current = runs;
   /** Messages written while a conversation generates, until its run takes them. */
   const [queued, setQueued] = useState<Record<string, QueuedMessage[]>>({});
+  /** Messages the runs took: the event can come before the reply that says one waits. */
+  const taken = useRef(new Set<string>());
+  /** Why the last run of a conversation failed, shown or not, until the next one or until dismissed. */
+  const [failures, setFailures] = useState<Record<string, string>>({});
   /** Conversations on screen, known at once by the events that follow. */
   const shownRef = useRef<string[]>([]);
   const settledRef = useRef(onSettled);
@@ -129,8 +124,18 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
     });
   }, []);
 
+  const setFailure = useCallback((id: string, message: string | null) => {
+    setFailures((previous) => {
+      if (!message && !(id in previous)) return previous;
+      const { [id]: _old, ...rest } = previous;
+      return message ? { ...rest, [id]: message } : rest;
+    });
+  }, []);
+
   // Text of the answer being written, per conversation.
   const buffers = useRef<Record<string, LiveTurn>>({});
+  // The same as shown, once per frame.
+  const [feed] = useState(createLiveFeed);
   // Its sub-agents at work, per conversation.
   const fleets = useRef<Record<string, SubAgent[]>>({});
   // Tokens arrive faster than the screen refreshes: paint once per frame.
@@ -139,52 +144,54 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
     frame.current = 0;
     for (const id of shownRef.current) {
       const buffer = buffers.current[id];
-      if (buffer) patch(id, { live: { ...buffer } });
+      if (buffer) feed.write(id, { ...buffer });
       const agents = fleets.current[id];
       if (agents) patch(id, (view) => (view.agents === agents ? {} : { agents }));
     }
-  }, [patch]);
+  }, [patch, feed]);
   const clearLive = useCallback(
     (id: string) => {
       delete buffers.current[id];
-      patch(id, { live: null });
+      feed.write(id, null);
     },
-    [patch],
+    [feed],
   );
 
   /** Puts a conversation on screen with the focus, and maybe others beside it. */
-  const show = useCallback((next: Session, beside: Session[] = []) => {
-    const opened = [next, ...beside];
-    const ids = opened.map((session) => session.id);
-    const marks = runsRef.current;
-    shownRef.current = ids;
-    setFocusId(next.id);
-    setViews((previous) =>
-      Object.fromEntries(
-        opened.map((session) => {
-          const { id, messages } = session;
-          const buffer = buffers.current[id];
-          const mark = marks[id];
-          // One that was already there stays as it is, its run included.
-          const view = previous[id] ?? {
-            ...NOTHING,
-            session,
-            messages,
-            live: buffer ? { ...buffer } : null,
-            agents: fleets.current[id] ?? [],
-            error: mark?.state === "failed" ? (mark.message ?? null) : null,
-          };
-          return [id, view];
-        }),
-      ),
-    );
-    // Seen: a finished run no longer needs its dot.
-    setRuns((previous) => {
-      const seen = ids.filter((id) => previous[id] && previous[id].state !== "running");
-      if (seen.length === 0) return previous;
-      return Object.fromEntries(Object.entries(previous).filter(([id]) => !seen.includes(id)));
-    });
-  }, []);
+  const show = useCallback(
+    (next: Session, beside: Session[] = []) => {
+      const opened = [next, ...beside];
+      const ids = opened.map((session) => session.id);
+      shownRef.current = ids;
+      setFocusId(next.id);
+      for (const id of ids) {
+        const buffer = buffers.current[id];
+        if (buffer) feed.write(id, { ...buffer });
+      }
+      setViews((previous) =>
+        Object.fromEntries(
+          opened.map((session) => {
+            const { id, messages } = session;
+            // One that was already there stays as it is, its run included.
+            const view = previous[id] ?? {
+              ...NOTHING,
+              session,
+              messages,
+              agents: fleets.current[id] ?? [],
+            };
+            return [id, view];
+          }),
+        ),
+      );
+      // Seen: a finished run no longer needs its dot.
+      setRuns((previous) => {
+        const seen = ids.filter((id) => previous[id] && previous[id].state !== "running");
+        if (seen.length === 0) return previous;
+        return Object.fromEntries(Object.entries(previous).filter(([id]) => !seen.includes(id)));
+      });
+    },
+    [feed],
+  );
 
   useEffect(() => {
     /** Updates the dot of the event's conversation, shown or not. */
@@ -200,6 +207,7 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
       switch (event.type) {
         case "run_started":
           setMark(id, { state: "running" });
+          setFailure(id, null);
           clearLive(id);
           // Its first message, or a scheduled task: the list must show it.
           settledRef.current();
@@ -217,21 +225,26 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
           if (event.message.role === "assistant") clearLive(id);
           // A user message during a run is one that waited: the run took it.
           if (event.message.role === "user" && !toldByAgion(event.message)) {
-            setQueued((previous) => {
-              const [, ...rest] = previous[id] ?? [];
-              return previous[id]?.length ? { ...previous, [id]: rest } : previous;
-            });
+            const read = event.message.id;
+            taken.current.add(read);
+            setQueued((previous) =>
+              previous[id]?.some((item) => item.id === read)
+                ? { ...previous, [id]: previous[id].filter((item) => item.id !== read) }
+                : previous,
+            );
           }
           break;
-        case "approval_request":
+        case "approval_request": {
+          const asked = { ...event, asked_at: Date.now() };
           setRuns((previous) => {
             const { approval, later = [] } = previous[id] ?? {};
             const mark: RunMark = approval
-              ? { state: "running", approval, later: [...later, event] }
-              : { state: "running", approval: event };
+              ? { state: "running", approval, later: [...later, asked] }
+              : { state: "running", approval: asked };
             return { ...previous, [id]: mark };
           });
           break;
+        }
         case "approval_resolved":
           setRuns((previous) => {
             const current = previous[id];
@@ -251,10 +264,8 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
           break;
         case "error": {
           clearLive(id);
-          setMark(
-            id,
-            shown || event.cancelled ? null : { state: "failed", message: told(event.message) },
-          );
+          setMark(id, shown || event.cancelled ? null : { state: "failed" });
+          if (!event.cancelled) setFailure(id, told(event.message));
           settledRef.current();
           break;
         }
@@ -275,6 +286,11 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
         case "goal":
           patch(id, ({ session }) => ({ session: session && { ...session, goal: event.goal } }));
           if (!event.goal) toast("success", "Objectif atteint.");
+          break;
+        case "warmed":
+          patch(id, ({ session }) => ({
+            session: session && { ...session, warmed_at: event.warmed_at },
+          }));
           break;
         case "step":
           patch(id, { progress: { step: event.step, maxSteps: event.max_steps } });
@@ -334,7 +350,6 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
         case "error":
           patch(id, IDLE);
           if (event.cancelled) toast("info", told(event.message));
-          else patch(id, { error: told(event.message) });
           break;
       }
     };
@@ -344,13 +359,13 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
       void subscription.then((unlisten) => unlisten());
       cancelAnimationFrame(frame.current);
     };
-  }, [toast, flush, clearLive, patch, setMark]);
+  }, [toast, flush, clearLive, patch, setMark, setFailure]);
 
   /** Starts a run. False when the backend refused it: nothing was sent. */
   const start = async (id: string, request: () => Promise<void>): Promise<boolean> => {
     if (runs[id]?.state === "running") return false;
     setMark(id, { state: "running" });
-    patch(id, { error: null });
+    setFailure(id, null);
     try {
       await request();
       return true;
@@ -373,7 +388,24 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
       running,
       approval,
       queued: (id && queued[id]) || [],
-      setError: (error: string | null) => id && patch(id, { error }),
+      error: (id && failures[id]) || null,
+      dismissError: () => id && setFailure(id, null),
+
+      /** Takes back a message that waits. False when the run already has it. */
+      withdraw: async (messageId: string): Promise<boolean> => {
+        if (!id) return false;
+        try {
+          if (!(await api.withdrawMessage(id, messageId))) return false;
+        } catch (cause) {
+          toast("error", errorMessage(cause));
+          return false;
+        }
+        setQueued((previous) => ({
+          ...previous,
+          [id]: (previous[id] ?? []).filter((item) => item.id !== messageId),
+        }));
+        return true;
+      },
 
       send: async (text: string, attachments: Attachment[] = []): Promise<boolean> => {
         if (!id) return false;
@@ -384,9 +416,10 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
         try {
           const waiting = await api.sendMessage(id, text, attachments);
           if (waiting) {
+            if (taken.current.has(waiting)) return true;
             setQueued((previous) => ({
               ...previous,
-              [id]: [...(previous[id] ?? []), { text, attachments }],
+              [id]: [...(previous[id] ?? []), { id: waiting, text, attachments }],
             }));
           } else {
             // The run had just ended: this message started the next one.
@@ -454,9 +487,11 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
   const setSession = useCallback((session: Session) => patch(session.id, { session }), [patch]);
   /** Shows a conversation taken back to an earlier message. */
   const rewound = useCallback(
-    (session: Session) =>
-      patch(session.id, { session, messages: session.messages, context: null, error: null }),
-    [patch],
+    (session: Session) => {
+      setFailure(session.id, null);
+      patch(session.id, { session, messages: session.messages, context: null });
+    },
+    [patch, setFailure],
   );
   /** Forgets the waiting messages of a conversation, once they are given back to the user. */
   const dropQueued = useCallback((id: string) => {
@@ -478,6 +513,7 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
 
   return {
     ...view(focusId),
+    live: feed,
     runs,
     view,
     show,

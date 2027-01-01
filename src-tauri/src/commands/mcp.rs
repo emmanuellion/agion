@@ -90,11 +90,18 @@ pub async fn mcp_get_prompt(
 /// Signs in to an http MCP server: the browser opens on its sign-in page.
 #[tauri::command]
 pub async fn mcp_connect(
+    app: crate::AppHandle,
     state: State<'_, AppState>,
     server: crate::config::McpServer,
 ) -> Result<crate::mcp_oauth::Status, String> {
     crate::mcp_oauth::connect(&server, &state.http, |url| {
-        open::that(url).map_err(|e| format!("navigateur impossible à ouvrir : {e}"))
+        #[cfg(feature = "server")]
+        return crate::remote::show_sign_in(&app, url);
+        #[cfg(not(feature = "server"))]
+        {
+            let _ = &app;
+            open::that(url).map_err(|e| format!("navigateur impossible à ouvrir : {e}"))
+        }
     })
     .await
 }

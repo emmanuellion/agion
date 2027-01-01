@@ -34,6 +34,7 @@ export function SessionRow({
   session,
   snippet,
   current,
+  dropOn,
   mark,
   collections,
   editing,
@@ -58,6 +59,8 @@ export function SessionRow({
   /** Passage of its messages that matches the search. */
   snippet?: string;
   current: boolean;
+  /** Files are held over it. */
+  dropOn: boolean;
   mark: RunMark | undefined;
   collections: string[];
   editing: Editing | null;
@@ -145,8 +148,10 @@ export function SessionRow({
     <>
       <div
         ref={root}
+        data-row={session.id}
         className={cn(
           "session",
+          dropOn && "is-drop",
           current && "is-current",
           selected && "is-selected",
           menu && "is-menu-open",

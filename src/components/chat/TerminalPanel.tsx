@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
-import { ChevronDown, SquareTerminal, X } from "lucide-react";
+import { Square, SquareTerminal, X } from "lucide-react";
 import { useEvery } from "../../hooks/useEvery";
 import { api } from "../../lib/api";
 import { cn } from "../../lib/format";
@@ -36,13 +36,10 @@ function CommandOutput({ command }: { command: AgentCommand }) {
 export default function TerminalPanel({
   sessionId,
   folder,
-  site,
   onHide,
 }: {
   sessionId: string;
   folder: string;
-  /** Command of the agent to show first; null for the user's shell. */
-  site: number | null;
   onHide: () => void;
 }) {
   const panel = useRef<HTMLElement>(null);
@@ -53,28 +50,39 @@ export default function TerminalPanel({
   });
 
   const [commands, setCommands] = useState<AgentCommand[]>([]);
-  const [tab, setTab] = useState(site);
-  useEffect(() => setTab(site), [site]);
+  /** Command of the agent on screen; null for the user's shell. */
+  const [tab, setTab] = useState<number | null>(null);
   useEvery(
     async (current) => {
       const found = await api.agentCommands(sessionId).catch(() => null);
-      if (found && current()) setCommands(found);
+      if (!found || !current()) return;
+      setCommands(found);
+      // Forgotten since: the shell rather than an empty panel.
+      setTab((shown) => (found.some((one) => one.job_id === shown) ? shown : null));
     },
     1000,
-    [sessionId, site],
+    [sessionId],
   );
   const command = commands.find((one) => one.job_id === tab);
+  const [refused, setRefused] = useState(false);
+  useEffect(() => {
+    if (!refused) return;
+    const timer = window.setTimeout(() => setRefused(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [refused]);
 
   useEffect(() => {
     if (tab !== null) return;
     const terminal = showTerminal(sessionId, host.current!);
     terminal.onEnd = () => hide.current();
+    terminal.onCopyRefused = () => setRefused(true);
     terminal.term.focus();
     const observer = new ResizeObserver(() => terminal.fit.fit());
     observer.observe(host.current!);
     return () => {
       observer.disconnect();
       terminal.onEnd = undefined;
+      terminal.onCopyRefused = undefined;
       terminal.box.remove();
     };
   }, [sessionId, tab]);
@@ -123,25 +131,29 @@ export default function TerminalPanel({
             ))}
           </div>
         )}
-        <h2 title={folder}>{tab === null && folder}</h2>
+        <h2 title={folder} role={refused ? "alert" : undefined}>
+          {refused ? "Copie impossible : la sélection est gardée." : tab === null && folder}
+        </h2>
+        {(tab === null || command?.running) && (
+          <button
+            type="button"
+            className="icon-button"
+            onClick={() => {
+              if (tab !== null) return void api.stopAgentCommand(tab).catch(() => undefined);
+              endTerminal(sessionId);
+              onHide();
+            }}
+            title="Arrêter ce qui tourne dans cet onglet"
+            aria-label="Arrêter ce qui tourne dans cet onglet"
+          >
+            <Square size={13} aria-hidden />
+          </button>
+        )}
         <button
           type="button"
           className="icon-button"
           onClick={onHide}
-          title="Masquer : ce qui tourne continue"
-          aria-label="Masquer le terminal"
-        >
-          <ChevronDown size={15} aria-hidden />
-        </button>
-        <button
-          type="button"
-          className="icon-button"
-          onClick={() => {
-            if (tab === null) endTerminal(sessionId);
-            else void api.stopAgentCommand(tab).catch(() => undefined);
-            onHide();
-          }}
-          title="Fermer : ce qui tourne s'arrête"
+          title="Fermer : ce qui tourne continue"
           aria-label="Fermer le terminal"
         >
           <X size={15} aria-hidden />

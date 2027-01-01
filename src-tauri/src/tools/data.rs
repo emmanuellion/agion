@@ -25,11 +25,19 @@ pub async fn query(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         request["chart"] = chart.clone();
         request["chart_file"] = json!(dir.join("graphique.png").to_string_lossy());
     }
-    let mut result = super::python::own_script(ctx, include_str!("query_data.py"), &request, Duration::from_secs(60))
-        .await
-        .map_err(|error| format!("« {shown} » : {error}"))?;
+    let mut result = super::python::own_script(
+        ctx,
+        include_str!("query_data.py"),
+        &request,
+        Duration::from_secs(60),
+    )
+    .await
+    .map_err(|error| format!("« {shown} » : {error}"))?;
     result["path"] = json!(shown);
-    if let Some(chart) = result.as_object_mut().and_then(|result| result.remove("chart")) {
+    if let Some(chart) = result
+        .as_object_mut()
+        .and_then(|result| result.remove("chart"))
+    {
         result["previews"] = json!([{"path": chart, "label": "Graphique"}]);
         result["note"] = json!("Le graphique est montré à l'utilisateur. Pour le garder dans ses fichiers, copie-le avec run_python ou refais-le dans un document.");
     }
@@ -41,7 +49,10 @@ mod tests {
     use super::*;
 
     fn ctx(dir: &std::path::Path) -> ToolContext {
-        ToolContext { python_enabled: true, ..crate::tools::test_context(dir) }
+        ToolContext {
+            python_enabled: true,
+            ..crate::tools::test_context(dir)
+        }
     }
 
     #[tokio::test]
@@ -56,7 +67,12 @@ mod tests {
         let about = query(&ctx, &json!({"path": "ventes.csv"})).await.unwrap();
         let table = &about["tables"][0];
         assert_eq!(table["rows"], 3);
-        let types: Vec<&str> = table["columns"].as_array().unwrap().iter().map(|c| c["type"].as_str().unwrap()).collect();
+        let types: Vec<&str> = table["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["type"].as_str().unwrap())
+            .collect();
         assert_eq!(types, ["TEXT", "TEXT", "REAL", "INTEGER"], "{table}");
         assert_eq!(table["columns"][3]["name"], "Montant_2");
 
@@ -76,7 +92,10 @@ mod tests {
             }
         }
         let error = query(&ctx, &json!({"path": "ventes.csv", "sql": "SELECT Ville FROM data", "chart": {"type": "bar", "x": "Ville", "y": ["absent"]}})).await.unwrap_err();
-        assert!(error.contains("absent") || error.contains("No module named"), "{error}");
+        assert!(
+            error.contains("absent") || error.contains("No module named"),
+            "{error}"
+        );
     }
 
     #[tokio::test]
@@ -100,9 +119,19 @@ mod tests {
             "SELECT load_extension('x')",
             "VACUUM INTO 'copie.db'",
         ] {
-            assert!(query(&ctx, &json!({"path": "base.db", "sql": sql})).await.is_err(), "{sql}");
+            assert!(
+                query(&ctx, &json!({"path": "base.db", "sql": sql}))
+                    .await
+                    .is_err(),
+                "{sql}"
+            );
         }
-        assert_eq!(query(&ctx, &json!({"path": "base.db", "sql": "SELECT a FROM t"})).await.unwrap()["rows"], json!([[1]]));
+        assert_eq!(
+            query(&ctx, &json!({"path": "base.db", "sql": "SELECT a FROM t"}))
+                .await
+                .unwrap()["rows"],
+            json!([[1]])
+        );
         assert_eq!(std::fs::read(dir.path().join("base.db")).unwrap(), before);
         assert!(!dir.path().join("autre.db").exists() && !dir.path().join("copie.db").exists());
     }

@@ -11,12 +11,13 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::AppHandle;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tauri::AppHandle;
 use tokio::process::{Child, Command};
 
 use crate::download::ModelFile;
+use crate::panics::Held;
 use crate::sessions::Session;
 use crate::state::AppState;
 
@@ -66,7 +67,10 @@ impl Index {
         let mut entries = HashMap::new();
         for file in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = file.path();
-            let id = path.file_stem().and_then(|stem| stem.to_str()).map(str::to_string);
+            let id = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::to_string);
             let entry = std::fs::read(&path).ok().and_then(|bytes| decode(&bytes));
             if let (Some(id), Some(entry)) = (id, entry) {
                 entries.insert(id, entry);
@@ -107,7 +111,11 @@ impl Index {
             .filter(|(score, ..)| *score >= FLOOR)
             .collect();
         found.sort_by(|a, b| b.0.total_cmp(&a.0));
-        found.into_iter().take(limit).map(|(_, id, hash)| (id.clone(), hash)).collect()
+        found
+            .into_iter()
+            .take(limit)
+            .map(|(_, id, hash)| (id.clone(), hash))
+            .collect()
     }
 }
 
@@ -130,19 +138,30 @@ fn decode(bytes: &[u8]) -> Option<Entry> {
         .chunks_exact(8 + DIMS)
         .filter_map(|piece| {
             let (hash, vector) = piece.split_first_chunk::<8>()?;
-            Some(Piece { hash: *hash, vector: vector.iter().map(|value| *value as i8).collect() })
+            Some(Piece {
+                hash: *hash,
+                vector: vector.iter().map(|value| *value as i8).collect(),
+            })
         })
         .collect();
-    Some(Entry { updated_at: i64::from_le_bytes(*updated_at), pieces })
+    Some(Entry {
+        updated_at: i64::from_le_bytes(*updated_at),
+        pieces,
+    })
 }
 
 /// Four times smaller. The length is lost, and `likeness` does not look at it.
 fn shrink(vector: &[f32]) -> Vec<i8> {
-    let most = vector.iter().fold(0f32, |most, value| most.max(value.abs()));
+    let most = vector
+        .iter()
+        .fold(0f32, |most, value| most.max(value.abs()));
     if most == 0.0 {
         return vec![0; vector.len()];
     }
-    vector.iter().map(|value| (value / most * 127.0).round() as i8).collect()
+    vector
+        .iter()
+        .map(|value| (value / most * 127.0).round() as i8)
+        .collect()
 }
 
 /// Cosine of the angle between two vectors: 1 for the same direction.
@@ -209,7 +228,11 @@ fn passages(session: &Session) -> Vec<String> {
 /// The passage as the list shows it.
 fn excerpt(text: &str) -> String {
     let (cut, longer) = crate::tools::truncate_chars(text, 120);
-    if longer { format!("{}…", cut.trim_end()) } else { cut }
+    if longer {
+        format!("{}…", cut.trim_end())
+    } else {
+        cut
+    }
 }
 
 struct Engine {
@@ -226,7 +249,12 @@ static INDEX: std::sync::Mutex<Option<Index>> = std::sync::Mutex::new(None);
 static WORK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Asks the work under way to stop: the model is being removed.
 static STOP: AtomicBool = AtomicBool::new(false);
-static PROGRESS: std::sync::Mutex<Progress> = std::sync::Mutex::new(Progress { state: "", done: 0, total: 0, error: None });
+static PROGRESS: std::sync::Mutex<Progress> = std::sync::Mutex::new(Progress {
+    state: "",
+    done: 0,
+    total: 0,
+    error: None,
+});
 
 struct Progress {
     state: &'static str,
@@ -249,12 +277,17 @@ pub struct MeaningStatus {
 }
 
 fn report(state: &'static str, done: u64, total: u64) {
-    let mut progress = PROGRESS.lock().unwrap();
+    let mut progress = PROGRESS.held();
     (progress.state, progress.done, progress.total) = (state, done, total);
 }
 
 fn settle(result: &Result<(), String>) {
-    *PROGRESS.lock().unwrap() = Progress { state: "", done: 0, total: 0, error: result.as_ref().err().cloned() };
+    *PROGRESS.held() = Progress {
+        state: "",
+        done: 0,
+        total: 0,
+        error: result.as_ref().err().cloned(),
+    };
 }
 
 fn folder(data_dir: &Path) -> PathBuf {
@@ -270,18 +303,24 @@ pub fn installed(data_dir: &Path) -> bool {
 }
 
 pub fn status(data_dir: &Path) -> MeaningStatus {
-    let progress = PROGRESS.lock().unwrap();
+    let progress = PROGRESS.held();
     let state = match progress.state {
         "" if installed(data_dir) => "ready",
         "" => "absent",
         busy => busy,
     };
-    MeaningStatus { state, done: progress.done, total: progress.total, error: progress.error.clone(), size: MODEL.size }
+    MeaningStatus {
+        state,
+        done: progress.done,
+        total: progress.total,
+        error: progress.error.clone(),
+        size: MODEL.size,
+    }
 }
 
 /// Runs `action` on the index, read from the disk the first time.
 fn with_index<T>(data_dir: &Path, action: impl FnOnce(&mut Index) -> T) -> T {
-    let mut index = INDEX.lock().unwrap();
+    let mut index = INDEX.held();
     action(index.get_or_insert_with(|| Index::load(folder(data_dir).join("index"))))
 }
 
@@ -300,7 +339,11 @@ pub async fn install(app: AppHandle, state: AppState) {
 }
 
 async fn download(data_dir: &Path) -> Result<(), String> {
-    MODEL.fetch(&model_file(data_dir), &STOP, |done| report("downloading", done, MODEL.size)).await
+    MODEL
+        .fetch(&model_file(data_dir), &STOP, |done| {
+            report("downloading", done, MODEL.size)
+        })
+        .await
 }
 
 /// Removes the model and everything it computed.
@@ -309,10 +352,12 @@ pub async fn remove(data_dir: &Path) -> Result<(), String> {
     let _work = WORK.lock().await;
     STOP.store(false, Ordering::Relaxed);
     stop().await;
-    *INDEX.lock().unwrap() = None;
+    *INDEX.held() = None;
     settle(&Ok(()));
     match std::fs::remove_dir_all(folder(data_dir)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!("suppression : {error}")),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("suppression : {error}"))
+        }
         _ => Ok(()),
     }
 }
@@ -340,13 +385,33 @@ pub async fn refresh(app: AppHandle, state: AppState) {
 
 async fn read_changed(binary: &Path, state: &AppState) -> Result<(), String> {
     let data_dir = &state.paths.data_dir;
-    let dates: HashMap<String, i64> = state.sessions.read().await.values().map(|session| (session.id.clone(), session.updated_at)).collect();
+    let dates: HashMap<String, i64> = state
+        .sessions
+        .read()
+        .await
+        .values()
+        .map(|session| (session.id.clone(), session.updated_at))
+        .collect();
     let changed: Vec<String> = with_index(data_dir, |index| {
-        let gone: Vec<String> = index.entries.keys().filter(|id| !dates.contains_key(*id)).cloned().collect();
+        let gone: Vec<String> = index
+            .entries
+            .keys()
+            .filter(|id| !dates.contains_key(*id))
+            .cloned()
+            .collect();
         for id in gone {
             index.forget(&id);
         }
-        dates.iter().filter(|(id, date)| index.entries.get(*id).is_none_or(|entry| entry.updated_at != **date)).map(|(id, _)| id.clone()).collect()
+        dates
+            .iter()
+            .filter(|(id, date)| {
+                index
+                    .entries
+                    .get(*id)
+                    .is_none_or(|entry| entry.updated_at != **date)
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
     });
 
     for (at, id) in changed.iter().enumerate() {
@@ -354,27 +419,58 @@ async fn read_changed(binary: &Path, state: &AppState) -> Result<(), String> {
             return Ok(());
         }
         report("reading", at as u64, changed.len() as u64);
-        let read = state.sessions.read().await.get(id).map(|session| (session.updated_at, passages(session)));
-        let Some((updated_at, texts)) = read else { continue };
+        let read = state
+            .sessions
+            .read()
+            .await
+            .get(id)
+            .map(|session| (session.updated_at, passages(session)));
+        let Some((updated_at, texts)) = read else {
+            continue;
+        };
         let mut known: HashMap<[u8; 8], Vec<i8>> = with_index(data_dir, |index| {
-            index.entries.get(id).map(|entry| entry.pieces.iter().map(|piece| (piece.hash, piece.vector.clone())).collect()).unwrap_or_default()
+            index
+                .entries
+                .get(id)
+                .map(|entry| {
+                    entry
+                        .pieces
+                        .iter()
+                        .map(|piece| (piece.hash, piece.vector.clone()))
+                        .collect()
+                })
+                .unwrap_or_default()
         });
-        let missing: Vec<&String> = texts.iter().filter(|text| !known.contains_key(&fingerprint(text))).collect();
+        let missing: Vec<&String> = texts
+            .iter()
+            .filter(|text| !known.contains_key(&fingerprint(text)))
+            .collect();
         for batch in missing.chunks(BATCH) {
             let vectors = embed(binary, state, batch).await?;
-            known.extend(batch.iter().zip(vectors).map(|(text, vector)| (fingerprint(text), shrink(&vector))));
+            known.extend(
+                batch
+                    .iter()
+                    .zip(vectors)
+                    .map(|(text, vector)| (fingerprint(text), shrink(&vector))),
+            );
         }
         let pieces = texts
             .iter()
             .filter_map(|text| {
                 let hash = fingerprint(text);
-                Some(Piece { hash, vector: known.get(&hash)?.clone() })
+                Some(Piece {
+                    hash,
+                    vector: known.get(&hash)?.clone(),
+                })
             })
             .collect();
         // Deleted while it was read: it must leave nothing behind.
         let sessions = state.sessions.read().await;
         if sessions.contains_key(id) {
-            with_index(data_dir, |index| index.put(id, Entry { updated_at, pieces })).map_err(|error| format!("Index de recherche : {error}"))?;
+            with_index(data_dir, |index| {
+                index.put(id, Entry { updated_at, pieces })
+            })
+            .map_err(|error| format!("Index de recherche : {error}"))?;
         }
     }
     Ok(())
@@ -382,22 +478,37 @@ async fn read_changed(binary: &Path, state: &AppState) -> Result<(), String> {
 
 /// The conversations whose words are closest in meaning to `query`: their id
 /// and the passage found. None of them without the model.
-pub async fn search(app: &AppHandle, state: &AppState, query: &str, limit: usize) -> Result<Vec<(String, String)>, String> {
+pub async fn search(
+    app: &AppHandle,
+    state: &AppState,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<(String, String)>, String> {
     if !installed(&state.paths.data_dir) {
         return Ok(Vec::new());
     }
     closest(&crate::server::resolve_binary(app)?, state, query, limit).await
 }
 
-async fn closest(binary: &Path, state: &AppState, query: &str, limit: usize) -> Result<Vec<(String, String)>, String> {
+async fn closest(
+    binary: &Path,
+    state: &AppState,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<(String, String)>, String> {
     let query: String = query.chars().take(PIECE_CHARS).collect();
-    let vector = embed(binary, state, &[&query]).await?.pop().unwrap_or_default();
+    let vector = embed(binary, state, &[&query])
+        .await?
+        .pop()
+        .unwrap_or_default();
     let found = with_index(&state.paths.data_dir, |index| index.closest(&vector, limit));
     let sessions = state.sessions.read().await;
     Ok(found
         .into_iter()
         .filter_map(|(id, hash)| {
-            let text = passages(sessions.get(&id)?).into_iter().find(|text| fingerprint(text) == hash)?;
+            let text = passages(sessions.get(&id)?)
+                .into_iter()
+                .find(|text| fingerprint(text) == hash)?;
             Some((id, excerpt(&text)))
         })
         .collect())
@@ -405,9 +516,15 @@ async fn closest(binary: &Path, state: &AppState, query: &str, limit: usize) -> 
 
 /// The vectors of `texts`, in the same order. A passage the model refuses gets
 /// one of zeros, close to nothing.
-async fn embed(binary: &Path, state: &AppState, texts: &[&String]) -> Result<Vec<Vec<f32>>, String> {
+async fn embed(
+    binary: &Path,
+    state: &AppState,
+    texts: &[&String],
+) -> Result<Vec<Vec<f32>>, String> {
     let mut slot = ENGINE.lock().await;
-    let alive = slot.as_mut().is_some_and(|engine| matches!(engine.child.try_wait(), Ok(None)));
+    let alive = slot
+        .as_mut()
+        .is_some_and(|engine| matches!(engine.child.try_wait(), Ok(None)));
     if !alive {
         *slot = None;
         *slot = Some(start(binary, state).await?);
@@ -422,13 +539,21 @@ async fn embed(binary: &Path, state: &AppState, texts: &[&String]) -> Result<Vec
     for text in all {
         let short: String = text.chars().take(SHORT_CHARS).collect();
         let alone = ask(&state.http, engine, &[&short]).await?;
-        vectors.push(alone.and_then(|mut found| found.pop()).unwrap_or_else(|| vec![0.0; DIMS]));
+        vectors.push(
+            alone
+                .and_then(|mut found| found.pop())
+                .unwrap_or_else(|| vec![0.0; DIMS]),
+        );
     }
     Ok(vectors)
 }
 
 /// None when the server refused the texts, too long for the model.
-async fn ask(http: &reqwest::Client, engine: &Engine, texts: &[&str]) -> Result<Option<Vec<Vec<f32>>>, String> {
+async fn ask(
+    http: &reqwest::Client,
+    engine: &Engine,
+    texts: &[&str],
+) -> Result<Option<Vec<Vec<f32>>>, String> {
     #[derive(serde::Deserialize)]
     struct Answer {
         data: Vec<Vector>,
@@ -455,7 +580,9 @@ async fn ask(http: &reqwest::Client, engine: &Engine, texts: &[&str]) -> Result<
     if data.len() != texts.len() || data.iter().any(|vector| vector.embedding.len() != DIMS) {
         return Err("Le model de recherche a donné une réponse inattendue.".into());
     }
-    Ok(Some(data.into_iter().map(|vector| vector.embedding).collect()))
+    Ok(Some(
+        data.into_iter().map(|vector| vector.embedding).collect(),
+    ))
 }
 
 /// Starts the server and waits until it answers.
@@ -465,16 +592,27 @@ async fn start(binary: &Path, state: &AppState) -> Result<Engine, String> {
     let key = uuid::Uuid::new_v4().to_string();
     let token = format!("agion-{}", uuid::Uuid::new_v4().simple());
     let log_path = paths.logs_dir.join("search.log");
-    let log = std::fs::File::create(&log_path).map_err(|error| format!("journal de la recherche : {error}"))?;
-    let log_err = log.try_clone().map_err(|error| format!("journal de la recherche : {error}"))?;
+    let log = std::fs::File::create(&log_path)
+        .map_err(|error| format!("journal de la recherche : {error}"))?;
+    let log_err = log
+        .try_clone()
+        .map_err(|error| format!("journal de la recherche : {error}"))?;
     let mut command = Command::new(binary);
     command
         .arg("-m")
         .arg(model_file(&paths.data_dir))
-        .args(["--embeddings", "--host", "127.0.0.1", "--port", &port.to_string()])
+        .args([
+            "--embeddings",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+        ])
         // Four texts at once of 512 tokens, on the processor: fast enough, and the
         // graphics card stays to the model of the conversation.
-        .args(["-c", "2048", "-b", "512", "-ub", "512", "-np", "4", "-ngl", "0"])
+        .args([
+            "-c", "2048", "-b", "512", "-ub", "512", "-np", "4", "-ngl", "0",
+        ])
         .args(["--alias", &token, "--api-key", &key])
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
@@ -482,7 +620,9 @@ async fn start(binary: &Path, state: &AppState) -> Result<Engine, String> {
         .kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(crate::server::CREATE_NO_WINDOW);
-    let mut child = command.spawn().map_err(|error| format!("Impossible de lancer le model de recherche : {error}"))?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Impossible de lancer le model de recherche : {error}"))?;
     let pid = child.id();
     crate::server::note_process(&paths.data_dir, crate::server::SEARCH_PID_FILE, pid, &token);
 
@@ -492,14 +632,24 @@ async fn start(binary: &Path, state: &AppState) -> Result<Engine, String> {
             let tail = crate::server::log_tail(&log_path, 5);
             return Err(format!("Le model de recherche n'a pas démarré.\n{tail}"));
         }
-        let health = state.http.get(format!("http://127.0.0.1:{port}/health")).timeout(Duration::from_secs(2)).send().await;
+        let health = state
+            .http
+            .get(format!("http://127.0.0.1:{port}/health"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await;
         if health.is_ok_and(|response| response.status().is_success()) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     tauri::async_runtime::spawn(stop_when_idle(pid));
-    Ok(Engine { child, port, key, last_used: Instant::now() })
+    Ok(Engine {
+        child,
+        port,
+        key,
+        last_used: Instant::now(),
+    })
 }
 
 /// Stops the server `pid` once nobody uses it any more.
@@ -536,11 +686,19 @@ mod tests {
     use super::*;
 
     fn axis(at: usize) -> Vec<f32> {
-        (0..DIMS).map(|i| if i == at { 0.5 } else { 0.001 }).collect()
+        (0..DIMS)
+            .map(|i| if i == at { 0.5 } else { 0.001 })
+            .collect()
     }
 
     fn entry(updated_at: i64, texts: &[(&str, usize)]) -> Entry {
-        let pieces = texts.iter().map(|(text, at)| Piece { hash: fingerprint(text), vector: shrink(&axis(*at)) }).collect();
+        let pieces = texts
+            .iter()
+            .map(|(text, at)| Piece {
+                hash: fingerprint(text),
+                vector: shrink(&axis(*at)),
+            })
+            .collect();
         Entry { updated_at, pieces }
     }
 
@@ -548,10 +706,15 @@ mod tests {
     fn finds_the_closest_conversation_and_its_passage() {
         let dir = tempfile::tempdir().unwrap();
         let mut index = Index::load(dir.path().join("index"));
-        index.put("voyage", entry(1, &[("valise", 3), ("passeport", 7)])).unwrap();
+        index
+            .put("voyage", entry(1, &[("valise", 3), ("passeport", 7)]))
+            .unwrap();
         index.put("cuisine", entry(2, &[("tarte", 9)])).unwrap();
 
-        assert_eq!(index.closest(&axis(7), 5), vec![("voyage".to_string(), fingerprint("passeport"))]);
+        assert_eq!(
+            index.closest(&axis(7), 5),
+            vec![("voyage".to_string(), fingerprint("passeport"))]
+        );
         assert!(index.closest(&axis(200), 5).is_empty());
         assert!(index.closest(&vec![0.0; DIMS], 5).is_empty());
 
@@ -561,7 +724,10 @@ mod tests {
         assert_eq!(index.closest(&axis(9), 5)[0].0, "cuisine");
         index.forget("cuisine");
         assert!(index.closest(&axis(9), 5).is_empty());
-        assert_eq!(std::fs::read_dir(dir.path().join("index")).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("index")).unwrap().count(),
+            1
+        );
     }
 
     /// `AGION_LLAMA_SERVER=… cargo test --lib -- --ignored real_model`
@@ -575,21 +741,42 @@ mod tests {
             message.role = role.into();
             message
         };
-        trip.messages = vec![say("user", "Comment renouveler mon passeport avant le voyage au Japon ?"), say("assistant", &"字".repeat(4000))];
+        trip.messages = vec![
+            say(
+                "user",
+                "Comment renouveler mon passeport avant le voyage au Japon ?",
+            ),
+            say("assistant", &"字".repeat(4000)),
+        ];
         let state = crate::commands::test_state(dir.path().to_path_buf(), &trip);
         state.paths.ensure().unwrap();
         let mut slow = Session::new(None);
-        slow.messages = vec![say("user", "La requête SQL est lente, faut-il un index sur client_id ?")];
-        state.sessions.write().await.insert(slow.id.clone(), slow.clone());
+        slow.messages = vec![say(
+            "user",
+            "La requête SQL est lente, faut-il un index sur client_id ?",
+        )];
+        state
+            .sessions
+            .write()
+            .await
+            .insert(slow.id.clone(), slow.clone());
         download(dir.path()).await.unwrap();
         assert!(installed(dir.path()));
         let binary = PathBuf::from(std::env::var("AGION_LLAMA_SERVER").unwrap());
 
         read_changed(&binary, &state).await.unwrap();
-        let found = closest(&binary, &state, "papiers pour partir à l'étranger", 5).await.unwrap();
+        let found = closest(&binary, &state, "papiers pour partir à l'étranger", 5)
+            .await
+            .unwrap();
         assert_eq!(found[0].0, trip.id);
         assert!(found[0].1.contains("passeport"), "{found:?}");
-        assert_eq!(closest(&binary, &state, "base de données qui rame", 5).await.unwrap()[0].0, slow.id);
+        assert_eq!(
+            closest(&binary, &state, "base de données qui rame", 5)
+                .await
+                .unwrap()[0]
+                .0,
+            slow.id
+        );
 
         remove(dir.path()).await.unwrap();
         assert!(!folder(dir.path()).exists());
@@ -611,14 +798,18 @@ mod tests {
         let long = "été ".repeat(500);
         let pieces = split(&long);
         assert_eq!(pieces.len(), 3);
-        assert!(pieces.iter().all(|piece| piece.chars().count() <= PIECE_CHARS && piece.ends_with("été")));
+        assert!(pieces
+            .iter()
+            .all(|piece| piece.chars().count() <= PIECE_CHARS && piece.ends_with("été")));
         assert_eq!(split(&"é".repeat(5000)), vec!["é".repeat(PIECE_CHARS)]);
         assert_eq!(split(&"mot ".repeat(9000)).len(), PIECES_PER_MESSAGE);
     }
 
     #[test]
     fn a_smaller_vector_keeps_its_direction() {
-        let vector: Vec<f32> = (0..DIMS).map(|i| ((i * 37 % 101) as f32 - 50.0) / 900.0).collect();
+        let vector: Vec<f32> = (0..DIMS)
+            .map(|i| ((i * 37 % 101) as f32 - 50.0) / 900.0)
+            .collect();
         let half: Vec<f32> = vector.iter().map(|value| value / 2.0).collect();
         assert!(likeness(&shrink(&vector), &shrink(&half)) > 0.999);
         assert_eq!(likeness(&shrink(&[0.0; 4]), &[1, 2, 3, 4]), 0.0);

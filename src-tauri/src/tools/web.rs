@@ -7,11 +7,11 @@ use url::Url;
 use super::{str_arg, u64_or, ToolContext};
 
 mod engines;
-mod net;
 mod html;
+mod net;
+use engines::*;
 use html::*;
 pub use net::*;
-use engines::*;
 
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 const USER_AGENT: &str =
@@ -29,11 +29,19 @@ pub async fn search(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let mut failures = Vec::new();
     for provider in relay(&ctx.tools) {
         let found = match provider {
-            "brave" => search_brave(ctx, &query, max).await.map(|results| (results, None)),
+            "brave" => search_brave(ctx, &query, max)
+                .await
+                .map(|results| (results, None)),
             "tavily" => search_tavily(ctx, &query, max).await,
-            "searxng" => search_searxng(ctx, &query, max).await.map(|results| (results, None)),
-            "bing" => search_bing(&query, max).await.map(|results| (results, None)),
-            _ => search_duckduckgo(&query, max).await.map(|results| (results, None)),
+            "searxng" => search_searxng(ctx, &query, max)
+                .await
+                .map(|results| (results, None)),
+            "bing" => search_bing(&query, max)
+                .await
+                .map(|results| (results, None)),
+            _ => search_duckduckgo(&query, max)
+                .await
+                .map(|results| (results, None)),
         };
         match found {
             Ok((results, answer)) if !results.is_empty() => {
@@ -134,7 +142,9 @@ pub async fn fetch(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
 fn slice_text(text: &str, offset: usize, max: usize) -> Result<(String, Option<usize>), String> {
     let total = text.chars().count();
     if offset > 0 && offset >= total {
-        return Err(format!("offset {offset} dépasse la fin de la page ({total} caractères)"));
+        return Err(format!(
+            "offset {offset} dépasse la fin de la page ({total} caractères)"
+        ));
     }
     let mut part: String = text.chars().skip(offset).take(max).collect();
     let mut taken = part.chars().count();
@@ -159,9 +169,11 @@ fn page_links(html: &str, base: &Url) -> Vec<Value> {
             let mut url = base.join(link.value().attr("href")?.trim()).ok()?;
             url.set_fragment(None);
             let text = normalize_ws(&link.text().collect::<String>());
-            let useful = matches!(url.scheme(), "http" | "https") && !text.is_empty() && url != *base;
-            (useful && seen.insert(url.to_string()))
-                .then(|| json!({"text": super::truncate_chars(&text, 120).0, "url": url.to_string()}))
+            let useful =
+                matches!(url.scheme(), "http" | "https") && !text.is_empty() && url != *base;
+            (useful && seen.insert(url.to_string())).then(
+                || json!({"text": super::truncate_chars(&text, 120).0, "url": url.to_string()}),
+            )
         })
         .take(MAX_LINKS)
         .collect()
@@ -173,13 +185,18 @@ pub async fn request(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     if !ctx.tools.fetch_enabled {
         return Err("l'accès aux pages web est désactivé dans les réglages".into());
     }
-    let url = Url::parse(str_arg(args, "url")?.trim()).map_err(|e| format!("URL invalide : {e}"))?;
+    let url =
+        Url::parse(str_arg(args, "url")?.trim()).map_err(|e| format!("URL invalide : {e}"))?;
     check_target(ctx, &url).await?;
     let method = super::str_or(args, "method", "GET").to_uppercase();
-    let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| "méthode HTTP invalide".to_string())?;
+    let method = reqwest::Method::from_bytes(method.as_bytes())
+        .map_err(|_| "méthode HTTP invalide".to_string())?;
     let mut request = client(agent_server_port(&url).is_none())?.request(method, url.clone());
     for (name, value) in args["headers"].as_object().into_iter().flatten() {
-        let value = value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string());
+        let value = value
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| value.to_string());
         request = request.header(name, value);
     }
     match (args.get("json"), super::opt_str(args, "body")) {
@@ -189,20 +206,31 @@ pub async fn request(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         (None, None) => {}
     }
     let started = std::time::Instant::now();
-    let resp = request.send().await.map_err(|e| format!("requête impossible : {}", e.without_url()))?;
+    let resp = request
+        .send()
+        .await
+        .map_err(|e| format!("requête impossible : {}", e.without_url()))?;
     let status = resp.status();
     let headers: serde_json::Map<String, Value> = resp
         .headers()
         .iter()
         // A session cookie is of no use to the model and would stay in the conversation.
         .filter(|(name, _)| *name != reqwest::header::SET_COOKIE)
-        .map(|(name, value)| (name.to_string(), json!(String::from_utf8_lossy(value.as_bytes()))))
+        .map(|(name, value)| {
+            (
+                name.to_string(),
+                json!(String::from_utf8_lossy(value.as_bytes())),
+            )
+        })
         .collect();
     let content_type = content_type_of(&resp);
     let (body, truncated) = read_capped(resp).await?;
     let body = match String::from_utf8(body) {
         Ok(text) => serde_json::from_str(&text).unwrap_or(Value::String(text)),
-        Err(error) => json!(format!("({} octets binaires, {content_type})", error.as_bytes().len())),
+        Err(error) => json!(format!(
+            "({} octets binaires, {content_type})",
+            error.as_bytes().len()
+        )),
     };
     Ok(json!({
         "url": url.to_string(),
@@ -294,7 +322,10 @@ pub async fn download(ctx: &ToolContext, args: &Value) -> Result<Value, String> 
 }
 
 /// The file to write, and how to show it: not a folder, and replaced only on request.
-fn download_target(ctx: &ToolContext, args: &Value) -> Result<(std::path::PathBuf, String), String> {
+fn download_target(
+    ctx: &ToolContext,
+    args: &Value,
+) -> Result<(std::path::PathBuf, String), String> {
     let target = ctx.guard.resolve(&str_arg(args, "path")?)?.path;
     let shown = ctx.guard.pretty(&target);
     if target.is_dir() {

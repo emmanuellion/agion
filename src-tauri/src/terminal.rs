@@ -19,11 +19,19 @@ struct Terminal {
 
 fn terminals() -> MutexGuard<'static, HashMap<String, Terminal>> {
     static TERMINALS: OnceLock<Mutex<HashMap<String, Terminal>>> = OnceLock::new();
-    TERMINALS.get_or_init(Mutex::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    TERMINALS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn size(cols: u16, rows: u16) -> PtySize {
-    PtySize { rows: rows.max(1), cols: cols.max(2), pixel_width: 0, pixel_height: 0 }
+    PtySize {
+        rows: rows.max(1),
+        cols: cols.max(2),
+        pixel_width: 0,
+        pixel_height: 0,
+    }
 }
 
 /// The user's shell: theirs on macOS and Linux, PowerShell on Windows.
@@ -51,11 +59,16 @@ pub fn open(
 ) -> Result<(), String> {
     static SERIAL: AtomicU64 = AtomicU64::new(0);
     if !folder.is_dir() {
-        return Err(format!("Le dossier « {} » n'existe plus.", folder.display()));
+        return Err(format!(
+            "Le dossier « {} » n'existe plus.",
+            folder.display()
+        ));
     }
     close(id);
     let failed = |error: anyhow::Error| format!("Le terminal n'a pas démarré : {error}");
-    let pair = native_pty_system().openpty(size(cols, rows)).map_err(failed)?;
+    let pair = native_pty_system()
+        .openpty(size(cols, rows))
+        .map_err(failed)?;
     let mut reader = pair.master.try_clone_reader().map_err(failed)?;
     let mut writer = pair.master.take_writer().map_err(failed)?;
     let mut command = shell();
@@ -67,12 +80,21 @@ pub fn open(
 
     let (keys, typed) = mpsc::channel::<Vec<u8>>();
     let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
-    let terminal = Terminal { serial, master: pair.master, keys, killer: child.clone_killer() };
+    let terminal = Terminal {
+        serial,
+        master: pair.master,
+        keys,
+        killer: child.clone_killer(),
+    };
     terminals().insert(id.to_string(), terminal);
 
     std::thread::spawn(move || {
         while let Ok(bytes) = typed.recv() {
-            if writer.write_all(&bytes).and_then(|()| writer.flush()).is_err() {
+            if writer
+                .write_all(&bytes)
+                .and_then(|()| writer.flush())
+                .is_err()
+            {
                 break;
             }
         }
@@ -90,7 +112,11 @@ pub fn open(
         // Windows ends the output only once the terminal itself is dropped,
         // outside the lock: it may wait for the reader.
         let mut open = terminals();
-        let ended = if open.get(&id).is_some_and(|own| own.serial == serial) { open.remove(&id) } else { None };
+        let ended = if open.get(&id).is_some_and(|own| own.serial == serial) {
+            open.remove(&id)
+        } else {
+            None
+        };
         drop(open);
         drop(ended);
     });
@@ -134,7 +160,10 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join("repere-agion.txt"), "").unwrap();
         let (sender, output) = mpsc::channel();
-        open("essai", folder.path(), 120, 30, move |bytes| drop(sender.send(bytes))).unwrap();
+        open("essai", folder.path(), 120, 30, move |bytes| {
+            drop(sender.send(bytes))
+        })
+        .unwrap();
         // Windows asks where the cursor is before it shows anything; the interface answers.
         if cfg!(windows) {
             write("essai", "\x1b[1;1R".into());
@@ -146,7 +175,9 @@ mod tests {
         let mut left = false;
         loop {
             let wait = limit.saturating_duration_since(Instant::now());
-            let bytes = output.recv_timeout(wait).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&seen)));
+            let bytes = output
+                .recv_timeout(wait)
+                .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&seen)));
             if bytes.is_empty() {
                 break;
             }

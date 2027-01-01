@@ -18,7 +18,11 @@ impl<'a> Run<'a> {
 
     /// Counts what the sub-agent of a call used, and gives what it did.
     pub(super) fn settle(&mut self, session: &mut Session, call_id: &str) -> Option<Value> {
-        let mission = self.missions.lock().unwrap_or_else(|e| e.into_inner()).remove(call_id)?;
+        let mission = self
+            .missions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(call_id)?;
         self.usage.add(mission.usage);
         session.usage.add(mission.usage);
         Some(mission.told)
@@ -45,7 +49,11 @@ impl<'a> Run<'a> {
                 .unwrap_or_else(|e| e.into_inner())
                 .get(call_id)
                 .map(|mission| mission.told.clone());
-            let field = |key: &str| told.as_ref().and_then(|told| told[key].as_str()).map(str::to_string);
+            let field = |key: &str| {
+                told.as_ref()
+                    .and_then(|told| told[key].as_str())
+                    .map(str::to_string)
+            };
             self.host.emit(AgentEvent::SubAgentEnded {
                 session_id: session_id.to_string(),
                 call_id: call_id.to_string(),
@@ -62,13 +70,27 @@ impl<'a> Run<'a> {
         })
     }
 
-    pub(super) async fn mission(&self, session_id: &str, call_id: &str, args: &Value) -> Result<Value, String> {
+    pub(super) async fn mission(
+        &self,
+        session_id: &str,
+        call_id: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
         let mut task = crate::tools::str_arg(args, "task")?;
-        let role = self.cfg.agent.custom_agents.iter().find(|agent| args["agent"].as_str() == Some(agent.name.trim()));
+        let role = self
+            .cfg
+            .agent
+            .custom_agents
+            .iter()
+            .find(|agent| args["agent"].as_str() == Some(agent.name.trim()));
         if let Some(role) = role.filter(|role| !role.prompt.trim().is_empty()) {
             task = format!("# Ton rôle\n{}\n\n# Ta mission\n{task}", role.prompt.trim());
         }
-        let mode = if crate::tools::bool_or(args, "write", false) { Mode::Worker } else { Mode::SubAgent };
+        let mode = if crate::tools::bool_or(args, "write", false) {
+            Mode::Worker
+        } else {
+            Mode::SubAgent
+        };
         let mut cfg = self.cfg.clone();
         if let Some(effort) = crate::tools::opt_str(args, "effort") {
             cfg.agent.reasoning_effort = effort;
@@ -76,11 +98,20 @@ impl<'a> Run<'a> {
         let mut client = self.client.clone();
         if let Some(key) = crate::tools::opt_str(args, "model") {
             let choice = self.models.iter().find(|choice| choice.key == key);
-            choice.ok_or_else(|| format!("modèle inconnu : {key}"))?.apply(&mut cfg);
-            client = match cfg.model.active().filter(|_| cfg.model.provider == ModelProvider::Api) {
-                Some(profile) => {
-                    ChatClient::for_profile(profile, client.http().clone(), self.data_dir, session_id)?
-                }
+            choice
+                .ok_or_else(|| format!("modèle inconnu : {key}"))?
+                .apply(&mut cfg);
+            client = match cfg
+                .model
+                .active()
+                .filter(|_| cfg.model.provider == ModelProvider::Api)
+            {
+                Some(profile) => ChatClient::for_profile(
+                    profile,
+                    client.http().clone(),
+                    self.data_dir,
+                    session_id,
+                )?,
                 None => self.host.local_client().await?,
             };
         }
@@ -114,7 +145,10 @@ impl<'a> Run<'a> {
         run.tools.session = session_id.to_string();
         // What one read, another could send.
         run.tools.ledger = self.tools.ledger.clone();
-        let usage = run.drive(&mut sub_session).await.map_err(|error| error.to_string())?;
+        let usage = run
+            .drive(&mut sub_session)
+            .await
+            .map_err(|error| error.to_string())?;
         // The model and the effort it really ran with: those of the conversation
         // when the call names none.
         let model = cfg
@@ -123,9 +157,13 @@ impl<'a> Run<'a> {
             .filter(|_| cfg.model.provider == ModelProvider::Api)
             .map(|profile| profile.model.clone())
             .or_else(|| {
-                cfg.model_path
-                    .as_deref()
-                    .map(|path| std::path::Path::new(path).file_stem().unwrap_or_default().to_string_lossy().to_string())
+                cfg.model_path.as_deref().map(|path| {
+                    std::path::Path::new(path)
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string()
+                })
             })
             .unwrap_or_default();
         let told = json!({
@@ -163,7 +201,10 @@ impl<'a> Run<'a> {
             .messages
             .iter()
             .filter_map(|message| message.meta.as_ref())
-            .filter(|meta| meta["is_error"] == false && FILE_WRITES.contains(&meta["tool"].as_str().unwrap_or_default()))
+            .filter(|meta| {
+                meta["is_error"] == false
+                    && FILE_WRITES.contains(&meta["tool"].as_str().unwrap_or_default())
+            })
             .filter_map(|meta| meta["summary"].as_str())
             .collect();
         files.dedup();
@@ -225,27 +266,40 @@ impl AgentHost for SubHost<'_> {
                 call_id: self.call_id.clone(),
                 event: Box::new(event),
             }),
-            AgentEvent::ApprovalRequest { call_id, name, args, risk, summary, reason, choices, always, .. } => {
-                self.parent.emit(AgentEvent::ApprovalRequest {
-                    session_id: self.session_id.clone(),
-                    call_id,
-                    name,
-                    args,
-                    risk,
-                    summary: format!("Sous-agent : {summary}"),
-                    reason,
-                    choices,
-                    always,
-                })
-            }
-            AgentEvent::ApprovalResolved { call_id, allowed, choice, .. } => {
-                self.parent.emit(AgentEvent::ApprovalResolved {
-                    session_id: self.session_id.clone(),
-                    call_id,
-                    allowed,
-                    choice,
-                })
-            }
+            AgentEvent::ApprovalRequest {
+                call_id,
+                name,
+                args,
+                risk,
+                summary,
+                reason,
+                choices,
+                always,
+                patience_ms,
+                ..
+            } => self.parent.emit(AgentEvent::ApprovalRequest {
+                session_id: self.session_id.clone(),
+                call_id,
+                name,
+                args,
+                risk,
+                summary: format!("Sous-agent : {summary}"),
+                reason,
+                choices,
+                always,
+                patience_ms,
+            }),
+            AgentEvent::ApprovalResolved {
+                call_id,
+                allowed,
+                choice,
+                ..
+            } => self.parent.emit(AgentEvent::ApprovalResolved {
+                session_id: self.session_id.clone(),
+                call_id,
+                allowed,
+                choice,
+            }),
             _ => {}
         }
     }
@@ -289,6 +343,10 @@ impl AgentHost for SubHost<'_> {
 
     fn unanswered(&self) -> bool {
         self.parent.unanswered()
+    }
+
+    fn patience(&self) -> Option<std::time::Duration> {
+        self.parent.patience()
     }
 
     fn unattended(&self) -> bool {

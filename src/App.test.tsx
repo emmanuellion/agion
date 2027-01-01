@@ -31,8 +31,28 @@ vi.mock("@tauri-apps/api/webview", () => ({
 vi.mock("@tauri-apps/plugin-notification", () => ({
   isPermissionGranted: async () => false,
   requestPermission: async () => "denied",
-  sendNotification: vi.fn(),
   onAction: async () => ({ unregister: async () => {} }),
+}));
+// Drawn each time the app itself is.
+const drawn = vi.hoisted(() => ({ count: 0 }));
+vi.mock("./components/layout/Topbar", async (original) => {
+  const real = await original<typeof import("./components/layout/Topbar")>();
+  return {
+    ...real,
+    Topbar: (props: Parameters<typeof real.Topbar>[0]) => {
+      drawn.count += 1;
+      return <real.Topbar {...props} />;
+    },
+  };
+});
+// The shell itself needs a real screen.
+vi.mock("./lib/terminals", () => ({
+  showTerminal: () => ({
+    term: { focus: () => {} },
+    fit: { fit: () => {} },
+    box: document.createElement("div"),
+  }),
+  endTerminal: vi.fn(),
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(), revealItemInDir: vi.fn() }));
 
@@ -130,6 +150,30 @@ test("the app opens on the latest conversation, with the suggestions of the sett
   expect(called("send_message")).toHaveLength(0);
 });
 
+test("quitting while sessions work asks first, and can wait for their end", async () => {
+  backend.answer_quit = () => undefined;
+  await opened();
+  emit("agion://quit", 2);
+  const dialog = screen.getByRole("dialog", {
+    name: "2 sessions travaillent encore. Quitter quand même ?",
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Quitter quand elles ont fini" }));
+  expect(called("answer_quit").at(-1)?.[1]).toEqual({ answer: "when_done" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  // The wait stays on screen, and can be given up.
+  fireEvent.click(screen.getByRole("button", { name: "Rester ouvert" }));
+  expect(called("answer_quit").at(-1)?.[1]).toEqual({ answer: "cancel" });
+  expect(screen.queryByText("Agion quittera quand tout sera fini.")).toBeNull();
+
+  emit("agion://quit", 1);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(called("answer_quit").at(-1)?.[1]).toEqual({ answer: "cancel" });
+  emit("agion://quit", 1);
+  fireEvent.click(screen.getByRole("button", { name: "Quitter" }));
+  expect(called("answer_quit").at(-1)?.[1]).toEqual({ answer: "now" });
+});
+
 test("a start that fails says why instead of loading for ever", async () => {
   backend.get_config = () => {
     throw "réglages illisibles";
@@ -158,7 +202,7 @@ test("a message the backend refuses comes back in the composer", async () => {
 test("a message written during a run waits, then goes back to the composer if the run never read it", async () => {
   let sent = 0;
   // The first message starts the run, the next ones wait for it.
-  backend.send_message = () => sent++ > 0;
+  backend.send_message = () => (sent++ > 0 ? "m2" : null);
   const field = await opened();
   write(field, "Range le dossier");
   await waitFor(() => expect(called("send_message")).toHaveLength(1));
@@ -185,9 +229,24 @@ test("a message written during a run waits, then goes back to the composer if th
   expect(screen.queryByRole("list", { name: "Messages en attente" })).toBeNull();
 });
 
+test("an answer being written draws itself again, and nothing else of the app", async () => {
+  render(<App />);
+  await screen.findByText("Ranger mes fichiers");
+  emit("agion://agent", { type: "run_started", session_id: "a", messages: [] });
+  const say = async (text: string) => {
+    emit("agion://agent", { type: "delta", session_id: "a", kind: "content", text });
+    await screen.findByText((shown) => shown.endsWith(text.trim()));
+  };
+  await say("Voici");
+  const before = drawn.count;
+  await say(" la");
+  await say(" suite");
+  expect(drawn.count).toBe(before);
+});
+
 test("a waiting message leaves the list once the run takes it", async () => {
   let sent = 0;
-  backend.send_message = () => sent++ > 0;
+  backend.send_message = () => (sent++ > 0 ? "m2" : null);
   const field = await opened();
   write(field, "Range le dossier");
   await waitFor(() => expect(called("send_message")).toHaveLength(1));
@@ -667,7 +726,7 @@ test("a conversation moves to its own git copy once confirmed", async () => {
   expect(called("start_worktree")[0][1]).toEqual({ id: "a" });
 });
 
-test("each conversation keeps its own side panel, and shows the output of its site once started", async () => {
+test("each conversation keeps its own side panel, and its site never opens the terminal by itself", async () => {
   backend.list_sessions = () =>
     ["a", "b"].map((id) => ({
       id,
@@ -715,9 +774,15 @@ test("each conversation keeps its own side panel, and shows the output of its si
       meta: { tool: "run_command", risk: "shell", summary: "npm run dev" },
     },
   });
+  // The new address reached the preview: the message was read, and nothing opened below.
+  await screen.findByTitle("Aperçu de http://localhost:5173/");
+  expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull();
+
+  // Opened by the user, it has the output of the site one click away.
+  fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
   const terminal = await screen.findByRole("region", { name: "Terminal" });
+  fireEvent.click(await within(terminal).findByRole("button", { name: "npm run dev" }));
   expect((await within(terminal).findByText(/prêt/)).textContent).toBe("$ npm run dev\nprêt");
-  expect(called("terminal_open")).toHaveLength(0);
 
   const list = screen.getByRole("navigation", { name: "Conversations" });
   const row = (title: string) => within(list).getByText(title);
@@ -726,6 +791,92 @@ test("each conversation keeps its own side panel, and shows the output of its si
   expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull();
   fireEvent.click(row("Site perso"));
   await screen.findByTitle(/^Aperçu de/);
-  fireEvent.click(await screen.findByRole("button", { name: "Fermer le terminal" }));
+  fireEvent.click(await screen.findByRole("button", { name: "npm run dev" }));
+  // Closing the panel leaves the site running: only its own button stops it.
+  fireEvent.click(screen.getByRole("button", { name: "Fermer le terminal" }));
+  expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull();
+  expect(called("stop_agent_command")).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
+  fireEvent.click(await screen.findByRole("button", { name: "npm run dev" }));
+  fireEvent.click(screen.getByRole("button", { name: "Arrêter ce qui tourne dans cet onglet" }));
   await waitFor(() => expect(called("stop_agent_command")[0][1]).toEqual({ jobId: 7 }));
+});
+
+test("the side panel stays that of its conversation when the other one is used", async () => {
+  localStorage.setItem("agion-splits", JSON.stringify([["a", "b"]]));
+  someConversations();
+  const plain = backend.get_session;
+  backend.get_session = (args) => (args.id === "a" ? withPage() : plain(args));
+  backend.live_page = () => "http://127.0.0.1:5000/site/index.html";
+  await opened();
+  await screen.findByText("Bonjour Budget");
+  fireEvent.click(await screen.findByRole("button", { name: "Voir la page" }));
+  await screen.findByTitle("Aperçu de site/index.html");
+
+  // Closing it would change the width of both conversations at each click.
+  const [left, right] = screen.getAllByRole("main");
+  fireEvent.pointerDown(right);
+  fireEvent.focus(within(right).getByLabelText("Message"));
+  await waitFor(() => expect(right.className).toContain("is-focused"));
+  expect(left.className).not.toContain("is-focused");
+  expect(screen.getByTitle("Aperçu de site/index.html")).toBeTruthy();
+  localStorage.clear();
+});
+
+test("the microphone without its model offers the setting, and opens it there", async () => {
+  backend.voice_status = () => ({
+    state: "missing",
+    model: "large-v3",
+    size: 574_041_195,
+    done: 0,
+  });
+  await opened();
+  fireEvent.click(screen.getByRole("button", { name: "Dicter" }));
+  await screen.findByRole("dialog", { name: "Il manque le model de la dictée" });
+  fireEvent.click(screen.getByRole("button", { name: "Ouvrir les réglages" }));
+  const title = await screen.findByRole("heading", { name: "Moteur" });
+  expect(title.closest(".is-sought")).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Télécharger le model" })).toBeTruthy();
+});
+
+test("what was dictated lands in the message, after what is already written", async () => {
+  backend.voice_status = () => ({ state: "ready", model: "large-v3", size: null, done: 0 });
+  backend.voice_start = () => null;
+  backend.voice_transcribe = (args) => ({ text: args.last ? "corrige la page." : "corrige" });
+  const node = () => ({ connect() {}, disconnect() {}, gain: {} });
+  let worklet: { port: { onmessage?: (event: { data: Float32Array }) => void } } | undefined;
+  vi.stubGlobal(
+    "AudioContext",
+    class {
+      state = "running";
+      audioWorklet = { addModule: async () => {} };
+      resume = async () => {};
+      close = async () => {};
+      createMediaStreamSource = node;
+      createAnalyser = node;
+      createGain = node;
+    },
+  );
+  vi.stubGlobal(
+    "AudioWorkletNode",
+    class {
+      port = {};
+      connect() {}
+      disconnect() {}
+      constructor() {
+        worklet = this;
+      }
+    },
+  );
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: { getUserMedia: async () => ({ getTracks: () => [], getAudioTracks: () => [] }) },
+  });
+  const field = await opened();
+  fireEvent.change(field, { target: { value: "Bonjour," } });
+  fireEvent.click(screen.getByRole("button", { name: "Dicter" }));
+  const stop = await screen.findByRole("button", { name: "Arrêter la dictée" });
+  worklet!.port.onmessage!({ data: new Float32Array(4096).fill(0.2) });
+  fireEvent.click(stop);
+  await waitFor(() => expect(field.value).toBe("Bonjour, corrige la page."));
 });

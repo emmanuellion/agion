@@ -4,11 +4,14 @@ use serde_json::{json, Value};
 
 use super::Group::{Agent, Code, Documents, Files, Memory, Search, Web};
 use super::Handler::{Async, Blocking};
-use super::Requires::{Browser, Computer, Nothing, Python, Shell, Skills, Subagents, User, Vision, WebFetch, WebSearch};
+use super::Requires::{
+    Browser, Computer, Nothing, Python, Shell, Skills, Subagents, User, Vision, WebFetch, WebSearch,
+};
 use super::Risk::{Destructive, Network, Read, Write};
 use super::{
-    artifact, browser, browser_session, computer, data, diagnostics, document, files, image, navigation, office, outline,
-    patch, project, python, screen, shell, str_arg, str_or, u64_or, web, Handler, Risk, ToolContext, ToolSpec,
+    artifact, browser, browser_session, computer, data, diagnostics, document, files, image,
+    native, navigation, office, outline, patch, project, python, screen, shell, str_arg, str_or,
+    u64_or, web, Handler, Risk, ToolContext, ToolSpec,
 };
 
 const CWD: Option<(&str, &str)> = Some(("cwd", "dans"));
@@ -623,7 +626,7 @@ pub(super) static TOOLS: &[ToolSpec] = &[
                 "properties": {
                     "command": {"type": "string", "description": "Commande à exécuter, en bash"},
                     "cwd": {"type": "string", "description": "Dossier d'exécution. Défaut : l'espace de travail."},
-                    "timeout_secs": {"type": "integer", "description": "Délai maximum, 60 par défaut", "minimum": 1, "maximum": 300},
+                    "timeout_secs": {"type": "integer", "description": "Délai maximum, 60 par défaut. Au-delà de 300, la commande passe en arrière-plan.", "minimum": 1},
                     "background": {"type": "boolean", "description": "Laisser tourner la commande et rendre la main ; renvoie un job_id"},
                     "wait_secs": {"type": "integer", "description": "Avec background, secondes à attendre avant de rendre la première sortie, 3 par défaut", "minimum": 0, "maximum": 30},
                     "notify": {"type": "boolean", "description": "Avec background, pour une commande longue qui se termine seule (tests, build) : tu reçois sa sortie dès sa fin, même si tu as déjà fini ta réponse. Jamais pour un serveur."}
@@ -678,6 +681,38 @@ pub(super) static TOOLS: &[ToolSpec] = &[
             })
         },
         handler: Async(|ctx, args| Box::pin(python::run(ctx, args))),
+    },
+    ToolSpec {
+        name: "speed_up",
+        group: Code,
+        risk: Risk::Shell,
+        requires: Python,
+        title: "Accélérer du Python",
+        subject: Some("path"),
+        also: CWD,
+        paths: &["path", "cwd"],
+        description: "Accélère un script Python lent en code natif, avec la preuve qu'il donne les mêmes résultats. 1) action profile : lance le script et dit quelles fonctions prennent le temps, et ce qu'on peut gagner au mieux ; si le verdict dit que cela ne servirait à rien, arrête-toi là. 2) action build : tu donnes la version native d'une seule fonction, l'outil la compare à l'originale sur des entrées aléatoires et mesure les deux. Un écart, un plantage ou aucun gain : rien n'est écrit. Sinon un module <script>_<fonction>_native.py est posé à côté du script, qui ne change pas.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["profile", "build"]},
+                    "path": {"type": "string", "description": "Script .py d'origine"},
+                    "args": {"type": "array", "items": {"type": "string"}, "description": "profile : arguments du script"},
+                    "function": {"type": "string", "description": "build : fonction à traduire, définie hors d'une classe. Elle doit être déterministe."},
+                    "code": {"type": "string", "description": "build : code Python qui définit la fonction, même nom et mêmes arguments. Avec rust, il charge la bibliothèque par ctypes.CDLL(LIB), LIB étant déjà défini, et déclare argtypes et restype. Sans rust, il utilise par exemple Numba. Il refuse ou traite à part ce que le type natif ne peut pas contenir, comme un entier de plus de 64 bits."},
+                    "rust": {"type": "string", "description": "build : source Rust sans dépendance, avec des fonctions #[no_mangle] pub extern \"C\". Un dépassement d'entier arrête le programme."},
+                    "make_input": {"type": "string", "description": "build : code Python qui définit make_input(rng, i) et renvoie le tuple des arguments. rng est un random.Random. Varie les tailles, les valeurs, et mets les cas limites : vide, un élément, négatifs, très grands, NaN."},
+                    "cases": {"type": "integer", "description": "build : nombre d'entrées comparées, 300 par défaut", "minimum": 30, "maximum": 5000},
+                    "tolerance": {"type": "number", "description": "build : écart admis entre deux flottants, 1e-9 par défaut", "minimum": 0, "maximum": 0.01},
+                    "python": {"type": "string", "description": "Python du projet si le script a ses propres bibliothèques, par exemple .venv/bin/python. Défaut : celui d'Agion."},
+                    "cwd": {"type": "string", "description": "Dossier d'exécution. Défaut : l'espace de travail."},
+                    "timeout_secs": {"type": "integer", "description": "Délai maximum, 120 par défaut", "minimum": 10, "maximum": 300}
+                },
+                "required": ["action", "path"]
+            })
+        },
+        handler: Async(|ctx, args| Box::pin(native::run(ctx, args))),
     },
     ToolSpec {
         name: "python_setup",

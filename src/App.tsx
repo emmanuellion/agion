@@ -8,7 +8,7 @@ import { told } from "./lib/i18n";
 import { effortsOf, fitEffort } from "./lib/efforts";
 import {
   LOCAL,
-  choiceLabel,
+  fullLabel,
   configOf,
   agentOf,
   programOf,
@@ -18,17 +18,19 @@ import {
   type ModelChoice,
 } from "./lib/models";
 import { blockingRun, cacheLife, coldTokens, lastRead } from "./lib/runs";
-import { enumeration } from "./lib/schedule";
 import { isModelMissing, readiness } from "./lib/readiness";
 import { languageOf } from "./lib/lines";
-import { changesIn, isMedia, isPage, pagesOf, siteOf } from "./lib/work";
+import { changesIn, isMedia, isPage, pagesOf } from "./lib/work";
 import { useApiModels } from "./hooks/useApiModels";
 import { useFileDrop } from "./hooks/useFileDrop";
 import { useRunNotifications } from "./hooks/useRunNotifications";
 import { usePaneSizes } from "./hooks/usePaneSizes";
 import { useSessionDrag } from "./hooks/useSessionDrag";
 import { useSessions } from "./hooks/useSessions";
+import { useDrafts } from "./hooks/useDrafts";
 import { useShortcuts } from "./hooks/useShortcuts";
+import { useZoom } from "./hooks/useZoom";
+import { noteModel } from "./lib/recentModels";
 import { useTheme } from "./hooks/useTheme";
 import { useCredit } from "./hooks/useCredit";
 import { useTodayUsage } from "./hooks/useTodayUsage";
@@ -58,10 +60,14 @@ import { Onboarding } from "./components/overlays/Onboarding";
 import { ServerPanel } from "./components/overlays/ServerPanel";
 import { ToastStack } from "./components/overlays/Toast";
 import { SettingsDialog } from "./components/settings/SettingsDialog";
+import { VOICE_NEEDS, type VoiceNeed } from "./lib/voiceNeeds";
 import { ConfirmDialog, type Confirmation } from "./components/ui/ConfirmDialog";
 import { Dialog } from "./components/ui/Dialog";
 import { UsageCard } from "./components/chat/UsageCard";
+import { QuitDialog } from "./components/overlays/QuitDialog";
 import { ProjectDialog } from "./components/overlays/ProjectDialog";
+import { ShortcutsDialog } from "./components/overlays/ShortcutsDialog";
+import { toldByAgion } from "./lib/agents";
 
 type AgentRun = ReturnType<typeof useSessions>["run"];
 
@@ -113,10 +119,12 @@ const NO_SIDE: Side = { panel: null, opened: null, page: null };
 export default function App() {
   const [fatal, setFatal] = useState<string | null>(null);
 
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  /** Files joined to the next message, by conversation, like the drafts. */
-  const [pending, setPending] = useState<Record<string, Attachment[]>>({});
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  /** The setting to show in that tab, for the time the settings are open. */
+  const [setting, setSetting] = useState<string | null>(null);
+  useEffect(() => {
+    if (!settingsTab) setSetting(null);
+  }, [settingsTab]);
   const [serverOpen, setServerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** Conversations of the other agents to pick from, while their list is open. */
@@ -126,29 +134,45 @@ export default function App() {
   const [comparison, setComparison] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [onboardingSkipped, setOnboardingSkipped] = useState(false);
-  const [sidebarHidden, setSidebarHidden] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [sidebarHidden, setSidebarHidden] = useState(
+    () => localStorage.getItem("agion-sidebar") === "hidden",
+  );
+  useEffect(() => {
+    localStorage.setItem("agion-sidebar", sidebarHidden ? "hidden" : "shown");
+  }, [sidebarHidden]);
+  const zoom = useZoom();
+  /** Search in a conversation, while it is open. `asked` is 0 when the list opened it. */
+  const [finding, setFinding] = useState<{ id: string; query: string; asked: number } | null>(null);
   /** When `/usage` was last asked for, by conversation. */
   const [usageAt, setUsageAt] = useState<Record<string, number | null>>({});
   /** Conversations showing their terminal. */
   const [terminals, setTerminals] = useState<string[]>([]);
-  /** The site its terminal shows, by conversation; without it, the user's shell. */
-  const [sites, setSites] = useState<Record<string, number | null>>({});
-  const hideTerminal = (id: string) => {
+  const hideTerminal = (id: string) =>
     setTerminals((shown) => shown.filter((other) => other !== id));
-    setSites((all) => ({ ...all, [id]: null }));
-  };
-  const toggleTerminal = (id: string) => {
-    setSites((all) => ({ ...all, [id]: null }));
+  const toggleTerminal = (id: string) =>
     setTerminals((shown) =>
       shown.includes(id) ? shown.filter((other) => other !== id) : [...shown, id],
     );
-  };
   const [sides, setSides] = useState<Record<string, Side>>({});
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  // Stable: a new one would draw every answer again.
+  const askVoice = useCallback((need: VoiceNeed) => {
+    const { title, body, setting: wanted } = VOICE_NEEDS[need];
+    setConfirmation({
+      title,
+      body,
+      confirmLabel: "Ouvrir les réglages",
+      onConfirm: () => {
+        setSetting(wanted);
+        setSettingsTab("voice");
+      },
+    });
+  }, []);
   /** Name of the project whose settings are open. */
   const [projectOpen, setProjectOpen] = useState<string | null>(null);
 
-  const { toasts, push: toast, dismiss: dismissToast } = useToasts();
+  const { toasts, push: toast, dismiss: dismissToast, act, hold } = useToasts();
   const {
     config,
     setConfig,
@@ -187,20 +211,39 @@ export default function App() {
     pickWorkspace,
     editSessions,
   } = useSessions(toast, config?.agent.workspace);
+  const {
+    drafts,
+    setDrafts,
+    pending,
+    setPending,
+    deleted: deletedDrafts,
+    adopt,
+  } = useDrafts(sessions.map((item) => item.id));
   const { session, running } = run;
-  const stats = conversationStats(run);
-  const { panel, opened, page } = sides[currentId ?? ""] ?? NO_SIDE;
+  // Side by side, the panel stays that of the conversation it was opened for: going
+  // from one to the other would open and close it, and change the width of them all.
+  const [sideOf, setSideOf] = useState(currentId);
+  const sideId = sideOf !== null && panes.includes(sideOf) ? sideOf : currentId;
+  if (sideOf !== sideId) setSideOf(sideId);
+  const beside = run.view(sideId);
+  const stats = conversationStats(beside);
+  const { panel, opened, page } = sides[sideId ?? ""] ?? NO_SIDE;
+  const changeSide = useCallback((id: string | null, change: Partial<Side>) => {
+    const key = id ?? "";
+    setSides((all) => ({ ...all, [key]: { ...(all[key] ?? NO_SIDE), ...change } }));
+  }, []);
+  /** Opens the panel for the conversation used last. */
   const setSide = useCallback(
-    (change: Partial<Side>) =>
-      setSides((all) => {
-        const key = currentId ?? "";
-        return { ...all, [key]: { ...(all[key] ?? NO_SIDE), ...change } };
-      }),
-    [currentId],
+    (change: Partial<Side>) => {
+      setSideOf(currentId);
+      changeSide(currentId, change);
+    },
+    [currentId, changeSide],
   );
   const setPanel = useCallback(
-    (panel: SidePanelKind | null) => setSide({ panel, opened: null }),
-    [setSide],
+    (panel: SidePanelKind | null) =>
+      panel ? setSide({ panel, opened: null }) : changeSide(sideId, { panel, opened: null }),
+    [setSide, changeSide, sideId],
   );
 
   // The window tells the backend it is alive; if it stops, the backend reloads
@@ -254,6 +297,10 @@ export default function App() {
   );
 
   const pages = useMemo(() => pagesOf(run.messages), [run.messages]);
+  const sidePages = useMemo(() => pagesOf(beside.messages), [beside.messages]);
+  // The buttons of the panel are on the last conversation, whichever has the focus.
+  const { messages: lastMessages } = run.view(panes[panes.length - 1] ?? null);
+  const hasPage = useMemo(() => pagesOf(lastMessages).length > 0, [lastMessages]);
   // The first page the agent makes shows by itself, once, where there is room for it.
   const followed = useRef<{ id: string | null; pages: number; shown: Set<string> }>({
     id: null,
@@ -270,17 +317,6 @@ export default function App() {
     last.shown.add(currentId);
     setPanel("page");
   }, [currentId, pages, running, panel, panes.length, setPanel]);
-  // The output of a site the agent starts shows in the terminal, once for each.
-  const site = useMemo(() => siteOf(run.messages), [run.messages]);
-  const lastSite = useRef<{ id: string | null; site: number | null }>({ id: null, site: null });
-  useEffect(() => {
-    const last = lastSite.current;
-    lastSite.current = { id: currentId, site };
-    if (!currentId || !running || site === null) return;
-    if (last.id !== currentId || last.site === site) return;
-    setSites((all) => ({ ...all, [currentId]: site }));
-    setTerminals((shown) => (shown.includes(currentId) ? shown : [...shown, currentId]));
-  }, [currentId, site, running]);
   const panesRef = useRef<HTMLDivElement>(null);
   const dropped = useRef(false);
   const {
@@ -293,10 +329,22 @@ export default function App() {
   });
   const paneSizes = usePaneSizes(panesRef, panes, splits);
 
+  /** What was typed in a new conversation before the window closed, back in a new one. */
+  const resumeDraft = useRef(async (_known: string[]) => {});
+  resumeDraft.current = async (known) => {
+    const text = adopt(known);
+    if (!text) return;
+    const id = await newChat();
+    if (id) setDrafts((previous) => ({ ...previous, [id]: text }));
+  };
   useEffect(() => {
     let cancelled = false;
     load()
-      .then((list) => (cancelled ? undefined : start(list)))
+      .then(async (list) => {
+        if (cancelled) return;
+        await start(list);
+        if (!cancelled) await resumeDraft.current(list.map((item) => item.id));
+      })
       .catch((cause) => !cancelled && setFatal(errorMessage(cause)));
     return () => {
       cancelled = true;
@@ -325,7 +373,16 @@ export default function App() {
     if (choice.profile === LOCAL && choice.model !== config.model_path) {
       if (!(await loadLocal({ ...config, model_path: choice.model }, busy))) return false;
     }
-    return keepModel(id, settingsOf(config, run.view(id).session?.choice, choice));
+    const before = settingsOf(config, run.view(id).session?.choice);
+    const kept = await keepModel(id, settingsOf(config, run.view(id).session?.choice, choice));
+    if (kept) {
+      // The one left first: going back to it is the most likely next pick.
+      const left = before.model.provider === "api" ? activeProfile(before) : null;
+      if (left) noteModel({ profile: left.id, model: left.model });
+      else if (before.model_path) noteModel({ profile: LOCAL, model: before.model_path });
+      noteModel(choice);
+    }
+    return kept;
   };
 
   /** Has a model summarise the conversation, then goes on with it. */
@@ -346,8 +403,8 @@ export default function App() {
     toast(
       "success",
       done.summarized_messages > 0
-        ? `Conversation compactée : environ ${formatNumber(done.before)} tokens ramenés à ${formatNumber(done.after)}. Elle continue avec ${choiceLabel(choice)}.`
-        : `Conversation déjà courte, gardée telle quelle. Elle continue avec ${choiceLabel(choice)}.`,
+        ? `Conversation compactée : environ ${formatNumber(done.before)} tokens ramenés à ${formatNumber(done.after)}. Elle continue avec ${fullLabel(choice)}.`
+        : `Conversation déjà courte, gardée telle quelle. Elle continue avec ${fullLabel(choice)}.`,
     );
   };
 
@@ -541,6 +598,33 @@ export default function App() {
     }
   });
 
+  /** Takes back a message that waits, to write it again or for good. */
+  const withdraw = async (id: string, messageId: string, edit: boolean) => {
+    const { queued, withdraw } = run.view(id);
+    const message = queued.find((item) => item.id === messageId);
+    if (!message) return;
+    if (!(await withdraw(messageId))) {
+      toast("info", "L'agent a déjà lu ce message.");
+      return;
+    }
+    if (!edit) return;
+    setDrafts((previous) => ({
+      ...previous,
+      [id]: [message.text, previous[id]].filter(Boolean).join("\n"),
+    }));
+    setPending((previous) => ({
+      ...previous,
+      [id]: [...message.attachments, ...(previous[id] ?? [])],
+    }));
+  };
+
+  const recall = (id: string) => {
+    const last = [...run.view(id).messages]
+      .reverse()
+      .find((message) => message.role === "user" && message.content && !toldByAgion(message));
+    if (last?.content) setDrafts((previous) => ({ ...previous, [id]: last.content! }));
+  };
+
   /** Copies files next to a conversation, then lists them under its draft. */
   const attach = async (id: string | null, adding: (id: string) => Promise<Attachment[]>) => {
     if (!id) return;
@@ -551,9 +635,10 @@ export default function App() {
       toast("error", errorMessage(cause));
     }
   };
-  const dropping = useFileDrop(
-    (paths, over) => void attach(over ?? currentId, (id) => api.addAttachments(id, paths)),
-  );
+  const dropping = useFileDrop((paths, over) => {
+    if (over) selectSession(over);
+    void attach(over ?? currentId, (id) => api.addAttachments(id, paths));
+  }, selectSession);
 
   useShortcuts({
     k: () => setPaletteOpen((value) => !value),
@@ -561,6 +646,20 @@ export default function App() {
     ",": () => config && setSettingsTab(modelsTab(config)),
     b: () => setSidebarHidden((value) => !value),
     j: () => currentId && toggleTerminal(currentId),
+    f: () =>
+      currentId &&
+      setFinding((previous) => ({
+        id: currentId,
+        query: previous?.id === currentId ? previous.query : "",
+        asked: Date.now(),
+      })),
+    "/": () => setShortcutsOpen(true),
+    "+": () => zoom(1),
+    "=": () => zoom(1),
+    "-": () => zoom(-1),
+    "0": () => zoom(0),
+    // The same key without Shift on a French keyboard.
+    à: () => zoom(0),
   });
 
   if (!config || !mine) {
@@ -612,6 +711,7 @@ export default function App() {
     openWorkspace: () => void openPath(workspaceOf(session), currentId),
     toggleTerminal: () => currentId && toggleTerminal(currentId),
     toggleSidebar: () => setSidebarHidden((value) => !value),
+    showShortcuts: () => setShortcutsOpen(true),
     setPanel,
     setSettingsTab,
     openServer: () => setServerOpen(true),
@@ -619,7 +719,7 @@ export default function App() {
   });
 
   /** One conversation on screen: its bar, its messages, where to write. */
-  const { runs } = run;
+  const { runs, live } = run;
   const viewOf = run.view;
   const pane = (id: string | null, index: number) => {
     const run = viewOf(id);
@@ -669,7 +769,7 @@ export default function App() {
           onToggleSidebar={index === 0 ? () => setSidebarHidden((value) => !value) : undefined}
           panel={panel}
           onPanel={index === panes.length - 1 || !id ? setPanel : undefined}
-          hasPage={id === currentId && pages.length > 0}
+          hasPage={index === panes.length - 1 && hasPage}
           onTerminal={id ? () => toggleTerminal(id) : undefined}
           terminal={id !== null && terminals.includes(id)}
           onSeparate={id && panes.length > 1 ? () => separate(id) : undefined}
@@ -695,7 +795,7 @@ export default function App() {
             <CacheMeter
               life={cacheLife(own)}
               // Last touched by an answer or a tool: a message alone reads nothing yet.
-              since={lastRead(run.messages)}
+              since={Math.max(lastRead(run.messages), session?.warmed_at ?? 0)}
               running={running}
               tokens={run.context?.tokens ?? session?.claude?.tokens ?? null}
               budget={run.context?.budget ?? null}
@@ -705,22 +805,30 @@ export default function App() {
 
         <MediaSession.Provider value={id}>
           <Thread
+            onVoiceNeed={askVoice}
             sessionId={id}
             messages={run.messages}
-            live={run.live}
+            live={live}
             agents={run.agents}
             running={running}
             waiting={Boolean(run.approval)}
             activity={run.activity}
             error={run.error}
             revision={revision}
+            find={finding && finding.id === id ? finding : null}
+            onFind={(query) => {
+              setFinding((previous) =>
+                query === null || !previous ? null : { ...previous, query },
+              );
+              if (query === null) document.querySelector("textarea")?.focus();
+            }}
             onOpenPath={openPathIn[id ?? ""]}
             onShowPage={showPage}
             onUndo={undoWork}
             onRewind={id ? (message) => void rewindTo(id, message) : undefined}
             onBranch={id ? (message) => void branch(id, message) : undefined}
             onRegenerate={run.regenerate}
-            onDismissError={() => run.setError(null)}
+            onDismissError={run.dismissError}
             empty={<EmptyState chat={session?.chat} />}
             note={
               asked !== null && id
@@ -795,12 +903,20 @@ export default function App() {
           onCompact={
             id && run.messages.length > 0 ? (choice) => void compactTo(id, choice) : undefined
           }
+          keepWarm={session?.keep_warm ?? false}
+          onKeepWarm={
+            session ? (on) => void editSessions(api.setSessionKeepWarm(session.id, on)) : undefined
+          }
           onOpenSettings={setSettingsTab}
           context={run.messages.length > 0 ? run.context : null}
           elsewhere={blockingRun(runs, sessions, id, config, session?.choice)}
-          queued={run.queued.map((item) => item.text || "Pièces jointes")}
+          queued={run.queued.map((item) => ({ id: item.id, text: item.text || "Pièces jointes" }))}
+          onWithdraw={(message, edit) => id && void withdraw(id, message, edit)}
+          onRecall={id && run.messages.length > 0 ? () => recall(id) : undefined}
           onError={(message) => toast("error", message)}
+          onVoiceNeed={askVoice}
           onOpenSession={selectSession}
+          onOpenPath={(path) => void openPath(path, id)}
           attachments={id ? (pending[id] ?? []) : []}
           onAttachFiles={(paths) => void attach(id, (id) => api.addAttachments(id, paths))}
           onAttachData={(name, data) =>
@@ -842,7 +958,6 @@ export default function App() {
               key={id}
               sessionId={id}
               folder={session?.chat ? "Ton dossier personnel" : workspaceOf(session)}
-              site={sites[id] ?? null}
               onHide={() => hideTerminal(id)}
             />
           </Suspense>
@@ -865,6 +980,7 @@ export default function App() {
         sessions={sessions}
         currentId={currentId}
         splits={splits}
+        dropOn={dropping && !panes.includes(dropping) ? dropping : null}
         onDrag={startDrag}
         onBeside={(id) => void openBeside(id, panes.length)}
         onSeparate={separate}
@@ -885,20 +1001,13 @@ export default function App() {
         }
         onNew={() => void newChat()}
         onNewChat={() => void newChat(undefined, true)}
-        onSelect={selectSession}
+        onSelect={(id, words) => {
+          setFinding(words ? { id, query: words, asked: 0 } : null);
+          selectSession(id);
+        }}
         onDelete={(targets) => {
-          const many = targets.length > 1;
-          setConfirmation({
-            title: many
-              ? `Supprimer ces ${targets.length} conversations ?`
-              : "Supprimer cette conversation ?",
-            body: `${targets.length > 5 ? "Les conversations sélectionnées" : enumeration.format(targets.map((target) => `« ${target.title} »`))} ${many ? "seront supprimées" : "sera supprimée"} définitivement. Les fichiers créés par l'agent restent en place. Une copie git disparaît avec sa conversation, sauf s'il y reste des modifications sans commit.`,
-            confirmLabel: many
-              ? `Supprimer ${targets.length} conversations`
-              : "Supprimer la conversation",
-            danger: true,
-            onConfirm: () => void deleteSessions(targets.map((target) => target.id)),
-          });
+          targets.forEach((target) => deletedDrafts.current.add(target.id));
+          void deleteSessions(targets.map((target) => target.id));
         }}
         onDuplicate={(id) => void duplicate(id)}
         onRename={(id, title) => void editSessions(api.renameSession(id, title))}
@@ -955,29 +1064,29 @@ export default function App() {
 
       {panel === "page" && (
         <LivePanel
-          pages={pages}
-          page={page && pages.includes(page) ? page : pages[0]}
-          onPage={(page) => setSide({ page })}
-          sessionId={currentId}
-          changes={`${changesIn(run.messages)} ${revision}`}
-          running={running}
+          pages={sidePages}
+          page={page && sidePages.includes(page) ? page : sidePages[0]}
+          onPage={(page) => changeSide(sideId, { page })}
+          sessionId={sideId}
+          changes={`${changesIn(beside.messages)} ${revision}`}
+          running={beside.running}
           onClose={() => setPanel(null)}
         />
       )}
       {panel && panel !== "page" && (
-        <MediaSession.Provider value={currentId}>
+        <MediaSession.Provider value={sideId}>
           <SidePanel
             kind={panel}
             opened={opened}
-            messages={run.messages}
+            messages={beside.messages}
             stats={stats}
             revision={revision}
-            sessionId={currentId}
-            workspace={session?.workspace ?? null}
+            sessionId={sideId}
+            workspace={beside.session?.workspace ?? null}
             onClose={() => setPanel(null)}
-            onOpenPath={(path) => void openPath(path, currentId)}
+            onOpenPath={(path) => void openPath(path, sideId)}
             onUndo={() => void undo()}
-            onAnnotate={(text) => currentId && post(currentId, text, [])}
+            onAnnotate={(text) => sideId && post(sideId, text, [])}
             onUndoBackup={undoBackup}
           />
         </MediaSession.Provider>
@@ -987,16 +1096,18 @@ export default function App() {
         <SettingsDialog
           config={config}
           initialTab={settingsTab}
+          initialSetting={setting}
           models={models}
           apiModels={apiModels}
           appInfo={appInfo}
-          onClose={() => {
+          onClose={(saved) => {
             setSettingsTab(null);
+            if (saved) toast("success", "Réglages enregistrés.");
             // Deleting a plugin changes the settings at once, saved or not.
             void reloadConfig().catch(() => undefined);
           }}
           onSave={saveSettings}
-          onRefreshModels={async () => setModels(await api.listModels())}
+          onRefreshModels={async (everywhere) => setModels(await api.listModels(everywhere))}
           onOpenServer={() => {
             setSettingsTab(null);
             setServerOpen(true);
@@ -1024,13 +1135,27 @@ export default function App() {
           <Onboarding
             config={config}
             models={models}
-            onRefreshModels={async () => setModels(await api.listModels())}
             onDismiss={() => setOnboardingSkipped(true)}
             onUseApi={() => {
               setOnboardingSkipped(true);
               setSettingsTab("models");
             }}
-            onComplete={async (modelPath, workspace) => {
+            onUseProfile={async (profile, workspace) => {
+              setConfig(
+                await api.saveConfig({
+                  ...config,
+                  agent: { ...config.agent, workspace },
+                  model: {
+                    ...config.model,
+                    provider: "api",
+                    active_profile: profile.id,
+                    profiles: [...config.model.profiles, profile],
+                  },
+                }),
+              );
+              setAppInfo(await api.getAppInfo());
+            }}
+            onUseFile={async (modelPath, workspace) => {
               const imported = await api.importModel(modelPath);
               setConfig(
                 await api.saveConfig({ ...imported, agent: { ...imported.agent, workspace } }),
@@ -1068,6 +1193,7 @@ export default function App() {
       {comparison && (
         <ComparisonDialog
           id={comparison}
+          profiles={config?.model.profiles ?? []}
           runs={run.runs}
           onOpenSession={(id) => {
             setComparison(null);
@@ -1165,7 +1291,10 @@ export default function App() {
         </Dialog>
       )}
 
-      <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
+
+      <QuitDialog onError={(cause) => toast("error", errorMessage(cause))} />
+      <ToastStack toasts={toasts} onDismiss={dismissToast} onAct={act} onHold={hold} />
     </div>
   );
 }

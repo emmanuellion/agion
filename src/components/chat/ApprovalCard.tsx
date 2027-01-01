@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AllowRule, ApprovalRequest } from "../../lib/types";
-import { cn, prettyJson, riskLabel } from "../../lib/format";
+import { cn, formatTime, prettyJson, riskLabel, shortcut } from "../../lib/format";
 import { told } from "../../lib/i18n";
 
 function DiffLines({ text, sign }: { text: string; sign: "+" | "-" }) {
@@ -74,7 +74,11 @@ function Details({ request }: { request: ApprovalRequest }) {
   }
   const patch = text("patch");
   if (request.name === "apply_patch" && patch !== null) return <PatchLines patch={patch} />;
-  const body = patch ?? text("command") ?? text("code") ?? text("content");
+  const body =
+    request.name === "speed_up" && text("code") !== null
+      ? // All of it runs: the native source and the inputs of the test too.
+        [text("rust"), text("code"), text("make_input")].filter(Boolean).join("\n\n")
+      : (patch ?? text("command") ?? text("code") ?? text("content"));
   return (
     <>
       {request.name === "write_file" && <p className="approval__note">{writeEffect(args)}</p>}
@@ -97,6 +101,7 @@ function QuestionCard({
   // composer must not answer.
   useEffect(() => card.current?.focus(), [request.call_id]);
   const written = answer.trim();
+  const [until] = useState(() => deadline(request));
 
   return (
     <section
@@ -141,7 +146,9 @@ function QuestionCard({
         />
         <div className="approval__actions">
           <span className="approval__hint">
-            L'agent attend ta réponse. Échap passe la question.
+            {until
+              ? `Échap passe la question. Sans réponse à ${until}, l'agent continue sans toi.`
+              : "Échap passe la question. L'agent attend ta réponse."}
           </span>
           <button type="button" className="button" onClick={() => onDecision(false)}>
             Passer
@@ -153,6 +160,15 @@ function QuestionCard({
       </form>
     </section>
   );
+}
+
+/** A key pressed that soon was meant for what was there before the card. */
+const TOO_SOON_MS = 400;
+
+/** When a scheduled task stops waiting for this answer; null when the agent waits as long as needed. */
+function deadline(request: ApprovalRequest) {
+  if (!request.patience_ms) return null;
+  return formatTime((request.asked_at ?? Date.now()) + request.patience_ms);
 }
 
 /** The card of what the agent waits for: a question, or a call to approve. */
@@ -188,9 +204,30 @@ function CallCard({
   const refuse = useRef<HTMLButtonElement>(null);
   // Always Refuse: an Enter meant for the composer must not approve. Each new call takes it back.
   useEffect(() => refuse.current?.focus(), [request.call_id]);
+  const until = useMemo(() => deadline(request), [request]);
+
+  // From the card, or when nothing has the focus. Not from the message being
+  // written, where the same keys send it.
+  const card = useRef<HTMLElement>(null);
+  const allow = useRef<(() => void) | null>(null);
+  allow.current = request.choices?.length ? null : () => onDecision(true);
+  useEffect(() => {
+    const since = Date.now();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.repeat) return;
+      const active = document.activeElement;
+      const alone = active === document.body && document.querySelectorAll(".approval").length === 1;
+      if (!alone && !card.current?.contains(active)) return;
+      event.preventDefault();
+      if (Date.now() - since >= TOO_SOON_MS) allow.current?.();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [request.call_id]);
 
   return (
     <section
+      ref={card}
       className={cn("approval", sensitive && "is-sensitive")}
       role="alertdialog"
       aria-modal="false"
@@ -204,8 +241,8 @@ function CallCard({
       }}
     >
       <div className="approval__box">
-        <p className={cn("approval__kind", `risk-${request.risk}`)}>
-          {riskLabel(request.risk)}, tool {request.name}
+        <p className={cn("approval__kind", `risk-${request.risk}`)} title={request.name}>
+          {riskLabel(request.risk)}
         </p>
         <h2 id="approval-title">{told(request.summary)}</h2>
         <Details request={request} />
@@ -221,7 +258,11 @@ function CallCard({
           </p>
         )}
         <div className="approval__actions">
-          <span className="approval__hint">L'agent attend ta réponse. Échap refuse.</span>
+          <span className="approval__hint">
+            {until
+              ? `Échap refuse. Sans réponse à ${until}, la tâche s'arrête.`
+              : "Échap refuse. L'agent attend ta réponse."}
+          </span>
           <button type="button" className="button" onClick={() => onDecision(false)} ref={refuse}>
             Refuser
           </button>
@@ -254,6 +295,9 @@ function CallCard({
                 onClick={() => onDecision(true)}
               >
                 Autoriser
+                <kbd className="button__key" aria-hidden>
+                  {shortcut("↵")}
+                </kbd>
               </button>
             </>
           )}

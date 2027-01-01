@@ -45,9 +45,67 @@ pub fn preview_path(ctx: &ToolContext, raw: &str) -> Option<PathBuf> {
     (path.starts_with(&root) && path.is_file()).then_some(path)
 }
 
+/// A picture Agion keeps for a conversation, a capture or the copy of an image
+/// looked at: the interface may show it wherever the workspace is.
+pub fn kept(data_dir: &Path, raw: &str) -> Option<PathBuf> {
+    if crate::security::is_network_path(raw, &[data_dir]) {
+        return None;
+    }
+    let path = crate::security::canonicalize(Path::new(raw)).ok()?;
+    ["previews", "images"]
+        .iter()
+        .filter_map(|folder| crate::security::canonicalize(data_dir.join(folder)).ok())
+        .any(|root| path.starts_with(&root))
+        .then_some(path)
+        .filter(|path| path.is_file())
+}
+
+/// Copies an image next to the conversations, and gives its name there: they
+/// must not change if the file does.
+fn keep(data_dir: &Path, extension: &str, bytes: &[u8]) -> Result<String, String> {
+    let id = format!("{}.{extension}", uuid::Uuid::new_v4());
+    let dir = data_dir.join("images");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("dossier images impossible : {e}"))?;
+    remove_older_than(&dir, std::time::Duration::from_secs(30 * 24 * 3600));
+    // Written, not fs::copy: on Windows a copy keeps the source's date, and the
+    // cleanup above would take a new copy of an old file for an old one.
+    std::fs::write(dir.join(&id), bytes)
+        .map_err(|e| format!("copie de l'image impossible : {e}"))?;
+    Ok(id)
+}
+
+fn looked_at(data_dir: &Path, id: &str) -> Value {
+    json!({"path": data_dir.join("images").join(id).to_string_lossy(), "label": "Image regardée"})
+}
+
+/// The images another agent read, as it gives them in a result: kept, to be shown.
+pub fn keep_read(data_dir: &Path, block: &Value) -> Vec<Value> {
+    let parts = block["content"].as_array().into_iter().flatten();
+    parts
+        .filter_map(|part| {
+            let source = &part["source"];
+            let extension = match source["media_type"].as_str()? {
+                "image/png" => "png",
+                "image/jpeg" => "jpg",
+                "image/webp" => "webp",
+                "image/gif" => "gif",
+                _ => return None,
+            };
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(source["data"].as_str()?)
+                .ok()?;
+            let id = keep(data_dir, extension, &bytes).ok()?;
+            Some(looked_at(data_dir, &id))
+        })
+        .collect()
+}
+
 /// A new folder for one capture, where the interface and view_image may read.
 pub fn new_preview_dir(ctx: &ToolContext) -> Result<PathBuf, String> {
-    let dir = ctx.data_dir.join("previews").join(uuid::Uuid::new_v4().to_string());
+    let dir = ctx
+        .data_dir
+        .join("previews")
+        .join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(&dir).map_err(|e| format!("dossier aperçu impossible : {e}"))?;
     Ok(dir)
 }
@@ -66,21 +124,13 @@ pub fn view(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     if size > MAX_BYTES {
         return Err("image trop lourde (10 Mo maximum)".into());
     }
-    // A copy: the conversation must not change if the file does.
-    let id = format!("{}.{extension}", uuid::Uuid::new_v4());
-    let dir = ctx.data_dir.join("images");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("dossier images impossible : {e}"))?;
-    remove_older_than(&dir, std::time::Duration::from_secs(30 * 24 * 3600));
-    let copy = dir.join(&id);
-    // read + write, not fs::copy: on Windows a copy keeps the source's date,
-    // and the cleanup above would take a new copy of an old file for an old one.
     let bytes = std::fs::read(&path).map_err(|e| format!("lecture de l'image impossible : {e}"))?;
-    std::fs::write(&copy, bytes).map_err(|e| format!("copie de l'image impossible : {e}"))?;
+    let id = keep(&ctx.data_dir, &extension, &bytes)?;
     Ok(json!({
         "path": ctx.guard.pretty(&path),
+        "previews": [looked_at(&ctx.data_dir, &id)],
         "image_id": id,
         "bytes": size,
-        "previews": [{"path": copy.to_string_lossy(), "label": "Image regardée"}],
         "note": "L'image est jointe juste après ce résultat : décris ce que tu y vois."
     }))
 }
@@ -113,7 +163,9 @@ pub fn shows(name: &str) -> bool {
 fn image_ref(message: &Value) -> Option<(String, String)> {
     let content = message["content"].as_str()?;
     let envelope: Value = match message["role"].as_str()? {
-        "tool" if message["name"].as_str().is_some_and(shows) => serde_json::from_str(content).ok()?,
+        "tool" if message["name"].as_str().is_some_and(shows) => {
+            serde_json::from_str(content).ok()?
+        }
         // Structured protocol: the result travels in a user message.
         "user" => {
             let wrapped: Value = serde_json::from_str(content).ok()?;
@@ -133,7 +185,11 @@ fn image_ref(message: &Value) -> Option<(String, String)> {
 
 fn data_url(data_dir: &Path, id: &str) -> Option<String> {
     // The id comes from a stored conversation: never a path.
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+    {
         return None;
     }
     let mime = mime(&extension(Path::new(id)))?;
@@ -147,7 +203,10 @@ fn data_url(data_dir: &Path, id: &str) -> Option<String> {
 /// Joins the images of view_image results to the request, each after the
 /// tool results of its step. Returns the messages and the images joined.
 pub fn attach(messages: Vec<Value>, data_dir: &Path) -> (Vec<Value>, usize) {
-    let total = messages.iter().filter(|message| image_ref(message).is_some()).count();
+    let total = messages
+        .iter()
+        .filter(|message| image_ref(message).is_some())
+        .count();
     let mut skip = total.saturating_sub(KEEP_IMAGES);
     let mut out = Vec::with_capacity(messages.len() + total);
     let mut pending: Vec<(String, String)> = Vec::new();
@@ -157,7 +216,9 @@ pub fn attach(messages: Vec<Value>, data_dir: &Path) -> (Vec<Value>, usize) {
             return;
         }
         let names: Vec<&str> = pending.iter().map(|(_, path)| path.as_str()).collect();
-        let mut parts = vec![json!({"type": "text", "text": format!("Image demandée avec view_image : {}", names.join(", "))})];
+        let mut parts = vec![
+            json!({"type": "text", "text": format!("Image demandée avec view_image : {}", names.join(", "))}),
+        ];
         for (id, path) in pending.drain(..) {
             let url = if skip > 0 {
                 skip -= 1;
@@ -214,7 +275,10 @@ mod tests {
         let (out, joined) = attach(messages, dir.path());
         assert_eq!(joined, 1);
         let roles: Vec<&str> = out.iter().map(|m| m["role"].as_str().unwrap()).collect();
-        assert_eq!(roles, ["system", "assistant", "tool", "tool", "user", "assistant"]);
+        assert_eq!(
+            roles,
+            ["system", "assistant", "tool", "tool", "user", "assistant"]
+        );
         let url = out[4]["content"][1]["image_url"]["url"].as_str().unwrap();
         assert!(url.starts_with("data:image/png;base64,"), "{url}");
     }
@@ -226,13 +290,31 @@ mod tests {
         std::fs::create_dir_all(&workspace).unwrap();
         let mut ctx = crate::tools::test_context(&workspace);
         ctx.data_dir = dir.path().join("data");
-        let shot = ctx.data_dir.join("previews").join("run").join("screenshot.png");
+        let shot = ctx
+            .data_dir
+            .join("previews")
+            .join("run")
+            .join("screenshot.png");
         std::fs::create_dir_all(shot.parent().unwrap()).unwrap();
         std::fs::write(&shot, b"png").unwrap();
         assert!(view(&ctx, &json!({"path": shot.to_string_lossy()})).is_ok());
         assert!(data_url(&ctx.data_dir, "../secret.png").is_none());
         assert!(preview_path(&ctx, r"\\evil.example\s\x.png").is_none());
         assert!(view(&ctx, &json!({"path": r"\\evil.example\s\x.png"})).is_err());
+    }
+
+    #[test]
+    fn an_image_looked_at_can_be_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::tools::test_context(dir.path());
+        std::fs::write(dir.path().join("logo.png"), b"png").unwrap();
+        let seen = view(&ctx, &json!({"path": "logo.png"})).unwrap();
+        let shown = |path: &str| kept(&ctx.data_dir, path);
+        assert!(shown(seen["previews"][0]["path"].as_str().unwrap()).is_some());
+        // Neither the rest of the disk, nor the rest of the data folder.
+        assert!(shown(&dir.path().join("logo.png").to_string_lossy()).is_none());
+        let out = ctx.data_dir.join("images/../logo.png");
+        assert!(shown(&out.to_string_lossy()).is_none());
     }
 
     #[test]

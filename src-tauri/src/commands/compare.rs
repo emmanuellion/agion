@@ -3,7 +3,8 @@
 
 use std::path::Path;
 
-use tauri::{AppHandle, State};
+use crate::AppHandle;
+use tauri::State;
 
 use super::runs::start_run;
 use super::sessions::{edit_session, folder_of, new_session, remove_session};
@@ -17,8 +18,15 @@ const MAX_MODELS: usize = 4;
 /// Characters of a diff worth sending to the window.
 const DIFF_CHARS: usize = 200_000;
 /// The options of the user's git must not change what we read back.
-const DIFF: [&str; 7] =
-    ["-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "diff", "--no-ext-diff", "--no-textconv"];
+const DIFF: [&str; 7] = [
+    "-c",
+    "diff.noprefix=false",
+    "-c",
+    "diff.mnemonicPrefix=false",
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+];
 
 #[derive(serde::Serialize)]
 pub struct Started {
@@ -41,11 +49,24 @@ pub async fn start_comparison(
     let state = state.inner();
     let prompt = prompt.trim();
     let sessions = prepare(state, session_id.as_deref(), prompt, models, write).await?;
-    let id = sessions.first().and_then(|session| session.comparison.as_ref()).map(|own| own.id.clone()).unwrap_or_default();
+    let id = sessions
+        .first()
+        .and_then(|session| session.comparison.as_ref())
+        .map(|own| own.id.clone())
+        .unwrap_or_default();
     let mut errors = Vec::new();
     let count = sessions.len();
     for session in sessions {
-        if let Err(error) = start_run(&app, state, session.id.clone(), Some(prompt.to_string()), Vec::new(), None).await {
+        if let Err(error) = start_run(
+            &app,
+            state,
+            session.id.clone(),
+            Some(prompt.to_string()),
+            Vec::new(),
+            None,
+        )
+        .await
+        {
             errors.push(format!("{} : {error}", name_of(&session)));
             let _ = discard(state, &session).await;
         }
@@ -58,9 +79,15 @@ pub async fn start_comparison(
 
 /// The name the user knows a model by: a local one is a path.
 fn name_of(session: &Session) -> String {
-    let Some(choice) = &session.choice else { return String::new() };
+    let Some(choice) = &session.choice else {
+        return String::new();
+    };
     match choice.is_local() {
-        true => Path::new(&choice.model).file_stem().unwrap_or_default().to_string_lossy().to_string(),
+        true => Path::new(&choice.model)
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string(),
         false => choice.model.clone(),
     }
 }
@@ -120,10 +147,16 @@ async fn prepare_one(
         session.choice = choice;
         // The project itself, not the copy the first conversation may work in.
         if let Some(source) = source {
-            session.workspace = source.worktree.as_ref().map_or_else(|| source.workspace.clone(), |tree| tree.origin.clone());
+            session.workspace = source
+                .worktree
+                .as_ref()
+                .map_or_else(|| source.workspace.clone(), |tree| tree.origin.clone());
             session.chat = source.chat && !write;
         }
-        session.comparison = Some(Comparison { id: comparison.to_string(), base: None });
+        session.comparison = Some(Comparison {
+            id: comparison.to_string(),
+            base: None,
+        });
         Ok(())
     })
     .await?;
@@ -132,8 +165,15 @@ async fn prepare_one(
     }
     let copied = async {
         let session = worktree::start(state, &id, true).await?;
-        let copy = session.worktree.as_ref().map(|tree| tree.path.clone()).unwrap_or_default();
-        let base = git(Path::new(&copy), &["rev-parse", "HEAD"]).await?.trim().to_string();
+        let copy = session
+            .worktree
+            .as_ref()
+            .map(|tree| tree.path.clone())
+            .unwrap_or_default();
+        let base = git(Path::new(&copy), &["rev-parse", "HEAD"])
+            .await?
+            .trim()
+            .to_string();
         edit_session(state, &id, |session| {
             if let Some(own) = &mut session.comparison {
                 own.base = Some(base);
@@ -180,7 +220,10 @@ pub struct ComparisonView {
 
 /// Where each model of a comparison stands.
 #[tauri::command]
-pub async fn get_comparison(state: State<'_, AppState>, id: String) -> Result<ComparisonView, String> {
+pub async fn get_comparison(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<ComparisonView, String> {
     view(state.inner(), &id).await
 }
 
@@ -216,7 +259,11 @@ async fn view(state: &AppState, id: &str) -> Result<ComparisonView, String> {
             error,
         });
     }
-    let prompt = sessions[0].messages.iter().find(|message| message.role == "user").and_then(|message| message.content.clone());
+    let prompt = sessions[0]
+        .messages
+        .iter()
+        .find(|message| message.role == "user")
+        .and_then(|message| message.content.clone());
     Ok(ComparisonView {
         prompt: prompt.unwrap_or_default(),
         copies: sessions.iter().any(|session| session.worktree.is_some()),
@@ -241,15 +288,27 @@ async fn members(state: &AppState, id: &str) -> Vec<Session> {
 /// The answer to the compared request and the time it took. What the user asked
 /// afterwards in one of the conversations is not part of it.
 fn outcome(session: &Session, running: bool) -> (String, i64) {
-    let mut asked = session.messages.iter().enumerate().filter(|(_, message)| message.role == "user").map(|(index, _)| index);
-    let Some(first) = asked.next() else { return Default::default() };
+    let mut asked = session
+        .messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| message.role == "user")
+        .map(|(index, _)| index);
+    let Some(first) = asked.next() else {
+        return Default::default();
+    };
     let next = asked.next();
     let turn = &session.messages[first + 1..next.unwrap_or(session.messages.len())];
     let answer = turn
         .iter()
         .rev()
         .filter(|message| message.role == "assistant")
-        .find_map(|message| message.content.clone().filter(|text| !text.trim().is_empty()))
+        .find_map(|message| {
+            message
+                .content
+                .clone()
+                .filter(|text| !text.trim().is_empty())
+        })
         .unwrap_or_default();
     let start = session.messages[first].created_at;
     let end = match running && next.is_none() {
@@ -281,7 +340,11 @@ async fn changes(session: &Session) -> Option<Result<String, String>> {
 /// the project, without a commit, and the others are deleted with their copies.
 /// Without `keep`, all of them are deleted.
 #[tauri::command]
-pub async fn end_comparison(state: State<'_, AppState>, id: String, keep: Option<String>) -> Result<(), String> {
+pub async fn end_comparison(
+    state: State<'_, AppState>,
+    id: String,
+    keep: Option<String>,
+) -> Result<(), String> {
     end(state.inner(), &id, keep.as_deref()).await
 }
 
@@ -290,15 +353,24 @@ async fn end(state: &AppState, id: &str, keep: Option<&str>) -> Result<(), Strin
     {
         let running = state.running.lock().await;
         if sessions.iter().any(|session| running.contains(&session.id)) {
-            return Err("Un model travaille encore : attends la fin, ou arrête-le dans sa conversation.".into());
+            return Err(
+                "Un model travaille encore : attends la fin, ou arrête-le dans sa conversation."
+                    .into(),
+            );
         }
     }
     if let Some(keep) = keep {
-        let kept = sessions.iter().find(|session| session.id == keep).ok_or("Cette conversation n'est plus dans la comparaison.")?;
+        let kept = sessions
+            .iter()
+            .find(|session| session.id == keep)
+            .ok_or("Cette conversation n'est plus dans la comparaison.")?;
         bring_back(state, kept).await?;
     }
     let mut left = Vec::new();
-    for session in sessions.iter().filter(|session| Some(session.id.as_str()) != keep) {
+    for session in sessions
+        .iter()
+        .filter(|session| Some(session.id.as_str()) != keep)
+    {
         if let Err(error) = discard(state, session).await {
             left.push(format!("{} : {error}", name_of(session)));
         }
@@ -306,8 +378,15 @@ async fn end(state: &AppState, id: &str, keep: Option<&str>) -> Result<(), Strin
     if left.is_empty() {
         return Ok(());
     }
-    let kept = if keep.is_some() { "Les changements choisis sont dans ton projet. " } else { "" };
-    Err(format!("{kept}Une copie n'a pas pu être supprimée, sa conversation reste dans la liste. {}", left.join("\n")))
+    let kept = if keep.is_some() {
+        "Les changements choisis sont dans ton projet. "
+    } else {
+        ""
+    };
+    Err(format!(
+        "{kept}Une copie n'a pas pu être supprimée, sa conversation reste dans la liste. {}",
+        left.join("\n")
+    ))
 }
 
 /// Puts the work of a copy in the folder of the project. Git applies all of it
@@ -318,7 +397,10 @@ async fn bring_back(state: &AppState, session: &Session) -> Result<(), String> {
         let copy = Path::new(&tree.path);
         git(copy, &["add", "-N", "."]).await?;
         // Through a file: the text of a diff is not always UTF-8.
-        let patch = state.paths.data_dir.join(format!("comparaison-{}.patch", session.id));
+        let patch = state
+            .paths
+            .data_dir
+            .join(format!("comparaison-{}.patch", session.id));
         let output = format!("--output={}", patch.display());
         let mut args = DIFF.to_vec();
         args.extend(["--binary", &output, &base]);
@@ -358,7 +440,9 @@ async fn discard(state: &AppState, session: &Session) -> Result<(), String> {
 }
 
 async fn remove_copy(session: &Session) -> Result<(), String> {
-    let Some(tree) = &session.worktree else { return Ok(()) };
+    let Some(tree) = &session.worktree else {
+        return Ok(());
+    };
     let repo = Path::new(&tree.repo);
     if Path::new(&tree.path).exists() {
         git(repo, &["worktree", "remove", "--force", &tree.path]).await?;
@@ -375,7 +459,10 @@ async fn remove_copy(session: &Session) -> Result<(), String> {
 
 /// Whether the folder of a conversation can be copied for each model.
 #[tauri::command]
-pub async fn can_compare_changes(state: State<'_, AppState>, session_id: Option<String>) -> Result<bool, String> {
+pub async fn can_compare_changes(
+    state: State<'_, AppState>,
+    session_id: Option<String>,
+) -> Result<bool, String> {
     let folder = {
         let cfg = state.config.read().await;
         let sessions = state.sessions.read().await;
@@ -383,10 +470,15 @@ pub async fn can_compare_changes(state: State<'_, AppState>, session_id: Option<
         if own.is_some_and(|session| session.chat) {
             return Ok(false);
         }
-        let folder = own.and_then(|session| folder_of(&cfg, session)).unwrap_or_else(|| cfg.agent.workspace.clone());
+        let folder = own
+            .and_then(|session| folder_of(&cfg, session))
+            .unwrap_or_else(|| cfg.agent.workspace.clone());
         crate::config::expand_tilde(&folder)
     };
-    Ok(folder.is_dir() && git(&folder, &["rev-parse", "--verify", "HEAD"]).await.is_ok())
+    Ok(folder.is_dir()
+        && git(&folder, &["rev-parse", "--verify", "HEAD"])
+            .await
+            .is_ok())
 }
 
 #[cfg(test)]
@@ -395,7 +487,11 @@ mod tests {
     use crate::sessions::Message;
 
     fn model(name: &str) -> SessionModel {
-        SessionModel { profile: "api".into(), model: name.into(), ..Default::default() }
+        SessionModel {
+            profile: "api".into(),
+            model: name.into(),
+            ..Default::default()
+        }
     }
 
     async fn project(dir: &Path) -> (std::path::PathBuf, AppState, Session) {
@@ -407,7 +503,15 @@ mod tests {
             // Git for Windows rewrites line endings unless the project says otherwise.
             &["config", "core.autocrlf", "false"],
             &["add", "."],
-            &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "un"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "un",
+            ],
         ] {
             git(&repo, args).await.unwrap();
         }
@@ -422,32 +526,74 @@ mod tests {
     async fn the_kept_changes_reach_the_project_and_the_others_go() {
         let dir = tempfile::tempdir().unwrap();
         let (repo, state, source) = project(dir.path()).await;
-        let made = prepare(&state, Some(&source.id), "Traduis", vec![model("a"), model("b")], true).await.unwrap();
+        let made = prepare(
+            &state,
+            Some(&source.id),
+            "Traduis",
+            vec![model("a"), model("b")],
+            true,
+        )
+        .await
+        .unwrap();
         let id = made[0].comparison.clone().unwrap().id;
-        let copies: Vec<_> = made.iter().map(|session| session.worktree.clone().unwrap()).collect();
+        let copies: Vec<_> = made
+            .iter()
+            .map(|session| session.worktree.clone().unwrap())
+            .collect();
         assert_ne!(copies[0].path, copies[1].path);
 
         // A text that is not UTF-8, a new file, and a commit of its own.
         std::fs::write(Path::new(&copies[0].path).join("a.txt"), b"\xe9t\xe9\n").unwrap();
         std::fs::write(Path::new(&copies[0].path).join("neuf.txt"), "neuf\n").unwrap();
-        git(Path::new(&copies[0].path), &["add", "a.txt"]).await.unwrap();
-        git(Path::new(&copies[0].path), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "deux"]).await.unwrap();
+        git(Path::new(&copies[0].path), &["add", "a.txt"])
+            .await
+            .unwrap();
+        git(
+            Path::new(&copies[0].path),
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "deux",
+            ],
+        )
+        .await
+        .unwrap();
         std::fs::write(Path::new(&copies[1].path).join("a.txt"), "autre\n").unwrap();
 
         let shown = view(&state, &id).await.unwrap();
         assert!(shown.copies && shown.entries.len() == 2);
-        let first = shown.entries.iter().find(|entry| entry.session_id == made[0].id).unwrap();
-        assert!(first.diff.as_ref().unwrap().contains("b/neuf.txt") && first.diff.as_ref().unwrap().contains("b/a.txt"));
+        let first = shown
+            .entries
+            .iter()
+            .find(|entry| entry.session_id == made[0].id)
+            .unwrap();
+        assert!(
+            first.diff.as_ref().unwrap().contains("b/neuf.txt")
+                && first.diff.as_ref().unwrap().contains("b/a.txt")
+        );
 
         // Nothing is lost when the project changed in the same place.
         std::fs::write(repo.join("a.txt"), "à moi\n").unwrap();
-        assert!(end(&state, &id, Some(&made[0].id)).await.unwrap_err().contains("rien n'a été modifié"));
-        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "à moi\n");
+        assert!(end(&state, &id, Some(&made[0].id))
+            .await
+            .unwrap_err()
+            .contains("rien n'a été modifié"));
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "à moi\n"
+        );
         assert!(!repo.join("neuf.txt").exists() && Path::new(&copies[1].path).exists());
 
         std::fs::write(repo.join("a.txt"), "un\n").unwrap();
         state.running.lock().await.insert(made[1].id.clone());
-        assert!(end(&state, &id, Some(&made[0].id)).await.is_err(), "one still works");
+        assert!(
+            end(&state, &id, Some(&made[0].id)).await.is_err(),
+            "one still works"
+        );
         state.running.lock().await.clear();
         end(&state, &id, Some(&made[0].id)).await.unwrap();
         assert_eq!(std::fs::read(repo.join("a.txt")).unwrap(), b"\xe9t\xe9\n");
@@ -458,7 +604,11 @@ mod tests {
         assert!(kept.worktree.is_none() && kept.comparison.is_none());
         assert_eq!(kept.workspace, source.workspace);
         assert!(copies.iter().all(|copy| !Path::new(&copy.path).exists()));
-        assert!(git(&repo, &["branch", "--list", "agion/*"]).await.unwrap().trim().is_empty());
+        assert!(git(&repo, &["branch", "--list", "agion/*"])
+            .await
+            .unwrap()
+            .trim()
+            .is_empty());
     }
 
     #[tokio::test]
@@ -468,17 +618,44 @@ mod tests {
         source.workspace = Some(dir.path().to_string_lossy().to_string());
         let state = crate::commands::test_state(dir.path().join("data"), &source);
         std::fs::create_dir_all(&state.paths.sessions_dir).unwrap();
-        assert!(prepare(&state, Some(&source.id), "Traduis", vec![model("a"), model("b")], true).await.is_err());
+        assert!(prepare(
+            &state,
+            Some(&source.id),
+            "Traduis",
+            vec![model("a"), model("b")],
+            true
+        )
+        .await
+        .is_err());
         assert_eq!(state.sessions.read().await.len(), 1);
-        assert!(prepare(&state, Some(&source.id), "Traduis", vec![model("a")], false).await.is_err());
-        let made = prepare(&state, Some(&source.id), "Traduis", vec![model("a"), model("b")], false).await.unwrap();
-        assert!(made.iter().all(|session| session.worktree.is_none() && session.workspace == source.workspace));
+        assert!(
+            prepare(&state, Some(&source.id), "Traduis", vec![model("a")], false)
+                .await
+                .is_err()
+        );
+        let made = prepare(
+            &state,
+            Some(&source.id),
+            "Traduis",
+            vec![model("a"), model("b")],
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(made
+            .iter()
+            .all(|session| session.worktree.is_none() && session.workspace == source.workspace));
     }
 
     #[test]
     fn a_later_message_is_not_part_of_the_answer() {
         let mut session = Session::new(None);
-        for (role, text, at) in [("user", "q", 1_000), ("assistant", "r", 4_000), ("user", "encore", 9_000), ("assistant", "s", 12_000)] {
+        for (role, text, at) in [
+            ("user", "q", 1_000),
+            ("assistant", "r", 4_000),
+            ("user", "encore", 9_000),
+            ("assistant", "s", 12_000),
+        ] {
             let mut message = Message::user(text);
             message.role = role.into();
             message.created_at = at;

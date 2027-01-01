@@ -70,6 +70,25 @@
   overflow-wrap: anywhere;
 }
 
+/* Three buttons on one line. */
+.confirm--quit {
+  max-width: 480px;
+}
+
+.confirm--quit .dialog__actions {
+  flex-wrap: wrap;
+}
+
+/* Agion waits for the conversations to end: stays until it quits, away from the toasts. */
+.quit-wait {
+  position: fixed;
+  top: var(--s3);
+  left: 50%;
+  translate: -50%;
+  z-index: 60;
+  width: min(420px, calc(100vw - 2 * var(--s4)));
+}
+
 /* Docked above the composer, in the conversation column. */
 .approval {
   flex: none;
@@ -390,16 +409,94 @@
   font-size: var(--text-m);
 }
 
-.onboarding > .notice {
+.onboarding > .notice,
+.onboarding > .hint {
+  margin-top: var(--s3);
+}
+
+.ways {
+  margin: var(--s5) 0 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.way {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: 44px;
+  padding: var(--s2) var(--s3);
+  cursor: pointer;
+  transition: background var(--dur-fast);
+}
+
+.way + .way {
+  border-top: 1px solid var(--line);
+}
+
+.way:hover {
+  background: var(--surface);
+}
+
+.way.is-selected {
+  background: var(--surface-strong);
+}
+
+.way:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.way input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.way__name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 550;
+}
+
+.way__meta {
+  max-width: 50%;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  text-align: right;
+}
+
+.onboarding__key {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s3);
   margin-top: var(--s4);
+}
+
+.onboarding__progress {
+  display: grid;
+  gap: var(--s2);
+  margin-top: var(--s4);
+}
+
+.onboarding__progress progress {
+  width: 100%;
+  accent-color: var(--accent);
 }
 
 /* ----- Toasts */
 
 .toast-stack {
   position: fixed;
-  right: var(--s4);
-  bottom: var(--s4);
+  /* Under the top bar: an error stays, and must not cover the message box or its button. */
+  top: 60px;
+  left: 50%;
+  translate: -50%;
   z-index: 60;
   display: grid;
   gap: var(--s2);
@@ -415,7 +512,14 @@
   border-radius: var(--radius);
   background: var(--bg);
   box-shadow: var(--shadow);
-  animation: rise var(--dur-slow) var(--ease-out);
+  transition:
+    opacity var(--dur-slow) var(--ease-out),
+    transform var(--dur-slow) var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: translateY(calc(-8px * var(--motion)));
+  }
 }
 
 .toast__icon {
@@ -440,6 +544,21 @@
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.toast__action {
+  flex: none;
+  margin: -3px 0;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.toast__action:hover {
+  background: var(--surface);
 }
 
 .toast__close {
@@ -586,4 +705,41 @@
 
 .compare__delete {
   margin-right: auto;
+}
+
+/* ----- List of the keyboard shortcuts */
+
+.shortcuts {
+  margin-top: var(--s4);
+}
+
+.shortcuts h3 {
+  margin: 0 0 var(--s1);
+  color: var(--text-3);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+.shortcuts dl {
+  margin: 0;
+}
+
+.shortcuts dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s4);
+  padding: 5px 0;
+  font-size: var(--text-s);
+}
+
+.shortcuts dd {
+  flex: none;
+  margin: 0;
+}
+
+.shortcuts kbd {
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: var(--text-xs);
 }

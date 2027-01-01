@@ -1,7 +1,14 @@
 import type { Config, ModelCandidate, Session } from "../lib/types";
 import { EFFORTS, effortsOf } from "../lib/efforts";
 import { activeModelName, formatNumber } from "../lib/format";
-import { choiceLabel, modelGroups, type ModelChoice } from "../lib/models";
+import {
+  choiceLabel,
+  fullLabel,
+  matches,
+  modelGroups,
+  sessionModel,
+  type ModelChoice,
+} from "../lib/models";
 import type { useApiModels } from "./useApiModels";
 import type { useSessions } from "./useSessions";
 
@@ -59,22 +66,26 @@ export function useCommands({
     if (!config) return;
     const own = settingsOf(config, run.view(id).session?.choice);
     const needle = query.trim().toLowerCase();
+    const all = modelGroups(own, apiModels, models).flatMap((group) => group.models);
     if (!needle) {
-      toast("info", `Model de cette conversation : ${activeModelName(own)}.`);
+      const { profile, model } = sessionModel(own);
+      const used = all.find((item) => item.profile === profile && item.model === model);
+      toast(
+        "info",
+        `Model de cette conversation : ${used ? fullLabel(used) : activeModelName(own)}.`,
+      );
       return;
     }
-    const all = modelGroups(config, apiModels, models).flatMap((group) => group.models);
-    const named = (choice: ModelChoice) => `${choiceLabel(choice)} ${choice.model}`.toLowerCase();
     const choice =
       all.find(
         (item) => choiceLabel(item).toLowerCase() === needle || item.model.toLowerCase() === needle,
-      ) ?? all.find((item) => named(item).includes(needle));
+      ) ?? all.find((item) => matches(needle, choiceLabel(item), item.model, item.origin));
     if (!choice) {
       toast("error", `Aucun model ne correspond à « ${query} ».`);
       return;
     }
     if (await selectModel(id, choice)) {
-      toast("success", `Model de cette conversation : ${choiceLabel(choice)}.`);
+      toast("success", `Model de cette conversation : ${fullLabel(choice)}.`);
     }
   };
 

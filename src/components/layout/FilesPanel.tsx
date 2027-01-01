@@ -17,6 +17,7 @@ import type { FilePreview, WorkspaceTreeEntry } from "../../lib/types";
 import { useEvery } from "../../hooks/useEvery";
 import { Markdown } from "../chat/Markdown";
 import { MediaView } from "../chat/Media";
+import { PanelEdge } from "./PanelEdge";
 
 interface Props {
   sessionId: string | null;
@@ -100,6 +101,7 @@ export function FilesPanel({
 
   return (
     <aside className={cn("panel is-files", shown !== null && "is-wide")} aria-label="Workspace">
+      <PanelEdge kind={shown === null ? "narrow" : "wide"} />
       {shown !== null && (
         <FileView
           key={shown}
@@ -119,6 +121,7 @@ export function FilesPanel({
         />
       )}
       <section className="files__tree" aria-label="Arborescence">
+        {shown !== null && <PanelEdge kind="tree" />}
         <header className="panel__head">
           <h2>Workspace</h2>
           <button

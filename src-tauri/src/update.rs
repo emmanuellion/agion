@@ -4,7 +4,8 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use crate::AppHandle;
+use tauri::{Emitter, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::state::AppState;
@@ -24,7 +25,9 @@ impl Ready {
     }
 
     fn version(&self) -> Option<String> {
-        self.lock().as_ref().map(|(update, _)| update.version.clone())
+        self.lock()
+            .as_ref()
+            .map(|(update, _)| update.version.clone())
     }
 }
 
@@ -39,7 +42,7 @@ pub async fn watch(app: AppHandle, state: AppState) {
         if state.config.read().await.ui.auto_update {
             // Offline, or a release still being published: the next check will do.
             if let Err(error) = download(&app).await {
-                eprintln!("agion: recherche de mise à jour impossible : {error}");
+                crate::note!("recherche de mise à jour impossible : {error}");
             }
         }
         tokio::time::sleep(EVERY).await;
@@ -80,12 +83,17 @@ pub async fn install_update(
     if !running.is_empty() {
         return Err("Une réponse est en cours. Attends sa fin, ou arrête-la, pour installer la mise à jour.".into());
     }
-    let (update, bytes) = ready.lock().clone().ok_or("Aucune mise à jour à installer.")?;
+    let (update, bytes) = ready
+        .lock()
+        .clone()
+        .ok_or("Aucune mise à jour à installer.")?;
     // Windows cannot replace a program that runs, and the installer ends
     // Agion without its usual way out. Elsewhere the restart does it.
     #[cfg(windows)]
     crate::stop_processes(state.inner()).await;
-    update.install(bytes).map_err(|error| format!("La mise à jour n'a pas pu s'installer : {error}"))?;
+    update
+        .install(bytes)
+        .map_err(|error| format!("La mise à jour n'a pas pu s'installer : {error}"))?;
     // Reached on macOS only: on Windows the installer opens Agion again.
     app.restart();
 }

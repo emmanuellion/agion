@@ -11,6 +11,8 @@ export interface OpenTerminal {
   box: HTMLDivElement;
   /** Told when the shell ends by itself, by the panel showing it. */
   onEnd?: () => void;
+  /** Told when the clipboard refused the selection, by the panel showing it. */
+  onCopyRefused?: () => void;
 }
 
 const open = new Map<string, OpenTerminal>();
@@ -68,8 +70,11 @@ export function showTerminal(sessionId: string, host: HTMLElement): OpenTerminal
     if (key === "c" && term.hasSelection()) {
       if (event.type === "keydown") {
         event.preventDefault();
-        void navigator.clipboard.writeText(term.getSelection()).catch(() => undefined);
-        term.clearSelection();
+        // Refused, the selection stays: it can be copied again.
+        void navigator.clipboard.writeText(term.getSelection()).then(
+          () => term.clearSelection(),
+          () => entry.onCopyRefused?.(),
+        );
       }
       return false;
     }

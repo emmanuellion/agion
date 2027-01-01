@@ -87,32 +87,48 @@ pub(crate) fn cut_middle(text: &str, max: usize) -> String {
 }
 
 /// Starts what Agion writes itself in a summary. What a model wrote is before it.
-const RECORD: &str = "Relevé fait par Agion, sans le détail des échanges. Relis les fichiers dont tu as besoin.";
+const RECORD: &str =
+    "Relevé fait par Agion, sans le détail des échanges. Relis les fichiers dont tu as besoin.";
 
 /// What the messages did, read from the messages alone.
 fn record(messages: &[Message]) -> String {
     let (mut changed, mut read): (Vec<String>, Vec<String>) = Default::default();
     for touched in messages.iter().filter_map(cuts::touched) {
-        let files = if touched.changed { &mut changed } else { &mut read };
+        let files = if touched.changed {
+            &mut changed
+        } else {
+            &mut read
+        };
         for path in touched.paths {
             files.retain(|known| *known != path);
             files.push(path);
         }
     }
     read.retain(|path| !changed.contains(path));
-    let calls: Vec<String> = messages.iter().filter(|message| message.role == "tool").map(call_line).collect();
+    let calls: Vec<String> = messages
+        .iter()
+        .filter(|message| message.role == "tool")
+        .map(call_line)
+        .collect();
     let mut said: Vec<String> = messages
         .iter()
         .rev()
         .filter(|message| message.role == "assistant")
-        .filter_map(|message| message.content.as_deref().filter(|text| !text.trim().is_empty()))
+        .filter_map(|message| {
+            message
+                .content
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+        })
         .take(3)
         .map(|text| cut_middle(text.trim(), 600))
         .collect();
     said.reverse();
     let plan = crate::agent::plan::current(messages).map(|plan| crate::agent::plan::lines(&plan));
 
-    let latest = |items: &[String], most: usize, between: &str| items[items.len().saturating_sub(most)..].join(between);
+    let latest = |items: &[String], most: usize, between: &str| {
+        items[items.len().saturating_sub(most)..].join(between)
+    };
     let mut out = RECORD.to_string();
     for (title, text) in [
         ("Fichiers modifiés", latest(&changed, 30, ", ")),
@@ -132,13 +148,24 @@ fn record(messages: &[Message]) -> String {
 fn call_line(message: &Message) -> String {
     let short = |text: &str| crate::tools::truncate_chars(text, 200).0.replace('\n', " ");
     let mut line = format!("- {}", message.name.as_deref().unwrap_or("outil"));
-    if let Some(summary) = message.meta.as_ref().and_then(|meta| meta["summary"].as_str()) {
+    if let Some(summary) = message
+        .meta
+        .as_ref()
+        .and_then(|meta| meta["summary"].as_str())
+    {
         line.push_str(&format!(" : {}", short(summary)));
     }
-    let whole: Value = message.content.as_deref().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
+    let whole: Value = message
+        .content
+        .as_deref()
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or_default();
     if let Some(error) = whole["error"].as_str() {
         line.push_str(&format!(" → échec : {}", short(error)));
-    } else if let Some(code) = whole["result"]["exit_code"].as_i64().filter(|code| *code != 0) {
+    } else if let Some(code) = whole["result"]["exit_code"]
+        .as_i64()
+        .filter(|code| *code != 0)
+    {
         line.push_str(&format!(" → code {code}"));
     }
     line
@@ -154,13 +181,23 @@ fn longest_summary(limit: usize) -> usize {
 /// and the record of all that was done until `through`.
 fn digest(session: &Session, through: usize, limit: usize, focus: Option<&str>) -> String {
     let most = longest_summary(limit);
-    let mut kept = session.compacted_summary.as_deref().and_then(|text| text.split(RECORD).next()).unwrap_or("").trim().to_string();
+    let mut kept = session
+        .compacted_summary
+        .as_deref()
+        .and_then(|text| text.split(RECORD).next())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if let Some(focus) = focus.map(str::trim).filter(|focus| !focus.is_empty()) {
         kept.push_str(&format!("\n\nÀ garder en priorité : {focus}"));
     }
     let kept = cut_middle(kept.trim_start(), most / 2);
     let done = cut_middle(&record(&session.messages[..through]), most);
-    if kept.is_empty() { done } else { format!("{kept}\n\n{done}") }
+    if kept.is_empty() {
+        done
+    } else {
+        format!("{kept}\n\n{done}")
+    }
 }
 
 /// The user's requests that were summarised, word for word, one per line. They take
@@ -188,7 +225,11 @@ pub(crate) fn requests(session: &Session, budget: usize) -> String {
         requests.push(text);
     }
     requests.extend(first);
-    requests.iter().rev().map(|request| format!("- {request}\n")).collect()
+    requests
+        .iter()
+        .rev()
+        .map(|request| format!("- {request}\n"))
+        .collect()
 }
 
 /// What replaces the summarised messages: the user's requests word for word,
@@ -214,13 +255,20 @@ fn carried(session: &Session, budget: usize) -> Option<String> {
 /// Merged into the user message it precedes: some templates refuse two in a row.
 fn with_carried(carried: Option<&str>, recent: &[Message]) -> Vec<Message> {
     let mut messages = recent.to_vec();
-    let Some(carried) = carried else { return messages };
+    let Some(carried) = carried else {
+        return messages;
+    };
     match messages.first_mut() {
         Some(first) if first.role == "user" => {
             let text = first.content.clone().unwrap_or_default();
-            let context = first.context().map(|text| format!("{text}\n\n")).unwrap_or_default();
+            let context = first
+                .context()
+                .map(|text| format!("{text}\n\n"))
+                .unwrap_or_default();
             first.set_context(None);
-            first.content = Some(format!("{carried}\n\n{context}# Message de l'utilisateur\n{text}"));
+            first.content = Some(format!(
+                "{carried}\n\n{context}# Message de l'utilisateur\n{text}"
+            ));
         }
         _ => messages.insert(0, Message::user(carried)),
     }
@@ -247,7 +295,12 @@ pub(crate) fn fair_share(lengths: &[usize], max: usize) -> usize {
 fn transcript(summary: Option<&str>, messages: &[Message], max: usize) -> String {
     let lengths: Vec<usize> = messages
         .iter()
-        .map(|message| message.content.as_deref().map_or(0, |text| text.chars().count()))
+        .map(|message| {
+            message
+                .content
+                .as_deref()
+                .map_or(0, |text| text.chars().count())
+        })
         .collect();
     let share = fair_share(&lengths, max);
     let mut out = String::new();
@@ -300,15 +353,26 @@ fn forget_stale_summary(session: &mut Session) {
 
 /// The service has forgotten the conversation since its last answer.
 fn is_cold(session: &Session, cfg: &Config) -> bool {
-    let last = session.messages.iter().rev().find(|message| message.role == "assistant");
-    cfg.cache_life()
-        .zip(last)
-        .is_some_and(|(life, last)| crate::sessions::now_ms() - last.created_at > life)
+    let last = session
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == "assistant");
+    cfg.cache_life().zip(last).is_some_and(|(life, last)| {
+        let read = last.created_at.max(session.warmed_at.unwrap_or(0));
+        crate::sessions::now_ms() - read > life
+    })
 }
 
 /// Shortens the old calls and results when it frees `enough` tokens: what they held
 /// stays one read away, where a summary would lose it. True when something changed.
-fn shorten(session: &mut Session, folder: &Path, room: usize, enough: usize, preserve: bool) -> bool {
+fn shorten(
+    session: &mut Session,
+    folder: &Path,
+    room: usize,
+    enough: usize,
+    preserve: bool,
+) -> bool {
     let from = session.shortened_through.max(session.summary_through);
     let keep = WHOLE_RESULTS.min(room * KEEP_RATIO / 100);
     let end = split_point(&session.messages, from, keep, preserve);
@@ -317,23 +381,35 @@ fn shorten(session: &mut Session, folder: &Path, room: usize, enough: usize, pre
     }
     // All of them, not only the new ones: a file changed since makes a read
     // already shortened go too.
-    let (now, then) = (cuts(session, session.shortened_through, folder), cuts(session, end, folder));
+    let (now, then) = (
+        cuts(session, session.shortened_through, folder),
+        cuts(session, end, folder),
+    );
     let size = |message: &Message| crate::sessions::message_tokens(message, preserve);
     let freed: usize = then
         .iter()
         .map(|(index, cut)| {
-            let sent = now.get(index).filter(|cut| cut.holds()).map_or(&session.messages[*index], |cut| &cut.message);
+            let sent = now
+                .get(index)
+                .filter(|cut| cut.holds())
+                .map_or(&session.messages[*index], |cut| &cut.message);
             size(sent).saturating_sub(size(&cut.message))
         })
         .sum();
     if freed < enough.max(1) {
         return false;
     }
-    let missing = then.values().filter(|cut| !cut.holds()).filter_map(|cut| cut.copy.as_ref());
-    let saved = std::fs::create_dir_all(folder)
-        .and_then(|()| missing.into_iter().try_for_each(|(path, text)| std::fs::write(path, text)));
+    let missing = then
+        .values()
+        .filter(|cut| !cut.holds())
+        .filter_map(|cut| cut.copy.as_ref());
+    let saved = std::fs::create_dir_all(folder).and_then(|()| {
+        missing
+            .into_iter()
+            .try_for_each(|(path, text)| std::fs::write(path, text))
+    });
     if let Err(error) = saved {
-        eprintln!("agion: anciens messages gardés entiers, copie impossible : {error}");
+        crate::note!("anciens messages gardés entiers, copie impossible : {error}");
         return false;
     }
     session.shortened_through = end;
@@ -385,7 +461,10 @@ pub async fn compact_with(
     let size = |session: &Session| {
         let recent = &session.messages[session.summary_through..];
         carried(session, limit).map_or(0, |text| estimate_text_tokens(&text))
-            + recent.iter().map(|message| crate::sessions::message_tokens(message, preserve)).sum::<usize>()
+            + recent
+                .iter()
+                .map(|message| crate::sessions::message_tokens(message, preserve))
+                .sum::<usize>()
     };
     let before = size(session);
     let from = session.summary_through;
@@ -394,17 +473,33 @@ pub async fn compact_with(
     let end = session
         .messages
         .iter()
-        .rposition(|message| message.role != "assistant" || message.tool_calls.iter().flatten().next().is_some())
+        .rposition(|message| {
+            message.role != "assistant" || message.tool_calls.iter().flatten().next().is_some()
+        })
         .map_or(0, |index| index + 1);
     let keep = COMPACT_KEEP.min(limit * KEEP_RATIO / 100);
     let split = split_point(&session.messages[..end], from, keep, preserve);
     if split <= from {
-        return Ok(Compacted { summarized_messages: 0, before, after: before });
+        return Ok(Compacted {
+            summarized_messages: 0,
+            before,
+            after: before,
+        });
     }
     let previous = session.compacted_summary.as_deref();
     let messages = &session.messages[from..split];
     let summary = match writer.filter(|_| !cfg.agent.compact_without_model) {
-        Some(writer) => match summarize_apart(writer, previous, messages, &cfg.agent.reasoning_effort, limit, cancel, focus).await {
+        Some(writer) => match summarize_apart(
+            writer,
+            previous,
+            messages,
+            &cfg.agent.reasoning_effort,
+            limit,
+            cancel,
+            focus,
+        )
+        .await
+        {
             // It answered, without a usable summary.
             Err(LlmError::Parse(_)) => digest(session, split, limit, focus),
             outcome => outcome?,
@@ -413,7 +508,11 @@ pub async fn compact_with(
     };
     session.compacted_summary = Some(summary);
     session.summary_through = split;
-    Ok(Compacted { summarized_messages: split - from, before, after: size(session) })
+    Ok(Compacted {
+        summarized_messages: split - from,
+        before,
+        after: size(session),
+    })
 }
 
 // Each argument is a distinct input of one compaction pass; a struct would only wrap them.
@@ -438,11 +537,17 @@ pub async fn prepare(
     let preserve = cfg.preserve_reasoning();
     // What the model reads of the conversation: a `/skill` command is expanded.
     let recent = |session: &Session| -> Vec<Message> {
-        let mut old = results.map(|folder| cuts(session, session.shortened_through, folder)).unwrap_or_default();
+        let mut old = results
+            .map(|folder| cuts(session, session.shortened_through, folder))
+            .unwrap_or_default();
         (session.summary_through..session.messages.len())
             .map(|index| match old.remove(&index).filter(|cut| cut.holds()) {
                 Some(cut) => cut.message,
-                None => crate::skills::expand_message(&session.messages[index], data_dir, &cfg.agent.enabled_skills),
+                None => crate::skills::expand_message(
+                    &session.messages[index],
+                    data_dir,
+                    &cfg.agent.enabled_skills,
+                ),
             })
             .collect()
     };
@@ -462,7 +567,9 @@ pub async fn prepare(
     let allowed = (budget as f64 / ratio) as usize;
     // Images are joined after the checks below: keep room for them in the text budget.
     let text_budget = |session: &Session| match images {
-        Some(_) => allowed.saturating_sub(image_reserve(&session.messages[session.summary_through..])),
+        Some(_) => {
+            allowed.saturating_sub(image_reserve(&session.messages[session.summary_through..]))
+        }
         None => allowed,
     };
     let fixed = estimate_text_tokens(system)
@@ -476,7 +583,11 @@ pub async fn prepare(
     let limit = text_budget(session);
     let room = limit.saturating_sub(fixed);
     let full = fixed + room * COMPACT_RATIO / 100;
-    let mut enough = if is_cold(session, cfg) { SHORTEN_COLD_AT } else { SHORTEN_AT };
+    let mut enough = if is_cold(session, cfg) {
+        SHORTEN_COLD_AT
+    } else {
+        SHORTEN_AT
+    };
     if tokens > full {
         enough = enough.min(room * 15 / 100);
     }
@@ -531,9 +642,17 @@ pub async fn prepare(
         if trimmed.dropped > 0 {
             dropped = trimmed.dropped;
             // The turn that gave the date and the folder may be gone.
-            if trimmed.messages.iter().all(|message| message.context().is_none()) {
+            if trimmed
+                .messages
+                .iter()
+                .all(|message| message.context().is_none())
+            {
                 let known = session.messages.iter().rev().find_map(Message::context);
-                if let Some(first) = trimmed.messages.iter_mut().find(|message| message.role == "user") {
+                if let Some(first) = trimmed
+                    .messages
+                    .iter_mut()
+                    .find(|message| message.role == "user")
+                {
                     first.set_context(known);
                 }
             }
@@ -591,18 +710,37 @@ async fn summarize(
     if let Some(current) = request.current {
         let mut asked = current.to_vec();
         add_note(&mut asked, &format!("{SUMMARY_NOW} {SUMMARY_RULES}"));
-        match ask_summary(client, &asked, request.tools, request.effort, request.limit, cancel).await {
+        match ask_summary(
+            client,
+            &asked,
+            request.tools,
+            request.effort,
+            request.limit,
+            cancel,
+        )
+        .await
+        {
             Ok(answer) => return Some(checked(answer, messages, request.limit)),
             Err(LlmError::Cancelled) => return None,
             // It called a tool, or only thought: asked apart, without tools.
-            Err(error) => eprintln!("agion: résumé à la suite impossible : {error}"),
+            Err(error) => crate::note!("résumé à la suite impossible : {error}"),
         }
     }
-    match summarize_apart(Writer::Client(client), previous, messages, request.effort, request.limit, cancel, None).await {
+    match summarize_apart(
+        Writer::Client(client),
+        previous,
+        messages,
+        request.effort,
+        request.limit,
+        cancel,
+        None,
+    )
+    .await
+    {
         Ok(summary) => Some(summary),
         Err(LlmError::Cancelled) => None,
         Err(error) => {
-            eprintln!("agion: résumé impossible : {error}");
+            crate::note!("résumé impossible : {error}");
             Some(digest(session, through, request.limit, None))
         }
     }
@@ -623,12 +761,15 @@ async fn summarize_apart(
     let input = cut_middle(&transcript(previous, messages, room * 3 / 4), room);
     let mut rules = format!("Tu compactes une conversation d'agent. {SUMMARY_RULES}");
     if let Some(focus) = focus.map(str::trim).filter(|focus| !focus.is_empty()) {
-        rules.push_str(&format!("\n\nCe que l'agent demande de garder en priorité : {focus}"));
+        rules.push_str(&format!(
+            "\n\nCe que l'agent demande de garder en priorité : {focus}"
+        ));
     }
     let client = match writer {
         Writer::Client(client) => client,
         Writer::Program(profile) => {
-            let answer = crate::agent::claude_code::ask_apart(profile, &rules, &input, cancel).await?;
+            let answer =
+                crate::agent::claude_code::ask_apart(profile, &rules, &input, cancel).await?;
             return Ok(checked((answer, false), messages, limit));
         }
     };
@@ -709,8 +850,19 @@ pub fn add_note(messages: &mut Vec<Value>, note: &str) {
 fn image_reserve(messages: &[Message]) -> usize {
     let viewed = messages
         .iter()
-        .filter(|message| message.role == "tool" && message.name.as_deref().is_some_and(crate::tools::image::shows))
-        .filter(|message| message.content.as_deref().is_some_and(|content| content.contains("\"image_id\"")))
+        .filter(|message| {
+            message.role == "tool"
+                && message
+                    .name
+                    .as_deref()
+                    .is_some_and(crate::tools::image::shows)
+        })
+        .filter(|message| {
+            message
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains("\"image_id\""))
+        })
         .count();
     viewed.min(crate::tools::image::KEEP_IMAGES) * crate::tools::image::IMAGE_TOKENS
 }

@@ -24,6 +24,7 @@ function setup(change: Partial<Parameters<typeof paletteActions>[0]> = {}) {
     openWorkspace: vi.fn(),
     toggleTerminal: vi.fn(),
     toggleSidebar: vi.fn(),
+    showShortcuts: vi.fn(),
     setPanel: vi.fn(),
     setSettingsTab: vi.fn(),
     openServer: vi.fn(),

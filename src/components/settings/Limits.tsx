@@ -1,6 +1,6 @@
 import { type ReactNode } from "react";
 import type { ApiProfile, Config } from "../../lib/types";
-import { NumberField, Segmented, Toggle } from "./fields";
+import { Field, NumberField, Segmented, Toggle } from "./fields";
 
 /** Steps of a local profile left at 0, as LOCAL_STEPS in config.rs. */
 const LOCAL_STEPS = 100;
@@ -13,7 +13,7 @@ function remoteAutoTokens(window: number): number {
   );
 }
 
-/** Limits of an API model. Left empty, they follow the Agent tab. */
+/** Limits of an API model. Left empty, they follow the page of the answers. */
 export function RemoteLimits({
   profile,
   agent,
@@ -33,72 +33,73 @@ export function RemoteLimits({
       ? `${agent.max_tokens} tokens`
       : `automatique, ${remoteAutoTokens(profile.context_window)} tokens`;
   return (
-    <div className="field field--wide" role="group" aria-label={`Limites de ${whose}`}>
-      <span className="field__label">Limites de {whose}</span>
+    <div className="subgroup" role="group" aria-label={`Limites de ${whose}`}>
+      <h4>Limites de {whose}</h4>
       <span className="hint">
         Tant que tu ne les changes pas, elles suivent la page Réponses et limites.
       </span>
-      <div className="grid">
-        <div className="field">
-          <NumberField
-            label="Étapes par message"
-            hint={
-              ownSteps
-                ? `Propre à ${whose}. Page « Réponses et limites » : ${agent.max_steps}.`
-                : "Allers-retours entre le model et ses tools. Un site ou une refonte en demande des dizaines."
-            }
-            value={profile.max_steps || agent.max_steps}
-            min={1}
-            max={500}
-            onChange={(max_steps) => onChange({ max_steps })}
+      <NumberField
+        label="Étapes par message"
+        hint={
+          ownSteps ? (
+            <>
+              {`Propre à ${whose}. Page « Réponses et limites » : ${agent.max_steps}.`}{" "}
+              <button type="button" className="link" onClick={() => onChange({ max_steps: 0 })}>
+                Suivre Réponses et limites
+              </button>
+            </>
+          ) : (
+            "Allers-retours entre le model et ses tools. Un site ou une refonte en demande des dizaines."
+          )
+        }
+        value={profile.max_steps || agent.max_steps}
+        min={1}
+        max={500}
+        onChange={(max_steps) => onChange({ max_steps })}
+      />
+      {(expert || ownTokens) && (
+        <Field
+          group
+          label="Longueur d'une réponse"
+          hint={
+            ownTokens
+              ? undefined
+              : `Comme dans Réponses et limites : ${followed}, thinking compris.`
+          }
+        >
+          <Segmented
+            label={`Longueur d'une réponse de ${whose}`}
+            value={ownTokens ? "fixed" : "agent"}
+            options={[
+              { id: "agent", label: "Réponses et limites" },
+              { id: "fixed", label: "Fixe" },
+            ]}
+            onChange={(mode) => {
+              if (mode === "agent") onChange({ max_tokens: 0 });
+              else if (!ownTokens)
+                onChange({ max_tokens: remoteAutoTokens(profile.context_window) });
+            }}
           />
-          {ownSteps && (
-            <button type="button" className="link" onClick={() => onChange({ max_steps: 0 })}>
-              Suivre Réponses et limites
-            </button>
-          )}
-        </div>
-        {(expert || ownTokens) && (
-          <div className="field">
-            <span className="field__label">Longueur d'une réponse</span>
-            <Segmented
-              label={`Longueur d'une réponse de ${whose}`}
-              value={ownTokens ? "fixed" : "agent"}
-              options={[
-                { id: "agent", label: "Onglet Agent" },
-                { id: "fixed", label: "Fixe" },
-              ]}
-              onChange={(mode) => {
-                if (mode === "agent") onChange({ max_tokens: 0 });
-                else if (!ownTokens)
-                  onChange({ max_tokens: remoteAutoTokens(profile.context_window) });
-              }}
+          {ownTokens && (
+            <input
+              type="number"
+              aria-label={`Longueur d'une réponse de ${whose} en tokens`}
+              value={profile.max_tokens}
+              min={64}
+              max={128_000}
+              step={256}
+              onChange={(event) => onChange({ max_tokens: Number(event.target.value) })}
             />
-            {ownTokens ? (
-              <input
-                type="number"
-                aria-label={`Longueur d'une réponse de ${whose} en tokens`}
-                value={profile.max_tokens}
-                min={64}
-                max={128_000}
-                step={256}
-                onChange={(event) => onChange({ max_tokens: Number(event.target.value) })}
-              />
-            ) : (
-              <span className="hint">
-                Comme dans Réponses et limites : {followed}, thinking compris.
-              </span>
-            )}
-          </div>
-        )}
-      </div>
+          )}
+        </Field>
+      )}
     </div>
   );
 }
 
 type Limits = { max_steps: number; context: number; max_tokens: number };
 
-/** Limits of a model on this computer: they replace the Agent tab's for it. */
+/** Limits of a model on this computer: they replace the general ones for it. */
 export function LimitsFields({
   value,
   onChange,
@@ -114,64 +115,66 @@ export function LimitsFields({
 }) {
   const auto = value.max_tokens === 0;
   return (
-    <div className="field field--wide" role="group" aria-label="Limites du model local">
-      <span className="field__label">Limites du model local</span>
+    <div className="subgroup" role="group" aria-label="Limites du model local">
+      <h4>Limites du model local</h4>
       <span className="hint">
         Ce model tourne sur cet ordinateur. Ces réglages remplacent ceux de Réponses et limites pour
         lui seul.
       </span>
-      <div className="grid">
-        <NumberField
-          label="Étapes par message"
-          hint="Allers-retours entre le model et ses tools. Un site ou une refonte en demande des dizaines : un fichier par étape."
-          value={value.max_steps || LOCAL_STEPS}
-          min={1}
-          max={500}
-          onChange={(max_steps) => onChange({ max_steps })}
+      <NumberField
+        label="Étapes par message"
+        hint="Allers-retours entre le model et ses tools. Un site ou une refonte en demande des dizaines : un fichier par étape."
+        value={value.max_steps || LOCAL_STEPS}
+        min={1}
+        max={500}
+        onChange={(max_steps) => onChange({ max_steps })}
+      />
+      <NumberField
+        label="Context window"
+        hint={
+          <>
+            {contextHint} {contextAction}
+          </>
+        }
+        value={value.context}
+        min={2048}
+        max={2_000_000}
+        step={1024}
+        onChange={(context) => onChange({ context })}
+      />
+      <Field
+        group
+        label="Longueur d'une réponse"
+        hint={
+          auto
+            ? `Un quart du context (${Math.floor(value.context / 4)} tokens), thinking compris.`
+            : undefined
+        }
+      >
+        <Segmented
+          label="Longueur d'une réponse du model local"
+          value={auto ? "auto" : "fixed"}
+          options={[
+            { id: "auto", label: "Automatique" },
+            { id: "fixed", label: "Fixe" },
+          ]}
+          onChange={(mode) => {
+            if (mode === "auto") onChange({ max_tokens: 0 });
+            else if (auto) onChange({ max_tokens: Math.min(32_768, value.context / 4) });
+          }}
         />
-        <div className="field">
-          <NumberField
-            label="Context window"
-            hint={contextHint}
-            value={value.context}
-            min={2048}
-            max={2_000_000}
-            step={1024}
-            onChange={(context) => onChange({ context })}
+        {!auto && (
+          <input
+            type="number"
+            aria-label="Longueur d'une réponse du model local en tokens"
+            value={value.max_tokens}
+            min={64}
+            max={Math.floor(value.context / 4)}
+            step={256}
+            onChange={(event) => onChange({ max_tokens: Number(event.target.value) })}
           />
-          {contextAction}
-        </div>
-        <div className="field">
-          <span className="field__label">Longueur d'une réponse</span>
-          <Segmented
-            label="Longueur d'une réponse du model local"
-            value={auto ? "auto" : "fixed"}
-            options={[
-              { id: "auto", label: "Automatique" },
-              { id: "fixed", label: "Fixe" },
-            ]}
-            onChange={(mode) => {
-              if (mode === "auto") onChange({ max_tokens: 0 });
-              else if (auto) onChange({ max_tokens: Math.min(32_768, value.context / 4) });
-            }}
-          />
-          {auto ? (
-            <span className="hint">
-              Un quart du context ({Math.floor(value.context / 4)} tokens), thinking compris.
-            </span>
-          ) : (
-            <input
-              type="number"
-              aria-label="Longueur d'une réponse du model local en tokens"
-              value={value.max_tokens}
-              min={64}
-              max={Math.floor(value.context / 4)}
-              step={256}
-              onChange={(event) => onChange({ max_tokens: Number(event.target.value) })}
-            />
-          )}
-        </div>
-      </div>
+        )}
+      </Field>
       {children}
     </div>
   );

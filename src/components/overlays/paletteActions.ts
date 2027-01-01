@@ -25,6 +25,7 @@ interface Options {
   openWorkspace: () => void;
   toggleTerminal: () => void;
   toggleSidebar: () => void;
+  showShortcuts: () => void;
   setPanel: (panel: SidePanelKind) => void;
   setSettingsTab: (tab: SettingsTab) => void;
   openServer: () => void;
@@ -51,6 +52,7 @@ export function paletteActions({
   openWorkspace,
   toggleTerminal,
   toggleSidebar,
+  showShortcuts,
   setPanel,
   setSettingsTab,
   openServer,
@@ -186,6 +188,13 @@ export function paletteActions({
       hint: shortcut("B"),
       run: () => toggleSidebar(),
     },
+    {
+      id: "shortcuts",
+      group: "Affichage",
+      label: "Voir les raccourcis clavier",
+      hint: shortcut("/"),
+      run: () => showShortcuts(),
+    },
     ...(["system", "light", "dark"] as const).map((theme) => ({
       id: `theme-${theme}`,
       group: "Affichage",
@@ -199,6 +208,12 @@ export function paletteActions({
       label: "Ouvrir les réglages",
       hint: shortcut(","),
       run: () => setSettingsTab("models"),
+    },
+    {
+      id: "usage",
+      group: "Réglages",
+      label: "Voir le bilan d'usage",
+      run: () => setSettingsTab("usage"),
     },
     {
       id: "tools",

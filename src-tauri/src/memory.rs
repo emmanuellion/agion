@@ -182,11 +182,18 @@ pub fn recall(
             Some((entry, std::fs::read_to_string(path).ok()?))
         })
         .collect();
-    let texts: Vec<String> = found.iter().map(|(entry, content)| format!("{}\n{content}", entry.name)).collect();
+    let texts: Vec<String> = found
+        .iter()
+        .map(|(entry, content)| format!("{}\n{content}", entry.name))
+        .collect();
     // The exact phrase first, then the memories that share words with it.
     let exact = |index: &usize| texts[*index].to_lowercase().contains(&needle);
     let mut order: Vec<usize> = (0..texts.len()).filter(exact).collect();
-    order.extend(crate::tools::project::rank(query, &texts).into_iter().filter(|index| !exact(index)));
+    order.extend(
+        crate::tools::project::rank(query, &texts)
+            .into_iter()
+            .filter(|index| !exact(index)),
+    );
     order.truncate(limit);
 
     let mut results = Vec::new();
@@ -198,7 +205,12 @@ pub fn recall(
             let lower = content.to_lowercase();
             let position = lower
                 .find(&needle)
-                .or_else(|| needle.split_whitespace().filter(|word| word.chars().count() > 3).find_map(|word| lower.find(word)))
+                .or_else(|| {
+                    needle
+                        .split_whitespace()
+                        .filter(|word| word.chars().count() > 3)
+                        .find_map(|word| lower.find(word))
+                })
                 .unwrap_or(0);
             let start = char_index_of_lower(content, position).saturating_sub(250);
             content.chars().skip(start).take(900).collect::<String>()
@@ -212,6 +224,37 @@ pub fn recall(
         }));
     }
     Ok(results)
+}
+
+/// Lower case without accents, to search « resume » and find « résumé ».
+pub(crate) fn fold(text: &str) -> String {
+    fold_with_places(text).0
+}
+
+/// `fold`, with the char of `text` that each char of the result comes from.
+pub(crate) fn fold_with_places(text: &str) -> (String, Vec<usize>) {
+    let mut folded = String::with_capacity(text.len());
+    let mut places = Vec::with_capacity(text.len());
+    for (place, c) in text.chars().enumerate() {
+        for c in c.to_lowercase() {
+            let c = match c {
+                // An accent written apart from its letter, as macOS names files.
+                '\u{300}'..='\u{36f}' => continue,
+                'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+                'ç' => 'c',
+                'è' | 'é' | 'ê' | 'ë' => 'e',
+                'ì' | 'í' | 'î' | 'ï' => 'i',
+                'ñ' => 'n',
+                'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
+                'ù' | 'ú' | 'û' | 'ü' => 'u',
+                'ý' | 'ÿ' => 'y',
+                other => other,
+            };
+            folded.push(c);
+            places.push(place);
+        }
+    }
+    (folded, places)
 }
 
 /// Char index in `text` of the byte `offset` of `text.to_lowercase()`, whose
@@ -263,13 +306,34 @@ mod tests {
     #[test]
     fn recall_finds_words_out_of_order() {
         let dir = tempfile::tempdir().unwrap();
-        remember(dir.path(), "style-rapports", "Les rapports sont en français, format Word.").unwrap();
-        remember(dir.path(), "serveur", "Le serveur de test est sur le port 8080.").unwrap();
-        for query in ["langue des rapports", "rapports Word", "format rapport", "style-rapports"] {
+        remember(
+            dir.path(),
+            "style-rapports",
+            "Les rapports sont en français, format Word.",
+        )
+        .unwrap();
+        remember(
+            dir.path(),
+            "serveur",
+            "Le serveur de test est sur le port 8080.",
+        )
+        .unwrap();
+        for query in [
+            "langue des rapports",
+            "rapports Word",
+            "format rapport",
+            "style-rapports",
+        ] {
             let found = recall(dir.path(), query, 5).unwrap();
-            assert_eq!(found.iter().map(|m| &m["name"]).collect::<Vec<_>>(), ["style-rapports"], "{query}");
+            assert_eq!(
+                found.iter().map(|m| &m["name"]).collect::<Vec<_>>(),
+                ["style-rapports"],
+                "{query}"
+            );
         }
-        assert!(recall(dir.path(), "vacances de Noël", 5).unwrap().is_empty());
+        assert!(recall(dir.path(), "vacances de Noël", 5)
+            .unwrap()
+            .is_empty());
         assert_eq!(recall(dir.path(), "", 5).unwrap().len(), 2);
     }
 
@@ -279,7 +343,9 @@ mod tests {
         for (name, letter) in [("e", "é"), ("i", "İ")] {
             remember(dir.path(), name, &format!("{}cible", letter.repeat(400))).unwrap();
             let found = recall(dir.path(), "CIBLE", 5).unwrap();
-            let snippet = found.iter().find(|m| m["name"] == name).unwrap()["snippet"].as_str().unwrap();
+            let snippet = found.iter().find(|m| m["name"] == name).unwrap()["snippet"]
+                .as_str()
+                .unwrap();
             assert!(snippet.ends_with("cible"), "{name}");
             assert_eq!(snippet.chars().count(), 255, "{name}");
         }

@@ -43,8 +43,8 @@ test("the title is renamed with Enter, and Escape leaves it", () => {
 test("the panels and the terminal open and close from the bar", () => {
   const { onPanel, onTerminal } = show({ panel: "files" });
   click("Fichiers du workspace");
-  click("Pull requests");
-  expect(onPanel.mock.calls).toEqual([[null], ["pulls"]]);
+  click("Activité de la conversation");
+  expect(onPanel.mock.calls).toEqual([[null], ["activity"]]);
   click("Terminal");
   expect(onTerminal).toHaveBeenCalledOnce();
 });
@@ -59,9 +59,8 @@ test("the folder menu holds the other folders and the git copy", () => {
   expect(onWorkspaceChange).toHaveBeenCalledWith("/projets/boutique");
 });
 
-test("a free talk has neither folder nor pull requests", () => {
+test("a free talk has no folder", () => {
   show({ chat: true });
   expect(screen.getByText("Discussion")).toBeTruthy();
   expect(screen.queryByTitle("Dossier de travail")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Pull requests" })).toBeNull();
 });

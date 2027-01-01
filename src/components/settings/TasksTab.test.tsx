@@ -12,16 +12,42 @@ vi.mock("../../lib/api", () => ({
   errorMessage: String,
 }));
 
+const openSettings = vi.fn();
+
+/** Opens a menu of the task by its title, and picks in it. */
+const choose = (menu: string, item: RegExp) => {
+  fireEvent.click(screen.getByTitle(menu));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: item }));
+};
+
 /** The tasks as the tab last left them. */
 let tasks: ScheduledTask[] = [];
 
 function Harness({ initial, projects = [] }: { initial: ScheduledTask[]; projects?: string[] }) {
   const [draft, setDraft] = useState({
     scheduled_tasks: initial,
+    agent: { reasoning_effort: "high", approval_mode: "auto_safe" },
+    model_path: null,
+    model: {
+      provider: "api",
+      active_profile: "grand",
+      profiles: [
+        { id: "grand", name: "Grand", model: "grand-1", base_url: "https://a.example" },
+        { id: "petit", name: "Petit", model: "petit-1", base_url: "https://b.example" },
+      ],
+    },
     projects: projects.map((name) => ({ name, instructions: "", workspace: "" })),
-  } as Config);
+  } as unknown as Config);
   tasks = draft.scheduled_tasks;
-  return <TasksTab draft={draft} update={setDraft} expert={false} />;
+  return (
+    <TasksTab
+      draft={draft}
+      update={setDraft}
+      expert={false}
+      apiModels={{}}
+      onOpenSettings={openSettings}
+    />
+  );
 }
 
 const VEILLE: ScheduledTask = { ...newTask(), id: "veille", name: "Veille", prompt: "Résume." };
@@ -58,36 +84,68 @@ test("a task is added, written, and given its days", () => {
   expect(screen.getByRole("button", { name: "Sam" }).getAttribute("aria-pressed")).toBe("false");
 });
 
+test("a task picks its model and its effort in the menus of the chat", () => {
+  render(<Harness initial={[VEILLE]} />);
+  const model = screen.getByTitle("Model");
+  expect(model.textContent).toBe("grand-1comme mes réglages");
+  expect(screen.getByTitle("Effort").textContent).toBe("High");
+
+  choose("Model", /petit-1/);
+  expect(tasks[0].choice).toMatchObject({ profile: "petit", model: "petit-1", effort: "high" });
+  expect(model.textContent).toBe("petit-1");
+  choose("Effort", /Low/);
+  expect(tasks[0].choice).toMatchObject({ model: "petit-1", effort: "low" });
+
+  choose("Model", /Comme mes réglages/);
+  expect(tasks[0].choice).toBeNull();
+  // Only one entry is the one in use: the settings, not the model they name.
+  fireEvent.click(model);
+  expect(screen.getAllByRole("menuitemradio", { checked: true })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: /Connecter une API/ }));
+  expect(openSettings).toHaveBeenCalledWith("models");
+});
+
+test("an effort picked alone keeps the model of the settings for the task", () => {
+  render(<Harness initial={[VEILLE]} />);
+  choose("Effort", /Low/);
+  expect(tasks[0].choice).toMatchObject({ profile: "grand", model: "grand-1", effort: "low" });
+});
+
+test("a task whose connection was removed says so", () => {
+  const choice = { profile: "parti", model: "vieux-1", effort: "high" } as ScheduledTask["choice"];
+  render(<Harness initial={[{ ...VEILLE, choice }]} />);
+  expect(screen.getByRole("note").textContent).toContain("« vieux-1 »");
+});
+
 test("a task starts in the project picked for it, when there are projects", () => {
   const { unmount } = render(<Harness initial={[VEILLE]} />);
-  expect(screen.queryByLabelText("Projet de la tâche 1")).toBeNull();
+  expect(screen.queryByTitle("Projet")).toBeNull();
   unmount();
 
   render(<Harness initial={[VEILLE]} projects={["Veille", "Site perso"]} />);
-  const project = screen.getByLabelText("Projet de la tâche 1") as HTMLSelectElement;
-  expect(project.value).toBe("");
-  fireEvent.change(project, { target: { value: "Site perso" } });
+  expect(screen.getByTitle("Projet").textContent).toBe("Aucun projet");
+  choose("Projet", /Site perso/);
   expect(tasks[0].project).toBe("Site perso");
-  fireEvent.change(project, { target: { value: "" } });
+  choose("Projet", /Aucun projet/);
   expect(tasks[0].project).toBe("");
 });
 
 test("a task follows the approval of the settings unless it is given its own", () => {
   render(<Harness initial={[VEILLE]} />);
-  const approval = screen.getByLabelText("Validation de la tâche 1") as HTMLSelectElement;
-  expect(approval.value).toBe("");
+  const menu = "Validation des actions";
+  expect(screen.getByTitle(menu).textContent).toBe("Valider les modifscomme mes réglages");
   expect(tasks[0].approval).toBeNull();
   expect(screen.queryByRole("note")).toBeNull();
 
   // Acting alone is said in the form, before the task is saved.
-  fireEvent.change(approval, { target: { value: "auto_all" } });
+  choose(menu, /Sans validation/);
   expect(tasks[0].approval).toBe("auto_all");
   expect(screen.getByRole("note").textContent).toContain("agira seule");
 
-  fireEvent.change(approval, { target: { value: "auto_safe" } });
+  choose(menu, /Valider les modifications/);
   expect(tasks[0].approval).toBe("auto_safe");
   expect(screen.queryByRole("note")).toBeNull();
-  fireEvent.change(approval, { target: { value: "" } });
+  choose(menu, /Comme mes réglages/);
   expect(tasks[0].approval).toBeNull();
 });
 

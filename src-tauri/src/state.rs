@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager};
+use crate::AppHandle;
+use tauri::Manager;
 use tokio::sync::{oneshot, Mutex, RwLock};
 
 use crate::config::{self, Config};
@@ -27,6 +28,9 @@ pub struct AppPaths {
 
 impl AppPaths {
     pub fn from_app(app: &AppHandle) -> Self {
+        #[cfg(feature = "server")]
+        let data_dir = crate::remote::data_dir();
+        #[cfg(not(feature = "server"))]
         let data_dir = app.path().app_data_dir().unwrap_or_else(|_| {
             dirs::data_dir()
                 .or_else(dirs::home_dir)
@@ -125,7 +129,8 @@ impl AppState {
     pub fn new(app: &AppHandle) -> Self {
         let paths = AppPaths::from_app(app);
         let _ = paths.ensure();
-        crate::vault::open();
+        crate::journal::open(&paths.logs_dir);
+        crate::vault::open(&paths.data_dir);
         crate::mcp_oauth::init(&paths.data_dir);
         paths.remove_old_files();
 
@@ -136,10 +141,7 @@ impl AppState {
         // A distribution zip keeps the .gguf next to the installer. Import it
         // (hard link when possible) so the app is self-contained after first run.
         if let Some(imported) = config::auto_import_model(&paths.models_dir, &mut cfg) {
-            eprintln!(
-                "agion: modèle importé automatiquement : {}",
-                imported.display()
-            );
+            crate::note!("modèle importé automatiquement : {}", imported.display());
         }
         if !cfg.agent.workspace.trim().is_empty() {
             let workspace = config::expand_tilde(&cfg.agent.workspace);
@@ -147,9 +149,9 @@ impl AppState {
             cfg.agent.workspace = workspace.to_string_lossy().to_string();
         }
         if !safe_to_save {
-            eprintln!("agion: configuration illisible, réglages par défaut sans écraser le fichier");
+            crate::note!("configuration illisible, réglages par défaut sans écraser le fichier");
         } else if let Err(error) = config::save(&paths.settings_file, &cfg) {
-            eprintln!("agion: impossible d'enregistrer la configuration : {error}");
+            crate::note!("impossible d'enregistrer la configuration : {error}");
         }
 
         let loaded = sessions::load_all_sync(&paths.sessions_dir);
@@ -158,8 +160,10 @@ impl AppState {
             // Written before each conversation kept its own model.
             if session.choice.is_none() && !session.messages.is_empty() {
                 session.settle_model(&cfg);
-                if let Err(error) = tauri::async_runtime::block_on(sessions::save(&paths.sessions_dir, &session)) {
-                    eprintln!("agion: conversation {} non enregistrée : {error}", session.id);
+                if let Err(error) =
+                    tauri::async_runtime::block_on(sessions::save(&paths.sessions_dir, &session))
+                {
+                    crate::note!("conversation {} non enregistrée : {error}", session.id);
                 }
             }
             map.insert(session.id.clone(), session);
@@ -205,11 +209,11 @@ impl AppState {
             .map_err(|e| format!("impossible d'enregistrer la configuration : {e}"))?;
         *self.config.write().await = cfg.clone();
         crate::phone::sync(cfg.phone.enabled);
-        // The dictation engine lives only while the setting is on.
+        // The dictation engine only runs while the setting is on.
         if cfg.ui.voice && !voice_was {
             let dir = self.paths.data_dir.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                crate::voice::start(&dir);
+                crate::voice::look(&dir);
             });
         } else if !cfg.ui.voice && voice_was {
             crate::voice::stop();
@@ -218,6 +222,10 @@ impl AppState {
     }
 
     pub async fn shutdown(&self) {
+        // An answer cut short leaves nothing to keep, and would be waited for.
+        if self.running.lock().await.is_empty() {
+            crate::kv::leave(self).await;
+        }
         self.server.lock().await.stop();
         crate::meaning::stop().await;
         crate::voice::stop();

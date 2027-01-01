@@ -4,7 +4,8 @@ import { useState } from "react";
 import { afterEach, expect, test } from "vitest";
 import { testConfig } from "../../lib/testConfig";
 import type { Config } from "../../lib/types";
-import { ReviewTab } from "./ReviewTab";
+import { choicesOf, choose } from "../../lib/testSelect";
+import { AgentTab } from "./AgentTab";
 
 afterEach(cleanup);
 
@@ -23,27 +24,29 @@ test("an option with its own model is off until one is picked, and off again wit
   function Host() {
     const [draft, setDraft] = useState(config);
     latest = draft;
-    return <ReviewTab draft={draft} update={setDraft} expert={false} apiModels={{}} />;
+    return <AgentTab draft={draft} update={setDraft} expert={false} apiModels={{}} />;
   }
   render(<Host />);
+  /** The list after the one of the effort. */
+  const picker = () => screen.getAllByRole("combobox")[1] as HTMLElement | undefined;
   const option = screen.getByRole<HTMLInputElement>("switch", { name: /Faire relire/ });
   expect(option.checked).toBe(false);
-  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(picker()).toBeUndefined();
 
   fireEvent.click(option);
   expect(latest.agent.reviewer).toBeNull();
   expect(screen.getByText(/sans lui, l'option reste désactivée/)).toBeTruthy();
 
-  fireEvent.change(screen.getByRole("combobox"), { target: { value: "p1 deepseek-flash" } });
+  choose(picker()!, choicesOf(picker()!)[1]);
   expect(latest.agent.reviewer).toMatchObject({ profile: "p1", model: "deepseek-flash" });
 
   fireEvent.click(option);
   expect(latest.agent.reviewer).toBeNull();
-  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(picker()).toBeUndefined();
 
-  // The proof is asked for from the start.
-  const proof = screen.getByRole<HTMLInputElement>("switch", { name: /Demander la preuve/ });
+  // The proof is asked for until turned off.
+  const proof = screen.getByRole<HTMLInputElement>("switch", { name: /Contrôler la réponse/ });
   expect(proof.checked).toBe(true);
   fireEvent.click(proof);
-  expect(latest.agent.prove_answers).toBe(false);
+  expect(latest.agent.check_claims).toBe(false);
 });

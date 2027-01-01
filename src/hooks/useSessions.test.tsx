@@ -34,15 +34,26 @@ test("an empty list at start creates a conversation and shows it", async () => {
   expect(result.current.sessions).toEqual([summary("new")]);
 });
 
-test("deleting the conversation on screen opens the first one left", async () => {
+test("deleting the conversation on screen opens the first one left, and can be undone", async () => {
   mocked.getSession.mockImplementation(async (id) => session(id));
-  const { result } = renderHook(() => useSessions(vi.fn(), undefined));
+  const toast = vi.fn();
+  const { result } = renderHook(() => useSessions(toast, undefined));
   await act(() => result.current.start([summary("a"), summary("b")]));
-  mocked.listSessions.mockResolvedValue([summary("b")]);
+  // Still on the disk, so still listed by the backend.
+  mocked.listSessions.mockResolvedValue([summary("a"), summary("b")]);
   await act(() => result.current.deleteSessions(["a"]));
-  expect(mocked.deleteSession).toHaveBeenCalledWith("a");
   expect(result.current.currentId).toBe("b");
   expect(result.current.sessions).toEqual([summary("b")]);
+  expect(mocked.deleteSession).not.toHaveBeenCalled();
+
+  await act(async () => toast.mock.lastCall![2].run());
+  expect(result.current.sessions).toEqual([summary("a"), summary("b")]);
+  expect(result.current.currentId).toBe("a");
+
+  // Not undone in time: the files go.
+  await act(() => result.current.deleteSessions(["a"]));
+  await act(async () => toast.mock.lastCall![2].onLapse());
+  expect(mocked.deleteSession).toHaveBeenCalledWith("a");
 });
 
 test("a new conversation keeps the folder of the one on screen, and failures become toasts", async () => {

@@ -1,5 +1,6 @@
 import { api, errorMessage } from "./api";
-import { MAC } from "./format";
+import { t } from "./i18n";
+import type { VoiceNeed } from "./voiceNeeds";
 
 export type DictationPhase = "idle" | "starting" | "recording" | "transcribing";
 
@@ -21,13 +22,15 @@ export interface DictationHandlers {
   /** The whole dictation, once the user stopped. */
   onFinal: (text: string) => void;
   onError: (message: string) => void;
+  /** Something to set up first, in the settings. */
+  onNeed: (need: VoiceNeed) => void;
   /** The node the waveform reads its levels from; null once recording ends. */
   onAnalyser: (analyser: AnalyserNode | null) => void;
 }
 
 const RATE = 16_000;
-/** 256 ms of audio per chunk. */
-const CHUNK = 4096;
+/** 64 ms of audio per chunk: what fills less than one when the user stops is lost. */
+const CHUNK = 1024;
 /** How often the live text is refreshed while the user speaks. */
 const LIVE_EVERY = 900;
 
@@ -47,6 +50,10 @@ export class Dictation {
   private pending: Float32Array[] = [];
   private timer: number | null = null;
   private sending = false;
+  /** The last live text: it stands in for a final one that is empty or failed. */
+  private live = "";
+  /** What the microphone gave, to explain a dictation without text. */
+  private heard = { microphone: "", samples: 0, peak: 0 };
   private phase: DictationPhase = "idle";
   /** Bumped by cancel: a start still waiting for the microphone gives up. */
   private run = 0;
@@ -73,12 +80,16 @@ export class Dictation {
       // Said before the user speaks for nothing. A status that fails says nothing.
       const engine = await api.voiceStatus().catch(() => null);
       if (this.run !== run) return;
-      if (engine?.size && engine.state === "missing") {
-        throw new Error("Télécharge d'abord le model de la dictée dans Réglages, « Voix ».");
+      if (engine?.state === "missing") {
+        this.setPhase("idle");
+        this.handlers.onNeed("model");
+        return;
       }
       if (engine?.state === "downloading") {
         throw new Error("Le model de la dictée se télécharge encore. Réessaie dans un moment.");
       }
+      // Loaded while the user speaks. A failure is told by the transcription.
+      void api.voiceStart().catch(() => {});
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error("Ce système ne donne pas accès au microphone.");
       }
@@ -121,13 +132,17 @@ export class Dictation {
       this.session = (Date.now() % 1_000_000_000) * 1000 + Math.floor(Math.random() * 1000);
       this.pending = [];
       this.sending = false;
+      this.live = "";
+      const microphone = stream.getAudioTracks()[0]?.label ?? "";
+      this.heard = { microphone, samples: 0, peak: 0 };
       this.handlers.onAnalyser(analyser);
       this.setPhase("recording");
       this.timer = window.setInterval(() => void this.send(false), LIVE_EVERY);
     } catch (cause) {
       this.release();
       this.setPhase("idle");
-      this.handlers.onError(describe(cause));
+      if (refused(cause)) this.handlers.onNeed("microphone");
+      else this.handlers.onError(describe(cause));
     }
   }
 
@@ -191,6 +206,9 @@ export class Dictation {
       audio.set(chunk, at);
       at += chunk.length;
     }
+    this.heard.samples += total;
+    this.heard.peak = audio.reduce((most, x) => Math.max(most, Math.abs(x)), this.heard.peak);
+    const run = this.run;
     this.sending = true;
     try {
       const result = await api.voiceTranscribe(
@@ -199,13 +217,38 @@ export class Dictation {
         this.language(),
         last,
       );
-      if (last) this.handlers.onFinal(result.text);
-      else this.handlers.onPartial(result.text);
+      if (this.run !== run) return;
+      const text = result.text.trim();
+      if (last) {
+        this.handlers.onFinal(text || this.live);
+        if (!text && !this.live) this.tellNothingHeard();
+      } else {
+        this.live = text || this.live;
+        this.handlers.onPartial(this.live);
+      }
     } catch (cause) {
-      if (last) this.handlers.onError(errorMessage(cause));
+      if (!last || this.run !== run) return;
+      if (this.live) this.handlers.onFinal(this.live);
+      this.handlers.onError(errorMessage(cause));
     } finally {
       this.sending = false;
     }
+  }
+
+  /** Says it, and leaves in the journal what tells a silent microphone from a deaf engine. */
+  private tellNothingHeard(): void {
+    const { microphone, samples, peak } = this.heard;
+    const name = microphone || t("inconnu");
+    this.handlers.onError(
+      t(
+        "Aucune parole entendue avec le micro « {0} ». Réessaie, ou choisis un autre micro dans les réglages de son de l'ordinateur.",
+        name,
+      ),
+    );
+    const seconds = (samples / RATE).toFixed(1);
+    void api
+      .logError(`dictée sans texte, ${seconds} s, niveau ${peak.toFixed(4)}, micro « ${name} »`)
+      .catch(() => {});
   }
 
   /** Stops the microphone and the audio graph; the chunks already received stay. */
@@ -232,13 +275,12 @@ export class Dictation {
   }
 }
 
+const refused = (cause: unknown) =>
+  cause instanceof DOMException &&
+  (cause.name === "NotAllowedError" || cause.name === "SecurityError");
+
 function describe(cause: unknown): string {
   if (cause instanceof DOMException) {
-    if (cause.name === "NotAllowedError" || cause.name === "SecurityError") {
-      return MAC
-        ? "Agion n'a pas accès au microphone. Autorise-le dans Réglages Système, Confidentialité et sécurité, Microphone, puis réessaie."
-        : "Agion n'a pas accès au microphone. Autorise-le dans les réglages de Windows, puis réessaie.";
-    }
     if (cause.name === "NotFoundError" || cause.name === "OverconstrainedError") {
       return "Aucun microphone trouvé sur cet ordinateur.";
     }

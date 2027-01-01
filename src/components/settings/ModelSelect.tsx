@@ -1,4 +1,5 @@
-import { choiceLabel, type ModelChoice, type ModelGroup } from "../../lib/models";
+import { fullLabel, type ModelChoice, type ModelGroup } from "../../lib/models";
+import { Select } from "../ui/Select";
 
 const keyOf = (item: { profile: string; model: string }) => `${item.profile} ${item.model}`;
 
@@ -17,24 +18,23 @@ export function ModelSelect({
 }) {
   const choices = groups.flatMap((group) => group.models);
   return (
-    <select
+    <Select
       value={value ? keyOf(value) : ""}
-      onChange={(event) => onChange(choices.find((item) => keyOf(item) === event.target.value))}
-    >
-      <option value="">{empty}</option>
-      {/* Its service may not answer right now: the choice stays visible. */}
-      {value && !choices.some((item) => keyOf(item) === keyOf(value)) && (
-        <option value={keyOf(value)}>{value.model} (indisponible)</option>
-      )}
-      {groups.map((group) => (
-        <optgroup key={group.id} label={group.name}>
-          {group.models.map((item) => (
-            <option key={keyOf(item)} value={keyOf(item)}>
-              {choiceLabel(item)}
-            </option>
-          ))}
-        </optgroup>
-      ))}
-    </select>
+      onChange={(id) => onChange(choices.find((item) => keyOf(item) === id))}
+      options={[
+        { id: "", label: empty },
+        // Its service may not answer right now: the choice stays visible.
+        ...(value && !choices.some((item) => keyOf(item) === keyOf(value))
+          ? [{ id: keyOf(value), label: `${value.model} (indisponible)` }]
+          : []),
+        ...groups.flatMap((group) =>
+          group.models.map((item) => ({
+            id: keyOf(item),
+            label: fullLabel(item),
+            group: group.name,
+          })),
+        ),
+      ]}
+    />
   );
 }

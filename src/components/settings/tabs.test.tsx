@@ -4,12 +4,15 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Config } from "../../lib/types";
 import { testConfig } from "../../lib/testConfig";
+import { choose } from "../../lib/testSelect";
 import type { TabProps } from "./fields";
 import { CustomAgents } from "./CustomAgents";
 import { MemoryTab } from "./MemoryTab";
 import { PermissionsTab } from "./PermissionsTab";
 import { Phone } from "./Phone";
+import { RulesTab } from "./RulesTab";
 import { SkillsTab } from "./SkillsTab";
+import { ToolList } from "./ToolList";
 import { ToolsTab } from "./ToolsTab";
 
 let backend: Record<string, unknown> = {};
@@ -52,7 +55,7 @@ test("a subagent is made, described, then removed", () => {
   click("Ajouter un subagent");
   type("Nom", "relecteur");
   type(/^Consignes/, "Cherche les bugs.");
-  type("Effort", "high");
+  choose(screen.getByLabelText("Effort"), "High");
   fireEvent.click(screen.getByLabelText(/Peut modifier/));
   expect(draft.agent.custom_agents).toEqual([
     expect.objectContaining({
@@ -84,21 +87,37 @@ test("the phone is off at first, and says why it cannot open", async () => {
   await screen.findByText("Cet ordinateur n'est sur aucun réseau.");
 });
 
-test("the approval mode, the limits and the rules are changed", () => {
-  backend.get_audit_tail = "";
-  const rule = { label: "git status", folder: "/ws" } as Config["agent"]["always_allow"][number];
-  show(PermissionsTab, agent({ always_allow: [rule], sandbox_enabled: false }));
+test("the approval mode and the limits are changed", () => {
+  show(PermissionsTab, agent({ sandbox_enabled: false }));
   fireEvent.click(screen.getByRole("radio", { name: /Sans validation/ }));
   fireEvent.click(screen.getByLabelText(/Mode restreint/));
   fireEvent.click(screen.getByLabelText(/Sandbox de Claude Code/));
-  click("Ne plus toujours autoriser git status");
   expect(draft.agent).toMatchObject({
     approval_mode: "auto_all",
     restrict_to_workspace: true,
     sandbox_agents: true,
-    always_allow: [],
   });
   expect(screen.getByLabelText(/Autres dossiers accessibles/)).toBeTruthy();
+});
+
+test("the rules are grouped by folder, found, and taken back one by one or together", () => {
+  const rule = (label: string, folder: string) => ({ tool: "run", target: label, label, folder });
+  const many = Array.from({ length: 8 }, (_, index) => rule(`npm run ${index}`, "/a"));
+  show(
+    RulesTab,
+    agent({ always_allow: [...many, rule("git status", "/b"), rule("git log", "/b")] }),
+  );
+  expect([...document.querySelectorAll("summary")].map((line) => line.textContent)).toEqual([
+    "/a8",
+    "/b2",
+  ]);
+  click("Ne plus toujours autoriser git log");
+  expect(draft.agent.always_allow).toHaveLength(9);
+  // Only what the search found goes, and it is open.
+  type("Rechercher une action ou un dossier", "npm");
+  expect(document.querySelectorAll("details[open]")).toHaveLength(1);
+  click("Retirer les résultats");
+  expect(draft.agent.always_allow.map((item) => item.label)).toEqual(["git status"]);
 });
 
 test("a tool is turned off, and one without its capability says so", async () => {
@@ -107,7 +126,15 @@ test("a tool is turned off, and one without its capability says so", async () =>
     { ...tool, name: "read_file" },
     { ...tool, name: "run_command", group: "code", requires: "shell" },
   ];
-  show(ToolsTab, agent({ shell_enabled: false }));
+  show(
+    (props) => (
+      <>
+        <ToolsTab {...props} />
+        <ToolList {...props} />
+      </>
+    ),
+    agent({ shell_enabled: false }),
+  );
   fireEvent.click(await screen.findByLabelText(/^read_file/));
   expect(draft.tools.disabled).toContain("read_file");
   const shell = () => screen.getByLabelText(/^run_command/) as HTMLInputElement;
@@ -119,6 +146,7 @@ test("a tool is turned off, and one without its capability says so", async () =>
 test("a skill is made, turned on, then removed with its setting", async () => {
   const skill = { id: "s", name: "Relire", description: "", instructions: "", builtin: false };
   backend.list_skills = [skill];
+  backend.save_skill = skill;
   show(SkillsTab);
   fireEvent.click(await screen.findByLabelText(/Relire/));
   expect(draft.agent.enabled_skills).toEqual(["s"]);
@@ -133,6 +161,20 @@ test("a skill is made, turned on, then removed with its setting", async () => {
   click("Modifier");
   click("Supprimer");
   await waitFor(() => expect(draft.agent.enabled_skills).toEqual([]));
+});
+
+test("a new skill is on at once, and its id comes from its name", async () => {
+  backend.list_skills = [];
+  backend.save_skill = { id: "build-and-replace" };
+  show(SkillsTab);
+  click("Créer un skill");
+  type("Nom", "build-and-replace");
+  click("Enregistrer le skill");
+  await waitFor(() => expect(draft.agent.enabled_skills).toEqual(["build-and-replace"]));
+  expect(calls).toContainEqual([
+    "save_skill",
+    { skill: expect.objectContaining({ id: "", name: "build-and-replace" }) },
+  ]);
 });
 
 test("the skills of another agent are imported, and a refusal is told", async () => {
@@ -152,7 +194,7 @@ test("the skills of another agent are imported, and a refusal is told", async ()
     },
   ];
   show(SkillsTab);
-  await screen.findByText("2 à importer");
+  await screen.findByText("Importer les 2 skills");
   expect(screen.queryByRole("button", { name: "Importer xlsx", hidden: true })).toBeNull();
   fireEvent.click(screen.getByText("Importer les 2 skills"));
   await waitFor(() =>

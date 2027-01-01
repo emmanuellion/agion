@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
-import { Play, Trash2 } from "lucide-react";
-import type { ScheduledTask, TaskRun } from "../../lib/types";
+import { Folder, Play, Trash2 } from "lucide-react";
+import type { ApiProbe, Config, ScheduledTask, SettingsTab, TaskRun } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
-import { cn } from "../../lib/format";
+import { REMOTE } from "../../lib/host";
+import { effortsOf, fitEffort } from "../../lib/efforts";
+import { activeProfile, cn } from "../../lib/format";
+import { configOf, sessionModel, withModel } from "../../lib/models";
 import { MAX_TASKS, describeRun, describeSchedule, newTask } from "../../lib/schedule";
+import { ApprovalMenu, EffortMenu, ModelMenu } from "../chat/ComposerParts";
+import { Menu } from "../ui/Menu";
 import { Section, Segmented, Toggle, type TabProps } from "./fields";
 
 const REPEATS: Array<{ id: ScheduledTask["repeat"]; label: string }> = [
@@ -20,13 +25,6 @@ const TRIGGERS: Partial<Record<ScheduledTask["repeat"], string>> = {
   ci: "Le dossier d'un dépôt GitHub. Chaque exécution de GitHub Actions qui échoue lance la tâche, avec son nom et sa branche. Demande gh, connecté à ton compte.",
 };
 const DAYS = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
-// The names the modes have in Réglages, Dossiers et autorisations.
-const APPROVALS: Array<{ id: NonNullable<ScheduledTask["approval"]>; label: string }> = [
-  { id: "auto_safe", label: "Valider les modifications" },
-  { id: "always_ask", label: "Tout valider" },
-  { id: "auto_all", label: "Sans validation" },
-];
-
 /** What "Lancer maintenant" came to, until the run starts. */
 interface Launch {
   text: string;
@@ -34,7 +32,15 @@ interface Launch {
 }
 
 /** Requests the agent starts by itself, at the times set here. */
-export function TasksTab({ draft, update }: TabProps) {
+export function TasksTab({
+  draft,
+  update,
+  apiModels,
+  onOpenSettings,
+}: TabProps & {
+  apiModels: Record<string, ApiProbe>;
+  onOpenSettings: (tab: SettingsTab) => void;
+}) {
   const tasks = draft.scheduled_tasks;
   const [runs, setRuns] = useState<Record<string, TaskRun>>({});
   const [launches, setLaunches] = useState<Record<string, Launch>>({});
@@ -76,10 +82,14 @@ export function TasksTab({ draft, update }: TabProps) {
   return (
     <Section
       title="Lancements automatiques"
-      description="Des demandes que l'agent lance seul, chacune dans une nouvelle conversation. À une heure, ou quand quelque chose arrive. Elles partent seulement quand Agion est ouvert : une tâche manquée est lancée une fois à la réouverture."
+      description={
+        REMOTE
+          ? "Des demandes que l'agent lance seul, chacune dans une nouvelle conversation. À une heure, ou quand quelque chose arrive. Elles partent du serveur, même quand cette page est fermée, à l'heure du serveur."
+          : "Des demandes que l'agent lance seul, chacune dans une nouvelle conversation. À une heure, ou quand quelque chose arrive. Elles partent seulement quand Agion est ouvert : une tâche manquée est lancée une fois à la réouverture."
+      }
     >
       <p className="hint">
-        Une tâche suit la validation des actions de tes réglages, sauf si tu lui en choisis une.
+        Une tâche suit le model et la validation de tes réglages, sauf si tu lui choisis les siens.
         Chaque lancement consomme du crédit comme une conversation.
       </p>
       {tasks.length > 0 && (
@@ -91,7 +101,9 @@ export function TasksTab({ draft, update }: TabProps) {
               position={index + 1}
               run={runs[task.id]}
               launch={launches[task.id]}
-              projects={draft.projects.map((project) => project.name)}
+              draft={draft}
+              apiModels={apiModels}
+              onOpenSettings={onOpenSettings}
               onChange={(change) => patch(task.id, change)}
               onRemove={() => set(tasks.filter((item) => item.id !== task.id))}
               onLaunch={() => void launch(task)}
@@ -116,7 +128,9 @@ function TaskEditor({
   position,
   run,
   launch,
-  projects,
+  draft,
+  apiModels,
+  onOpenSettings,
   onChange,
   onRemove,
   onLaunch,
@@ -126,14 +140,19 @@ function TaskEditor({
   position: number;
   run: TaskRun | undefined;
   launch: Launch | undefined;
-  /** Names of the projects a task can start in. */
-  projects: string[];
+  draft: Config;
+  apiModels: Record<string, ApiProbe>;
+  onOpenSettings: (tab: SettingsTab) => void;
   onChange: (change: Partial<ScheduledTask>) => void;
   onRemove: () => void;
   onLaunch: () => void;
 }) {
   const last = launch ?? describeRun(run);
   const trigger = TRIGGERS[task.repeat];
+  const projects = draft.projects.map((project) => project.name);
+  const own = configOf(draft, task.choice);
+  /** Its connection was removed since. */
+  const gone = own.model.provider === "api" && task.choice !== null && !activeProfile(own);
   const [pickError, setPickError] = useState<string | null>(null);
   const pick = async () => {
     setPickError(null);
@@ -263,44 +282,63 @@ function TaskEditor({
           {pickError}
         </p>
       )}
-      <div className="task__options">
+      <div
+        className="task__options"
+        role="group"
+        aria-label={`Model et validation de la tâche ${position}`}
+      >
+        <ModelMenu
+          config={own}
+          apiModels={apiModels}
+          // The only local model a task can use is the one the settings load.
+          localModels={[]}
+          onModelChange={(pick) => {
+            const next = withModel(own, pick);
+            const effort = fitEffort(own.agent.reasoning_effort, effortsOf(next, apiModels));
+            onChange({ choice: { ...sessionModel(next), effort } });
+          }}
+          onOpenSettings={onOpenSettings}
+          disabled={false}
+          follow={{ on: !task.choice, onPick: () => onChange({ choice: null }) }}
+        />
+        <EffortMenu
+          agent={own.agent}
+          efforts={effortsOf(own, apiModels)}
+          // An effort goes with a model: the task keeps the one shown.
+          onChange={({ reasoning_effort }) =>
+            reasoning_effort &&
+            onChange({ choice: { ...sessionModel(own), effort: reasoning_effort } })
+          }
+          disabled={false}
+        />
+        <ApprovalMenu
+          agent={{ ...draft.agent, approval_mode: task.approval ?? draft.agent.approval_mode }}
+          onChange={({ approval_mode }) => approval_mode && onChange({ approval: approval_mode })}
+          disabled={false}
+          follow={{ on: !task.approval, onPick: () => onChange({ approval: null }) }}
+        />
         {projects.length > 0 && (
-          <label>
-            Projet
-            <select
-              value={task.project}
-              aria-label={`Projet de la tâche ${position}`}
-              title="La conversation démarre dans ce projet : son dossier et ses instructions s'appliquent"
-              onChange={(event) => onChange({ project: event.target.value })}
-            >
-              <option value="">Aucun</option>
-              {projects.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <label>
-          Validation
-          <select
-            value={task.approval ?? ""}
-            aria-label={`Validation de la tâche ${position}`}
-            title="Ce que l'agent peut faire sans ton accord pendant ce lancement"
-            onChange={(event) =>
-              onChange({ approval: (event.target.value || null) as ScheduledTask["approval"] })
-            }
+          <Menu
+            label="Projet"
+            value={task.project}
+            items={[
+              { id: "", label: "Aucun projet" },
+              ...projects.map((name) => ({ id: name, label: name })),
+            ]}
+            onSelect={(project) => onChange({ project })}
+            search="Rechercher un projet"
           >
-            <option value="">Comme mes réglages</option>
-            {APPROVALS.map((mode) => (
-              <option key={mode.id} value={mode.id}>
-                {mode.label}
-              </option>
-            ))}
-          </select>
-        </label>
+            <Folder size={13} aria-hidden />
+            {task.project || "Aucun projet"}
+          </Menu>
+        )}
       </div>
+      {gone && (
+        <p className="task__alone" role="note">
+          Le model de cette tâche, « {task.choice?.model} », n'est plus disponible. Choisis-en un
+          autre.
+        </p>
+      )}
       {task.approval === "auto_all" && (
         <p className="task__alone" role="note">
           Cette tâche agira seule : elle écrit, supprime et lance des commandes sans demander, même
@@ -309,8 +347,8 @@ function TaskEditor({
       )}
       {task.approval === "always_ask" && (
         <p className="hint" role="note">
-          Sans réponse au bout de cinq minutes, la tâche s'arrête et t'attend : elle n'avance que si
-          tu es là.
+          Sans réponse au bout d'une heure, la tâche s'arrête et t'attend : elle n'avance que si tu
+          es là.
         </p>
       )}
       <div className="task__foot">

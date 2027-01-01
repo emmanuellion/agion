@@ -1,6 +1,8 @@
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
 import type { Config } from "../../lib/types";
 import { cn } from "../../lib/format";
+import { FieldName } from "../ui/Select";
 
 /** Props shared by every settings tab: the unsaved copy and how to change it. */
 export interface TabProps {
@@ -23,36 +25,56 @@ export function Section({
   description,
   children,
 }: {
-  title: string;
+  /** Without one, its settings follow the title of the page. */
+  title?: string;
   description?: string;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   return (
     <section className="section">
-      <h3>{title}</h3>
+      {title && <h3>{title}</h3>}
       {description && <p className="section__desc">{description}</p>}
-      <div className="section__body">{children}</div>
+      {children && <div className="section__body">{children}</div>}
     </section>
   );
 }
 
+/**
+ * One setting: its name and what it does on the left, its control on the right.
+ * `wide`, the control goes under them, for a long text.
+ */
 export function Field({
   label,
   hint,
   wide,
+  group,
   children,
 }: {
   label: string;
-  hint?: string;
+  hint?: ReactNode;
   wide?: boolean;
+  /** For several controls that carry their own names. */
+  group?: boolean;
   children: ReactNode;
 }) {
+  const Tag = group ? "div" : "label";
   return (
-    <label className={cn("field", wide && "field--wide")}>
+    <Tag
+      className={cn("field", wide ? "field--wide" : "field--row", !hint && "is-bare")}
+      onClick={(event: MouseEvent<HTMLElement>) => {
+        // Reading the text of a list must not open it. A box to type in still takes the focus.
+        const text = (event.target as Element).closest(".field__label, .hint");
+        const list = event.currentTarget.querySelector('[role="combobox"]');
+        if (text && list) event.preventDefault();
+      }}
+    >
       <span className="field__label">{label}</span>
-      {children}
+      {/* Before the hint, which may hold a link: a label names the first control it meets. */}
+      <span className="field__control">
+        <FieldName.Provider value={label}>{children}</FieldName.Provider>
+      </span>
       {hint && <span className="hint">{hint}</span>}
-    </label>
+    </Tag>
   );
 }
 
@@ -66,7 +88,7 @@ export function NumberField({
   step,
 }: {
   label: string;
-  hint?: string;
+  hint?: ReactNode;
   value: number;
   onChange: (value: number) => void;
   min: number;
@@ -117,6 +139,33 @@ export function LinesField({
         }
       />
     </Field>
+  );
+}
+
+/** One line of a long list: its name, how much it holds, and the rest behind a click. */
+export function Fold({
+  title,
+  count,
+  open,
+  children,
+}: {
+  title: ReactNode;
+  count: string;
+  /** Opens it, for a search that found something inside. */
+  open?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <details open={open || undefined}>
+      <summary>
+        <ChevronRight size={15} aria-hidden />
+        <span className="folds__name" title={typeof title === "string" ? title : undefined}>
+          {title}
+        </span>
+        <span className="folds__count">{count}</span>
+      </summary>
+      {children}
+    </details>
   );
 }
 

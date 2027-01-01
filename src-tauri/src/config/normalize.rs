@@ -5,8 +5,12 @@ use super::*;
 impl Config {
     /// Tools, tokens and connections go by name: a repeat becomes name-2, name-3..., like fromPreset.
     pub(super) fn rename_duplicate_mcp_servers(&mut self) {
-        let all: std::collections::HashSet<String> =
-            self.tools.mcp_servers.iter().map(|server| server.name.clone()).collect();
+        let all: std::collections::HashSet<String> = self
+            .tools
+            .mcp_servers
+            .iter()
+            .map(|server| server.name.clone())
+            .collect();
         let mut taken = std::collections::HashSet::new();
         for server in &mut self.tools.mcp_servers {
             if server.name.is_empty() || taken.insert(server.name.clone()) {
@@ -63,10 +67,13 @@ impl Config {
         let agent = &mut self.agent;
         let profiles = &self.model.profiles;
         agent.subagent_models.retain(|rule| {
-            rule.profile == LOCAL_CONNECTION || profiles.iter().any(|profile| profile.id == rule.profile)
+            rule.profile == LOCAL_CONNECTION
+                || profiles.iter().any(|profile| profile.id == rule.profile)
         });
         agent.hooks.retain(|hook| !hook.command.trim().is_empty());
-        agent.always_allow.retain(|rule| !rule.tool.trim().is_empty());
+        agent
+            .always_allow
+            .retain(|rule| !rule.tool.trim().is_empty());
         agent.custom_instructions =
             crate::tools::truncate_chars(agent.custom_instructions.trim(), INSTRUCTIONS_CHARS).0;
         agent.max_steps = agent.max_steps.clamp(1, MAX_STEPS_LIMIT);
@@ -122,7 +129,11 @@ impl Config {
                 task.id = uuid::Uuid::new_v4().to_string();
             }
             let folder = task.folder.trim();
-            task.folder = if folder.is_empty() { String::new() } else { expand_tilde(folder).display().to_string() };
+            task.folder = if folder.is_empty() {
+                String::new()
+            } else {
+                expand_tilde(folder).display().to_string()
+            };
             task.pattern = crate::tools::truncate_chars(task.pattern.trim(), 200).0;
             if !matches!(task.repeat.as_str(), "hours" | "file" | "pull" | "ci") {
                 task.repeat = "days".into();
@@ -146,14 +157,19 @@ impl Config {
         let mut scopes = std::collections::HashSet::new();
         self.limits.retain_mut(|limit| {
             for amount in [&mut limit.alert, &mut limit.stop] {
-                *amount = if amount.is_finite() { amount.clamp(0.0, 1e12) } else { 0.0 };
+                *amount = if amount.is_finite() {
+                    amount.clamp(0.0, 1e12)
+                } else {
+                    0.0
+                };
             }
             // Only what runs from a start to an end has a duration.
             let timed = matches!(limit.scope.as_str(), "subagent" | "goal" | "task");
             if limit.unit != "tokens" && !(limit.unit == "minutes" && timed) {
                 limit.unit = "cost".into();
             }
-            (timed || matches!(limit.scope.as_str(), "conversation" | "day")) && scopes.insert(limit.scope.clone())
+            (timed || matches!(limit.scope.as_str(), "conversation" | "day"))
+                && scopes.insert(limit.scope.clone())
         });
     }
 
@@ -215,6 +231,10 @@ impl Config {
         if accent.len() != 6 || !accent.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             ui.accent.clear();
         }
-        ui.speech_rate = if ui.speech_rate.is_finite() { ui.speech_rate.clamp(0.5, 2.0) } else { 1.0 };
+        ui.speech_rate = if ui.speech_rate.is_finite() {
+            ui.speech_rate.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
     }
 }

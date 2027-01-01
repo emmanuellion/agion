@@ -14,11 +14,55 @@ pub struct PathInfo {
 /// Extensions that can execute code when opened with their default handler.
 /// The UI asks for confirmation before opening these.
 const DANGEROUS_EXTENSIONS: &[&str] = &[
-    "exe", "msi", "bat", "cmd", "com", "scr", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh",
-    "lnk", "url", "app", "dmg", "pkg", "deb", "rpm", "appimage", "sh", "command", "py", "pl", "rb",
-    "jar", "reg", "hta", "cpl", "msc", "chm", "pif", "scf", "wsc", "sct", "psm1", "inf",
-    "application", "appref-ms", "settingcontent-ms", "library-ms", "search-ms", "xll", "iso", "img",
-    "vhd", "vhdx", "msp",
+    "exe",
+    "msi",
+    "bat",
+    "cmd",
+    "com",
+    "scr",
+    "ps1",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "wsf",
+    "wsh",
+    "lnk",
+    "url",
+    "app",
+    "dmg",
+    "pkg",
+    "deb",
+    "rpm",
+    "appimage",
+    "sh",
+    "command",
+    "py",
+    "pl",
+    "rb",
+    "jar",
+    "reg",
+    "hta",
+    "cpl",
+    "msc",
+    "chm",
+    "pif",
+    "scf",
+    "wsc",
+    "sct",
+    "psm1",
+    "inf",
+    "application",
+    "appref-ms",
+    "settingcontent-ms",
+    "library-ms",
+    "search-ms",
+    "xll",
+    "iso",
+    "img",
+    "vhd",
+    "vhdx",
+    "msp",
 ];
 
 /// What the side panel shows of a file: text, Markdown, an image, or nothing readable.
@@ -26,7 +70,7 @@ const DANGEROUS_EXTENSIONS: &[&str] = &[
 pub struct FilePreview {
     pub name: String,
     pub path: String,
-    /// text, markdown, image, audio, video or other.
+    /// text, markdown, image, audio, video, pdf or other.
     pub kind: &'static str,
     /// The text, or the image or sound as a data URL. Empty for other.
     pub content: String,
@@ -79,6 +123,7 @@ pub fn preview(path: &Path) -> Result<FilePreview, String> {
         "flac" => Some("audio/flac"),
         "mp4" | "m4v" | "mov" => Some("video/mp4"),
         "webm" => Some("video/webm"),
+        "pdf" => Some("application/pdf"),
         _ => None,
     };
     if let Some(mime) = mime {
@@ -86,7 +131,11 @@ pub fn preview(path: &Path) -> Result<FilePreview, String> {
         if meta.len() <= PREVIEW_MEDIA_BYTES {
             use base64::Engine as _;
             let bytes = std::fs::read(path).map_err(|e| format!("Lecture impossible : {e}"))?;
-            out.kind = mime.split('/').next().unwrap_or("other");
+            out.kind = match mime.split('/').next() {
+                Some("application") => "pdf",
+                Some(kind) => kind,
+                None => "other",
+            };
             out.content = format!(
                 "data:{mime};base64,{}",
                 base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -104,14 +153,20 @@ pub fn preview(path: &Path) -> Result<FilePreview, String> {
     let text = match std::str::from_utf8(&bytes) {
         Ok(text) => text,
         // A cut inside the last character is still text.
-        Err(error) if error.error_len().is_none() => std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or(""),
+        Err(error) if error.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or("")
+        }
         Err(_) => return Ok(out),
     };
     if text.contains('\0') {
         return Ok(out);
     }
     let (content, cut) = crate::tools::truncate_chars(text, PREVIEW_CHARS);
-    out.kind = if matches!(extension.as_str(), "md" | "markdown") { "markdown" } else { "text" };
+    out.kind = if matches!(extension.as_str(), "md" | "markdown") {
+        "markdown"
+    } else {
+        "text"
+    };
     out.truncated = cut || (bytes.len() as u64) < meta.len();
     out.content = content;
     Ok(out)
@@ -242,7 +297,9 @@ mod tests {
         assert!(info("page.hta", tmp.path()).unwrap().dangerous);
         assert!(info(r"\\evil.example\s\x", tmp.path()).is_err());
         assert!(info("file://evil.example/s/x", tmp.path()).is_err());
-        assert!(info("~///evil.example/s/x", tmp.path()).unwrap_err().contains("réseau"));
+        assert!(info("~///evil.example/s/x", tmp.path())
+            .unwrap_err()
+            .contains("réseau"));
     }
 
     #[test]
@@ -255,20 +312,44 @@ mod tests {
     fn previews_text_markdown_images_and_refuses_to_read_binaries() {
         let tmp = tempfile::tempdir().unwrap();
         let note = tmp.path().join("note.md");
-        std::fs::write(&note, "# Titre
-é").unwrap();
+        std::fs::write(
+            &note,
+            "# Titre
+é",
+        )
+        .unwrap();
         let shown = preview(&note).unwrap();
-        assert_eq!((shown.kind, shown.content.as_str()), ("markdown", "# Titre
-é"));
+        assert_eq!(
+            (shown.kind, shown.content.as_str()),
+            (
+                "markdown",
+                "# Titre
+é"
+            )
+        );
 
         let image = tmp.path().join("a.png");
         std::fs::write(&image, b"\x89PNG").unwrap();
-        assert!(preview(&image).unwrap().content.starts_with("data:image/png;base64,"));
+        assert!(preview(&image)
+            .unwrap()
+            .content
+            .starts_with("data:image/png;base64,"));
 
         let sound = tmp.path().join("a.MP3");
         std::fs::write(&sound, b"ID3").unwrap();
         let sound = preview(&sound).unwrap();
-        assert_eq!((sound.kind, sound.content.as_str()), ("audio", "data:audio/mpeg;base64,SUQz"));
+        assert_eq!(
+            (sound.kind, sound.content.as_str()),
+            ("audio", "data:audio/mpeg;base64,SUQz")
+        );
+
+        let page = tmp.path().join("a.pdf");
+        std::fs::write(&page, b"%PDF").unwrap();
+        let page = preview(&page).unwrap();
+        assert_eq!(
+            (page.kind, page.content.as_str()),
+            ("pdf", "data:application/pdf;base64,JVBERg==")
+        );
 
         let binary = tmp.path().join("a.docx");
         std::fs::write(&binary, b"PK\x03\x04\0\0\xff").unwrap();

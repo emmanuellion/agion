@@ -12,14 +12,20 @@ const plugin = vi.hoisted(() => ({
 }));
 const isPermissionGranted = vi.fn(async () => plugin.granted);
 const requestPermission = vi.fn(async () => plugin.answer);
-const sendNotification = vi.fn();
+const notifyUser = vi.fn(async (..._note: string[]) => {});
 vi.mock("@tauri-apps/plugin-notification", () => ({
   isPermissionGranted: () => isPermissionGranted(),
   requestPermission: () => requestPermission(),
-  sendNotification: (options: unknown) => sendNotification(options),
   onAction: async (callback: (event: unknown) => void) => {
     plugin.tap = callback;
     return { unregister: async () => {} };
+  },
+}));
+const heard: Record<string, (event: { payload: unknown }) => void> = {};
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (name: string, callback: (event: { payload: unknown }) => void) => {
+    heard[name] = callback;
+    return () => void delete heard[name];
   },
 }));
 let visible = true;
@@ -27,7 +33,12 @@ vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ isVisible: async () => visible }),
 }));
 const showWindow = vi.fn(async () => {});
-vi.mock("../lib/api", () => ({ api: { showWindow: () => showWindow() } }));
+vi.mock("../lib/api", () => ({
+  api: {
+    showWindow: () => showWindow(),
+    notifyUser: (...note: string[]) => notifyUser(...note),
+  },
+}));
 
 const sessions = [
   { id: "a", title: "Courses" },
@@ -62,9 +73,9 @@ test("in the background, a waiting approval and a finished run each notify once"
   rerender({ runs: { b: { state: "running" } }, failed: false });
   rerender({ runs: { b: { state: "failed" } }, failed: false });
   await act(async () => {});
-  expect(sendNotification.mock.calls.map(([options]) => options)).toEqual([
-    { title: "Rapport", body: "Attend ta validation : Envoyer le mail", extra: { session: "b" } },
-    { title: "Rapport", body: "Terminée sur une erreur.", extra: { session: "b" } },
+  expect(notifyUser.mock.calls).toEqual([
+    ["Rapport", "Attend ta validation : Envoyer le mail", "b"],
+    ["Rapport", "Terminée sur une erreur.", "b"],
   ]);
 });
 
@@ -75,9 +86,10 @@ test("the conversation on screen finishing notifies too, with its outcome", asyn
   rerender({ runs: { a: { state: "running" } }, failed: false });
   rerender({ runs: {}, failed: true });
   await act(async () => {});
-  expect(
-    sendNotification.mock.calls.map(([options]) => (options as { body: string }).body),
-  ).toEqual(["Réponse prête.", "Terminée sur une erreur."]);
+  expect(notifyUser.mock.calls.map(([, body]) => body)).toEqual([
+    "Réponse prête.",
+    "Terminée sur une erreur.",
+  ]);
 });
 
 test("nothing is sent while the window has the focus, and permission waits for a first notification", async () => {
@@ -88,7 +100,7 @@ test("nothing is sent while the window has the focus, and permission waits for a
   rerender({ runs: { b: { state: "done" } }, failed: false });
   await act(async () => {});
   expect(isPermissionGranted).not.toHaveBeenCalled();
-  expect(sendNotification).not.toHaveBeenCalled();
+  expect(notifyUser).not.toHaveBeenCalled();
 
   focused = false;
   plugin.answer = "denied";
@@ -96,7 +108,7 @@ test("nothing is sent while the window has the focus, and permission waits for a
   rerender({ runs: { b: { state: "done" } }, failed: false });
   await act(async () => {});
   expect(requestPermission).toHaveBeenCalledTimes(1);
-  expect(sendNotification).not.toHaveBeenCalled();
+  expect(notifyUser).not.toHaveBeenCalled();
 });
 
 test("a hidden window that says it has the focus still notifies", async () => {
@@ -106,7 +118,7 @@ test("a hidden window that says it has the focus still notifies", async () => {
   rerender({ runs: { b: { state: "running" } }, failed: false });
   rerender({ runs: { b: { state: "done" } }, failed: false });
   await act(async () => {});
-  expect(sendNotification).toHaveBeenCalledTimes(1);
+  expect(notifyUser).toHaveBeenCalledTimes(1);
 });
 
 test("a click on a notification opens its conversation and brings the window back", async () => {
@@ -118,4 +130,15 @@ test("a click on a notification opens its conversation and brings the window bac
   await act(async () => {});
   // Shown by the backend: a window put away does not come back by being given the focus.
   expect(showWindow).toHaveBeenCalledTimes(1);
+});
+
+test("a click heard by the backend opens its conversation, until the app goes", async () => {
+  const onOpen = vi.fn();
+  const { unmount } = setup(onOpen);
+  await act(async () => {});
+  act(() => heard["agion://open"]({ payload: "b" }));
+  expect(onOpen).toHaveBeenCalledWith("b");
+  unmount();
+  await act(async () => {});
+  expect(heard["agion://open"]).toBeUndefined();
 });

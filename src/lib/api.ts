@@ -36,12 +36,14 @@ import type {
   SessionCost,
   SessionModel,
   SessionSummary,
+  Storage,
   Plugin,
   InstalledPlugin,
   Skill,
   SkillSource,
   TaskRun,
   ToolInfo,
+  UsageReport,
   UsageSummary,
   VoiceResult,
   VoiceStatus,
@@ -53,13 +55,19 @@ export const api = {
   getConfig: () => invoke<Config>("get_config"),
   /** Brings the window back, minimised or put away while a scheduled task waits. */
   showWindow: () => invoke<void>("show_window"),
+  /** A system notification, whose click opens its conversation. */
+  notifyUser: (title: string, body: string, session: string) =>
+    invoke<void>("notify_user", { title, body, session }),
+  /** What to do when Agion is quit while conversations work. */
+  answerQuit: (answer: "now" | "when_done" | "cancel") => invoke<void>("answer_quit", { answer }),
   /** Version downloaded and waiting to be installed. */
   updateReady: () => invoke<string | null>("update_ready"),
   /** Closes Agion, installs that version and opens it again. */
   installUpdate: () => invoke<void>("install_update"),
   saveConfig: (config: Config) => invoke<Config>("save_config", { config }),
   getAppInfo: () => invoke<AppInfo>("get_app_info"),
-  listModels: () => invoke<ModelCandidate[]>("list_models"),
+  /** `everywhere` also reads Downloads, Desktop and Documents, which macOS asks about. */
+  listModels: (everywhere = false) => invoke<ModelCandidate[]>("list_models", { everywhere }),
   localPathInfo: (path: string, sessionId: string | null) =>
     invoke<PathInfo>("local_path_info", { path, sessionId }),
   openLocalPath: (path: string, sessionId: string | null, force = false) =>
@@ -104,6 +112,8 @@ export const api = {
   /** Adds a chunk of recorded audio (base64 f32le, 16 kHz mono); `last` transcribes all of it. */
   voiceTranscribe: (session: number, chunk: string, language: string, last: boolean) =>
     invoke<VoiceResult>("voice_transcribe", { session, chunk, language, last }),
+  /** A line for the journal of Agion. */
+  logError: (text: string) => invoke<void>("log_error", { text }),
   voiceCancel: (session: number) => invoke<void>("voice_cancel", { session }),
   /** The agents installed on this computer, with their accounts. */
   localAgents: () => invoke<LocalAgent[]>("agent_accounts"),
@@ -122,13 +132,17 @@ export const api = {
       headers: {},
       configDir,
     }),
-  testApiConnection: ({ base_url, api_key, headers, config_dir }: ApiProfile) =>
+  /** `refresh`: the sub-agents read the list again too. */
+  testApiConnection: ({ base_url, api_key, headers, config_dir }: ApiProfile, refresh = false) =>
     invoke<ApiProbe>("test_api_connection", {
       baseUrl: base_url,
       apiKey: api_key,
       headers: headers ?? {},
       configDir: config_dir,
+      refresh,
     }),
+  /** Has the model of the connection answer one word; gives the time it took, in ms. */
+  testApiModel: (profile: ApiProfile) => invoke<number>("test_api_model", { profile }),
   listTools: () => invoke<ToolInfo[]>("list_tools"),
   mcpListTools: (server: McpServer) => invoke<McpTool[]>("mcp_list_tools", { server }),
   /** Starts the MCP servers not running yet. */
@@ -151,6 +165,11 @@ export const api = {
   listPlugins: () => invoke<Plugin[]>("list_plugins"),
   installPlugin: (source: string) => invoke<InstalledPlugin>("install_plugin", { source }),
   deletePlugin: (name: string) => invoke<void>("delete_plugin", { name }),
+  /** The local model offered to who has none, picked for the memory of the computer. */
+  starterModel: () => invoke<{ name: string; size: number }>("starter_model"),
+  /** Downloads it and gives its path; `agion://starter` tells the bytes received. */
+  installStarterModel: () => invoke<string>("install_starter_model"),
+  cancelStarterModel: () => invoke<void>("cancel_starter_model"),
   importModel: (path: string) => invoke<Config>("import_model", { path }),
   /** The native folder picker: the chosen folder, or null when closed. */
   pickFolder: () => invoke<string | null>("pick_folder"),
@@ -229,6 +248,8 @@ export const api = {
   runningSessions: () => invoke<string[]>("running_sessions"),
   setSessionPinned: (id: string, pinned: boolean) =>
     invoke<Session>("set_session_pinned", { id, pinned }),
+  setSessionKeepWarm: (id: string, keepWarm: boolean) =>
+    invoke<Session>("set_session_keep_warm", { id, keepWarm }),
   setSessionColor: (id: string, color: string | null) =>
     invoke<Session>("set_session_color", { id, color }),
   setSessionCollection: (id: string, collection: string | null) =>
@@ -238,8 +259,12 @@ export const api = {
     invoke<void>("rename_collection", { from, to }),
 
   /** True when the conversation was generating: the message waits for its run's next step. */
+  /** Gives the id of the message when it waits for the run in progress. */
   sendMessage: (sessionId: string, content: string, attachments: Attachment[] = []) =>
-    invoke<boolean>("send_message", { sessionId, content, attachments }),
+    invoke<string | null>("send_message", { sessionId, content, attachments }),
+  /** Takes back a message the run did not read yet; false when it is too late. */
+  withdrawMessage: (sessionId: string, messageId: string) =>
+    invoke<boolean>("withdraw_message", { sessionId, messageId }),
   addAttachments: (sessionId: string, paths: string[]) =>
     invoke<Attachment[]>("add_attachments", { sessionId, paths }),
   /** `data`: the file's bytes in base64. */
@@ -274,7 +299,16 @@ export const api = {
 
   getAuditTail: (limit = 100) => invoke<string>("get_audit_tail", { limit }),
 
+  getStorage: () => invoke<Storage>("get_storage"),
+  /** Both answer what is left on the disk. */
+  emptyStorage: (part: string) => invoke<Storage>("empty_storage", { part }),
+  /** macOS only: quits Agion, then everything goes to the Trash. */
+  uninstall: (everything: boolean, english: boolean) =>
+    invoke<void>("uninstall", { everything, english }),
+  deleteModel: (path: string) => invoke<Storage>("delete_model", { path }),
+
   getApiUsage: (profileId: string) => invoke<UsageSummary>("get_api_usage", { profileId }),
+  getUsageReport: () => invoke<UsageReport>("get_usage_report"),
   /** `spent`: what the service says was spent so far, when it tells. */
   setCreditReference: (profileId: string, amount: number, currency: string, spent: number | null) =>
     invoke<UsageSummary>("set_credit_reference", { profileId, amount, currency, spent }),

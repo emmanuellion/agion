@@ -170,8 +170,19 @@ pub fn read_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         "size": meta.len()
     });
     if end < wanted || cut_line {
-        let cut = if cut_line { format!("La ligne {} est trop longue : seul son début est donné. ", start + 1) } else { String::new() };
-        value["note"] = json!(format!("{cut}Lignes {} à {end} sur {total}. Pour la suite, passe offset: {}.", start + 1, end + 1));
+        let cut = if cut_line {
+            format!(
+                "La ligne {} est trop longue : seul son début est donné. ",
+                start + 1
+            )
+        } else {
+            String::new()
+        };
+        value["note"] = json!(format!(
+            "{cut}Lignes {} à {end} sur {total}. Pour la suite, passe offset: {}.",
+            start + 1,
+            end + 1
+        ));
     }
     Ok(value)
 }
@@ -210,7 +221,11 @@ pub fn write_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
 
 fn check_write_size(content: &str, what: &str) -> Result<(), String> {
     if content.len() > MAX_WRITE_BYTES {
-        return Err(format!("{what} ({} octets, limite {})", content.len(), MAX_WRITE_BYTES));
+        return Err(format!(
+            "{what} ({} octets, limite {})",
+            content.len(),
+            MAX_WRITE_BYTES
+        ));
     }
     Ok(())
 }
@@ -234,7 +249,8 @@ fn after_previous(path: &Path, content: String, append: bool) -> Result<String, 
     if !append {
         return Ok(content);
     }
-    let mut previous = fs::read_to_string(path).map_err(|e| format!("lecture avant ajout : {e}"))?;
+    let mut previous =
+        fs::read_to_string(path).map_err(|e| format!("lecture avant ajout : {e}"))?;
     previous.push_str(&content);
     Ok(previous)
 }
@@ -288,7 +304,9 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// file, the second edits what the first wrote.
 pub(super) fn editing() -> std::sync::MutexGuard<'static, ()> {
     static EDITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    EDITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    EDITING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 pub fn edit_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
@@ -313,7 +331,11 @@ pub fn edit_file(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let mut replacements = 0;
     // Applied in order on the text in memory: nothing is written if one fails.
     for (index, edit) in edits.iter().enumerate() {
-        let which = if several { format!("remplacement {} : ", index + 1) } else { String::new() };
+        let which = if several {
+            format!("remplacement {} : ", index + 1)
+        } else {
+            String::new()
+        };
         let (edited, count) = apply_edit(&text, edit, &which, several)?;
         text = edited;
         replacements += count;
@@ -350,7 +372,11 @@ fn apply_edit(
         old
     };
     // The file alone decides: a line added to a CRLF file ends in \r\n too.
-    let new = if crlf { new.replace("\r\n", "\n").replace('\n', "\r\n") } else { new };
+    let new = if crlf {
+        new.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        new
+    };
     let count = text.matches(&old).count();
     if count == 0 {
         return Err(format!(
@@ -550,9 +576,16 @@ pub fn find_files(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let mut matches = Vec::new();
     // walkdir does not follow symlinked folders (a link to `.` never ends) and skips IGNORED_DIRS.
     // Without `**`, nothing deeper than the pattern can match.
-    let depth = if pattern.contains("**") { usize::MAX } else { pattern.split(['/', '\\']).count() };
+    let depth = if pattern.contains("**") {
+        usize::MAX
+    } else {
+        pattern.split(['/', '\\']).count()
+    };
     let errors = walk_entries(&base.path, depth, |entry| {
-        let relative = entry.path().strip_prefix(&base.path).unwrap_or(entry.path());
+        let relative = entry
+            .path()
+            .strip_prefix(&base.path)
+            .unwrap_or(entry.path());
         if glob_pattern.matches_with(&relative.to_string_lossy().replace('\\', "/"), options) {
             matches.extend(found_entry(ctx, entry.path(), &kind_filter));
         }
@@ -638,12 +671,20 @@ fn matching_lines(bytes: &[u8], regex: &regex::Regex, limit: usize) -> Vec<(usiz
 /// Calls `visit` on every file under `dir`, skipping IGNORED_DIRS, until it
 /// returns false.
 fn walk_files(dir: &Path, mut visit: impl FnMut(&Path) -> bool) {
-    walk_entries(dir, usize::MAX, |entry| !entry.file_type().is_file() || visit(entry.path()));
+    walk_entries(dir, usize::MAX, |entry| {
+        !entry.file_type().is_file()
+            || crate::security::is_own_key(entry.path())
+            || visit(entry.path())
+    });
 }
 
 /// Calls `visit` on every entry under `dir` (not `dir` itself), skipping
 /// IGNORED_DIRS, until it returns false. Returns the unreadable entries.
-pub(crate) fn walk_entries(dir: &Path, max_depth: usize, mut visit: impl FnMut(&walkdir::DirEntry) -> bool) -> usize {
+pub(crate) fn walk_entries(
+    dir: &Path,
+    max_depth: usize,
+    mut visit: impl FnMut(&walkdir::DirEntry) -> bool,
+) -> usize {
     let walker = walkdir::WalkDir::new(dir)
         .follow_links(false)
         .max_depth(max_depth)
@@ -673,6 +714,102 @@ pub(crate) fn walk_entries(dir: &Path, max_depth: usize, mut visit: impl FnMut(&
         }
     }
     errors
+}
+
+/// The files under `root` in at most about `cap` characters, one line per folder,
+/// the closest folders first: « src/ : lib.rs, main.rs, ui/ ». A folder left out
+/// (ignored, too full, no room) is named on the last line. None when it can't be read.
+pub(crate) fn outline(root: &Path, cap: usize) -> Option<String> {
+    const FOLDERS: usize = 40;
+    const NAMES: usize = 200;
+    // Names in order, folders with a final `/`, and whether there are more.
+    let names = |dir: &Path| -> Option<(Vec<String>, bool)> {
+        let mut found: Vec<String> = Vec::new();
+        for entry in fs::read_dir(dir).ok()?.flatten() {
+            let name: String = entry
+                .file_name()
+                .to_string_lossy()
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect();
+            if name.starts_with('.') {
+                continue;
+            }
+            if found.len() == NAMES {
+                return Some((found, true));
+            }
+            let folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            found.push(if folder { name + "/" } else { name });
+        }
+        found.sort();
+        Some((found, false))
+    };
+    let (first, more) = names(root)?;
+    if first.is_empty() {
+        return Some("(aucun)".into());
+    }
+    let (mut top, cut) = super::truncate_chars(&first.join(", "), cap);
+    if cut || more {
+        // Not even the first folder fits: the agent has list_dir for the rest.
+        return Some(if cut { top } else { top + ", … [tronqué]" });
+    }
+    let mut room = cap.saturating_sub(top.chars().count());
+    let mut lines = Vec::new();
+    let mut hidden = Vec::new();
+    let mut opened = 0;
+    let mut waiting: std::collections::VecDeque<String> = first
+        .into_iter()
+        .filter(|name| name.ends_with('/'))
+        .collect();
+    while let Some(folder) = waiting.pop_front() {
+        let own = folder
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or_default();
+        let inside = if IGNORED_DIRS.contains(&own) || opened == FOLDERS {
+            None
+        } else {
+            names(&root.join(&folder))
+        };
+        opened += 1;
+        let line = inside.as_ref().filter(|(_, more)| !more).map(|(names, _)| {
+            format!(
+                "{folder} : {}",
+                if names.is_empty() {
+                    "(vide)".into()
+                } else {
+                    names.join(", ")
+                }
+            )
+        });
+        match line.filter(|line| line.chars().count() < room) {
+            Some(line) => {
+                room -= line.chars().count() + 1;
+                lines.push(line);
+                waiting.extend(
+                    inside
+                        .into_iter()
+                        .flat_map(|(names, _)| names)
+                        .filter(|name| name.ends_with('/'))
+                        .map(|name| folder.clone() + &name),
+                );
+            }
+            None => hidden.push(folder),
+        }
+    }
+    for line in &lines {
+        top.push('\n');
+        top.push_str(line);
+    }
+    // Shown where the folder is named, so that nothing looks empty by mistake.
+    if !hidden.is_empty() {
+        top.push_str(&format!(
+            "\nContenu non montré : {}",
+            super::truncate_chars(&hidden.join(", "), cap / 4).0
+        ));
+    }
+    Some(top)
 }
 
 /// What a glob filter is matched against: the path under `base` when the
@@ -718,7 +855,9 @@ pub fn search_text(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
             truncated = true;
             return false;
         }
-        if !glob_pattern.matches(&glob_target(&glob_filter, &base.path, path)) || !is_small_file(path) {
+        if !glob_pattern.matches(&glob_target(&glob_filter, &base.path, path))
+            || !is_small_file(path)
+        {
             return true;
         }
         scanned += 1;

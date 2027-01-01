@@ -18,10 +18,15 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::Serialize;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 use tokio::process::Command;
 
-use super::{ask, finish, models, tell_hook, covered, parse_tool_args, should_ask, AgentError, AgentHost, Done, Mode, Run, DELEGATE};
+use super::{
+    ask, covered, finish, models, parse_tool_args, should_ask, tell_hook, AgentError, AgentHost,
+    Done, Mode, Run, DELEGATE,
+};
 use crate::commands::ApiProbe;
 use crate::config::{ApiProfile, ApprovalMode, Config, Hook, HookWhen, Program};
 use crate::events::AgentEvent;
@@ -34,11 +39,13 @@ use crate::tools::{ApprovalRequest, Assessment, Risk, ToolContext, ToolRegistry,
 mod bridge;
 pub mod import;
 pub mod others;
+mod ping;
 mod program;
 mod talk;
-use talk::*;
 use others::{sign_in, unsigned};
+pub use ping::read_again;
 pub use program::*;
+use talk::*;
 
 /// Text of another model's conversation handed to Claude Code, at most.
 const MAX_HANDOVER: usize = 100_000;
@@ -70,14 +77,22 @@ fn failed(who: Program, message: impl Into<String>) -> AgentError {
 
 /// How a conversation names the agent that holds it.
 fn kept_as(who: Program) -> &'static str {
-    if who == Program::ClaudeCode { "" } else { who.id() }
+    if who == Program::ClaudeCode {
+        ""
+    } else {
+        who.id()
+    }
 }
 
 /// The usage of the account is used up: the same request works later. A spending
 /// limit does not lift by itself.
 fn is_limit(text: &str) -> bool {
     let text = text.to_lowercase();
-    text.contains("limit") && ["hit your", "usage limit", "limit reached"].iter().any(|sign| text.contains(sign)) && !text.contains("spend")
+    text.contains("limit")
+        && ["hit your", "usage limit", "limit reached"]
+            .iter()
+            .any(|sign| text.contains(sign))
+        && !text.contains("spend")
 }
 
 /// A tool of Claude Code as Agion names its own: same rules, same line in the
@@ -93,6 +108,7 @@ fn translated(name: &str, input: &Value) -> (String, Value) {
         "Bash" | "PowerShell" => ("run_command", &[]),
         "WebSearch" => ("web_search", &[]),
         "WebFetch" => ("fetch_url", &[]),
+        "Skill" | "skill" => ("load_skill", &[("skill", "name")]),
         DELEGATE_THERE => (DELEGATE, &[]),
         LAUNCH_THERE => ("run_command", &[]),
         FOLLOW_THERE => (FOLLOW, &[]),
@@ -120,18 +136,42 @@ fn assess(tools: &ToolContext, name: &str, args: &Value) -> Assessment {
     }
     // Its sandbox stops a command at each new address.
     if let ("SandboxNetworkAccess", Some(host)) = (name, args["host"].as_str()) {
-        let why = Some(format!("Une commande retenue par le sandbox veut joindre {host}."));
-        return Assessment { risk: Risk::Network, summary: format!("Se connecter à {host}"), invalid: None, why };
+        let why = Some(format!(
+            "Une commande retenue par le sandbox veut joindre {host}."
+        ));
+        return Assessment {
+            risk: Risk::Network,
+            summary: format!("Se connecter à {host}"),
+            invalid: None,
+            why,
+        };
     }
     // One Agion does not know: its description, when it gives one.
-    let about = args["description"].as_str().map(|text| format!("{name} : {text}"));
-    let risk = if name.starts_with("mcp__") { Risk::Network } else { Risk::Read };
+    let about = args["description"]
+        .as_str()
+        .map(|text| format!("{name} : {text}"));
+    let risk = if name.starts_with("mcp__") {
+        Risk::Network
+    } else {
+        Risk::Read
+    };
     let why = Some(format!("Agion ne sait pas ce que fait « {name} »."));
-    Assessment { risk, summary: about.unwrap_or_else(|| name.into()), invalid: None, why }
+    Assessment {
+        risk,
+        summary: about.unwrap_or_else(|| name.into()),
+        invalid: None,
+        why,
+    }
 }
 
 /// The result of a call, with the fields the interface reads from Agion's tools.
-fn result_of(tools: &ToolContext, name: &str, args: &Value, block: &Value, details: &Value) -> ToolResult {
+fn result_of(
+    tools: &ToolContext,
+    name: &str,
+    args: &Value,
+    block: &Value,
+    details: &Value,
+) -> ToolResult {
     let text = match &block["content"] {
         Value::String(text) => text.clone(),
         Value::Array(parts) => parts
@@ -144,7 +184,10 @@ fn result_of(tools: &ToolContext, name: &str, args: &Value, block: &Value, detai
     let path = || {
         let path = args["path"].as_str().unwrap_or_default();
         // The folder may be named through a link (`/var` on macOS).
-        let real = tools.guard.resolve(path).map_or_else(|_| path.into(), |resolved| resolved.path);
+        let real = tools
+            .guard
+            .resolve(path)
+            .map_or_else(|_| path.into(), |resolved| resolved.path);
         tools.guard.pretty(&real)
     };
     let outcome = if block["is_error"] == true {
@@ -153,7 +196,9 @@ fn result_of(tools: &ToolContext, name: &str, args: &Value, block: &Value, detai
         Ok(match name {
             "write_file" => json!({"path": path(), "created": details["type"] == "create"}),
             "edit_file" => json!({"path": path(), "created": false}),
-            FOLLOW | peers::SEE | peers::TELL => serde_json::from_str(&text).unwrap_or_else(|_| json!({"output": text})),
+            FOLLOW | peers::SEE | peers::TELL => {
+                serde_json::from_str(&text).unwrap_or_else(|_| json!({"output": text}))
+            }
             "run_command" => serde_json::from_str(&text)
                 .ok()
                 .filter(|_| args["background"] == true)
@@ -166,22 +211,50 @@ fn result_of(tools: &ToolContext, name: &str, args: &Value, block: &Value, detai
 }
 
 /// What a conversation has that Claude Code has not read, then the request.
-fn request_text(session: &Session, resumed: bool, instructions: &str, data_dir: &Path, ids: &[String]) -> String {
-    let seen = session.claude.as_ref().filter(|_| resumed).map_or(0, |claude| claude.seen);
+fn request_text(
+    session: &Session,
+    resumed: bool,
+    instructions: &str,
+    data_dir: &Path,
+    ids: &[String],
+) -> String {
+    let seen = session
+        .claude
+        .as_ref()
+        .filter(|_| resumed)
+        .map_or(0, |claude| claude.seen);
     let new = session.messages.get(seen..).unwrap_or_default();
-    let summary = session.compacted_summary.as_deref().filter(|_| session.summary_through > seen);
+    let summary = session
+        .compacted_summary
+        .as_deref()
+        .filter(|_| session.summary_through > seen);
     let skipped = summary.map_or(0, |_| session.summary_through.saturating_sub(seen));
     let told = |from: usize, to: usize| {
         let mut told = String::new();
         for message in new.get(from.max(skipped)..to).unwrap_or_default() {
-            let summary = message.meta.as_ref().and_then(|meta| meta["summary"].as_str());
-            let line = match (message.role.as_str(), message.content.as_deref().unwrap_or_default(), summary) {
+            let summary = message
+                .meta
+                .as_ref()
+                .and_then(|meta| meta["summary"].as_str());
+            let line = match (
+                message.role.as_str(),
+                message.content.as_deref().unwrap_or_default(),
+                summary,
+            ) {
                 ("user", text, _) => format!(
                     "Utilisateur : {}",
-                    crate::skills::expand_command(data_dir, ids, text).unwrap_or_else(|| text.to_string())
+                    crate::skills::expand_command(data_dir, ids, text)
+                        .unwrap_or_else(|| text.to_string())
                 ),
                 ("assistant", text, _) if !text.is_empty() => format!("Assistant : {text}"),
-                ("tool", _, Some(summary)) if message.meta.as_ref().is_some_and(|meta| meta["is_error"] == true) => format!("(action échouée : {summary})"),
+                ("tool", _, Some(summary))
+                    if message
+                        .meta
+                        .as_ref()
+                        .is_some_and(|meta| meta["is_error"] == true) =>
+                {
+                    format!("(action échouée : {summary})")
+                }
                 ("tool", _, Some(summary)) => format!("(action faite : {summary})"),
                 _ => continue,
             };
@@ -192,7 +265,9 @@ fn request_text(session: &Session, resumed: bool, instructions: &str, data_dir: 
     };
     let recent = |text: String| -> String {
         let length = text.chars().count();
-        text.chars().skip(length.saturating_sub(MAX_HANDOVER)).collect()
+        text.chars()
+            .skip(length.saturating_sub(MAX_HANDOVER))
+            .collect()
     };
     // Its requests too: a record made without a model does not repeat them.
     let start = summary.map_or(String::new(), |summary| {
@@ -210,10 +285,17 @@ fn request_text(session: &Session, resumed: bool, instructions: &str, data_dir: 
     };
     // Several in a row are all to answer: they were written while it worked, or
     // the first ones got nothing.
-    let last = new[..end].iter().rposition(|message| message.role != "user").map_or(0, |at| at + 1);
+    let last = new[..end]
+        .iter()
+        .rposition(|message| message.role != "user")
+        .map_or(0, |at| at + 1);
     let before = recent(start + &told(0, last));
 
-    let mut text = new[last..=end].iter().map(|message| said(message, data_dir, ids)).collect::<Vec<_>>().join("\n\n");
+    let mut text = new[last..=end]
+        .iter()
+        .map(|message| said(message, data_dir, ids))
+        .collect::<Vec<_>>()
+        .join("\n\n");
     if !before.is_empty() {
         text = format!("# Conversation jusqu'ici\n{before}\n# Ma demande\n{text}");
     }
@@ -236,7 +318,9 @@ fn request_text(session: &Session, resumed: bool, instructions: &str, data_dir: 
 fn said(message: &Message, data_dir: &Path, ids: &[String]) -> String {
     let mut text = message.content.clone().unwrap_or_default();
     if message.role == "user" {
-        if let Some(expanded) = crate::skills::expand_whole(data_dir, ids, &text) {
+        let called = crate::skills::called(message);
+        if let Some(expanded) = called.or_else(|| crate::skills::expand_whole(data_dir, ids, &text))
+        {
             text = expanded;
         }
     }
@@ -257,10 +341,25 @@ fn run_args(cfg: &Config, resume: Option<&ClaudeSession>, crew: Option<&Crew>) -
     let mut args = stream_args();
     let mut add = |option: &str, value: String| args.push(format!("{option}={value}"));
     add("--permission-prompt-tool", "stdio".into());
-    add("--permission-mode", if cfg.agent.plan_mode { "plan" } else { "default" }.into());
+    add(
+        "--permission-mode",
+        if cfg.agent.plan_mode {
+            "plan"
+        } else {
+            "default"
+        }
+        .into(),
+    );
     // Agion decides: what the user already allowed in Claude Code comes to it too,
     // else a file would change without its copy.
-    let mut asked = vec!["Write", "Edit", "NotebookEdit", "Bash", "PowerShell", LAUNCH_THERE];
+    let mut asked = vec![
+        "Write",
+        "Edit",
+        "NotebookEdit",
+        "Bash",
+        "PowerShell",
+        LAUNCH_THERE,
+    ];
     if cfg.agent.approval_mode == ApprovalMode::AlwaysAsk {
         asked.extend(["Read", "Glob", "Grep", "WebSearch", "WebFetch"]);
     }
@@ -288,7 +387,11 @@ fn run_args(cfg: &Config, resume: Option<&ClaudeSession>, crew: Option<&Crew>) -
         (cfg.tools.search_enabled, &["WebSearch"]),
         (cfg.tools.fetch_enabled, &["WebFetch"]),
     ];
-    refused.extend(off.iter().filter(|(on, _)| !on).flat_map(|(_, tools)| *tools));
+    refused.extend(
+        off.iter()
+            .filter(|(on, _)| !on)
+            .flat_map(|(_, tools)| *tools),
+    );
     add("--disallowedTools", refused.join(","));
     if let Some(profile) = cfg.model.active() {
         add("--model", profile.model.clone());
@@ -308,7 +411,10 @@ fn run_args(cfg: &Config, resume: Option<&ClaudeSession>, crew: Option<&Crew>) -
     if let Some(claude) = resume {
         add("--resume", claude.id.clone());
     }
-    add("--mcp-config", json!({"mcpServers": {SERVER: {"type": "sdk", "name": SERVER}}}).to_string());
+    add(
+        "--mcp-config",
+        json!({"mcpServers": {SERVER: {"type": "sdk", "name": SERVER}}}).to_string(),
+    );
     add("--append-system-prompt", rules(cfg, crew, true));
     if resume.is_some_and(|claude| claude.fork) {
         args.push("--fork-session".into());
@@ -320,7 +426,13 @@ fn run_args(cfg: &Config, resume: Option<&ClaudeSession>, crew: Option<&Crew>) -
 /// What Agion tells an agent of the place it works in. Claude Code names the
 /// tools of a server in full.
 fn rules(cfg: &Config, crew: Option<&Crew>, full: bool) -> String {
-    let named = |tool: &'static str| if full { tool } else { tool.rsplit("__").next().unwrap_or(tool) };
+    let named = |tool: &'static str| {
+        if full {
+            tool
+        } else {
+            tool.rsplit("__").next().unwrap_or(tool)
+        }
+    };
     let mut told = "Cette conversation s'affiche dans Agion. À la fin de ta réponse, ce qui tourne encore en arrière-plan est arrêté : attends la fin de ce que tu lances, et ne promets pas de revenir plus tard. ".to_string();
     told += super::prompt::SHOW_MEDIA;
     if cfg.run_question {
@@ -338,7 +450,12 @@ fn rules(cfg: &Config, crew: Option<&Crew>, full: bool) -> String {
         told += &format!("Pour un site ou un serveur, passe toujours par {} : il continue après ta réponse et l'utilisateur le voit dans Agion. Lancé par une autre commande, il s'arrête avec ta réponse et ne s'affiche pas. N'ouvre jamais l'application Terminal (open, fichier .command, osascript) : sa sortie s'affiche déjà dans le terminal d'Agion. ", named(LAUNCH_THERE));
     }
     if let Some(crew) = crew {
-        let names: Vec<&str> = crew.run.models.iter().map(|choice| choice.key.as_str()).collect();
+        let names: Vec<&str> = crew
+            .run
+            .models
+            .iter()
+            .map(|choice| choice.key.as_str())
+            .collect();
         told += &format!(
             "Sous-agents : l'utilisateur n'autorise que ces modèles : {}. Passe toujours par l'outil {}, un appel par mission, plusieurs dans la même réponse pour qu'ils travaillent en même temps, avec write: true aussi : donne alors à chacun ses propres fichiers. Ne lance aucun autre agent ni modèle, même par une commande.",
             names.join(", "),
@@ -389,14 +506,18 @@ fn tool_server(crew: Option<&Crew>, launches: bool, disabled: &[String], message
                     }));
                 }
             }
-            let offered = [peers::SEE, peers::TELL].into_iter().filter(|name| !disabled.iter().any(|off| off == name));
-            tools.extend(offered.filter_map(ToolRegistry::find).map(|spec| json!({
-                "name": spec.name,
-                "description": spec.description,
-                "inputSchema": (spec.parameters)(),
-                "annotations": {"readOnlyHint": true},
-                "_meta": {"anthropic/alwaysLoad": true},
-            })));
+            let offered = [peers::SEE, peers::TELL]
+                .into_iter()
+                .filter(|name| !disabled.iter().any(|off| off == name));
+            tools.extend(offered.filter_map(ToolRegistry::find).map(|spec| {
+                json!({
+                    "name": spec.name,
+                    "description": spec.description,
+                    "inputSchema": (spec.parameters)(),
+                    "annotations": {"readOnlyHint": true},
+                    "_meta": {"anthropic/alwaysLoad": true},
+                })
+            }));
             json!({"tools": tools})
         }
         _ => json!({}),
@@ -415,14 +536,20 @@ const LEAVES: &str = "dangerouslyDisableSandbox";
 
 /// Agion's sandbox does not hold what another agent runs.
 fn unheld(tools: &ToolContext) -> ToolContext {
-    ToolContext { sandbox_enabled: false, ..tools.clone() }
+    ToolContext {
+        sandbox_enabled: false,
+        ..tools.clone()
+    }
 }
 
 /// Starts a site, or follows one. Already approved, as any call it makes.
 async fn site(tools: &ToolContext, message: &Value) -> Value {
     // It would cut a site from the network too.
     let tools = unheld(tools);
-    let there = format!("mcp__{SERVER}__{}", message["params"]["name"].as_str().unwrap_or_default());
+    let there = format!(
+        "mcp__{SERVER}__{}",
+        message["params"]["name"].as_str().unwrap_or_default()
+    );
     let (_, args) = translated(&there, &message["params"]["arguments"]);
     let outcome = match there.as_str() {
         LAUNCH_THERE => crate::tools::shell::run(&tools, &args).await,
@@ -460,24 +587,51 @@ impl<'a> Crew<'a> {
         resource_dir: &'a Path,
     ) -> Option<Self> {
         let choices = models::choices(cfg, client.http(), data_dir).await;
-        let mode = if cfg.agent.plan_mode { Mode::Plan } else { Mode::Normal };
-        let mut run = Run::new(host, client, cfg, data_dir, resource_dir, mode, Default::default());
+        let mode = if cfg.agent.plan_mode {
+            Mode::Plan
+        } else {
+            Mode::Normal
+        };
+        let mut run = Run::new(
+            host,
+            client,
+            cfg,
+            data_dir,
+            resource_dir,
+            mode,
+            Default::default(),
+        );
         run.tools.session = session_id.into();
         models::describe(&mut run.definitions, &choices, None);
         models::describe_agents(&mut run.definitions, &cfg.agent.custom_agents);
         // It waits for each call: the ones it wants together go in one answer.
-        if let Some(tool) = run.definitions.iter_mut().find(|tool| tool["function"]["name"] == DELEGATE) {
+        if let Some(tool) = run
+            .definitions
+            .iter_mut()
+            .find(|tool| tool["function"]["name"] == DELEGATE)
+        {
             if let Some(fields) = tool["function"]["parameters"]["properties"].as_object_mut() {
                 fields.remove("background");
             }
         }
         run.models = choices;
-        let offered = !run.models.is_empty() && run.definitions.iter().any(|tool| tool["function"]["name"] == DELEGATE);
-        offered.then(|| Self { run, turn: Default::default() })
+        let offered = !run.models.is_empty()
+            && run
+                .definitions
+                .iter()
+                .any(|tool| tool["function"]["name"] == DELEGATE);
+        offered.then(|| Self {
+            run,
+            turn: Default::default(),
+        })
     }
 
     fn tool(&self) -> Value {
-        let tool = self.run.definitions.iter().find(|tool| tool["function"]["name"] == DELEGATE);
+        let tool = self
+            .run
+            .definitions
+            .iter()
+            .find(|tool| tool["function"]["name"] == DELEGATE);
         let tool = tool.map(|tool| &tool["function"]).unwrap_or(&Value::Null);
         json!({
             "name": DELEGATE,
@@ -495,11 +649,21 @@ impl<'a> Crew<'a> {
         self.run.take_role(&mut args);
         let args = &args;
         let fresh = uuid::Uuid::new_v4().to_string();
-        let call_id = params["_meta"]["claudecode/toolUseId"].as_str().unwrap_or(&fresh);
-        let outcome = match crate::tools::schema::validate_tool_arguments(&self.run.definitions, DELEGATE, args) {
+        let call_id = params["_meta"]["claudecode/toolUseId"]
+            .as_str()
+            .unwrap_or(&fresh);
+        let outcome = match crate::tools::schema::validate_tool_arguments(
+            &self.run.definitions,
+            DELEGATE,
+            args,
+        ) {
             Ok(()) => {
                 let alone = !self.run.delegates_online(args);
-                let _turn = if alone { Some(self.turn.lock().await) } else { None };
+                let _turn = if alone {
+                    Some(self.turn.lock().await)
+                } else {
+                    None
+                };
                 self.run.delegate(session_id, call_id, args).await
             }
             Err(error) => Err(error),
@@ -516,12 +680,23 @@ pub async fn run(
     data_dir: &Path,
     resource_dir: &Path,
 ) -> Result<(), AgentError> {
-    let who = cfg.model.active().and_then(ApiProfile::program).unwrap_or(Program::ClaudeCode);
-    let program = others::find(who).ok_or_else(|| failed(who, "le programme n'est pas installé sur cet ordinateur, ou a changé de place."))?;
+    let who = cfg
+        .model
+        .active()
+        .and_then(ApiProfile::program)
+        .unwrap_or(Program::ClaudeCode);
+    let program = others::find(who).ok_or_else(|| {
+        failed(
+            who,
+            "le programme n'est pas installé sur cet ordinateur, ou a changé de place.",
+        )
+    })?;
     let folder = cfg.agent.workspace.clone();
     // It files its conversations by folder: from another one, it cannot find this
     // one. Nor can another agent.
-    session.claude.take_if(|claude| claude.folder != folder || claude.agent != kept_as(who));
+    session
+        .claude
+        .take_if(|claude| claude.folder != folder || claude.agent != kept_as(who));
     // Stands for no model: a mission always names its own.
     let client = ChatClient::from_url(String::new(), http.clone());
     let crew = Crew::new(host, &client, cfg, &session.id, data_dir, resource_dir).await;
@@ -537,11 +712,35 @@ pub async fn run(
             }
             return Err(AgentError::Limit(over.stopped()));
         }
-        let mut outcome = attempt(who, &program, host, crew, cfg, session, data_dir, resource_dir, &limits).await;
+        let mut outcome = attempt(
+            who,
+            &program,
+            host,
+            crew,
+            cfg,
+            session,
+            data_dir,
+            resource_dir,
+            &limits,
+        )
+        .await;
         // Its own copy is gone: it reads the conversation again from Agion's.
-        if session.claude.is_some() && matches!(&outcome, Err(AgentError::Llm(LlmError::Program(_, error))) if error.contains("No conversation found")) {
+        if session.claude.is_some()
+            && matches!(&outcome, Err(AgentError::Llm(LlmError::Program(_, error))) if error.contains("No conversation found"))
+        {
             session.claude = None;
-            outcome = attempt(who, &program, host, crew, cfg, session, data_dir, resource_dir, &limits).await;
+            outcome = attempt(
+                who,
+                &program,
+                host,
+                crew,
+                cfg,
+                session,
+                data_dir,
+                resource_dir,
+                &limits,
+            )
+            .await;
         }
         // The limit is not waited for here: the run stops, and the app plans
         // the resume for when the account is free again.
@@ -552,7 +751,7 @@ pub async fn run(
         usage.add(used);
         steps += made;
         // Written while it closed: the next request.
-        let waiting = host.take_messages();
+        let waiting = super::heard(host, cfg, data_dir).await;
         if waiting.is_empty() {
             if cfg.agent.plan_mode {
                 break;
@@ -570,7 +769,10 @@ pub async fn run(
             continue;
         }
         for message in waiting {
-            host.emit(AgentEvent::Message { session_id: session.id.clone(), message: message.clone() });
+            host.emit(AgentEvent::Message {
+                session_id: session.id.clone(),
+                message: message.clone(),
+            });
             session.messages.push(message);
         }
         host.persist(session).await;
@@ -602,9 +804,18 @@ async fn attempt(
     limits: &super::limits::Watch<'_>,
 ) -> Result<(Usage, u32), AgentError> {
     let resume = session.claude.clone();
-    let project = cfg.run_project.as_ref().map_or("", |project| project.instructions.trim());
+    let project = cfg
+        .run_project
+        .as_ref()
+        .map_or("", |project| project.instructions.trim());
     let instructions = [cfg.agent.custom_instructions.trim(), project].join("\n\n");
-    let text = request_text(session, resume.is_some(), instructions.trim(), data_dir, &cfg.agent.enabled_skills);
+    let text = request_text(
+        session,
+        resume.is_some(),
+        instructions.trim(),
+        data_dir,
+        &cfg.agent.enabled_skills,
+    );
 
     let account = cfg.model.active().map_or("", |profile| &profile.config_dir);
     let mut held = None;
@@ -612,8 +823,14 @@ async fn attempt(
         command(program, &run_args(cfg, resume.as_ref(), crew), account)
     } else {
         let terms = others::terms(cfg, resume.as_ref(), crew);
-        let other = others::hold(who, program, account, terms, &cfg.agent.extra_allowed_paths).await;
-        let others::Held { command, bridge, called, _kept } = other.map_err(|error| failed(who, format!("il ne démarre pas : {error}")))?;
+        let other =
+            others::hold(who, program, account, terms, &cfg.agent.extra_allowed_paths).await;
+        let others::Held {
+            command,
+            bridge,
+            called,
+            _kept,
+        } = other.map_err(|error| failed(who, format!("il ne démarre pas : {error}")))?;
         held = Some((bridge, called, _kept));
         command
     };
@@ -649,7 +866,25 @@ async fn attempt(
     }
     tools.recall(session);
     let from = session.claude.as_ref().map_or(0, |claude| claude.seen);
-    let mut talk = Talk { host, crew, unread: Vec::new(), from, answered: false, limited: None, cfg, who, tools, turn: Turn::default(), started: Default::default(), commands: Default::default(), agents: Default::default(), steps: 0, context: 0, limits: Some(limits), live: Default::default() };
+    let mut talk = Talk {
+        host,
+        crew,
+        unread: Vec::new(),
+        from,
+        answered: false,
+        limited: None,
+        cfg,
+        who,
+        tools,
+        turn: Turn::default(),
+        started: Default::default(),
+        commands: Default::default(),
+        agents: Default::default(),
+        steps: 0,
+        context: 0,
+        limits: Some(limits),
+        live: Default::default(),
+    };
     let request = uuid::Uuid::new_v4().to_string();
     let work = async {
         match held {
@@ -673,7 +908,9 @@ async fn attempt(
         let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
         let errors = errors.lock().unwrap_or_else(|e| e.into_inner());
         let errors = crate::sandbox::decode_output(&errors);
-        let why = Some(errors.trim()).filter(|text| !text.is_empty()).unwrap_or("il s'est arrêté sans répondre.");
+        let why = Some(errors.trim())
+            .filter(|text| !text.is_empty())
+            .unwrap_or("il s'est arrêté sans répondre.");
         outcome = Err(failed(who, crate::redact::secrets(why)));
     } else if outcome.is_ok() {
         // Its input is closed: it writes its own copy of the conversation, then leaves.

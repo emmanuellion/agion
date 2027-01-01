@@ -45,11 +45,11 @@ test("a run on another conversation keeps going, keeps its text and is marked un
   });
   expect(result.current.runs.b).toEqual({ state: "running" });
   expect(result.current.running).toBe(false);
-  expect(result.current.live).toBeNull();
+  expect(result.current.live.read("a")).toBeNull();
 
   act(() => result.current.show(other));
   expect(result.current.running).toBe(true);
-  expect(result.current.live?.content).toBe("Bonjour");
+  expect(result.current.live.read("b")?.content).toBe("Bonjour");
 
   act(() => result.current.show({ id: "a", messages: [] } as unknown as Session));
   act(() => emit({ type: "run_finished", session_id: "b" } as unknown as AgentEvent));
@@ -87,6 +87,33 @@ test("a cancelled run is told by its flag, not by its text", async () => {
     });
   });
   expect(result.current.error).toBe("Requête annulée par le serveur");
+});
+
+test("an error is still there after a look at another conversation", async () => {
+  const { result } = renderHook(() => useAgentRun(vi.fn(), () => {}));
+  const [a, b] = ["a", "b"].map((id) => ({ id, messages: [] }) as unknown as Session);
+  const fail = () =>
+    emit({ type: "error", session_id: "a", message: "Model injoignable", cancelled: false });
+  act(() => result.current.show(a));
+  await act(async () => {});
+  act(fail);
+  act(() => result.current.show(b));
+  expect(result.current.error).toBeNull();
+  act(() => result.current.show(a));
+  expect(result.current.error).toBe("Model injoignable");
+
+  // Dismissed, it does not come back.
+  act(() => void result.current.dismissError());
+  act(() => result.current.show(b));
+  act(() => result.current.show(a));
+  expect(result.current.error).toBeNull();
+
+  // The next run clears it, even out of sight.
+  act(fail);
+  act(() => result.current.show(b));
+  act(() => emit({ type: "run_started", session_id: "a", messages: [] } as unknown as AgentEvent));
+  act(() => result.current.show(a));
+  expect(result.current.error).toBeNull();
 });
 
 const failInBackground = async (thenFinish: boolean) => {

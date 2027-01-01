@@ -19,7 +19,7 @@ import type { RunMark } from "../../hooks/useAgentRun";
 import type { CreditBadge } from "../../hooks/useCredit";
 import type { TodayUsage } from "../../hooks/useTodayUsage";
 import { formatMoney, formatTokens } from "../../lib/usage";
-import { cn, dayBucket, shortcut } from "../../lib/format";
+import { cn, dayBucket, plain, shortcut } from "../../lib/format";
 import { enumeration } from "../../lib/schedule";
 import { splitOf, type Split } from "../../lib/splits";
 import { Menu } from "../ui/Menu";
@@ -30,6 +30,8 @@ export interface SidebarProps {
   currentId: string | null;
   /** Conversations that open side by side. */
   splits: Split[];
+  /** The one files are held over, about to open. */
+  dropOn?: string | null;
   /** A press on a conversation: it may become a drag beside those on screen. */
   onDrag: (press: PointerEvent, session: SessionSummary) => void;
   /** Opens a conversation beside those on screen. */
@@ -51,7 +53,8 @@ export interface SidebarProps {
   onNew: () => void;
   /** A free talk, without a folder. */
   onNewChat: () => void;
-  onSelect: (id: string) => void;
+  /** `words`: what the search found in the text of the conversation. */
+  onSelect: (id: string, words?: string) => void;
   onDelete: (sessions: SessionSummary[]) => void;
   onDuplicate: (id: string) => void;
   onRename: (id: string, title: string) => void;
@@ -79,6 +82,7 @@ export function Sidebar({
   sessions,
   currentId,
   splits,
+  dropOn = null,
   onDrag,
   onBeside,
   onSeparate,
@@ -174,14 +178,14 @@ export function Sidebar({
   );
 
   const { pinned, collections, days } = useMemo(() => {
-    const needle = query.trim().toLowerCase();
+    const needle = plain(query.trim());
     const visible = needle
       ? sessions.filter(
           (session) =>
             session.id in hits ||
-            `${session.title} ${session.preview} ${session.collection ?? ""}`
-              .toLowerCase()
-              .includes(needle),
+            plain(`${session.title} ${session.preview} ${session.collection ?? ""}`).includes(
+              needle,
+            ),
         )
       : sessions;
     const collections = new Map<string, SessionSummary[][]>(names.map((name) => [name, []]));
@@ -260,7 +264,8 @@ export function Sidebar({
       return;
     }
     unselect();
-    onSelect(id);
+    if (query.trim() && hits[id]) onSelect(id, query.trim());
+    else onSelect(id);
   };
   // Follows the list as it is shown, and comes back to the other end.
   useShortcuts({
@@ -288,6 +293,7 @@ export function Sidebar({
       session={session}
       snippet={query.trim() ? snippet : undefined}
       current={session.id === currentId}
+      dropOn={session.id === dropOn}
       mark={runs[session.id]}
       collections={names}
       editing={editing}
@@ -353,9 +359,26 @@ export function Sidebar({
         <input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            if (query) setQuery("");
+            else event.currentTarget.blur();
+          }}
           placeholder="Rechercher"
           aria-label="Rechercher dans les conversations"
         />
+        {query && (
+          <button
+            type="button"
+            className="sidebar__clear"
+            onClick={() => setQuery("")}
+            title="Effacer la recherche"
+            aria-label="Effacer la recherche"
+          >
+            <X size={14} aria-hidden />
+          </button>
+        )}
       </label>
 
       <nav
@@ -364,7 +387,11 @@ export function Sidebar({
         aria-label="Conversations"
         onKeyDown={(event) => {
           if (chosen.length === 0 || event.target instanceof HTMLInputElement) return;
-          if (event.key === "Escape") unselect();
+          if (event.key === "Escape") {
+            // Not the Escape that stops the agent.
+            event.preventDefault();
+            unselect();
+          }
           if (event.key === "Delete" && !working) onDelete(chosen);
         }}
       >

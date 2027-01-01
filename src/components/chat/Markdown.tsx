@@ -1,12 +1,13 @@
-import { Suspense, lazy, useMemo } from "react";
-import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
+import { Fragment, Suspense, lazy, memo, useMemo } from "react";
+import ReactMarkdown, { defaultUrlTransform, type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import type { Plugin } from "unified";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { markdownPieces } from "../../lib/markdownPieces";
 import { normalizeMath } from "../../lib/math";
 import { isMedia } from "../../lib/work";
-import { CodeBlock } from "./CodeBlock";
+import { CodeBlock, CopyBox } from "./CodeBlock";
 import { LocalMedia } from "./Media";
 
 /** Loaded at the first formula and the first diagram: most answers have none. */
@@ -19,6 +20,7 @@ type HastNode = {
   value?: string;
   properties?: Record<string, unknown>;
   children?: HastNode[];
+  position?: { start: { offset?: number }; end: { offset?: number } };
 };
 
 type WalkContext = { pre: boolean; link: boolean; code: boolean };
@@ -150,6 +152,23 @@ const rehypeLocalPaths: Plugin = () => {
   };
 };
 
+/** Gives each quote its own Markdown, without the `>`, for the button that copies it. */
+const rehypeQuotes: Plugin = () => {
+  return (tree, file) => {
+    const source = String(file);
+    const visit = (node: HastNode) => {
+      if (node.tagName !== "blockquote") return node.children?.forEach(visit);
+      // A quote inside this one is copied with it.
+      const text = source
+        .slice(node.position?.start.offset ?? 0, node.position?.end.offset ?? 0)
+        .replace(/^[ \t]*> ?/gm, "")
+        .trim();
+      node.properties = { ...node.properties, dataSource: text };
+    };
+    visit(tree as unknown as HastNode);
+  };
+};
+
 /**
  * Path of a picture or a sound of this computer, or null. A network path is
  * refused: reading it by itself would send the user's identity to that machine.
@@ -165,6 +184,26 @@ function mediaPath(src: string): string | null {
   if (/^[\\/][\\/?]/.test(path) || /^[a-z][\w+.-]+:/i.test(path)) return null;
   return isMedia(path) ? path : null;
 }
+
+const REMARK: Options["remarkPlugins"] = [remarkGfm, [remarkMath, { singleDollarTextMath: false }]];
+const REHYPE: Options["rehypePlugins"] = [rehypeQuotes, rehypeLocalPaths];
+// "C:" reads as an unknown protocol; `img` sorts out what it may load.
+const urlTransform: Options["urlTransform"] = (url, key) =>
+  key === "src" ? url : defaultUrlTransform(url);
+
+/** Memoised: reading Markdown is slow, and only the end of an answer being written changes. */
+const Piece = memo(function Piece({ text, components }: { text: string; components: Components }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={REMARK}
+      rehypePlugins={REHYPE}
+      urlTransform={urlTransform}
+      components={components}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+});
 
 export function Markdown({
   children,
@@ -250,6 +289,18 @@ export function Markdown({
         }
         return plain;
       },
+      blockquote({ children: quoted, node }) {
+        const quote = <blockquote>{quoted}</blockquote>;
+        const text = node?.properties.dataSource;
+        return typeof text === "string" ? <CopyBox text={text}>{quote}</CopyBox> : quote;
+      },
+      table({ children: rows }) {
+        return (
+          <div className="table-box">
+            <table>{rows}</table>
+          </div>
+        );
+      },
       img({ src, alt }) {
         const href = typeof src === "string" ? src : undefined;
         const path = href ? mediaPath(href) : null;
@@ -278,18 +329,19 @@ export function Markdown({
     }),
     [onOpenPath, live],
   );
-  const text = useMemo(() => normalizeMath(children), [children]);
+  const pieces = useMemo(() => {
+    const text = normalizeMath(children);
+    return live ? markdownPieces(text) : [text];
+  }, [children, live]);
   return (
     <div className="markdown">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: false }]]}
-        rehypePlugins={[rehypeLocalPaths]}
-        // "C:" reads as an unknown protocol; `img` sorts out what it may load.
-        urlTransform={(url, key) => (key === "src" ? url : defaultUrlTransform(url))}
-        components={components}
-      >
-        {text}
-      </ReactMarkdown>
+      {pieces.map((text, index) => (
+        <Fragment key={index}>
+          {/* As between two blocks of a same piece. */}
+          {index > 0 && "\n"}
+          <Piece text={text} components={components} />
+        </Fragment>
+      ))}
     </div>
   );
 }

@@ -21,7 +21,10 @@ pub(super) async fn serve(
                     let length = head
                         .to_lowercase()
                         .lines()
-                        .find_map(|line| line.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                        .find_map(|line| {
+                            line.strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                        })
                         .unwrap_or(0);
                     if body.len() >= length || read == 0 {
                         bodies.push(serde_json::from_str::<Value>(body).unwrap());
@@ -46,30 +49,58 @@ async fn refused_images_are_left_out_and_the_request_sent_again() {
     let messages = [json!({"role": "user", "content": [
         {"type": "text", "text": "Regarde"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}]})];
-    let params = ChatParams { temperature: 0.3, top_p: 0.9, max_tokens: 10, reasoning_effort: "none".into(), grammar: None };
+    let params = ChatParams {
+        temperature: 0.3,
+        top_p: 0.9,
+        max_tokens: 10,
+        reasoning_effort: "none".into(),
+        grammar: None,
+    };
     for refusal in [
-        ("404 Not Found", "No endpoints found that support image input"),
+        (
+            "404 Not Found",
+            "No endpoints found that support image input",
+        ),
         ("500 Internal Server Error", "image input is not supported"),
-        ("400 Bad Request", "unknown variant `image_url`, expected `text`"),
+        (
+            "400 Bad Request",
+            "unknown variant `image_url`, expected `text`",
+        ),
     ] {
         let (url, server) = serve(vec![refusal, ("200 OK", done), ("200 OK", done)]).await;
         let client = ChatClient::from_url(url, reqwest::Client::new());
         for _ in 0..2 {
-            assert_eq!(client.complete(&messages, &[], &params).await.unwrap().0, "ok");
+            assert_eq!(
+                client.complete(&messages, &[], &params).await.unwrap().0,
+                "ok"
+            );
         }
         let bodies = server.await.unwrap();
         assert!(bodies[0].to_string().contains("QUJD"));
         // Not tried again, and nothing else is given up.
         for body in &bodies[1..] {
-            assert!(!body.to_string().contains("QUJD") && body["messages"][0]["content"][0]["text"] == "Regarde");
+            assert!(
+                !body.to_string().contains("QUJD")
+                    && body["messages"][0]["content"][0]["text"] == "Regarde"
+            );
             assert_eq!(body["reasoning_effort"], "none");
         }
     }
     // Something else is wrong: the images stay.
     let client = ChatClient::from_url("http://x".into(), reqwest::Client::new());
     assert!(!client.drop_refused(429, "too many images", &messages, "low"));
-    assert!(!client.drop_refused(400, "maximum context length, images included", &messages, "low"));
-    assert!(!client.drop_refused(400, "bad", &[json!({"role": "user", "content": "x"})], "low"));
+    assert!(!client.drop_refused(
+        400,
+        "maximum context length, images included",
+        &messages,
+        "low"
+    ));
+    assert!(!client.drop_refused(
+        400,
+        "bad",
+        &[json!({"role": "user", "content": "x"})],
+        "low"
+    ));
 }
 
 #[test]
@@ -79,24 +110,53 @@ fn a_connection_sends_its_own_headers() {
             base_url: "https://x.test/v1".into(),
             model: "m".into(),
             api_key: key.into(),
-            headers: own.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
+            headers: own
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
             ..Default::default()
         };
-        let client = ChatClient::for_profile(&profile, reqwest::Client::new(), std::path::Path::new("."), "conv-1")?;
-        let request = client.auth(client.http.get(&client.chat_url)).build().unwrap();
-        let mut lines: Vec<String> =
-            request.headers().iter().map(|(name, value)| format!("{name}: {}", value.to_str().unwrap())).collect();
+        let client = ChatClient::for_profile(
+            &profile,
+            reqwest::Client::new(),
+            std::path::Path::new("."),
+            "conv-1",
+        )?;
+        let request = client
+            .auth(client.http.get(&client.chat_url))
+            .build()
+            .unwrap();
+        let mut lines: Vec<String> = request
+            .headers()
+            .iter()
+            .map(|(name, value)| format!("{name}: {}", value.to_str().unwrap()))
+            .collect();
         lines.sort();
         Ok::<_, String>(lines)
     };
     assert_eq!(sent(&[], "k").unwrap(), ["authorization: Bearer k"]);
     assert_eq!(
-        sent(&[("X-Session-Id", "{conversation}"), ("X-Org", " "), ("X-App", "agion")], "k").unwrap(),
-        ["authorization: Bearer k", "x-app: agion", "x-session-id: conv-1"]
+        sent(
+            &[
+                ("X-Session-Id", "{conversation}"),
+                ("X-Org", " "),
+                ("X-App", "agion")
+            ],
+            "k"
+        )
+        .unwrap(),
+        [
+            "authorization: Bearer k",
+            "x-app: agion",
+            "x-session-id: conv-1"
+        ]
     );
     // The key goes where the service wants it, and nowhere else.
     assert_eq!(sent(&[("api-key", "{key}")], "k").unwrap(), ["api-key: k"]);
-    assert_eq!(sent(&[("Authorization", "Basic abc")], "k").unwrap(), ["authorization: Basic abc"]);
+    assert_eq!(
+        sent(&[("Authorization", "Basic abc")], "k").unwrap(),
+        ["authorization: Basic abc"]
+    );
     assert!(sent(&[("X Bad", "1")], "k").unwrap_err().contains("X Bad"));
     assert!(sent(&[("X-Bad", "a\nb")], "k").is_err());
 }
@@ -148,23 +208,48 @@ fn parses_streamed_tool_calls() {
 #[tokio::test]
 async fn refused_reasoning_is_left_out_and_the_request_sent_again() {
     let done = r#"{"choices":[{"message":{"content":"ok"}}]}"#;
-    let messages = [json!({"role": "user", "content": "x"}), json!({"role": "assistant", "content": "y", "reasoning_content": "PENSEE"})];
-    let params = ChatParams { temperature: 0.3, top_p: 0.9, max_tokens: 10, reasoning_effort: "medium".into(), grammar: None };
+    let messages = [
+        json!({"role": "user", "content": "x"}),
+        json!({"role": "assistant", "content": "y", "reasoning_content": "PENSEE"}),
+    ];
+    let params = ChatParams {
+        temperature: 0.3,
+        top_p: 0.9,
+        max_tokens: 10,
+        reasoning_effort: "medium".into(),
+        grammar: None,
+    };
     let refusal = r#"{"error":"messages.1.reasoning_content: Extra inputs are not permitted"}"#;
-    let (url, server) = serve(vec![("400 Bad Request", refusal), ("200 OK", done), ("200 OK", done)]).await;
+    let (url, server) = serve(vec![
+        ("400 Bad Request", refusal),
+        ("200 OK", done),
+        ("200 OK", done),
+    ])
+    .await;
     let client = ChatClient::from_url(url, reqwest::Client::new());
     for _ in 0..2 {
-        assert_eq!(client.complete(&messages, &[], &params).await.unwrap().0, "ok");
+        assert_eq!(
+            client.complete(&messages, &[], &params).await.unwrap().0,
+            "ok"
+        );
     }
     let bodies = server.await.unwrap();
     assert_eq!(bodies[0]["messages"][1]["reasoning_content"], "PENSEE");
     for body in &bodies[1..] {
-        assert_eq!(body["messages"][1], json!({"role": "assistant", "content": "y"}));
+        assert_eq!(
+            body["messages"][1],
+            json!({"role": "assistant", "content": "y"})
+        );
         assert_eq!(body["reasoning_effort"], "medium");
     }
     // Asked for, not refused; and nothing to leave out when none was sent.
     let client = ChatClient::from_url("http://x".into(), reqwest::Client::new());
-    assert!(!client.drop_refused(400, "The `reasoning_content` must be passed back to the API", &messages, "medium"));
+    assert!(!client.drop_refused(
+        400,
+        "The `reasoning_content` must be passed back to the API",
+        &messages,
+        "medium"
+    ));
     assert!(!client.drop_refused(400, refusal, &messages[..1], "medium"));
 }
 
@@ -178,18 +263,30 @@ fn no_reasoning_is_asked_for_and_left_out_once_refused() {
         grammar: None,
     };
     let client = ChatClient::from_url("http://x".into(), reqwest::Client::new());
-    assert_eq!(client.chat_body(&[], &[], &params)["reasoning_effort"], "none");
+    assert_eq!(
+        client.chat_body(&[], &[], &params)["reasoning_effort"],
+        "none"
+    );
     // Too long is another matter, and so is a missing key.
     assert!(!client.drop_rejected(400, "maximum context length is 8192 tokens", "none"));
     assert!(!client.drop_rejected(401, "invalid key", "none"));
     assert!(!client.drop_rejected(400, "invalid value", "low"));
     assert!(client.drop_rejected(400, "Invalid value: 'none'", "none"));
-    assert!(client.chat_body(&[], &[], &params).get("reasoning_effort").is_none());
+    assert!(client
+        .chat_body(&[], &[], &params)
+        .get("reasoning_effort")
+        .is_none());
     // Asked again once, not forever.
     assert!(!client.drop_rejected(400, "Invalid value: 'none'", "none"));
     // The other levels still go: the conversation may use one.
-    let high = ChatParams { reasoning_effort: "high".into(), ..params };
-    assert_eq!(client.chat_body(&[], &[], &high)["reasoning_effort"], "high");
+    let high = ChatParams {
+        reasoning_effort: "high".into(),
+        ..params
+    };
+    assert_eq!(
+        client.chat_body(&[], &[], &high)["reasoning_effort"],
+        "high"
+    );
 }
 
 fn service(base_url: &str, model: &str) -> ChatClient {
@@ -199,12 +296,24 @@ fn service(base_url: &str, model: &str) -> ChatClient {
         api_key: "k".into(),
         ..Default::default()
     };
-    ChatClient::for_profile(&profile, reqwest::Client::new(), std::path::Path::new("."), "conv-1").unwrap()
+    ChatClient::for_profile(
+        &profile,
+        reqwest::Client::new(),
+        std::path::Path::new("."),
+        "conv-1",
+    )
+    .unwrap()
 }
 
 #[test]
 fn every_service_is_told_how_to_find_the_conversation_in_its_cache() {
-    let params = ChatParams { temperature: 0.3, top_p: 0.9, max_tokens: 10, reasoning_effort: "low".into(), grammar: None };
+    let params = ChatParams {
+        temperature: 0.3,
+        top_p: 0.9,
+        max_tokens: 10,
+        reasoning_effort: "low".into(),
+        grammar: None,
+    };
     let messages = [
         json!({"role": "system", "content": "règles"}),
         json!({"role": "user", "content": "lis"}),
@@ -217,10 +326,17 @@ fn every_service_is_told_how_to_find_the_conversation_in_its_cache() {
     let sent = |url: &str, model: &str| service(url, model).chat_body(&messages, &[], &params);
     let sticky = |url: &str, name: &str| {
         let client = service(url, "m");
-        client.headers.get(name).map(|value| value.to_str().unwrap().to_string())
+        client
+            .headers
+            .get(name)
+            .map(|value| value.to_str().unwrap().to_string())
     };
 
-    for url in ["https://api.openai.com/v1", "https://api.mistral.ai/v1", "https://api.moonshot.ai/v1"] {
+    for url in [
+        "https://api.openai.com/v1",
+        "https://api.mistral.ai/v1",
+        "https://api.moonshot.ai/v1",
+    ] {
         let body = sent(url, "m");
         assert_eq!(body["prompt_cache_key"], "conv-1");
         assert_eq!(body["messages"], json!(messages), "{url} needs no marks");
@@ -229,19 +345,34 @@ fn every_service_is_told_how_to_find_the_conversation_in_its_cache() {
     for (url, model) in [
         ("https://openrouter.ai/api/v1", "anthropic/claude-sonnet"),
         ("https://openrouter.ai/api/v1", "qwen/qwen3-max"),
-        ("https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "glm"),
+        (
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            "glm",
+        ),
         ("https://ai-gateway.vercel.sh/v1", "minimax/m2"),
         ("https://proxy.example.com/v1", "Claude-Opus"),
     ] {
         let sent = sent(url, model)["messages"].clone();
-        assert_eq!(sent[0]["content"], json!([{"type": "text", "text": "règles", "cache_control": mark}]));
-        assert_eq!(sent[1]["content"], json!([{"type": "text", "text": "lis", "cache_control": mark}]));
+        assert_eq!(
+            sent[0]["content"],
+            json!([{"type": "text", "text": "règles", "cache_control": mark}])
+        );
+        assert_eq!(
+            sent[1]["content"],
+            json!([{"type": "text", "text": "lis", "cache_control": mark}])
+        );
         assert!((2..4).all(|at| sent[at] == messages[at]));
         assert_eq!(sent[4]["content"][0]["cache_control"], mark);
         assert_eq!(sent[4]["content"][1], messages[4]["content"][1]);
     }
-    assert_eq!(sticky("https://openrouter.ai/api/v1", "x-session-id").as_deref(), Some("conv-1"));
-    assert_eq!(sticky("https://ai-gateway.vercel.sh/v1", "x-session-affinity").as_deref(), Some("conv-1"));
+    assert_eq!(
+        sticky("https://openrouter.ai/api/v1", "x-session-id").as_deref(),
+        Some("conv-1")
+    );
+    assert_eq!(
+        sticky("https://ai-gateway.vercel.sh/v1", "x-session-affinity").as_deref(),
+        Some("conv-1")
+    );
     assert_eq!(sticky("https://api.openai.com/v1", "x-session-id"), None);
 
     // A server of this computer finds its prefix by itself.
@@ -255,26 +386,48 @@ fn anthropic_is_spoken_to_in_the_format_that_has_a_cache() {
     let client = service("https://api.anthropic.com/v1", "claude-opus");
     assert_eq!(client.chat_url, "https://api.anthropic.com/v1/messages");
     assert_eq!(client.headers["x-api-key"], "k");
-    assert!(client.headers.contains_key("anthropic-version") && !client.headers.contains_key("authorization"));
+    assert!(
+        client.headers.contains_key("anthropic-version")
+            && !client.headers.contains_key("authorization")
+    );
 }
 
 /// The cache is only a help: a service that refuses its fields answers without them.
 #[tokio::test]
 async fn refused_cache_fields_are_left_out_and_the_request_sent_again() {
     let done = r#"{"choices":[{"message":{"content":"ok"}}]}"#;
-    let params = ChatParams { temperature: 0.3, top_p: 0.9, max_tokens: 10, reasoning_effort: "low".into(), grammar: None };
+    let params = ChatParams {
+        temperature: 0.3,
+        top_p: 0.9,
+        max_tokens: 10,
+        reasoning_effort: "low".into(),
+        grammar: None,
+    };
     let messages = [json!({"role": "user", "content": "x"})];
-    for (refusal, marked) in [("Unknown name \"prompt_cache_key\"", true), ("bad request", false)] {
+    for (refusal, marked) in [
+        ("Unknown name \"prompt_cache_key\"", true),
+        ("bad request", false),
+    ] {
         let (url, server) = serve(vec![("400 Bad Request", refusal), ("200 OK", done)]).await;
         let mut client = ChatClient::from_url(url, reqwest::Client::new());
         client.cache_key = Some("conv-1".into());
         client.marks = true;
-        assert_eq!(client.complete(&messages, &[], &params).await.unwrap().0, "ok");
+        assert_eq!(
+            client.complete(&messages, &[], &params).await.unwrap().0,
+            "ok"
+        );
         let bodies = server.await.unwrap();
         assert_eq!(bodies[0]["prompt_cache_key"], "conv-1");
         assert!(bodies[1].get("prompt_cache_key").is_none());
-        assert_eq!(bodies[1]["messages"][0]["content"].is_array(), marked, "{refusal}");
-        assert!(!client.drop_cache_hints(400, "bad") || marked, "nothing is left to drop");
+        assert_eq!(
+            bodies[1]["messages"][0]["content"].is_array(),
+            marked,
+            "{refusal}"
+        );
+        assert!(
+            !client.drop_cache_hints(400, "bad") || marked,
+            "nothing is left to drop"
+        );
     }
     let client = ChatClient::from_url("https://x.test".into(), reqwest::Client::new());
     assert!(!client.drop_cache_hints(400, "bad"));
@@ -335,12 +488,20 @@ async fn complete_drops_parameters_the_endpoint_rejected() {
         reasoning_effort: "low".into(),
         grammar: None,
     };
-    assert_eq!(client.complete(&messages, &[], &params).await.unwrap(), ("résumé".to_string(), false));
+    assert_eq!(
+        client.complete(&messages, &[], &params).await.unwrap(),
+        ("résumé".to_string(), false)
+    );
     // Refused requests cost nothing: only the answered one is counted.
     let counted = crate::usage::summary(dir.path(), "p1");
     assert_eq!(
         counted.models[0].total,
-        crate::usage::Counters { requests: 1, input: 30, cached: 10, output: 6 }
+        crate::usage::Counters {
+            requests: 1,
+            input: 30,
+            cached: 10,
+            output: 6
+        }
     );
     let bodies = server.await.unwrap();
     assert_eq!(bodies[0]["max_tokens"], 50);
@@ -353,7 +514,10 @@ async fn complete_drops_parameters_the_endpoint_rejected() {
 #[tokio::test]
 async fn stop_interrupts_a_silent_server() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    for headers in [None, Some("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")] {
+    for headers in [
+        None,
+        Some("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"),
+    ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -384,7 +548,10 @@ async fn stop_interrupts_a_silent_server() {
             client.stream_chat(&[], &[], &params, &cancel, &mut |_, _| {}),
         )
         .await;
-        assert!(matches!(outcome, Ok(Err(LlmError::Cancelled))), "{outcome:?}");
+        assert!(
+            matches!(outcome, Ok(Err(LlmError::Cancelled))),
+            "{outcome:?}"
+        );
         server.abort();
     }
 }
@@ -442,7 +609,11 @@ fn rejects_empty_turn() {
     assert!(parser.finish().is_err());
 }
 
-type Fed = (SseParser, Vec<(DeltaKind, String)>, Vec<Result<bool, LlmError>>);
+type Fed = (
+    SseParser,
+    Vec<(DeltaKind, String)>,
+    Vec<Result<bool, LlmError>>,
+);
 
 /// Feeds lines to a fresh parser; returns it with every (kind, text)
 /// passed to the callback and the result of each line.
@@ -513,7 +684,13 @@ fn error_payloads_become_stream_errors() {
         .collect();
     assert_eq!(
         messages,
-        ["quota dépassé", "surchargé", "erreur inconnue", "erreur inconnue", "m"]
+        [
+            "quota dépassé",
+            "surchargé",
+            "erreur inconnue",
+            "erreur inconnue",
+            "m"
+        ]
     );
     // An error line stops before any delta is read.
     assert!(deltas.is_empty());
@@ -546,11 +723,22 @@ fn reads_usage_from_every_provider_shape() {
     assert_eq!(turn.usage.cached_tokens, 5);
 
     // What was written to the cache: OpenRouter and OpenAI, Alibaba, then others.
-    let counts = |usage: Value| (parse_usage(&usage).cached_tokens, parse_usage(&usage).cache_write_tokens);
+    let counts = |usage: Value| {
+        (
+            parse_usage(&usage).cached_tokens,
+            parse_usage(&usage).cache_write_tokens,
+        )
+    };
     let nested = json!({"prompt_tokens_details": {"cached_tokens": 3, "cache_write_tokens": 4}});
     assert_eq!(counts(nested), (3, 4));
-    assert_eq!(counts(json!({"prompt_tokens_details": {"cache_creation_input_tokens": 6}})), (0, 6));
-    assert_eq!(counts(json!({"cached_tokens": 8, "cache_creation_input_tokens": 9})), (8, 9));
+    assert_eq!(
+        counts(json!({"prompt_tokens_details": {"cache_creation_input_tokens": 6}})),
+        (0, 6)
+    );
+    assert_eq!(
+        counts(json!({"cached_tokens": 8, "cache_creation_input_tokens": 9})),
+        (8, 9)
+    );
 
     // A null usage keeps the last one; a later usage replaces it whole.
     let (parser, _, _) = feed(&[
@@ -694,7 +882,13 @@ fn assembles_interleaved_tool_calls() {
     let calls: Vec<(&str, &str, &str)> = turn
         .tool_calls
         .iter()
-        .map(|c| (c.id.as_str(), c.function.name.as_str(), c.function.arguments.as_str()))
+        .map(|c| {
+            (
+                c.id.as_str(),
+                c.function.name.as_str(),
+                c.function.arguments.as_str(),
+            )
+        })
         .collect();
     assert_eq!(
         calls,
@@ -723,7 +917,13 @@ fn tool_calls_without_index_or_id_or_arguments() {
     let calls: Vec<(&str, &str, &str)> = turn
         .tool_calls
         .iter()
-        .map(|c| (c.id.as_str(), c.function.name.as_str(), c.function.arguments.as_str()))
+        .map(|c| {
+            (
+                c.id.as_str(),
+                c.function.name.as_str(),
+                c.function.arguments.as_str(),
+            )
+        })
         .collect();
     // Missing id: call_<index>. Blank arguments: an empty object.
     assert_eq!(calls, [("call_0", "a", "{\"k\":1}"), ("call_1", "b", "{}")]);
@@ -741,7 +941,13 @@ fn tool_calls_without_index_are_told_apart_by_id() {
     let calls: Vec<(&str, &str, &str)> = turn
         .tool_calls
         .iter()
-        .map(|c| (c.id.as_str(), c.function.name.as_str(), c.function.arguments.as_str()))
+        .map(|c| {
+            (
+                c.id.as_str(),
+                c.function.name.as_str(),
+                c.function.arguments.as_str(),
+            )
+        })
         .collect();
     assert_eq!(calls, [("a", "x", "{\"n\":1}"), ("b", "y", "{}")]);
 }
@@ -769,4 +975,125 @@ fn non_array_tool_calls_are_ignored() {
     ]);
     assert_eq!(deltas, [(DeltaKind::Content, "a".to_string())]);
     assert!(parser.finish().unwrap().tool_calls.is_empty());
+}
+
+#[tokio::test]
+async fn a_key_that_is_missing_or_refused_is_said_in_plain_words() {
+    let params = ChatParams {
+        temperature: 0.3,
+        top_p: 0.9,
+        max_tokens: 10,
+        reasoning_effort: "none".into(),
+        grammar: None,
+    };
+    let messages = [json!({"role": "user", "content": "Bonjour"})];
+    let told = async |status: &'static str, key: &str, own: &[(&str, &str)], provider: bool| {
+        let (url, _server) = serve(vec![(status, "non")]).await;
+        let profile = crate::config::ApiProfile {
+            name: "Mon service".into(),
+            base_url: url,
+            model: "m".into(),
+            api_key: key.into(),
+            headers: own
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+            models: provider.then(Vec::new),
+            ..Default::default()
+        };
+        let client = ChatClient::for_profile(
+            &profile,
+            reqwest::Client::new(),
+            std::path::Path::new("."),
+            "",
+        )
+        .unwrap();
+        let cancel = AtomicBool::new(false);
+        client
+            .stream_chat(&messages, &[], &params, &cancel, &mut |_, _| {})
+            .await
+            .unwrap_err()
+            .to_string()
+    };
+    let missing = |page: &str| {
+        format!("Il manque l'API key de « Mon service » : colle-la dans Réglages, « {page} », puis relance.")
+    };
+    assert_eq!(
+        told("401 Unauthorized", "", &[], true).await,
+        missing("Providers")
+    );
+    assert_eq!(
+        told("403 Forbidden", "", &[("api-key", "{key}")], false).await,
+        missing("Models")
+    );
+    assert!(told("401 Unauthorized", "fausse", &[], true)
+        .await
+        .starts_with("L'API key de « Mon service » est refusée"));
+    // Its key sits in a header of its own.
+    assert!(
+        told("401 Unauthorized", "", &[("x-api-key", "secret")], true)
+            .await
+            .contains("est refusée")
+    );
+    // Neither is about the key.
+    assert_eq!(
+        told("403 Forbidden", "bonne", &[], true).await,
+        "le serveur a répondu 403 : non"
+    );
+    assert_eq!(
+        told("402 Payment Required", "", &[], true).await,
+        "le serveur a répondu 402 : non"
+    );
+}
+
+#[tokio::test]
+async fn the_last_request_is_sent_again_as_it_was_for_one_token() {
+    let done = r#"{"content":[],"usage":{"input_tokens":4,"cache_read_input_tokens":96,"output_tokens":1}}"#;
+    let (url, server) = serve(vec![("200 OK", done)]).await;
+    let profile = crate::config::ApiProfile {
+        base_url: url,
+        model: "claude-x".into(),
+        messages_api: true,
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let client =
+        ChatClient::for_profile(&profile, reqwest::Client::new(), dir.path(), "s").unwrap();
+    let params = ChatParams {
+        temperature: 0.3,
+        top_p: 0.9,
+        max_tokens: 4000,
+        reasoning_effort: "high".into(),
+        grammar: None,
+    };
+    let messages = [
+        json!({"role": "system", "content": "règles"}),
+        json!({"role": "user", "content": "Bonjour"}),
+    ];
+    assert!(client.asked_at().is_none());
+    client.keep_asked(&messages, &[], &params);
+    assert!(client.asked_at().is_some());
+    let usage = client.read_again().await.unwrap();
+    assert_eq!((usage.prompt_tokens, usage.cached_tokens), (100, 96));
+    let mut expected = client.chat_body(&messages, &[], &params);
+    expected["max_tokens"] = json!(1);
+    expected["stream"] = json!(false);
+    assert_eq!(server.await.unwrap(), [expected]);
+}
+
+/// The test of a connection: a refused key fails, a model that only thought passes,
+/// and an error said to be a success does not.
+#[tokio::test]
+async fn a_ping_tells_a_good_key_from_a_bad_one() {
+    let thought = r#"{"choices":[{"message":{"content":""},"finish_reason":"length"}],"usage":{"prompt_tokens":5,"completion_tokens":16,"total_tokens":21}}"#;
+    let (url, _server) = serve(vec![
+        ("401 Unauthorized", r#"{"error":"invalid api key"}"#),
+        ("200 OK", thought),
+        ("200 OK", r#"{"error":{"message":"no credit"}}"#),
+    ])
+    .await;
+    let client = ChatClient::from_url(url, reqwest::Client::new());
+    assert!(client.ping().await.is_err());
+    assert!(client.ping().await.is_ok());
+    assert!(client.ping().await.is_err());
 }

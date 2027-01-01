@@ -32,21 +32,44 @@ fn going_back_removes_the_message_and_all_that_knew_it() {
     let mut session = Session::new(None);
     for text in ["un", "deux", "trois"] {
         session.messages.push(Message::user(text));
-        session.messages.push(Message::assistant(Some(text.into()), None, Vec::new()));
+        session
+            .messages
+            .push(Message::assistant(Some(text.into()), None, Vec::new()));
     }
     session.compacted_summary = Some("un".into());
     session.summary_through = 2;
     session.shortened_through = 6;
-    session.claude = Some(crate::sessions::ClaudeSession { id: "c".into(), agent: String::new(), seen: 6, folder: String::new(), tokens: 9, fork: false });
-    let ids: Vec<String> = session.messages.iter().map(|message| message.id.clone()).collect();
+    session.claude = Some(crate::sessions::ClaudeSession {
+        id: "c".into(),
+        agent: String::new(),
+        seen: 6,
+        folder: String::new(),
+        tokens: 9,
+        fork: false,
+    });
+    let ids: Vec<String> = session
+        .messages
+        .iter()
+        .map(|message| message.id.clone())
+        .collect();
 
-    assert!(rewind(&mut session, &ids[3]).is_err(), "only a message of the user");
+    assert!(
+        rewind(&mut session, &ids[3]).is_err(),
+        "only a message of the user"
+    );
     rewind(&mut session, &ids[2]).unwrap();
     assert_eq!((session.messages.len(), session.shortened_through), (2, 2));
     assert!(session.claude.is_none());
-    assert!(session.compacted_summary.is_some(), "the summary only covers what stays");
+    assert!(
+        session.compacted_summary.is_some(),
+        "the summary only covers what stays"
+    );
     rewind(&mut session, &ids[0]).unwrap();
-    assert!(session.messages.is_empty() && session.compacted_summary.is_none() && session.summary_through == 0);
+    assert!(
+        session.messages.is_empty()
+            && session.compacted_summary.is_none()
+            && session.summary_through == 0
+    );
 }
 
 #[tokio::test]
@@ -57,18 +80,31 @@ async fn a_copy_stands_on_its_own() {
     session.pinned = true;
     let joined = crate::attachments::dir(dir.path(), &session.id).unwrap();
     let file = crate::attachments::add_data(&joined, "a.txt", b"x").unwrap();
-    session.messages.push(Message::user("un").with_meta(serde_json::json!({"attachments": [file]})));
-    session.messages.push(Message::assistant(Some("ok".into()), None, Vec::new()));
+    session
+        .messages
+        .push(Message::user("un").with_meta(serde_json::json!({"attachments": [file]})));
+    session
+        .messages
+        .push(Message::assistant(Some("ok".into()), None, Vec::new()));
     session.messages.push(Message::user("deux"));
     let last = session.messages[2].id.clone();
     let state = state(dir.path().to_path_buf(), &session);
 
     let whole = duplicate(&state, &session.id, None).await.unwrap();
-    assert_eq!((whole.messages.len(), whole.title.as_str(), whole.pinned), (3, "Devis (copie)", false));
+    assert_eq!(
+        (whole.messages.len(), whole.title.as_str(), whole.pinned),
+        (3, "Devis (copie)", false)
+    );
     remove_session(&state, &session.id).await.unwrap();
-    assert!(std::path::Path::new(&whole.messages[0].attachments()[0].path).is_file(), "it has its own files");
+    assert!(
+        std::path::Path::new(&whole.messages[0].attachments()[0].path).is_file(),
+        "it has its own files"
+    );
     let part = duplicate(&state, &whole.id, Some(&last)).await.unwrap();
-    assert_eq!((part.messages.len(), part.title.as_str()), (2, "Devis (copie)"));
+    assert_eq!(
+        (part.messages.len(), part.title.as_str()),
+        (2, "Devis (copie)")
+    );
     assert!(part.id != whole.id && state.sessions.read().await.len() == 2);
 }
 
@@ -95,5 +131,9 @@ async fn a_failed_save_leaves_the_session_untouched() {
     .await
     .unwrap();
     assert_eq!(state.sessions.read().await[&session.id].messages.len(), 1);
-    assert!(dir.path().join("sessions").join(format!("{}.json", session.id)).exists());
+    assert!(dir
+        .path()
+        .join("sessions")
+        .join(format!("{}.json", session.id))
+        .exists());
 }

@@ -24,8 +24,6 @@ interface Facts {
   /** What the pictures show: a newer look at it replaces them. */
   subject: string;
   addresses: string[];
-  /** The command that serves them, while it runs. */
-  job: number | null;
   steps: Work["steps"];
 }
 
@@ -37,7 +35,6 @@ const NOTHING: Facts = {
   pictures: [],
   subject: "",
   addresses: [],
-  job: null,
   steps: null,
 };
 
@@ -100,17 +97,15 @@ function read(message: Message): Facts {
   if (!result || typeof result !== "object") return NOTHING;
   const { previews, items } = result;
   const addresses = SERVERS.includes(tool) ? addressesOf(result, tool) : [];
-  const serves = addresses.length > 0 && result.running === true;
   return {
     files: filesOf(tool, result),
     // An image the model only looked at is not a result.
     pictures:
-      Array.isArray(previews) && tool !== "view_image"
+      Array.isArray(previews) && tool !== "view_image" && tool !== "read_file"
         ? previews.filter((item) => typeof item?.path === "string")
         : [],
     subject: String(result.url ?? result.path ?? tool),
     addresses,
-    job: serves && typeof result.job_id === "number" ? result.job_id : null,
     steps:
       tool === "update_plan" && Array.isArray(items)
         ? { done: items.filter((item) => item?.status === "done").length, total: items.length }
@@ -155,11 +150,6 @@ export function workOf(messages: Message[]): Work | null {
     pictures: [...pictures.values()].flat().slice(-SHOWN_PICTURES),
     steps,
   };
-}
-
-/** The last site the agent started, by the number of its command. */
-export function siteOf(messages: Message[]): number | null {
-  return messages.reduce<number | null>((last, message) => factsOf(message).job ?? last, null);
 }
 
 /** Pages the agent works on, the best one to show first: a site that runs, then the latest file. */

@@ -47,7 +47,7 @@ CONFIG = DATA.get(sys.platform, pathlib.Path.home() / ".local/share") / "com.agi
 
 def options():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--agents", nargs="+", default=["agion", "claude-code", "dsh", "pi"], help="agion, claude-code, dsh, pi, claude (Claude Code seul, sur le compte Claude de la connexion), ou NOM=COMMANDE avec {workspace} et {prompt_file}")
+    p.add_argument("--agents", nargs="+", default=["agion", "claude-code", "dsh", "pi", "omp"], help="agion, claude-code, dsh, pi, omp, claude (Claude Code seul, sur le compte Claude de la connexion), ou NOM=COMMANDE avec {workspace} et {prompt_file}")
     p.add_argument("--runs", type=int, default=1)
     p.add_argument("--jobs", type=int, default=4, help="tâches lancées en même temps")
     p.add_argument("--filter", default="", help="ne garder que les tâches dont le nom contient un de ces textes, séparés par des virgules")
@@ -209,7 +209,7 @@ class Pi:
             if event.get("type") == "tool_execution_end":
                 tools.append(event.get("toolName"))
                 out["tool_errors"] += bool(event.get("isError"))
-            if event.get("type") == "agent_settled":
+            if self.ended(event):
                 stop_reason = "answer"
             if event.get("type") == "message_end" and message.get("role") == "assistant":
                 usage = message.get("usage") or {}
@@ -220,6 +220,38 @@ class Pi:
                 error = message.get("errorMessage") or error
                 answer = "".join(c.get("text", "") for c in message.get("content", []) if c.get("type") == "text") or answer
         return {"stop": stop_reason, "error": error or (text[-400:] if stop_reason == "crash" else None), "tools": tools, "answer": answer, **out}
+
+    @staticmethod
+    def ended(event):
+        return event.get("type") == "agent_settled"
+
+
+class Omp(Pi):
+    """Oh My Pi, parti de Pi : mêmes événements et mêmes compteurs, mais il tourne avec Bun et se règle autrement."""
+    # Ce qu'il lirait des autres agents de l'ordinateur : leurs consignes, compétences et serveurs MCP.
+    OTHERS = ["claude", "claude-plugins", "codex", "opencode", "agents", "agent-plugins", "omp-plugins", "skillshare", "ssh-config", "ssh-json", "mcp-json"]
+
+    def __init__(self, opts, profile):
+        self.bun, self.cli = installed(opts, "bun", "bun"), installed(opts, "@oh-my-pi/pi-coding-agent", "omp")
+        self.profile = profile
+
+    def command(self, workspace, prompt_file, scratch):
+        p = self.profile
+        # Une valeur qui est le nom d'une variable en prend le contenu : la clé ne s'écrit dans aucun fichier.
+        headers = {f"EVAL_HEADER_{at}": (name, value) for at, (name, value) in enumerate(headers_of(p).items())}
+        # Du JSON est aussi du YAML.
+        (scratch / "models.yml").write_text(json.dumps({"providers": {"eval": {
+            "baseUrl": p["base_url"], "api": "openai-completions", "apiKey": "EVAL_API_KEY", "headers": {name: variable for variable, (name, _) in headers.items()},
+            "models": [{"id": p["model"], "reasoning": True, "contextWindow": p["window"], "maxTokens": 32000, "compat": {"supportsReasoningEffort": True}}]}}}), encoding="utf-8")
+        (scratch / "config.yml").write_text(json.dumps({"disabledProviders": self.OTHERS}), encoding="utf-8")
+        return ([self.bun, self.cli, "--offline", "--no-session", "--no-skills", "--no-extensions", "--no-title", "--auto-approve", "--mode", "json", "--provider", "eval",
+                 "--model", p["model"], "--thinking", p["effort"], "--", prompt_file.read_text(encoding="utf-8")],
+                {"PI_CODING_AGENT_DIR": str(scratch), "OMP_SKIP_SETUP": "1", "EVAL_API_KEY": p["key"], **{variable: value for variable, (_, value) in headers.items()}})
+
+    @staticmethod
+    def ended(event):
+        # Il en envoie un à chaque pause ; le dernier porte isTerminal.
+        return event.get("type") == "agent_end" and event.get("isTerminal") is not False
 
 
 def headers_of(profile):
@@ -935,11 +967,11 @@ def main():
     opts = options()
     if opts.self_test:
         sys.exit(1 if self_test(opts) else 0)
-    makers = {name: lambda profile, kind=kind: kind(opts, profile) for name, kind in [("agion", Agion), ("agion-relu", Reviewed), ("claude-code", ClaudeCode), ("dsh", DeepSeekHarness), ("pi", Pi), ("claude", ClaudeAlone)]}
+    makers = {name: lambda profile, kind=kind: kind(opts, profile) for name, kind in [("agion", Agion), ("agion-relu", Reviewed), ("claude-code", ClaudeCode), ("dsh", DeepSeekHarness), ("pi", Pi), ("omp", Omp), ("claude", ClaudeAlone)]}
     profile = profile_of(opts) if set(makers) & set(opts.agents) else None
     if profile:
         # « claude » seulement sur un compte Claude, les autres agents jamais.
-        misfit = set(makers) & set(opts.agents) & ({"claude"} if profile["account"] is None else {"claude-code", "dsh", "pi"})
+        misfit = set(makers) & set(opts.agents) & ({"claude"} if profile["account"] is None else {"claude-code", "dsh", "pi", "omp"})
         if misfit:
             sys.exit(f"{', '.join(sorted(misfit))} : impossible sur cette connexion ({'un service' if profile['account'] is None else 'un compte Claude'}). Choisir --agents et --profile.")
     if opts.dry_run:

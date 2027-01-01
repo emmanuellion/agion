@@ -6,7 +6,7 @@ import type {
   SessionModel,
   SettingsTab,
 } from "./types";
-import { activeProfile, modelDisplayName } from "./format";
+import { activeProfile, modelDisplayName, plain } from "./format";
 
 /** Connection of the models that run on this computer, as LOCAL_CONNECTION in config.rs. */
 export const LOCAL = "local";
@@ -69,6 +69,8 @@ export interface ModelChoice {
   /** Undefined when the service was not asked, like the next one. */
   textOnly?: boolean;
   messagesApi?: boolean;
+  /** Name of its connection, when another one has a model of the same name. */
+  origin?: string;
 }
 
 export interface ModelGroup {
@@ -126,14 +128,31 @@ export function modelGroups(
       };
     }),
   ];
-  return groups.filter((group) => group.models.length > 0);
+  const owners = new Map<string, number>();
+  for (const { models } of groups) {
+    for (const name of new Set(models.map(nameKey))) owners.set(name, (owners.get(name) ?? 0) + 1);
+  }
+  return groups
+    .filter((group) => group.models.length > 0)
+    .map((group) => ({
+      ...group,
+      models: group.models.map((choice) =>
+        owners.get(nameKey(choice))! > 1 ? { ...choice, origin: group.name } : choice,
+      ),
+    }));
 }
+
+const nameKey = (choice: ModelChoice) => choiceLabel(choice).toLowerCase();
 
 export function choiceLabel(choice: ModelChoice): string {
   return choice.profile === LOCAL
     ? modelDisplayName(choice.model).replace(/\.gguf$/i, "")
     : choice.model;
 }
+
+/** Its name, with its connection when the name alone does not tell which one it is. */
+export const fullLabel = (choice: ModelChoice): string =>
+  [choiceLabel(choice), choice.origin].filter(Boolean).join(", ");
 
 /** The settings with another model in use. */
 export function withModel(config: Config, choice: ModelChoice): Config {
@@ -216,11 +235,10 @@ export function setSubagentsAllowed(
   ];
 }
 
-/** Whether every word typed is in one of the texts, whatever the case. */
+/** Whether every word typed is in one of the texts, whatever the case or the accents. */
 export function matches(query: string, ...texts: Array<string | undefined>): boolean {
-  const text = texts.join(" ").toLowerCase();
-  return query
-    .toLowerCase()
+  const text = plain(texts.join(" "));
+  return plain(query)
     .split(/\s+/)
     .every((word) => text.includes(word));
 }

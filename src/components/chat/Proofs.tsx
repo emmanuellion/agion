@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
-import { Check, CircleAlert, CircleHelp } from "lucide-react";
+import { CircleAlert } from "lucide-react";
 import type { Proof } from "../../lib/types";
-import { cn } from "../../lib/format";
 import { told } from "../../lib/i18n";
 
 const NAMES: Record<Proof["kind"], string> = {
@@ -51,17 +50,21 @@ function shown({ kind, state, command, changed = [] }: Proof): ReactNode {
   }
 }
 
-/** Under an answer that says it checked: what the journal of the conversation has of it. */
+/** What the journal contradicts, or does not have. */
+const inDoubt = ({ state, unseen = [], failed }: Proof) =>
+  ["stale", "failed", "missing"].includes(state) || !!failed || unseen.length > 0;
+
+/** Under an answer that says it checked: what the journal does not show. Nothing when it does. */
 export function Proofs({ proofs }: { proofs: Proof[] }) {
+  const doubts = proofs.filter(inDoubt);
+  if (doubts.length === 0) return null;
   return (
-    <ul className="proofs" aria-label="Ce que montre le journal">
-      {proofs.map((proof, index) => {
+    <ul className="proofs" aria-label="Ce que le journal ne montre pas">
+      {doubts.map((proof, index) => {
         const { kind, state, claim, said, unseen = [], failed } = proof;
-        const doubt = ["stale", "failed", "missing"].includes(state) || !!failed || !!unseen.length;
-        const Icon = doubt ? CircleAlert : state === "held" ? Check : CircleHelp;
         return (
-          <li key={index} className={cn("proofs__line", doubt && "is-doubt")} title={claim}>
-            <Icon size={14} aria-hidden />
+          <li key={index} className="proofs__line" title={claim}>
+            <CircleAlert size={14} aria-hidden />
             <div>
               <strong>{NAMES[kind]}</strong> : {shown(proof)}
               {state !== "held" && (

@@ -12,6 +12,8 @@ use std::sync::Mutex;
 use crate::sessions::Usage;
 
 pub mod quota;
+mod report;
+pub use report::{note_ping, note_resumed, report, Report};
 
 /// Days counted as "the last 30 days", today included.
 const MONTH_DAYS: i64 = 30;
@@ -116,6 +118,11 @@ struct Ledger {
     profiles: BTreeMap<String, Profile>,
     /// What each conversation consumed: conversation, then connection, then model.
     sessions: BTreeMap<String, BTreeMap<String, BTreeMap<String, Counters>>>,
+    /// The same by day, for the last ones: see `report`.
+    journal: report::Journal,
+    /// Project of the deleted conversations the journal still counts.
+    gone: BTreeMap<String, String>,
+    warm: BTreeMap<String, report::Warm>,
 }
 
 /// A sum of money in one currency.
@@ -225,11 +232,37 @@ pub fn record(data_dir: &Path, profile: &str, model: &str, session: Option<&str>
     let _ = record_on(data_dir, profile, model, session, usage, today());
 }
 
+/// The same for an agent of the computer, whose conversation keeps its own count.
+pub fn record_agent(data_dir: &Path, profile: &str, model: &str, session: &str, usage: Usage) {
+    let _ = count_on(
+        data_dir,
+        profile,
+        model,
+        None,
+        Some(session),
+        usage,
+        today(),
+    );
+}
+
 fn record_on(
     data_dir: &Path,
     profile: &str,
     model: &str,
     session: Option<&str>,
+    usage: Usage,
+    day: jiff::civil::Date,
+) -> Result<(), String> {
+    count_on(data_dir, profile, model, session, session, usage, day)
+}
+
+/// `counted` is the conversation whose cost is followed here, `said` the one it is for.
+fn count_on(
+    data_dir: &Path,
+    profile: &str,
+    model: &str,
+    counted: Option<&str>,
+    said: Option<&str>,
     usage: Usage,
     day: jiff::civil::Date,
 ) -> Result<(), String> {
@@ -248,7 +281,10 @@ fn record_on(
             .entry(model.to_string())
             .or_default()
             .add(call);
-        if let Some(session) = session {
+        if let Some(session) = said {
+            ledger.note(day, session, profile, model, call);
+        }
+        if let Some(session) = counted {
             ledger
                 .sessions
                 .entry(session.to_string())
@@ -280,7 +316,9 @@ pub fn session_cost(data_dir: &Path, session: &str) -> SessionCost {
         for (model, counters) in models {
             tokens.entry(model.clone()).or_default().add(*counters);
             match known.and_then(|profile| profile.prices.get(model)) {
-                Some(price) => *sums.entry(currency.clone()).or_default() += cost(*counters, *price),
+                Some(price) => {
+                    *sums.entry(currency.clone()).or_default() += cost(*counters, *price)
+                }
                 None => unpriced.push(model.clone()),
             }
         }
@@ -288,7 +326,10 @@ pub fn session_cost(data_dir: &Path, session: &str) -> SessionCost {
     unpriced.sort();
     unpriced.dedup();
     SessionCost {
-        models: tokens.into_iter().map(|(model, tokens)| ModelTokens { model, tokens }).collect(),
+        models: tokens
+            .into_iter()
+            .map(|(model, tokens)| ModelTokens { model, tokens })
+            .collect(),
         amounts: sums
             .into_iter()
             .map(|(currency, amount)| Amount { currency, amount })
@@ -309,7 +350,9 @@ impl Spent {
     fn count(&mut self, profile: Option<&Profile>, model: &str, counters: Counters) {
         self.tokens += counters.input + counters.cached + counters.output;
         if let Some(price) = profile.and_then(|profile| profile.prices.get(model)) {
-            let currency = profile.and_then(|profile| profile.currency.clone()).unwrap_or_else(|| "USD".into());
+            let currency = profile
+                .and_then(|profile| profile.currency.clone())
+                .unwrap_or_else(|| "USD".into());
             *self.amounts.entry(currency).or_default() += cost(counters, *price);
         }
     }
@@ -353,14 +396,27 @@ pub fn spent_today(data_dir: &Path) -> Spent {
 pub fn spent_by_run(data_dir: &Path, profile: &str, model: &str, usage: Usage) -> Spent {
     let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut spent = Spent::default();
-    spent.count(load(data_dir).profiles.get(profile), model, Counters::of(usage));
+    spent.count(
+        load(data_dir).profiles.get(profile),
+        model,
+        Counters::of(usage),
+    );
     spent
 }
 
 /// Drops the count of a deleted conversation. Its calls stay in the totals
-/// of their connection.
-pub fn forget_session(data_dir: &Path, session: &str) {
-    let _ = change(data_dir, |ledger| ledger.sessions.remove(session));
+/// of their connection, and of `project`.
+pub fn forget_session(data_dir: &Path, session: &str, project: Option<String>) {
+    let _ = change(data_dir, |ledger| {
+        ledger.sessions.remove(session);
+        let counted = ledger
+            .journal
+            .values()
+            .any(|sessions| sessions.contains_key(session));
+        if let Some(project) = project.filter(|_| counted) {
+            ledger.gone.insert(session.to_string(), project);
+        }
+    });
 }
 
 pub fn summary(data_dir: &Path, profile: &str) -> Summary {
@@ -399,7 +455,9 @@ fn summarize(profile: Option<&Profile>, today: jiff::civil::Date) -> Summary {
         .into_iter()
         .map(|(model, mut usage)| {
             usage.since_reference = profile.reference.as_ref().map(|reference| {
-                usage.total.since(reference.totals.get(&model).copied().unwrap_or_default())
+                usage
+                    .total
+                    .since(reference.totals.get(&model).copied().unwrap_or_default())
             });
             usage.price = profile.prices.get(&model).copied();
             usage.model = model;
@@ -466,12 +524,21 @@ pub fn prices(data_dir: &Path, profile: &str) -> BTreeMap<String, String> {
         let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         load(data_dir)
     };
-    let Some(entry) = ledger.profiles.remove(profile) else { return BTreeMap::new() };
+    let Some(entry) = ledger.profiles.remove(profile) else {
+        return BTreeMap::new();
+    };
     let currency = entry.currency.unwrap_or_default();
     let words = |price: Price| {
-        format!("{} en entrée et {} en sortie par million de tokens {currency}", price.input, price.output)
+        format!(
+            "{} en entrée et {} en sortie par million de tokens {currency}",
+            price.input, price.output
+        )
     };
-    entry.prices.into_iter().map(|(model, price)| (model, words(price).trim_end().to_string())).collect()
+    entry
+        .prices
+        .into_iter()
+        .map(|(model, price)| (model, words(price).trim_end().to_string()))
+        .collect()
 }
 
 /// Sets the price of a model, or forgets it with None. `currency` is the one
@@ -489,7 +556,11 @@ pub fn set_price(
     }
     if let Some(price) = price {
         let amounts = [Some(price.input), price.cached, Some(price.output)];
-        if amounts.iter().flatten().any(|value| !value.is_finite() || *value < 0.0) {
+        if amounts
+            .iter()
+            .flatten()
+            .any(|value| !value.is_finite() || *value < 0.0)
+        {
             return Err("prix invalide : des nombres positifs sont attendus".into());
         }
     }
@@ -560,7 +631,10 @@ fn parse_deepseek(body: &Value) -> Option<Credit> {
         .or_else(|| balances.first())?;
     Some(Credit {
         remaining: Some(amount(entry)?),
-        currency: entry["currency"].as_str().unwrap_or("USD").to_ascii_uppercase(),
+        currency: entry["currency"]
+            .as_str()
+            .unwrap_or("USD")
+            .to_ascii_uppercase(),
         spent: None,
         source: "DeepSeek".into(),
     })
@@ -575,7 +649,12 @@ fn parse_openrouter(body: &Value) -> Option<Credit> {
     if spent.is_none() && remaining.is_none() {
         return None;
     }
-    Some(Credit { remaining, currency: "USD".into(), spent, source: "OpenRouter".into() })
+    Some(Credit {
+        remaining,
+        currency: "USD".into(),
+        spent,
+        source: "OpenRouter".into(),
+    })
 }
 
 /// Asks the service what is left. None when it has no address for that.
@@ -608,8 +687,13 @@ pub async fn fetch_credit(
             code => format!("le service a répondu {code}"),
         });
     }
-    let body: Value = response.json().await.map_err(|e| format!("réponse illisible : {e}"))?;
-    parse(&body).map(Some).ok_or_else(|| "réponse inattendue du service".to_string())
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|e| format!("réponse illisible : {e}"))?;
+    parse(&body)
+        .map(Some)
+        .ok_or_else(|| "réponse inattendue du service".to_string())
 }
 
 #[cfg(test)]

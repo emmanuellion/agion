@@ -12,9 +12,11 @@ vi.mock("../../lib/api", () => ({
       get: (_api, name) => async () =>
         name === "getApiUsage"
           ? { models: [], reference: null }
-          : name === "fetchApiCredit" || name === "phoneStatus"
-            ? null
-            : [],
+          : name === "getUsageReport"
+            ? { today: "2027-01-01", lines: [], prices: [], warm: [] }
+            : name === "fetchApiCredit" || name === "phoneStatus"
+              ? null
+              : [],
     },
   ),
   errorMessage: String,

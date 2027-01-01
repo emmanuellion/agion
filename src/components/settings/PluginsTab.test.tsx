@@ -60,15 +60,6 @@ test("a repository with several plugins asks which one, then installs it switche
   expect(latest.plugins).toEqual([]);
 });
 
-test("the built-in plugins are on, and can be switched off", () => {
-  api.listPlugins.mockResolvedValue([]);
-  render(<Host />);
-  fireEvent.click(screen.getByRole("switch", { name: /Compteur de tokens/ }));
-  expect(latest.ui.token_counter).toBe(false);
-  fireEvent.click(screen.getByRole("switch", { name: /Minuteur du cache/ }));
-  expect(latest.ui.cache_meter).toBe(false);
-});
-
 test("a refused installation says why", async () => {
   api.listPlugins.mockResolvedValue([]);
   api.installPlugin.mockRejectedValueOnce("rien d'utilisable ici");

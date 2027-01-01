@@ -51,24 +51,28 @@ pub fn model_info(path: &str) -> ModelInfo {
     }
 }
 
-/// Scans conventional folders (Downloads, Desktop, Documents, app models) for
-/// GGUF files. The scan is shallow and skips heavy directories so it stays fast.
-pub fn discover_models(extra_dirs: &[PathBuf]) -> Vec<ModelCandidate> {
-    use std::collections::HashSet;
-
+/// Folders where a model is looked for: path, name shown, depth. macOS asks the
+/// user before an app reads Downloads, Desktop or Documents: there, they are
+/// only read `everywhere`, when the user starts the search.
+pub(super) fn model_roots(
+    extra_dirs: &[PathBuf],
+    everywhere: bool,
+) -> Vec<(PathBuf, &'static str, usize)> {
     let mut roots: Vec<(PathBuf, &'static str, usize)> = extra_dirs
         .iter()
         .map(|d| (d.clone(), "Dossier Agion", 2usize))
         .collect();
 
-    if let Some(d) = dirs::download_dir() {
-        roots.push((d, "Téléchargements", 4));
-    }
-    if let Some(d) = dirs::desktop_dir() {
-        roots.push((d, "Bureau", 4));
-    }
-    if let Some(d) = dirs::document_dir() {
-        roots.push((d, "Documents", 3));
+    if everywhere || !cfg!(target_os = "macos") {
+        if let Some(d) = dirs::download_dir() {
+            roots.push((d, "Téléchargements", 4));
+        }
+        if let Some(d) = dirs::desktop_dir() {
+            roots.push((d, "Bureau", 4));
+        }
+        if let Some(d) = dirs::document_dir() {
+            roots.push((d, "Documents", 3));
+        }
     }
     if let Some(home) = dirs::home_dir() {
         for (sub, label) in [("Models", "Modèles"), ("models", "Modèles")] {
@@ -76,11 +80,18 @@ pub fn discover_models(extra_dirs: &[PathBuf]) -> Vec<ModelCandidate> {
         }
         roots.push((home.clone(), "Dossier personnel", 1));
     }
+    roots
+}
+
+/// Scans the conventional folders for GGUF files. The scan is shallow and
+/// skips heavy directories so it stays fast.
+pub fn discover_models(extra_dirs: &[PathBuf], everywhere: bool) -> Vec<ModelCandidate> {
+    use std::collections::HashSet;
 
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     let mut visited_roots = HashSet::new();
-    for (dir, source, max_depth) in roots {
+    for (dir, source, max_depth) in model_roots(extra_dirs, everywhere) {
         let key = dir.to_string_lossy().to_string();
         if !visited_roots.insert(key) {
             continue;
@@ -91,85 +102,76 @@ pub fn discover_models(extra_dirs: &[PathBuf]) -> Vec<ModelCandidate> {
     out
 }
 
+/// Heavy folders, without a model in them.
+const SKIPPED: [&str; 9] = [
+    "node_modules",
+    "target",
+    "build",
+    "Library",
+    "AppData",
+    "__pycache__",
+    "Pods",
+    "vendor",
+    "git",
+];
+
+/// Looks in `dir`, and in its folders down to `max_depth` levels. A folder
+/// that is too deep or skipped is not even opened. Returns how many were.
 pub(super) fn scan_models_in(
     dir: &std::path::Path,
     max_depth: usize,
     source: &str,
     seen: &mut std::collections::HashSet<String>,
     out: &mut Vec<ModelCandidate>,
-) {
-    if !dir.is_dir() {
-        return;
-    }
-    let walker = walkdir::WalkDir::new(dir)
-        .max_depth(max_depth)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|entry| {
-            if entry.depth() == 0 {
-                return true;
-            }
-            let name = entry.file_name().to_string_lossy();
-            if name.starts_with('.') {
-                return false;
-            }
-            if entry.file_type().is_dir()
-                && matches!(
-                    name.as_ref(),
-                    "node_modules"
-                        | "target"
-                        | "build"
-                        | "Library"
-                        | "AppData"
-                        | "__pycache__"
-                        | "Pods"
-                        | "vendor"
-                        | "git"
-                )
-            {
-                return false;
-            }
-            true
-        });
-
-    for entry in walker.flatten() {
-        if !entry.file_type().is_file() {
+) -> usize {
+    // Not walkdir: it opens a folder before its depth or its name is checked,
+    // and opening Desktop from the home folder is enough for macOS to ask.
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut opened = 1;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        // The type of the entry itself: a link is neither, so never followed.
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if name.starts_with('.') {
             continue;
         }
         let path = entry.path();
-        if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("gguf"))
-            != Some(true)
-        {
+        if kind.is_dir() {
+            if max_depth > 1 && !SKIPPED.contains(&name.as_str()) {
+                opened += scan_models_in(&path, max_depth - 1, source, seen, out);
+            }
             continue;
         }
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
+        let gguf = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
         // The image part of a multimodal model does not run alone.
-        if entry.file_name().to_string_lossy().to_lowercase().contains("mmproj") {
+        if !kind.is_file() || !gguf || name.to_lowercase().contains("mmproj") {
             continue;
         }
         // Ignore tokenizer/vocab test files shipped by llama.cpp.
-        if meta.len() < 100 * 1024 * 1024 {
+        let Some(meta) = entry
+            .metadata()
+            .ok()
+            .filter(|meta| meta.len() >= 100 * 1024 * 1024)
+        else {
             continue;
-        }
+        };
         let key = path.to_string_lossy().to_string();
-        if !seen.insert(key.clone()) {
-            continue;
+        if seen.insert(key.clone()) {
+            out.push(ModelCandidate {
+                path: key,
+                name,
+                size: meta.len(),
+                source: source.to_string(),
+            });
         }
-        out.push(ModelCandidate {
-            path: key,
-            name: path
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default(),
-            size: meta.len(),
-            source: source.to_string(),
-        });
     }
+    opened
 }
 
 pub(super) fn model_is_quantized(name: &str, size: u64) -> bool {
@@ -269,7 +271,7 @@ pub fn import_model(
     }
 }
 
-pub(super) fn total_ram_bytes() -> Option<u64> {
+pub(crate) fn total_ram_bytes() -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
         let output = std::process::Command::new("sysctl")
@@ -356,6 +358,7 @@ pub fn apply_model_defaults(cfg: &mut Config, model: &std::path::Path) {
             cfg.server.ctx = cfg.server.ctx.min(8192);
         }
     }
+    crate::starter::suit(cfg, model);
     cfg.normalize();
 }
 
@@ -373,7 +376,7 @@ pub fn auto_import_model(models_dir: &std::path::Path, cfg: &mut Config) -> Opti
     if cfg.model_path.is_none() && matches!(cfg.model.provider, ModelProvider::Api) {
         return None;
     }
-    let candidates = discover_models(&[models_dir.to_path_buf()]);
+    let candidates = discover_models(&[models_dir.to_path_buf()], false);
     let picked = pick_model_for_platform(&candidates)?;
     let imported = import_model(models_dir, std::path::Path::new(&picked.path)).ok()?;
     cfg.model_path = Some(imported.to_string_lossy().to_string());

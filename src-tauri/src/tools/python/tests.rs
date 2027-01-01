@@ -1,7 +1,10 @@
 use super::*;
 
 fn ctx(dir: &Path) -> ToolContext {
-    ToolContext { python_enabled: true, ..crate::tools::test_context(dir) }
+    ToolContext {
+        python_enabled: true,
+        ..crate::tools::test_context(dir)
+    }
 }
 
 #[tokio::test]
@@ -65,8 +68,7 @@ async fn uses_bundled_runtime_when_staged() {
     if cfg!(target_os = "macos") && !resource.join("python/bin/python3").exists() {
         return;
     }
-    let dir =
-        std::env::temp_dir().join(format!("agion-python-bundled-{}", uuid::Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("agion-python-bundled-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut c = ctx(&dir);
     c.resource_dir = resource;
@@ -90,8 +92,7 @@ async fn runs_python_inside_the_macos_sandbox() {
     if base_python().await.is_err() || !crate::sandbox::available() {
         return;
     }
-    let dir =
-        std::env::temp_dir().join(format!("agion-python-sandbox-{}", uuid::Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("agion-python-sandbox-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut c = ctx(&dir);
     c.sandbox_enabled = true;

@@ -68,3 +68,11 @@ test("the welcome screen offers the suggestions of the settings, or none", () =>
   rerender(<Starters starters={[]} onPick={onPick} />);
   expect(container.innerHTML).toBe("");
 });
+
+test("the token counter and the cache timer are on, and can be switched off", () => {
+  render(<Host />);
+  fireEvent.click(screen.getByRole("switch", { name: /Compteur de tokens/ }));
+  expect(latest.ui.token_counter).toBe(false);
+  fireEvent.click(screen.getByRole("switch", { name: /Minuteur du cache/ }));
+  expect(latest.ui.cache_meter).toBe(false);
+});

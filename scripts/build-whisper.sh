@@ -31,7 +31,7 @@ if [[ -z "${WHISPER_REPO:-}" ]]; then
   fi
 fi
 
-BUILD_DIR="$WHISPER_REPO/build-agion"
+BUILD_DIR="${BUILD_DIR:-$WHISPER_REPO/build-agion}"
 OUT_DIR="$ROOT/src-tauri/binaries"
 OUT="$OUT_DIR/whisper-worker-$TARGET"
 mkdir -p "$OUT_DIR"
@@ -39,12 +39,16 @@ mkdir -p "$OUT_DIR"
 # Same minimum as tauri.conf.json, whatever macOS builds it.
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 echo "==> Configuration de whisper.cpp ($WHISPER_REPO)"
-# GGML_NATIVE off: the app must run on every Apple Silicon chip.
+# GGML_NATIVE off: the app must run on every chip of the architecture.
+METAL=ON
+ARCH=arm64
+if [[ "$TARGET" == x86_64-* ]]; then METAL=OFF ARCH=x86_64; fi
 cmake -S "$ROOT/src-tauri/worker" -B "$BUILD_DIR" \
   -DWHISPER_REPO="$WHISPER_REPO" \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=OFF \
-  -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON \
+  -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
+  -DGGML_METAL="$METAL" -DGGML_METAL_EMBED_LIBRARY="$METAL" \
   -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF
 
 echo "==> Compilation de whisper-worker ($JOBS jobs)"

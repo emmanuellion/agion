@@ -16,7 +16,10 @@ pub fn build_request_messages(
         let mut sent = message.to_api(preserve_reasoning);
         if message.role == "tool" {
             // The name its call had: a rare tool is called through use_tool.
-            if let Some(call) = unanswered.iter().find(|call| Some(&call.id) == message.tool_call_id.as_ref()) {
+            if let Some(call) = unanswered
+                .iter()
+                .find(|call| Some(&call.id) == message.tool_call_id.as_ref())
+            {
                 sent["name"] = json!(call.function.name);
             }
             unanswered.retain(|call| Some(&call.id) != message.tool_call_id.as_ref());
@@ -110,7 +113,13 @@ pub fn message_tokens(message: &Message, preserve_reasoning: bool) -> usize {
 fn short_call(call: &ToolCall, rest: &str) -> Option<ToolCall> {
     let mut args: Value = serde_json::from_str(&call.function.arguments).ok()?;
     let cut = args.is_object() && cut_long_texts(&mut args, rest);
-    cut.then(|| ToolCall::new(call.id.clone(), call.function.name.clone(), args.to_string()))
+    cut.then(|| {
+        ToolCall::new(
+            call.id.clone(),
+            call.function.name.clone(),
+            args.to_string(),
+        )
+    })
 }
 
 /// Between the length of a text cut in a call and where its rest is.
@@ -120,8 +129,12 @@ const CUT_TEXT: &str = " caractères en tout, coupé par Agion : ";
 /// arguments of another tool.
 fn cut_long_texts(value: &mut Value, rest: &str) -> bool {
     match value {
-        Value::Object(fields) => fields.values_mut().fold(false, |cut, value| cut_long_texts(value, rest) | cut),
-        Value::Array(items) => items.iter_mut().fold(false, |cut, value| cut_long_texts(value, rest) | cut),
+        Value::Object(fields) => fields
+            .values_mut()
+            .fold(false, |cut, value| cut_long_texts(value, rest) | cut),
+        Value::Array(items) => items
+            .iter_mut()
+            .fold(false, |cut, value| cut_long_texts(value, rest) | cut),
         // Cut once already: where its rest is must stay.
         Value::String(text) if is_cut(text) => false,
         Value::String(text) => {
@@ -172,7 +185,9 @@ pub(crate) fn shorten_calls(message: &mut Message, rest: &str) -> bool {
 pub(super) fn restore_draft(session: &mut Session) {
     if let Some(text) = session.draft.take().filter(|text| !text.trim().is_empty()) {
         let text = format!("{text}\n\n{INTERRUPTED}");
-        session.messages.push(Message::assistant(Some(text), None, Vec::new()));
+        session
+            .messages
+            .push(Message::assistant(Some(text), None, Vec::new()));
     }
 }
 

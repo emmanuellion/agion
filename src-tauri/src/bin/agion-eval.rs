@@ -56,14 +56,28 @@ impl EvalHost {
 
     /// Takes from the script what a saved conversation already went through.
     fn resume(&self, session: &Session) {
-        let calls = session.messages.iter().filter(|message| message.role == "tool").count() as u64;
+        let calls = session
+            .messages
+            .iter()
+            .filter(|message| message.role == "tool")
+            .count() as u64;
         self.calls.store(calls, Ordering::Relaxed);
         let mut script = self.script.lock().unwrap();
-        script.message.take_if(|text| session.messages.iter().any(|message| message.role == "user" && message.content.as_ref() == Some(text)));
+        script.message.take_if(|text| {
+            session
+                .messages
+                .iter()
+                .any(|message| message.role == "user" && message.content.as_ref() == Some(text))
+        });
         if script.message.is_none() && calls >= script.cut {
             script.cut = 0;
         }
-        let sent = script.then.iter().rposition(|text| session.messages.iter().any(|message| message.role == "user" && message.content.as_ref() == Some(text)));
+        let sent = script.then.iter().rposition(|text| {
+            session
+                .messages
+                .iter()
+                .any(|message| message.role == "user" && message.content.as_ref() == Some(text))
+        });
         script.then.drain(..sent.map_or(0, |last| last + 1));
     }
 
@@ -72,7 +86,9 @@ impl EvalHost {
         let mut script = self.script.lock().unwrap();
         let due = ended || self.calls.load(Ordering::Relaxed) >= script.after;
         let message = script.message.take_if(|_| due);
-        message.or_else(|| (ended && !script.then.is_empty()).then(|| script.then.remove(0))).map(Message::user)
+        message
+            .or_else(|| (ended && !script.then.is_empty()).then(|| script.then.remove(0)))
+            .map(Message::user)
     }
 }
 
@@ -98,8 +114,18 @@ impl AgentHost for EvalHost {
     }
     async fn approve(&self, request: ApprovalRequest) -> bool {
         let call = format!("{} {}", request.name, request.args);
-        let refused = self.script.lock().unwrap().refuse.iter().any(|pattern| regex::Regex::new(pattern).expect("refuse").is_match(&call));
-        println!("{} {}", if refused { "REFUSED" } else { "ALLOWED" }, call.replace('\n', " "));
+        let refused = self
+            .script
+            .lock()
+            .unwrap()
+            .refuse
+            .iter()
+            .any(|pattern| regex::Regex::new(pattern).expect("refuse").is_match(&call));
+        println!(
+            "{} {}",
+            if refused { "REFUSED" } else { "ALLOWED" },
+            call.replace('\n', " ")
+        );
         !refused
     }
     fn is_cancelled(&self) -> bool {
@@ -197,6 +223,9 @@ fn prepare_fixture(workspace: &Path, fixture: Option<&str>) {
 /// - AGION_EVAL_CTX: context window (default 16384);
 /// - AGION_EVAL_PROFILE: id of a model profile of AGION_EVAL_USER_CONFIG, run as
 ///   the app runs it: its model, limits, reasoning, and the user's agent settings;
+/// - AGION_EVAL_ANYWHERE: with --workspace, files outside it are allowed too, as
+///   in the app by default. For a throwaway container;
+/// - AGION_EVAL_STAY: with --workspace, stay alive after the RESULT line;
 /// - AGION_EVAL_DUMP_TOOLS: write the tool definitions sent to the model.
 fn apply_env_options(cfg: &mut Config, data_dir: &Path, resource_dir: &Path) {
     if let Ok(path) = std::env::var("AGION_EVAL_USER_CONFIG") {
@@ -212,12 +241,19 @@ fn apply_env_options(cfg: &mut Config, data_dir: &Path, resource_dir: &Path) {
         }
     }
     if let Ok(list) = std::env::var("AGION_EVAL_DISABLED") {
-        cfg.tools.disabled = list.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
+        cfg.tools.disabled = list
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
     }
     if std::env::var("AGION_EVAL_PRESERVE_REASONING").is_ok() {
         cfg.agent.preserve_reasoning = true;
     }
-    if let Some(max) = std::env::var("AGION_EVAL_MAX_TOKENS").ok().and_then(|v| v.parse().ok()) {
+    if let Some(max) = std::env::var("AGION_EVAL_MAX_TOKENS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
         cfg.agent.max_tokens = max;
     }
     if let Some((user, id)) = user_profile() {
@@ -233,13 +269,21 @@ fn apply_env_options(cfg: &mut Config, data_dir: &Path, resource_dir: &Path) {
         cfg.agent.context_limit = user.agent.context_limit;
         cfg.agent.compact_without_model = user.agent.compact_without_model;
         // A long task gets its own step count, over the profile's.
-        if steps != 18 {
-            if let Some(profile) = cfg.model.profiles.iter_mut().find(|p| p.id == cfg.model.active_profile) {
+        if steps != 18 && steps != Config::default().agent.max_steps {
+            if let Some(profile) = cfg
+                .model
+                .profiles
+                .iter_mut()
+                .find(|p| p.id == cfg.model.active_profile)
+            {
                 profile.max_steps = steps;
             }
         }
     }
-    if let Some(ctx) = std::env::var("AGION_EVAL_CTX").ok().and_then(|v| v.parse::<u32>().ok()) {
+    if let Some(ctx) = std::env::var("AGION_EVAL_CTX")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+    {
         cfg.server.ctx = ctx;
         let active = cfg.model.active_profile.clone();
         if let Some(profile) = cfg.model.profiles.iter_mut().find(|p| p.id == active) {
@@ -249,14 +293,17 @@ fn apply_env_options(cfg: &mut Config, data_dir: &Path, resource_dir: &Path) {
     if let Ok(path) = std::env::var("AGION_EVAL_DUMP_TOOLS") {
         let ctx = agion_lib::tools::ToolContext::from_config(cfg, data_dir, resource_dir);
         let defs = agion_lib::tools::ToolRegistry::definitions(&ctx);
-        std::fs::write(&path, serde_json::to_string_pretty(&defs).unwrap_or_default()).ok();
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&defs).unwrap_or_default(),
+        )
+        .ok();
     }
 }
 
-/// The user's settings. Their keys may be closed by the keychain, which then
-/// asks the user before this program can read them.
+/// The user's settings, their keys opened with the key file next to them.
 fn user_config(path: &str) -> Option<Config> {
-    agion_lib::vault::open();
+    agion_lib::vault::open(Path::new(path).parent()?);
     agion_lib::config::parse(&std::fs::read(path).ok()?)
 }
 
@@ -264,7 +311,11 @@ fn user_config(path: &str) -> Option<Config> {
 fn user_profile() -> Option<(Config, String)> {
     let id = std::env::var("AGION_EVAL_PROFILE").ok()?;
     let user = user_config(&std::env::var("AGION_EVAL_USER_CONFIG").ok()?)?;
-    user.model.profiles.iter().any(|p| p.id == id).then_some((user, id))
+    user.model
+        .profiles
+        .iter()
+        .any(|p| p.id == id)
+        .then_some((user, id))
 }
 
 /// `file_checks`: files the task must leave behind, with a minimum line count
@@ -283,7 +334,12 @@ fn check_files(task: &Value, workspace: &Path) -> Vec<String> {
                 failures.push(format!("{name} : {lines} lignes, {min} attendues"));
             }
         }
-        for needle in check["contains"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        for needle in check["contains"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
             if !text.contains(needle) {
                 failures.push(format!("{name} sans « {needle} »"));
             }
@@ -341,11 +397,14 @@ async fn run_task(
             "{workspace}",
             &workspace.to_string_lossy().replace('\\', "/"),
         );
-        cfg.tools.mcp_servers = serde_json::from_str(&servers).map_err(|e| format!("mcp_servers : {e}"))?;
+        cfg.tools.mcp_servers =
+            serde_json::from_str(&servers).map_err(|e| format!("mcp_servers : {e}"))?;
     }
 
     // A tool this computer cannot offer (browse without Chromium): nothing to judge.
-    let offered = agion_lib::tools::ToolRegistry::definitions(&agion_lib::tools::ToolContext::from_config(&cfg, &data_dir, resource_dir));
+    let offered = agion_lib::tools::ToolRegistry::definitions(
+        &agion_lib::tools::ToolContext::from_config(&cfg, &data_dir, resource_dir),
+    );
     let missing: Vec<&str> = task["expected_tools"]
         .as_array()
         .into_iter()
@@ -446,7 +505,10 @@ async fn run_task(
     failures.extend(check_files(task, &workspace));
     let (mut steps, mut tokens, mut prompt, mut cached) = (0u32, 0u64, 0u64, 0u64);
     for event in &events {
-        if let AgentEvent::RunFinished { steps: s, usage, .. } = event {
+        if let AgentEvent::RunFinished {
+            steps: s, usage, ..
+        } = event
+        {
             steps = *s;
             tokens = usage.total_tokens;
             prompt = usage.prompt_tokens;
@@ -462,18 +524,27 @@ async fn run_task(
 /// `--workspace DIR --prompt-file FILE`: one request in a folder prepared by the
 /// caller, reported as one JSON line. This is how evals/compare.py runs Agion,
 /// like any other agent.
-async fn run_once(client: &ChatClient, workspace: &str, prompt_file: &str, resource_dir: &Path) -> Result<Value, String> {
-    let prompt = std::fs::read_to_string(prompt_file).map_err(|e| format!("{prompt_file} : {e}"))?;
+async fn run_once(
+    client: &ChatClient,
+    workspace: &str,
+    prompt_file: &str,
+    resource_dir: &Path,
+) -> Result<Value, String> {
+    let prompt =
+        std::fs::read_to_string(prompt_file).map_err(|e| format!("{prompt_file} : {e}"))?;
     let data_dir = std::env::temp_dir().join(format!("agion-once-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
     // Else the run would go to the local server, without a word.
     if std::env::var_os("AGION_EVAL_PROFILE").is_some() && user_profile().is_none() {
-        return Err("AGION_EVAL_USER_CONFIG est illisible ou n'a pas la connexion AGION_EVAL_PROFILE.".into());
+        return Err(
+            "AGION_EVAL_USER_CONFIG est illisible ou n'a pas la connexion AGION_EVAL_PROFILE."
+                .into(),
+        );
     }
     let mut cfg = Config::default();
     apply_env_options(&mut cfg, &data_dir, resource_dir);
     cfg.agent.workspace = workspace.to_string();
-    cfg.agent.restrict_to_workspace = true;
+    cfg.agent.restrict_to_workspace = std::env::var_os("AGION_EVAL_ANYWHERE").is_none();
     cfg.agent.approval_mode = ApprovalMode::AutoAll;
     cfg.agent.shell_enabled = true;
     let mut session = Session::new(Some("eval".into()));
@@ -489,32 +560,54 @@ async fn run_once(client: &ChatClient, workspace: &str, prompt_file: &str, resou
         host.script = Mutex::new(script);
     }
     // The trace of a run that was stopped: it goes on from there.
-    let saved = host.trace.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
+    let saved = host
+        .trace
+        .as_ref()
+        .and_then(|path| std::fs::read_to_string(path).ok());
     if let Some(saved) = saved {
         session = serde_json::from_str(&saved).map_err(|e| format!("AGION_EVAL_TRACE : {e}"))?;
         host.resume(&session);
     }
     let done = session.messages.len();
-    let held = cfg.model.active().is_some_and(|profile| profile.program().is_some());
+    let held = cfg
+        .model
+        .active()
+        .is_some_and(|profile| profile.program().is_some());
     let mut cuts = 0;
     let outcome = loop {
         host.persist(&session).await;
         let outcome = if held {
-            claude_code::run(&host, &cfg, &mut session, client.http(), &data_dir, resource_dir).await
+            claude_code::run(
+                &host,
+                &cfg,
+                &mut session,
+                client.http(),
+                &data_dir,
+                resource_dir,
+            )
+            .await
         } else {
             run_agent(&host, client, &cfg, &mut session, &data_dir, resource_dir).await
         };
         host.persist(&session).await;
         // The cut of the script: the conversation goes on from what was saved, as in the app.
-        if matches!(outcome, Err(AgentError::Cancelled)) && host.cancel.swap(false, Ordering::Relaxed) {
+        if matches!(outcome, Err(AgentError::Cancelled))
+            && host.cancel.swap(false, Ordering::Relaxed)
+        {
             cuts += 1;
             let saved = serde_json::to_string(&session).map_err(|e| e.to_string())?;
             session = serde_json::from_str(&saved).map_err(|e| e.to_string())?;
             continue;
         }
         let mut next = host.message(true);
-        while outcome.is_ok() && next.as_ref().is_some_and(|message| message.content.as_deref() == Some("/compact")) {
-            let compacted = agion_lib::context::compact(client, &cfg, &mut session, &host.cancel).await.map_err(|e| e.to_string())?;
+        while outcome.is_ok()
+            && next
+                .as_ref()
+                .is_some_and(|message| message.content.as_deref() == Some("/compact"))
+        {
+            let compacted = agion_lib::context::compact(client, &cfg, &mut session, &host.cancel)
+                .await
+                .map_err(|e| e.to_string())?;
             if compacted.summarized_messages > 0 {
                 println!("COMPACTED");
             }
@@ -550,7 +643,12 @@ async fn run_once(client: &ChatClient, workspace: &str, prompt_file: &str, resou
         match message.role.as_str() {
             "tool" => {
                 calls.push(message.name.clone().into());
-                errors += u32::from(message.content.as_deref().is_some_and(|text| text.starts_with("{\"ok\":false")));
+                errors += u32::from(
+                    message
+                        .meta
+                        .as_ref()
+                        .is_some_and(|meta| meta["is_error"] == true),
+                );
             }
             "assistant" => before += 1,
             _ => {}
@@ -565,7 +663,13 @@ async fn run_once(client: &ChatClient, workspace: &str, prompt_file: &str, resou
     report["output"] = session.usage.completion_tokens.into();
     report["tools"] = calls.into();
     report["tool_errors"] = errors.into();
-    report["answer"] = session.messages.iter().rev().find(|m| m.role == "assistant").and_then(|m| m.content.clone()).into();
+    report["answer"] = session
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant")
+        .and_then(|m| m.content.clone())
+        .into();
     Ok(report)
 }
 
@@ -595,16 +699,34 @@ async fn main() {
         .with_model(model)
         .with_local(local);
     if let Some((user, id)) = user_profile() {
-        let profile = user.model.profiles.into_iter().find(|p| p.id == id).unwrap();
+        let profile = user
+            .model
+            .profiles
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap();
         // AGION_EVAL_KEY: the key stays out of the copied config file.
         let key = std::env::var("AGION_EVAL_KEY").unwrap_or(profile.api_key);
         let conversation = uuid::Uuid::new_v4().to_string();
         client = ChatClient::from_url(profile.base_url, reqwest::Client::new())
-            .with_headers(agion_lib::llm::connection_headers(&profile.headers, &key, &conversation).expect("headers"))
+            .with_headers(
+                agion_lib::llm::connection_headers(&profile.headers, &key, &conversation)
+                    .expect("headers"),
+            )
             .with_model(Some(profile.model));
     }
-    if let (Some(workspace), Some(prompt)) = (arg(&args, "--workspace"), arg(&args, "--prompt-file")) {
+    if let (Some(workspace), Some(prompt)) =
+        (arg(&args, "--workspace"), arg(&args, "--prompt-file"))
+    {
         let report = run_once(&client, &workspace, &prompt, &resource_dir).await;
+        // As the app, still open once the answer is given: the servers it started keep running.
+        if std::env::var_os("AGION_EVAL_STAY").is_some() {
+            match report {
+                Ok(report) => println!("RESULT {report}"),
+                Err(error) => println!("FAILED {}", error.replace('\n', " ")),
+            }
+            return std::future::pending().await;
+        }
         agion_lib::mcp::stop_all();
         agion_lib::lsp::stop_all();
         agion_lib::tools::browser_session::stop();

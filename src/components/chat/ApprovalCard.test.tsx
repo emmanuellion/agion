@@ -162,3 +162,36 @@ test("Toujours autoriser says what it covers, and is absent when it is not offer
   );
   expect(screen.queryByRole("button", { name: "Toujours autoriser" })).toBeNull();
 });
+
+test("⌘Entrée allows, but not in the instant the request appears", () => {
+  vi.useFakeTimers();
+  const onDecision = vi.fn();
+  render(
+    <ApprovalCard
+      request={{ ...request("write_file", { path: "a", content: "b" }), asked_at: Date.now() }}
+      onDecision={onDecision}
+      onAlways={() => {}}
+    />,
+  );
+  fireEvent.keyDown(window, { key: "Enter", metaKey: true });
+  expect(onDecision).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(500);
+  fireEvent.keyDown(window, { key: "Enter", metaKey: true });
+  expect(onDecision).toHaveBeenCalledTimes(1);
+  expect(onDecision.mock.lastCall![0]).toBe(true);
+  vi.useRealTimers();
+});
+
+test("a request waits without limit, and gives an hour only for a scheduled task", () => {
+  const card = (patience_ms?: number) => (
+    <ApprovalCard
+      request={{ ...request("write_file", { path: "a.txt", content: "a" }), patience_ms }}
+      onDecision={() => {}}
+      onAlways={() => {}}
+    />
+  );
+  const { rerender } = render(card());
+  expect(screen.getByText("Échap refuse. L'agent attend ta réponse.")).toBeTruthy();
+  rerender(card(3_600_000));
+  expect(screen.getByText(/Échap refuse\. Sans réponse à .+, la tâche s'arrête\./)).toBeTruthy();
+});

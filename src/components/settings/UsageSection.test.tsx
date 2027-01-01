@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ApiProfile, ModelUsage, UsageSummary } from "../../lib/types";
 import { api } from "../../lib/api";
+import { choose } from "../../lib/testSelect";
 import { UsageSection } from "./UsageSection";
 
 vi.mock("../../lib/api", () => ({
@@ -82,7 +83,7 @@ test("without a balance from the service, a typed amount becomes the statement",
   const save = screen.getByRole("button", { name: "Enregistrer le relevé" }) as HTMLButtonElement;
   expect(save.disabled).toBe(true);
   fireEvent.change(screen.getByLabelText("Montant restant"), { target: { value: "1 012,5" } });
-  fireEvent.change(screen.getByLabelText("Devise"), { target: { value: "EUR" } });
+  choose(screen.getByLabelText("Devise"), "EUR");
   fireEvent.click(save);
 
   await waitFor(() => expect(text(screen.getByText(/^Environ/))).toBe("Environ 1 012,50 €"));

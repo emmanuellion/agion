@@ -49,7 +49,7 @@ Une commande qu'Agion ne sait pas lire en entier demande toujours. Un accord vau
 - un fichier de clés, ou hors du projet : ce fichier seulement ;
 - un autre outil : ses actions du même genre dans le projet.
 
-Aucune règle durable n'est proposée pour une suppression ni pour un appel qui contient une clé. Les règles ne servent que dans le mode par défaut, tâches planifiées et sous-agents compris. Une demande expire après 300 s et s'annule si l'utilisateur arrête l'agent.
+Aucune règle durable n'est proposée pour une suppression ni pour un appel qui contient une clé. Les règles ne servent que dans le mode par défaut, tâches planifiées et sous-agents compris. Une demande reste ouverte jusqu'à la réponse, et s'annule si l'utilisateur arrête l'agent. Seule celle d'une tâche planifiée expire, après une heure : la tâche s'arrête alors sans avoir agi.
 
 ### Bac à sable
 
@@ -62,7 +62,7 @@ Il retient ce que l'agent d'Agion lance : commandes, Python et hooks.
 
 - Réseau coupé. Écriture limitée au dossier de travail, aux dossiers temporaires et aux caches des outils de build.
 - Hors du bac à sable : les serveurs MCP, les sites lancés par l'agent, le terminal, l'aperçu dans le navigateur et la fenêtre d'Agion elle-même.
-- **Claude Code, Codex et les autres agents de l'ordinateur ne sont pas dans ce bac à sable.** Sur macOS, un réglage de « Dossiers et autorisations », coupé au départ, demande à Claude Code et à Codex d'utiliser le leur : leurs commandes n'écrivent alors que dans le dossier de travail et les dossiers temporaires. En sortir demande un accord à chaque fois, et c'est refusé en mode « Sans validation ». Command Code, Gemini CLI, OpenCode et Cursor n'en ont pas.
+- **Claude Code, Codex et les autres agents de l'ordinateur ne sont pas dans ce bac à sable.** Sur macOS, un réglage de « Dossiers et autorisations », actif au départ, demande à Claude Code et à Codex d'utiliser le leur : leurs commandes n'écrivent alors que dans le dossier de travail et les dossiers temporaires. En sortir demande un accord à chaque fois, et c'est refusé en mode « Sans validation ». Command Code, Gemini CLI, OpenCode et Cursor n'en ont pas.
 
 ### Réseau
 
@@ -107,13 +107,14 @@ Les arguments complets ne sont pas journalisés (seulement le résumé et une so
 ### Secrets
 
 - Les clés des providers, de la recherche web, du téléphone et des serveurs MCP sont chiffrées dans les fichiers d'Agion.
-  - macOS : AES-256-GCM, avec une clé tirée au hasard et gardée dans le trousseau de session.
+  - macOS : AES-256-GCM, avec une clé tirée au hasard et gardée dans `vault.key`, un fichier du dossier de données que seul l'utilisateur peut lire (`0600`). Elle n'est pas dans le trousseau : sans certificat d'éditeur, macOS redemandait le mot de passe du Mac après chaque version.
   - Windows : DPAPI, lié à la session Windows de l'utilisateur.
   - Linux, et version de développement sur tous les systèmes : en clair, dans un fichier que seul l'utilisateur peut lire (`0600`).
-- Si le système refuse d'ouvrir une clé, elle reste chiffrée, la requête ne part pas et Agion le dit.
-- Limite : un programme lancé avec tes droits peut demander la même clé au système. Le chiffrement protège une copie, une sauvegarde ou un envoi par erreur du fichier, pas un ordinateur déjà compromis.
+- Si une clé ne peut pas être ouverte, elle reste chiffrée, la requête ne part pas et Agion le dit.
+- Limite : un programme lancé avec tes droits peut ouvrir ces clés : sur macOS il lui suffit de lire `vault.key`. Le chiffrement protège une copie ou un envoi par erreur de `config.json` seul, pas une copie du dossier de données entier, ni un ordinateur déjà compromis.
 - Une ancienne copie de `config.json`, d'avant le chiffrement, peut rester dans tes sauvegardes : change les clés qui comptent.
 - Aucun secret n'est transmis à la WebView au-delà du formulaire de réglages.
+- Discord (Réglages, Général), coupé au départ : Agion parle à l'application Discord de l'ordinateur, qui publie sur ton profil qu'il est ouvert, si l'agent travaille et, seulement si tu le demandes, le nom du dossier du projet.
 - Aucune télémétrie. Hors des outils web, des serveurs MCP et du modèle en ligne que tu as configurés, le seul appel réseau est la recherche d'une nouvelle version sur GitHub (Réglages, Général pour la couper). Il n'envoie aucune donnée de l'utilisateur.
 
 ### Hooks
@@ -162,7 +163,6 @@ Les arguments complets ne sont pas journalisés (seulement le résumé et une so
 - **DNS rebinding.** La résolution est vérifiée avant la requête, mais une attaque DNS sophistiquée reste possible ; le résolveur du système n'est pas épinglé.
 - **Liens symboliques.** Les opérations de lecture/écriture suivent les liens (comportement POSIX) ; seules les suppressions agissent sur le lien.
 - **Fichiers binaires / encodages.** La lecture s'arrête sur les fichiers contenant des octets NUL ; les fichiers non UTF-8 sont lus en lossy.
-- **Clés au premier lancement d'une version non signée.** macOS demande à nouveau l'accès au trousseau après chaque nouvelle version tant que l'app n'a pas de certificat d'éditeur.
 - **Fichiers de clés reconnus à leur nom.** `cat *` peut en ouvrir un sans que son nom apparaisse ; la forme d'une clé dans le résultat est alors remarquée après coup, pas avant.
 - **Applications non signées.** Les installateurs n'ont pas de certificat d'éditeur : Gatekeeper et SmartScreen avertissent.
 - **Bac à sable partiel.** Il limite l'écriture et le réseau, pas la lecture : une commande retenue peut lire tes fichiers. Il ne couvre ni la fenêtre d'Agion, ni les serveurs MCP, ni, sauf réglage, les agents de l'ordinateur.

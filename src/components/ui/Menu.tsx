@@ -18,10 +18,14 @@ const SEARCH_FROM = 8;
 export interface MenuItem<T extends string> {
   id: T;
   label: string;
+  /** Set apart beside the label, to tell two items of the same name. */
+  detail?: string;
   description?: string;
   /** Short state shown after the label, "Par défaut" for example. */
   badge?: string;
   disabled?: boolean;
+  /** Also stands for the item in use, listed a second time under another id. */
+  current?: boolean;
   /** Heading shown above the first item of each group. */
   group?: string;
 }
@@ -66,10 +70,14 @@ export function Menu<T extends string>({
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  /** Where the settings page stood when the list opened. */
+  const scrolled = useRef(0);
 
   const close = useCallback(() => {
     setOpen(false);
-    trigger.current?.focus();
+    // Beside the message, the next thing to do is to write it.
+    const field = trigger.current?.closest(".composer")?.querySelector("textarea");
+    (field ?? trigger.current)?.focus();
   }, []);
   useDismiss(root, open, close);
 
@@ -79,14 +87,23 @@ export function Menu<T extends string>({
     const popover = list.current;
     const anchor = popover?.offsetParent;
     if (!open || !popover || !anchor || popover.offsetTop >= 0) return;
-    const edge = popover.closest(".main")?.getBoundingClientRect().top ?? 0;
+    // The settings cut what runs over their edges, on every side.
+    const settings = popover.closest(".settings__content");
+    // The search field, focused before the list has its place, made the page scroll.
+    if (settings) settings.scrollTop = scrolled.current;
+    const page = settings?.getBoundingClientRect();
+    const edge = (page ?? popover.closest(".main")?.getBoundingClientRect())?.top ?? 0;
     const box = anchor.getBoundingClientRect();
     const above = box.top - edge - 14;
-    const below = window.innerHeight - box.bottom - 14;
+    const below = (page?.bottom ?? window.innerHeight) - box.bottom - 14;
     // On the home screen the composer is in the middle: the larger side is often below.
     const down = above < popover.offsetHeight && below > above;
     popover.classList.toggle("is-down", down);
     popover.style.setProperty("--menu-room", `${Math.max(down ? below : above, 160)}px`);
+    if (page) {
+      const over = box.left + popover.offsetWidth + 14 - page.right;
+      popover.style.left = `${-Math.max(over, 0)}px`;
+    }
   }, [open]);
 
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -101,7 +118,9 @@ export function Menu<T extends string>({
   };
 
   const searched = search !== undefined && items.length > SEARCH_FROM;
-  const shown = searched ? items.filter((item) => matches(query, item.label, item.group)) : items;
+  const shown = searched
+    ? items.filter((item) => matches(query, item.label, item.detail, item.group))
+    : items;
   const pick = (id: T) => {
     onSelect(id);
     close();
@@ -115,6 +134,7 @@ export function Menu<T extends string>({
         className={cn("menu__trigger", tone === "warning" && "is-warning")}
         onClick={() => {
           if (!open) onOpen?.();
+          scrolled.current = root.current?.closest(".settings__content")?.scrollTop ?? 0;
           setQuery("");
           setOpen(!open);
         }}
@@ -140,7 +160,11 @@ export function Menu<T extends string>({
               autoFocus
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && shown[0]) pick(shown[0].id);
+                if (event.key !== "Enter") return;
+                // The button gets the focus back: the same key press would open the list again.
+                event.preventDefault();
+                const first = shown.find((item) => !item.disabled);
+                if (first) pick(first.id);
               }}
             />
           )}
@@ -157,7 +181,9 @@ export function Menu<T extends string>({
                 <button
                   type="button"
                   role={value === undefined ? "menuitem" : "menuitemradio"}
-                  aria-checked={value === undefined ? undefined : item.id === value}
+                  aria-checked={
+                    value === undefined ? undefined : item.id === value || Boolean(item.current)
+                  }
                   className="menu__item"
                   disabled={item.disabled}
                   autoFocus={!searched && (value === undefined ? index === 0 : item.id === value)}
@@ -166,11 +192,14 @@ export function Menu<T extends string>({
                   <span className="menu__text">
                     <span className="menu__label">
                       {item.label}
+                      {item.detail && <span className="menu__detail"> {item.detail}</span>}
                       {item.badge && <span className="menu__badge">{item.badge}</span>}
                     </span>
                     {item.description && <span className="menu__desc">{item.description}</span>}
                   </span>
-                  {item.id === value && <Check size={14} className="menu__check" aria-hidden />}
+                  {(item.id === value || item.current) && (
+                    <Check size={14} className="menu__check" aria-hidden />
+                  )}
                 </button>
               </Fragment>
             ))}

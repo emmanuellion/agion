@@ -18,9 +18,10 @@ pub async fn read(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
         "max_chars": u64_or(args, "max_chars", 12_000).clamp(500, 50_000),
     });
 
-    let mut parsed = super::python::own_script(ctx, include_str!("read_document.py"), &request, TIMEOUT)
-        .await
-        .map_err(|error| format!("lecture de « {shown} » impossible : {error}"))?;
+    let mut parsed =
+        super::python::own_script(ctx, include_str!("read_document.py"), &request, TIMEOUT)
+            .await
+            .map_err(|error| format!("lecture de « {shown} » impossible : {error}"))?;
     parsed["path"] = json!(shown);
     Ok(parsed)
 }

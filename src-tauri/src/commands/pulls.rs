@@ -26,14 +26,16 @@ async fn gh(folder: &Path, args: &[&str], input: Option<&str>) -> Result<String,
 }
 
 pub(crate) async fn gh_json(folder: &Path, args: &[&str]) -> Result<Value, String> {
-    serde_json::from_str(&gh(folder, args, None).await?).map_err(|e| format!("réponse de gh illisible : {e}"))
+    serde_json::from_str(&gh(folder, args, None).await?)
+        .map_err(|e| format!("réponse de gh illisible : {e}"))
 }
 
 /// Open pull requests, and the branch the conversation is on.
 #[tauri::command]
 pub async fn list_pulls(state: State<'_, AppState>, session_id: String) -> Result<Value, String> {
     let folder = workspace_of(state.inner(), Some(&session_id)).await;
-    const FIELDS: &str = "number,title,author,headRefName,baseRefName,isDraft,reviewDecision,updatedAt,url";
+    const FIELDS: &str =
+        "number,title,author,headRefName,baseRefName,isDraft,reviewDecision,updatedAt,url";
     let pulls = gh_json(&folder, &["pr", "list", "--limit", "50", "--json", FIELDS]).await?;
     let base = gh_json(&folder, &["repo", "view", "--json", "defaultBranchRef"]).await?;
     let branch = program("git", &folder, &["branch", "--show-current"], None, 10).await?;
@@ -42,11 +44,18 @@ pub async fn list_pulls(state: State<'_, AppState>, session_id: String) -> Resul
 
 /// One pull request: its text, what was said of it, its changes.
 #[tauri::command]
-pub async fn read_pull(state: State<'_, AppState>, session_id: String, number: u32) -> Result<Value, String> {
+pub async fn read_pull(
+    state: State<'_, AppState>,
+    session_id: String,
+    number: u32,
+) -> Result<Value, String> {
     let folder = workspace_of(state.inner(), Some(&session_id)).await;
     let number = number.to_string();
     const FIELDS: &str = "number,title,body,author,headRefName,baseRefName,isDraft,url,comments,reviews,statusCheckRollup";
-    let (view, diff) = (["pr", "view", &number, "--json", FIELDS], ["pr", "diff", &number]);
+    let (view, diff) = (
+        ["pr", "view", &number, "--json", FIELDS],
+        ["pr", "diff", &number],
+    );
     let (pull, diff) = tokio::join!(gh_json(&folder, &view), gh(&folder, &diff, None));
     let mut pull = pull?;
     let (diff, cut) = crate::tools::truncate_chars(&diff?, DIFF_CHARS);
@@ -77,8 +86,24 @@ pub async fn create_pull(
     }
     // gh first: with no account, nothing must have been sent.
     gh(&folder, &["auth", "status"], None).await?;
-    program("git", &folder, &["push", "--set-upstream", "origin", &format!("refs/heads/{branch}")], None, 120).await?;
-    let (title, base, head) = (format!("--title={title}"), format!("--base={}", base.trim()), format!("--head={branch}"));
+    program(
+        "git",
+        &folder,
+        &[
+            "push",
+            "--set-upstream",
+            "origin",
+            &format!("refs/heads/{branch}"),
+        ],
+        None,
+        120,
+    )
+    .await?;
+    let (title, base, head) = (
+        format!("--title={title}"),
+        format!("--base={}", base.trim()),
+        format!("--head={branch}"),
+    );
     let mut args = vec!["pr", "create", &title, "--body-file=-", &head];
     if !base.ends_with('=') {
         args.push(&base);
@@ -111,7 +136,12 @@ pub async fn review_pull(
     let review = review(&event, &body, &notes)?;
     let folder = workspace_of(state.inner(), Some(&session_id)).await;
     let address = format!("repos/{{owner}}/{{repo}}/pulls/{number}/reviews");
-    gh(&folder, &["api", "--method", "POST", &address, "--input", "-"], Some(&review.to_string())).await?;
+    gh(
+        &folder,
+        &["api", "--method", "POST", &address, "--input", "-"],
+        Some(&review.to_string()),
+    )
+    .await?;
     Ok(())
 }
 
@@ -123,7 +153,11 @@ fn review(event: &str, body: &str, notes: &[LineNote]) -> Result<Value, String> 
         return Err("Écris un avis, ou une note sur une ligne.".into());
     }
     // GitHub refuses a request for changes without a text of its own.
-    let body = if event == "REQUEST_CHANGES" && body.trim().is_empty() { "Voir les notes sur les lignes." } else { body };
+    let body = if event == "REQUEST_CHANGES" && body.trim().is_empty() {
+        "Voir les notes sur les lignes."
+    } else {
+        body
+    };
     let comments: Vec<Value> = notes
         .iter()
         .map(|note| json!({"path": note.path, "line": note.line, "side": if note.old { "LEFT" } else { "RIGHT" }, "body": note.text}))
@@ -137,9 +171,17 @@ mod tests {
 
     #[test]
     fn a_review_carries_its_notes_and_says_something() {
-        let note = LineNote { path: "a.rs".into(), line: 3, old: true, text: "Pourquoi ?".into() };
+        let note = LineNote {
+            path: "a.rs".into(),
+            line: 3,
+            old: true,
+            text: "Pourquoi ?".into(),
+        };
         let sent = review("REQUEST_CHANGES", " ", &[note]).unwrap();
-        assert_eq!(sent["comments"][0], json!({"path": "a.rs", "line": 3, "side": "LEFT", "body": "Pourquoi ?"}));
+        assert_eq!(
+            sent["comments"][0],
+            json!({"path": "a.rs", "line": 3, "side": "LEFT", "body": "Pourquoi ?"})
+        );
         assert!(!sent["body"].as_str().unwrap().trim().is_empty());
         assert!(review("COMMENT", "", &[]).is_err() && review("MERGE", "x", &[]).is_err());
         assert!(review("APPROVE", "", &[]).is_ok());

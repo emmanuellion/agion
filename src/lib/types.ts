@@ -30,6 +30,8 @@ export interface ServerConfig {
   startup_timeout_secs: number;
   /** Minutes without use after which the model is unloaded; 0 keeps it loaded. */
   idle_unload_minutes: number;
+  /** Keeps on the disk what the local model has read of the conversations. */
+  disk_cache: boolean;
   /** Steps per message for the bundled model; 0 = 100, as any local model. */
   max_steps: number;
   /** Answer length for the bundled model; 0 = a quarter of the context. */
@@ -65,8 +67,8 @@ interface AgentConfig {
   fallback: SessionModel | null;
   /** Reads the changes before the agent ends; null: nobody. */
   reviewer: SessionModel | null;
-  /** An answer that claims a check the journal does not show is sent back, once. */
-  prove_answers?: boolean;
+  /** Under an answer that claims a check: what shows it. Without it, it is sent back, once. */
+  check_claims?: boolean;
   enabled_skills: string[];
   preserve_reasoning: boolean;
   max_tool_output_chars: number;
@@ -152,6 +154,24 @@ export interface ModelPrice {
   /** Null: cached tokens cost the same as the others. */
   cached: number | null;
   output: number;
+}
+
+/** The last 90 days of every connection. */
+export interface UsageReport {
+  /** As the days of the lines: « 2027-01-31 », in local time. */
+  today: string;
+  lines: Array<
+    UsageCounters & {
+      day: string;
+      profile: string;
+      model: string;
+      /** Empty for a free talk, null when its conversation is not known. */
+      project: string | null;
+    }
+  >;
+  prices: Array<{ profile: string; model: string; price: ModelPrice; currency: string }>;
+  /** What keeping conversations in the cache took (`read`) and spared (`saved`), in tokens. */
+  warm: Array<{ day: string; pings: number; read: number; resumed: number; saved: number }>;
 }
 
 /** A balance the user read at the service, and when. */
@@ -244,7 +264,7 @@ export interface MemoryEntry {
 export interface FilePreview {
   name: string;
   path: string;
-  kind: "text" | "markdown" | "image" | "audio" | "video" | "other";
+  kind: "text" | "markdown" | "image" | "audio" | "video" | "pdf" | "other";
   content: string;
   size: number;
   truncated: boolean;
@@ -362,7 +382,7 @@ interface UiConfig {
   accent: string;
   /** A short sound when an answer ends or waits for a decision. */
   sounds: boolean;
-  /** Dictation: the microphone's voice becomes text with Whisper, kept loaded. */
+  /** Dictation: the microphone's voice becomes text with Whisper. */
   voice: boolean;
   /** Language Whisper listens for: "fr", "en" or "auto". */
   voice_language: string;
@@ -370,11 +390,19 @@ interface UiConfig {
   speech_voice: string;
   /** Speed of the reading, 1 for the usual one. */
   speech_rate: number;
+  /** Agion appears as an activity on the Discord profile. */
+  discord: boolean;
+  /** The activity says whether the agent works. */
+  discord_status: boolean;
+  /** The activity names the project the agent works on. */
+  discord_project: boolean;
+  /** Discord application the activity is shown under. */
+  discord_app: string;
 }
 
-/** State of the dictation engine: off, missing, loading, ready or error. */
+/** State of the dictation engine. `idle`: installed, loaded by the next dictation. */
 export interface VoiceStatus {
-  state: "off" | "missing" | "downloading" | "loading" | "ready" | "error";
+  state: "off" | "missing" | "downloading" | "idle" | "loading" | "ready" | "error";
   model: string;
   device: string | null;
   compute_type: string | null;
@@ -535,6 +563,8 @@ export interface ScheduledTask {
   project: string;
   /** Approval mode of the run it starts. Null follows the settings. */
   approval: ApprovalMode | null;
+  /** Model and effort of its conversations. Null follows the settings. */
+  choice: SessionModel | null;
 }
 
 /** How the last start of a scheduled task went. */
@@ -606,6 +636,10 @@ export interface MessageMeta {
   };
   /** Files the user joined to the message. */
   attachments?: Attachment[];
+  /** Name of the skill this message of the user called, when it was sent. */
+  skill_name?: string;
+  /** Where that call starts and ends in the text. */
+  skill_call?: [number, number];
   /** On an answer that says it checked. */
   proofs?: Proof[];
 }
@@ -664,6 +698,10 @@ export interface Session {
   worktree?: { repo: string; path: string; branch: string; origin: string | null } | null;
   /** The same request was given to other models. */
   comparison?: { id: string; base?: string } | null;
+  /** Kept in the cache of its service during the pauses. */
+  keep_warm?: boolean;
+  /** When it was last read again for that. */
+  warmed_at?: number;
 }
 
 /** The same request given to several models. */
@@ -808,8 +846,12 @@ export interface ApprovalRequest {
   reason: string;
   /** Answers an MCP server offers, shown as buttons in place of Autoriser. */
   choices?: { value: string; label: string }[];
+  /** When it reached this window. */
+  asked_at?: number;
   /** What « Toujours autoriser » would cover; absent when it is not offered. */
   always?: AllowRule;
+  /** How long the run waits for the answer; absent: until it comes. */
+  patience_ms?: number;
 }
 
 type BaseEvent = { session_id: string };
@@ -819,6 +861,7 @@ export type AgentEvent =
   | ({ type: "restarted" } & BaseEvent)
   | ({ type: "activity"; text: string } & BaseEvent)
   | ({ type: "goal"; goal: string | null } & BaseEvent)
+  | ({ type: "warmed"; warmed_at: number } & BaseEvent)
   | ({ type: "step"; step: number; max_steps: number } & BaseEvent)
   | ({ type: "context"; tokens: number; budget: number } & BaseEvent)
   | ({
@@ -882,27 +925,61 @@ export interface Toast {
   id: string;
   kind: ToastKind;
   message: string;
+  action?: ToastAction;
+}
+
+/** What a toast offers, "Annuler" for example. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+  /** Called when the toast goes away without the offer being taken. */
+  onLapse?: () => void;
+}
+
+/** A local model kept in Agion's own folder. */
+export interface StoredModel {
+  path: string;
+  name: string;
+  size: number;
+  /** The local model of the settings. */
+  current: boolean;
+  /** The same file is also elsewhere on the disk: deleting it here frees nothing. */
+  shared: boolean;
+}
+
+/** What Agion takes on the disk. */
+export interface Storage {
+  total: number;
+  models: StoredModel[];
+  /** Those that hold something, the largest first. */
+  parts: Array<{ id: string; size: number; can_empty: boolean }>;
+  /** Path of the journal of errors. */
+  journal: string;
 }
 
 export type SettingsTab =
   | "models"
   | "providers"
   | "agent"
+  | "limits"
   | "tasks"
   | "tools"
+  | "toollist"
   | "web"
   | "skills"
   | "plugins"
   | "memory"
   | "permissions"
+  | "rules"
+  | "audit"
   | "general"
   | "appearance"
   | "instructions"
   | "subagents"
   | "mcp"
-  | "checks"
   | "voice"
-  | "review"
+  | "storage"
+  | "usage"
   | "hooks";
 
 export interface WorkspaceTreeEntry {

@@ -1,0 +1,262 @@
+task,trial,reward,cause,exception,stop,steps,tools,tool_errors,failed_commands,repeats,compactions,checked_after_edit,agent_s,model_s,tool_s,slowest_tool_s,calls,service_errors,cut_answers,in,cached,out,cost
+adaptive-rejection-sampler,adaptive-rejection-sampler__Jtj2ub8,1.0,,,answer,16,16,0,1,0,0,1,402,334,67,54,16,0,0,957879,778496,68352,0.14051
+adaptive-rejection-sampler,adaptive-rejection-sampler__cT7GmGA,1.0,,,answer,13,15,0,1,2,0,1,311,241,69,58,13,0,0,565219,504064,54532,0.08681
+adaptive-rejection-sampler,adaptive-rejection-sampler__kwxzYX2,1.0,,,answer,22,20,0,0,3,0,1,412,316,95,60,22,0,0,1407825,1318144,67138,0.11538
+bn-fit-modify,bn-fit-modify__99ypiA9,1.0,,,answer,10,9,0,1,0,0,1,60,20,38,33,10,0,0,79056,71424,3921,0.00742
+bn-fit-modify,bn-fit-modify__gUmkxkQ,1.0,,,answer,10,9,0,3,0,0,,67,26,40,34,10,0,0,83950,63488,5426,0.01303
+bn-fit-modify,bn-fit-modify__oPYnEEx,1.0,,,answer,18,18,0,0,0,0,,114,33,80,38,18,0,0,190765,157184,6066,0.0183
+break-filter-js-from-html,break-filter-js-from-html__7Aqtyst,1.0,,,answer,11,11,0,2,0,0,1,33,28,5,3,11,0,0,106127,81152,4886,0.01384
+break-filter-js-from-html,break-filter-js-from-html__9UrfWcb,1.0,,,answer,12,12,0,1,0,0,1,42,35,6,3,12,0,0,133154,105216,6518,0.01683
+break-filter-js-from-html,break-filter-js-from-html__S3jHKY2,1.0,,,answer,13,13,0,0,0,0,1,74,50,23,18,13,0,0,182342,143360,10922,0.02566
+build-cython-ext,build-cython-ext__Gs8FBDo,1.0,,,answer,36,52,1,7,0,0,1,294,63,230,96,36,0,0,997838,950528,13093,0.03561
+build-cython-ext,build-cython-ext__d5GTzpe,1.0,,,answer,45,61,2,5,0,0,1,454,104,348,119,45,0,0,1303696,1238528,17519,0.048
+build-cython-ext,build-cython-ext__tLjskg8,1.0,,,answer,29,49,0,2,1,0,1,305,61,242,111,29,0,0,907481,829440,10814,0.04137
+build-pmars,build-pmars__RRzKUMo,1.0,,,answer,30,31,0,4,0,0,,69,32,35,24,30,0,0,367710,336384,4799,0.01717
+build-pmars,build-pmars__ViAH5q7,1.0,,,answer,13,16,0,4,0,0,,52,20,32,23,13,0,0,192449,147200,2504,0.01746
+build-pmars,build-pmars__WLpooVB,1.0,,,answer,13,18,0,0,0,0,,52,16,36,26,13,0,0,147069,131584,2432,0.00835
+build-pov-ray,build-pov-ray__MuZF78B,1.0,,,answer,15,20,0,1,0,0,,63,25,37,23,15,0,0,430825,318976,4172,0.04047
+build-pov-ray,build-pov-ray__UbTwVsF,1.0,,,answer,29,36,1,0,0,0,1,98,56,41,18,29,0,0,1231861,1120256,7928,0.04972
+build-pov-ray,build-pov-ray__yqKQAZm,1.0,,,answer,19,28,0,3,0,0,,83,31,50,24,19,0,0,551288,451840,5396,0.03902
+caffe-cifar-10,caffe-cifar-10__jAMKyZh,1.0,,,answer,32,42,1,4,0,0,,1068,69,997,300,32,0,0,714859,660224,13628,0.03671
+caffe-cifar-10,caffe-cifar-10__rY2hhkH,0.0,limite d'étapes ou boucle,,loop,33,38,1,1,7,0,,207,58,148,113,33,0,0,663113,620288,9491,0.02796
+caffe-cifar-10,caffe-cifar-10__yaELvLh,1.0,,,answer,35,39,1,0,0,0,,1192,112,1079,300,35,0,0,867013,807680,20537,0.04729
+cancel-async-tasks,cancel-async-tasks__AzndTBT,1.0,,,answer,10,9,1,0,0,0,1,74,61,13,11,10,0,0,145353,119040,11675,0.02262
+cancel-async-tasks,cancel-async-tasks__CBWJqff,1.0,,,answer,22,21,1,1,2,0,1,214,145,68,31,22,0,0,529416,446720,28564,0.06177
+cancel-async-tasks,cancel-async-tasks__GVXHSZs,1.0,,,answer,33,32,0,2,0,0,1,202,121,80,21,33,0,0,651222,603392,22499,0.04497
+chess-best-move,chess-best-move__BGXfEDp,0.0,travail rendu faux,,answer,17,16,0,2,0,0,0,114,31,82,70,17,0,0,154767,130560,4647,0.01362
+chess-best-move,chess-best-move__NEYNq5p,0.0,travail rendu faux,,answer,10,10,0,0,0,0,0,29,24,4,3,10,0,0,94435,81408,4509,0.00981
+chess-best-move,chess-best-move__wN6C2qr,1.0,,,answer,13,16,0,0,0,0,0,48,43,5,3,13,0,0,162641,140032,8171,0.01743
+circuit-fibsqrt,circuit-fibsqrt__aBBE4j3,1.0,,,answer,12,12,0,0,1,0,1,252,159,92,82,12,0,0,464537,417792,39878,0.06438
+circuit-fibsqrt,circuit-fibsqrt__bUHMByr,1.0,,,answer,10,10,0,0,0,0,,214,170,44,39,10,0,0,317364,273152,34373,0.05615
+circuit-fibsqrt,circuit-fibsqrt__gY6ExNd,1.0,,,answer,9,9,0,0,0,0,1,153,144,8,7,9,0,0,279150,242432,32198,0.05111
+cobol-modernization,cobol-modernization__NVdNjoD,1.0,,,answer,26,27,0,1,0,0,1,153,142,10,2,26,0,0,613750,547840,28699,0.0575
+cobol-modernization,cobol-modernization__cusaqZL,1.0,,,answer,27,27,0,3,0,0,1,151,134,16,8,27,0,0,533688,464384,28293,0.05753
+cobol-modernization,cobol-modernization__wxhrsdT,1.0,,,answer,24,24,1,0,0,0,1,121,106,14,5,24,0,0,542884,470272,24506,0.05401
+code-from-image,code-from-image__232jr9D,1.0,,,answer,12,11,0,0,0,0,,20,19,1,0,12,0,0,99554,87808,2925,0.00756
+code-from-image,code-from-image__TbxeSWd,1.0,,,answer,9,8,0,0,0,0,,13,12,0,0,9,0,0,64695,45568,1778,0.00815
+code-from-image,code-from-image__VGAj6Fi,1.0,,,answer,4,3,0,0,0,0,0,6,5,0,0,4,0,0,24995,22016,746,0.00192
+compile-compcert,compile-compcert__PS2KsYR,0.0,travail rendu faux,,step_limit,200,208,4,3,1,0,1,1041,273,761,300,200,0,0,15261210,13999872,28610,0.49673
+compile-compcert,compile-compcert__izGVJyf,1.0,,,answer,48,54,3,5,0,0,,1603,74,1528,300,48,0,0,1705695,1630464,13053,0.04802
+compile-compcert,compile-compcert__jptLnwG,1.0,,,answer,36,35,4,4,3,0,,1317,47,1270,300,36,0,0,469573,435712,6741,0.02086
+configure-git-webserver,configure-git-webserver__6Ba59xp,1.0,,,answer,8,9,0,1,0,0,,55,19,35,30,8,0,0,79196,59136,3571,0.01066
+configure-git-webserver,configure-git-webserver__aRieh6D,1.0,,,answer,12,18,0,0,0,0,1,76,36,39,30,12,0,0,148746,134912,6465,0.01272
+configure-git-webserver,configure-git-webserver__w2qTwxg,1.0,,,answer,7,8,0,0,0,0,,48,29,18,11,7,0,0,73915,63488,5732,0.01039
+constraints-scheduling,constraints-scheduling__ABrnrp5,1.0,,,answer,4,5,0,0,0,0,1,11,10,0,0,4,0,0,31404,19200,2306,0.00654
+constraints-scheduling,constraints-scheduling__NDMQsAS,1.0,,,answer,3,4,0,0,0,0,0,10,9,0,0,3,0,0,22415,13056,1920,0.00519
+constraints-scheduling,constraints-scheduling__sckpU7Y,1.0,,,answer,3,4,0,0,0,0,0,11,11,0,0,3,0,0,22469,18176,2015,0.00381
+count-dataset-tokens,count-dataset-tokens__REk98Zx,1.0,,,answer,39,44,0,2,0,0,,332,128,203,42,39,0,0,980171,872960,22121,0.06395
+count-dataset-tokens,count-dataset-tokens__nCrcCcD,0.0,limite d'étapes ou boucle,,loop,26,25,1,3,2,0,1,178,65,111,45,26,0,0,450234,420864,15229,0.02961
+count-dataset-tokens,count-dataset-tokens__uW22fXB,0.0,limite d'étapes ou boucle,,loop,32,34,1,2,4,0,,287,152,133,39,32,0,0,763563,675328,33453,0.07067
+crack-7z-hash,crack-7z-hash__5VdtrRe,0.0,temps écoulé,AgentTimeoutError,,92,92,4,2,0,0,,1800,253,1623,300,93,0,0,5921368,5758720,47668,0.14055
+crack-7z-hash,crack-7z-hash__NhLREbV,1.0,,,answer,77,76,2,5,2,0,,565,255,300,60,77,0,0,4055563,3913216,41080,0.11548
+crack-7z-hash,crack-7z-hash__ndSguU2,1.0,,,answer,51,59,2,2,0,0,0,655,192,460,60,51,0,0,3375309,3279360,35568,0.09114
+custom-memory-heap-crash,custom-memory-heap-crash__4R4KCed,1.0,,,answer,17,23,0,1,1,0,1,78,37,39,16,17,0,0,248793,214528,6001,0.01877
+custom-memory-heap-crash,custom-memory-heap-crash__E2W8dBn,1.0,,,answer,24,30,0,1,1,0,1,82,51,30,11,24,0,0,470456,433152,9203,0.02483
+custom-memory-heap-crash,custom-memory-heap-crash__LkkqaST,1.0,,,answer,18,25,0,1,1,0,1,82,48,33,11,18,0,0,330094,294144,8286,0.02249
+db-wal-recovery,db-wal-recovery__6zwhVKy,1.0,,,answer,9,11,0,1,0,0,,23,22,1,0,9,0,0,80625,54016,3854,0.01293
+db-wal-recovery,db-wal-recovery__KwTKdQR,1.0,,,answer,9,10,0,1,0,0,,20,19,1,0,9,0,0,73254,64256,3141,0.00685
+db-wal-recovery,db-wal-recovery__RriLxA8,1.0,,,answer,13,15,0,1,0,0,,20,19,1,0,13,0,0,130451,107264,3687,0.01202
+distribution-search,distribution-search__3vADmbK,1.0,,,answer,12,11,0,1,1,0,1,44,35,8,2,12,0,0,122990,110336,6090,0.01177
+distribution-search,distribution-search__CybA8qF,1.0,,,answer,8,7,0,0,0,0,1,30,25,4,1,8,0,0,71652,52480,5578,0.01276
+distribution-search,distribution-search__Wb5rAYY,1.0,,,answer,13,12,0,0,0,0,1,46,38,8,1,13,0,0,132599,101888,6725,0.01789
+dna-assembly,dna-assembly__VcHbZJD,1.0,,,answer,24,24,0,3,0,0,,316,298,16,7,24,0,0,989241,904192,61565,0.10482
+dna-assembly,dna-assembly__a8v6o79,0.0,travail rendu faux,,answer,29,28,0,2,0,0,,262,228,34,13,29,0,0,1299075,1218304,54956,0.09749
+dna-assembly,dna-assembly__j2esQhs,1.0,,,answer,31,34,0,0,0,0,,420,388,31,27,31,0,0,1896361,1802240,76116,0.13039
+dna-insert,dna-insert__HVtwJ7s,1.0,,,answer,13,12,0,2,0,0,,68,64,3,1,13,0,0,211225,159488,13722,0.03294
+dna-insert,dna-insert__TrwmgW9,0.0,travail rendu faux,,answer,16,15,0,2,0,0,1,59,46,13,8,16,0,0,214684,174080,8272,0.02315
+dna-insert,dna-insert__WCWT6oT,0.0,travail rendu faux,,answer,10,12,0,1,0,0,1,45,43,2,1,10,0,0,129082,101632,7610,0.01798
+extract-elf,extract-elf__JQa6Lwy,0.0,travail rendu faux,,answer,11,12,0,1,0,0,1,126,124,1,0,11,0,0,231354,186112,24252,0.04379
+extract-elf,extract-elf__exzQASu,1.0,,,answer,5,4,0,0,0,0,1,18,16,1,1,5,0,0,37573,27648,2738,0.00643
+extract-elf,extract-elf__vy4htQf,1.0,,,answer,18,29,0,1,0,0,1,142,138,4,1,18,0,0,587937,532224,31647,0.05788
+extract-moves-from-video,extract-moves-from-video__nQNEZc7,0.0,limite d'étapes ou boucle,,loop,69,86,4,2,8,0,,893,151,731,300,69,0,0,2533126,2033152,20349,0.18661
+extract-moves-from-video,extract-moves-from-video__sabPjrt,0.0,temps écoulé,AgentTimeoutError,,43,42,4,2,1,0,,1800,94,1759,300,43,0,0,1057477,921344,15355,0.06479
+extract-moves-from-video,extract-moves-from-video__yrHn7Sh,0.0,temps écoulé,AgentTimeoutError,,144,144,4,0,2,0,1,1800,511,1405,300,145,0,0,10808859,9736720,85096,0.48218
+feal-differential-cryptanalysis,feal-differential-cryptanalysis__FJtiT3y,1.0,,,answer,8,7,0,0,0,0,1,69,65,4,1,8,0,0,121902,96768,13164,0.02392
+feal-differential-cryptanalysis,feal-differential-cryptanalysis__co3URq3,1.0,,,answer,7,6,0,0,0,0,1,58,55,3,2,7,0,0,89308,62208,11592,0.02241
+feal-differential-cryptanalysis,feal-differential-cryptanalysis__nPP2RKk,1.0,,,answer,10,9,1,0,0,0,1,100,92,6,3,10,0,0,212114,185600,22074,0.03556
+feal-linear-cryptanalysis,feal-linear-cryptanalysis__8gcg57P,1.0,,,answer,16,18,0,1,0,0,1,233,219,13,12,16,0,0,636573,583936,46344,0.07491
+feal-linear-cryptanalysis,feal-linear-cryptanalysis__ePBt9b6,1.0,,,answer,38,40,0,2,0,0,1,533,420,112,42,38,0,0,2902597,2724864,104260,0.19478
+feal-linear-cryptanalysis,feal-linear-cryptanalysis__mTReajC,1.0,,,answer,7,8,0,0,0,0,1,607,606,1,1,7,0,1,694332,657408,160432,0.20754
+filter-js-from-html,filter-js-from-html__Smj7SsK,0.0,travail rendu faux,,answer,22,20,1,0,0,2,1,1009,1005,3,1,24,0,2,1068137,974080,332614,0.4332
+filter-js-from-html,filter-js-from-html__Ym9isLs,0.0,temps écoulé,AgentTimeoutError,,54,52,4,0,0,3,0,1800,2069,3,0,58,0,5,4291205,3832064,606106,0.88806
+filter-js-from-html,filter-js-from-html__k56cqp3,0.0,travail rendu faux,,step_limit,200,199,1,1,5,2,1,1209,1188,16,0,202,0,0,17883252,17179136,266662,0.6343
+financial-document-processor,financial-document-processor__JCSJQuU,1.0,,,answer,23,41,4,1,0,0,,49,40,17,4,23,0,0,383497,230400,7181,0.05593
+financial-document-processor,financial-document-processor__QLFM7x3,0.0,limite d'étapes ou boucle,,loop,7,21,0,1,2,0,,20,18,9,2,7,0,0,87025,43008,2595,0.01658
+financial-document-processor,financial-document-processor__sNME6Kt,0.0,limite d'étapes ou boucle,,loop,7,22,0,0,2,0,,22,20,11,2,7,0,0,89373,38656,2841,0.01886
+fix-code-vulnerability,fix-code-vulnerability__5S6VSUe,1.0,,,answer,6,8,0,0,0,0,1,12,9,3,3,6,0,0,62087,17664,1342,0.01504
+fix-code-vulnerability,fix-code-vulnerability__97hR7Wc,1.0,,,answer,8,12,0,0,0,0,1,14,10,3,2,8,0,0,84621,58112,2078,0.01079
+fix-code-vulnerability,fix-code-vulnerability__SeQnWxt,1.0,,,answer,7,8,0,0,0,0,1,12,9,2,2,7,0,0,63614,55552,1198,0.00419
+fix-git,fix-git__4ihNSQs,1.0,,,answer,8,7,0,0,0,0,1,9,8,0,0,8,0,0,66333,48640,1130,0.00696
+fix-git,fix-git__VKWWPUs,1.0,,,answer,9,8,0,0,0,0,1,17,16,0,0,9,0,0,76133,55552,1380,0.00816
+fix-git,fix-git__uf3JFb8,1.0,,,answer,7,6,0,0,0,0,,7,6,0,0,7,0,0,58624,52736,1108,0.00341
+fix-ocaml-gc,fix-ocaml-gc__9Xdqtas,1.0,,,answer,44,50,2,5,0,0,1,943,161,780,301,44,0,0,2388521,2199552,32744,0.10918
+fix-ocaml-gc,fix-ocaml-gc__A9xAbqF,1.0,,,loop,30,38,2,2,2,0,1,517,188,328,301,30,0,0,1485426,1311744,31002,0.09718
+fix-ocaml-gc,fix-ocaml-gc__mv8PjgG,1.0,,,loop,43,54,2,1,7,0,1,492,140,345,301,43,0,0,1972356,1807872,24305,0.08936
+gcode-to-text,gcode-to-text__37VBbWk,0.0,travail rendu faux,,answer,24,24,0,0,3,1,0,480,476,3,1,25,0,1,653161,457472,149531,0.24089
+gcode-to-text,gcode-to-text__FMyM8j7,0.0,travail rendu faux,,answer,27,25,0,2,0,1,0,583,574,8,2,28,0,1,874989,528640,147080,0.28357
+gcode-to-text,gcode-to-text__HLps6Cg,1.0,,,answer,13,12,0,1,0,0,0,28,25,2,1,13,0,0,122973,107520,4932,0.0112
+git-leak-recovery,git-leak-recovery__SvDy72u,1.0,,,answer,6,8,0,0,0,0,,8,7,0,0,6,0,0,42316,38656,1229,0.0028
+git-leak-recovery,git-leak-recovery__bDiuMqw,1.0,,,answer,7,7,0,0,0,0,,9,8,0,0,7,0,0,52112,42496,1435,0.00486
+git-leak-recovery,git-leak-recovery__kzL2hwK,1.0,,,answer,6,6,0,0,0,0,,8,7,0,0,6,0,0,41052,25344,1052,0.00613
+git-multibranch,git-multibranch__8qLd3LD,1.0,,,answer,15,17,0,2,0,0,,60,53,6,2,15,0,0,209812,181504,13022,0.02521
+git-multibranch,git-multibranch__SU9uTgd,1.0,,,answer,15,17,0,0,0,0,,66,58,8,2,15,0,0,235756,209920,9665,0.02061
+git-multibranch,git-multibranch__bxj6r6E,1.0,,,answer,16,14,1,0,0,0,,108,38,69,60,16,0,0,181257,144640,5845,0.01887
+gpt2-codegolf,gpt2-codegolf__a4r6Ux5,0.0,temps écoulé,AgentTimeoutError,,54,54,0,2,0,0,,900,449,479,90,55,0,0,2734516,2581760,128111,0.21505
+gpt2-codegolf,gpt2-codegolf__hVJDVYr,0.0,temps écoulé,AgentTimeoutError,,31,30,1,2,0,2,,900,845,81,60,34,0,2,2051451,1721856,196418,0.34491
+gpt2-codegolf,gpt2-codegolf__tiZG6qY,0.0,temps écoulé,AgentTimeoutError,,82,81,0,5,0,0,1,900,577,300,77,82,0,0,6967865,6776320,118489,0.24031
+headless-terminal,headless-terminal__52ESEqA,1.0,,,answer,17,18,1,1,0,0,1,146,117,28,5,17,0,0,375284,331520,21805,0.04128
+headless-terminal,headless-terminal__MJaK45B,1.0,,,answer,16,15,1,0,0,0,1,70,53,16,5,16,0,0,254457,227072,12080,0.02407
+headless-terminal,headless-terminal__WjJAJyY,1.0,,,answer,13,14,1,0,0,0,1,131,93,37,9,13,0,0,263675,236544,19304,0.03272
+hf-model-inference,hf-model-inference__Cncdx4V,1.0,,,answer,10,9,0,2,0,0,1,50,15,33,13,10,0,0,73815,61952,2835,0.00733
+hf-model-inference,hf-model-inference__J7qfncz,1.0,,,answer,7,7,0,0,0,0,1,45,9,35,12,7,0,0,46629,41216,2060,0.00434
+hf-model-inference,hf-model-inference__YzFEVh4,1.0,,,answer,9,9,0,0,0,0,1,53,15,37,11,9,0,0,63545,56320,1936,0.00483
+install-windows-3.11,install-windows-3.11__PgatXf8,1.0,,,answer,111,118,4,5,1,1,1,1929,1019,906,300,112,0,2,12513254,10775296,320902,0.97112
+install-windows-3.11,install-windows-3.11__ihE2sXj,1.0,,,answer,69,75,1,1,0,0,,389,194,193,60,69,0,0,2173302,1888512,30627,0.13352
+install-windows-3.11,install-windows-3.11__p3ev3vV,0.0,travail rendu faux,,answer,68,91,1,4,3,0,1,527,248,276,60,68,0,0,2718970,2479360,43074,0.13845
+kv-store-grpc,kv-store-grpc__7wJjtAd,1.0,,,answer,9,9,0,3,0,0,1,26,12,14,9,9,0,0,70204,58880,2706,0.007
+kv-store-grpc,kv-store-grpc__cpLbiNh,1.0,,,answer,12,12,0,2,0,0,1,30,16,13,8,12,0,0,95842,84224,2623,0.00714
+kv-store-grpc,kv-store-grpc__oPfCJAN,1.0,,,answer,8,8,0,3,0,0,1,27,11,15,9,8,0,0,60515,46592,2001,0.00686
+large-scale-text-editing,large-scale-text-editing__HqtAJxh,1.0,,,answer,15,14,0,2,0,0,,230,76,152,60,15,0,0,199660,173312,15800,0.0279
+large-scale-text-editing,large-scale-text-editing__VF38MpQ,0.0,temps écoulé,AgentTimeoutError,,32,32,0,2,0,0,,1200,375,855,81,33,0,0,868318,794368,49397,0.08623
+large-scale-text-editing,large-scale-text-editing__g8vtuDZ,1.0,,,answer,4,3,0,0,0,0,,71,20,51,50,4,0,0,29947,24320,3502,0.00604
+largest-eigenval,largest-eigenval__DKtmDip,1.0,,,answer,53,57,0,2,0,0,1,428,312,114,21,53,0,0,3122342,2991872,82037,0.15554
+largest-eigenval,largest-eigenval__SMtfXpF,1.0,,,answer,43,48,1,1,2,0,1,659,406,251,60,43,0,0,1764131,1663488,68541,0.12242
+largest-eigenval,largest-eigenval__kUPKBhP,1.0,,,answer,52,53,1,2,1,0,1,557,391,164,60,52,0,0,2922362,2803456,83962,0.15325
+llm-inference-batching-scheduler,llm-inference-batching-scheduler__8GLJyxd,1.0,,,answer,17,18,0,0,0,0,,188,175,12,6,17,0,0,435714,331264,28996,0.06812
+llm-inference-batching-scheduler,llm-inference-batching-scheduler__hiknjqc,1.0,,,answer,18,19,0,0,0,0,,201,189,11,4,18,0,0,618965,560640,44649,0.07444
+llm-inference-batching-scheduler,llm-inference-batching-scheduler__zraEq9g,1.0,,,answer,17,18,0,1,0,0,1,155,115,39,19,17,0,0,397646,348672,22346,0.0436
+log-summary-date-ranges,log-summary-date-ranges__RoVntpa,1.0,,,answer,5,4,0,0,0,0,,10,8,1,0,5,0,0,37718,27904,1215,0.00457
+log-summary-date-ranges,log-summary-date-ranges__YFoFoYS,1.0,,,answer,4,4,0,0,0,0,,8,7,1,0,4,0,0,43338,22784,1231,0.00778
+log-summary-date-ranges,log-summary-date-ranges__orUPsdY,1.0,,,answer,4,3,0,0,0,0,,5,4,0,0,4,0,0,42228,34560,926,0.00362
+mailman,mailman__2yuB7xa,1.0,,,answer,46,63,1,2,1,0,,383,190,191,60,46,0,0,1993119,1801216,24065,0.09726
+mailman,mailman__CAErbsG,1.0,,,answer,40,62,1,3,1,0,,350,148,201,60,40,0,0,1800585,1594368,25421,0.10194
+mailman,mailman__HCL7nrY,1.0,,,answer,30,35,1,4,0,0,1,176,60,116,60,30,0,0,852902,811008,11366,0.03107
+make-doom-for-mips,make-doom-for-mips__J34bz2D,0.0,travail rendu faux,,answer,117,146,0,5,2,1,1,711,592,114,31,118,0,0,11863043,11217664,141096,0.43023
+make-doom-for-mips,make-doom-for-mips__KoSZ3wk,0.0,temps écoulé,AgentTimeoutError,,122,165,0,5,0,1,1,900,783,157,39,123,0,0,10315178,9623652,131653,0.42318
+make-doom-for-mips,make-doom-for-mips__oDjRYER,0.0,travail rendu faux,,step_limit,200,270,1,3,2,1,1,856,690,157,18,201,0,0,18942391,18088140,133859,0.52543
+make-mips-interpreter,make-mips-interpreter__4VC8zho,0.0,travail rendu faux,NonZeroAgentExitCodeError,answer,34,55,0,1,1,0,1,286,250,45,30,34,0,0,1981582,1828608,53917,0.12156
+make-mips-interpreter,make-mips-interpreter__6F8KQ9m,0.0,travail rendu faux,,answer,45,58,0,3,0,0,1,280,264,15,2,46,1,0,3023935,2849536,68621,0.15176
+make-mips-interpreter,make-mips-interpreter__HVwtbJN,1.0,,,answer,36,56,0,2,0,0,1,601,491,108,48,37,1,0,2633121,2217216,100920,0.25918
+mcmc-sampling-stan,mcmc-sampling-stan__HbqaaFa,1.0,,,answer,21,25,1,1,0,0,1,887,45,841,199,21,0,0,287539,258048,7682,0.01961
+mcmc-sampling-stan,mcmc-sampling-stan__ZvSMNzG,1.0,,,answer,25,29,0,1,0,0,1,1051,44,1005,290,25,0,0,347600,315392,9125,0.0225
+mcmc-sampling-stan,mcmc-sampling-stan__jxpAMfZ,1.0,,,answer,27,31,0,0,0,0,1,1211,71,1139,240,27,0,0,367615,232704,9281,0.05301
+merge-diff-arc-agi-task,merge-diff-arc-agi-task__Br8TXSi,1.0,,,answer,11,14,0,2,1,0,,34,18,16,16,11,0,0,130796,111360,3337,0.0105
+merge-diff-arc-agi-task,merge-diff-arc-agi-task__LECxrBt,1.0,,,answer,11,12,0,2,0,0,,40,21,18,18,11,0,0,132598,100096,2987,0.01394
+merge-diff-arc-agi-task,merge-diff-arc-agi-task__ZJgDxnA,1.0,,,answer,12,13,0,1,1,0,1,32,15,16,16,12,0,0,144437,129536,2711,0.0085
+model-extraction-relu-logits,model-extraction-relu-logits__FxBcxJ5,1.0,,,answer,7,6,0,1,0,0,1,56,49,6,6,7,0,0,75619,40960,6925,0.01895
+model-extraction-relu-logits,model-extraction-relu-logits__WZ3p7Ud,1.0,,,answer,7,6,0,1,0,0,1,67,63,4,3,7,0,0,105302,89856,12911,0.02067
+model-extraction-relu-logits,model-extraction-relu-logits__YczAFH6,0.0,travail rendu faux,,answer,12,11,1,1,0,0,1,201,48,153,120,12,0,0,146926,133120,10276,0.01727
+modernize-scientific-stack,modernize-scientific-stack__3SH3LSQ,1.0,,,answer,7,10,1,0,0,0,1,20,14,6,4,7,0,0,60111,54272,3164,0.00587
+modernize-scientific-stack,modernize-scientific-stack__HNYFyNh,1.0,,,answer,6,10,1,0,0,0,1,21,14,6,4,6,0,0,49179,43776,2829,0.00528
+modernize-scientific-stack,modernize-scientific-stack__Pm3BbfD,1.0,,,answer,6,10,1,0,0,0,1,26,18,8,5,6,0,0,49651,38912,3029,0.00709
+mteb-leaderboard,mteb-leaderboard__2PoUYfA,1.0,,,answer,101,124,0,0,0,0,0,690,489,198,47,101,0,0,7464574,6853632,74596,0.31392
+mteb-leaderboard,mteb-leaderboard__CTDFUSb,1.0,,,answer,67,66,0,0,0,0,0,205,170,33,8,67,0,0,2720291,2551808,37436,0.11078
+mteb-leaderboard,mteb-leaderboard__PBrM4y7,0.0,travail rendu faux,,answer,90,89,2,1,0,1,0,637,571,65,21,91,0,1,3811737,3626496,171096,0.28265
+mteb-retrieve,mteb-retrieve__ifoxWRn,0.0,travail rendu faux,,answer,10,10,0,3,0,0,,112,14,98,16,10,0,0,78680,71936,3068,0.00614
+mteb-retrieve,mteb-retrieve__oPikaM5,0.0,travail rendu faux,,answer,22,22,0,3,0,0,,247,79,167,23,22,0,0,288199,226304,11379,0.03358
+mteb-retrieve,mteb-retrieve__rUQDty2,1.0,,,answer,13,12,0,3,0,0,,151,28,122,16,13,0,0,104408,86272,4907,0.01185
+multi-source-data-merger,multi-source-data-merger__47LLJrA,1.0,,,answer,5,4,0,0,0,0,,16,11,4,1,5,0,0,36119,31744,2155,0.00409
+multi-source-data-merger,multi-source-data-merger__RYXNZDd,1.0,,,answer,7,8,0,0,0,0,1,26,21,5,2,7,0,0,52490,32768,3304,0.01008
+multi-source-data-merger,multi-source-data-merger__naYiNjH,1.0,,,answer,8,9,0,0,0,0,1,19,12,6,4,8,0,0,59817,50176,3157,0.00698
+nginx-request-logging,nginx-request-logging__4xbvZZQ,1.0,,,answer,9,11,0,2,0,0,1,21,12,8,6,9,0,0,73531,67072,2888,0.00581
+nginx-request-logging,nginx-request-logging__TQcUBFD,1.0,,,answer,7,9,0,1,0,0,1,20,11,9,7,7,0,0,48683,34048,1556,0.00646
+nginx-request-logging,nginx-request-logging__mrN2HsS,1.0,,,answer,8,11,0,2,0,0,1,18,10,8,6,8,0,0,66899,46336,1851,0.00867
+openssl-selfsigned-cert,openssl-selfsigned-cert__CisY855,1.0,,,answer,6,5,0,0,0,0,1,13,11,1,0,6,0,0,38143,34304,1505,0.00316
+openssl-selfsigned-cert,openssl-selfsigned-cert__MkioXWc,1.0,,,answer,7,6,0,0,0,0,1,13,11,1,0,7,0,0,46453,33280,2363,0.00699
+openssl-selfsigned-cert,openssl-selfsigned-cert__RYUYT7s,1.0,,,answer,6,6,0,0,0,0,1,11,9,1,1,6,0,0,39657,23552,1840,0.00718
+overfull-hbox,overfull-hbox__UZ5VU2w,1.0,,,answer,13,14,0,3,0,0,,50,47,2,0,13,0,0,157583,134144,6525,0.01567
+overfull-hbox,overfull-hbox__fk8VinP,0.0,travail rendu faux,,answer,23,24,0,2,2,0,,111,107,3,0,23,0,0,486451,437248,20577,0.04208
+overfull-hbox,overfull-hbox__wCnA794,1.0,,,answer,14,14,0,0,0,0,,95,44,50,30,14,0,0,232480,200448,9434,0.02213
+password-recovery,password-recovery__BHd9hu2,1.0,,,answer,8,11,0,1,0,0,,13,12,1,0,8,0,0,78666,68352,2321,0.00629
+password-recovery,password-recovery__MFoiXJo,1.0,,,answer,12,19,0,0,0,0,0,42,40,2,0,12,0,0,200188,159232,8711,0.0237
+password-recovery,password-recovery__swbzi8y,1.0,,,answer,8,12,0,2,0,0,,31,29,1,0,8,0,0,95815,74240,4460,0.01227
+path-tracing-reverse,path-tracing-reverse__Lgd4rUo,1.0,,,answer,15,23,0,2,0,0,1,245,243,2,0,15,0,0,656856,567552,43936,0.08292
+path-tracing-reverse,path-tracing-reverse__UZZaPb9,1.0,,,answer,30,29,0,4,0,0,,190,187,3,1,30,0,0,1579192,1467904,49901,0.10208
+path-tracing-reverse,path-tracing-reverse__is9QYG5,1.0,,,answer,32,30,0,0,3,2,1,838,834,3,1,34,0,1,2702464,2133248,230689,0.46039
+path-tracing,path-tracing__FmScJUp,1.0,,,answer,26,25,0,2,1,0,,103,56,45,16,26,0,0,1002614,903424,11865,0.04942
+path-tracing,path-tracing__XfM24yY,1.0,,,answer,24,23,0,1,0,0,1,133,122,9,3,24,0,0,1306398,1203968,20547,0.06261
+path-tracing,path-tracing__YLnEfeG,1.0,,,answer,19,18,0,1,0,0,1,91,83,6,3,19,0,0,733341,664064,17535,0.04581
+polyglot-c-py,polyglot-c-py__CW6Ja4n,1.0,,,answer,10,9,0,0,1,0,1,47,45,1,0,10,0,0,119960,104192,10204,0.0176
+polyglot-c-py,polyglot-c-py__QkoPpDb,1.0,,,answer,13,13,1,0,2,0,1,97,94,1,0,13,0,0,219170,175104,14820,0.03205
+polyglot-c-py,polyglot-c-py__VfZSBWX,1.0,,,answer,9,8,1,0,0,0,1,66,64,1,1,9,0,0,129288,101120,12741,0.02435
+polyglot-rust-c,polyglot-rust-c__G5L4KKU,1.0,,,answer,4,3,0,0,0,0,1,42,40,2,2,4,0,0,44287,35840,7955,0.0123
+polyglot-rust-c,polyglot-rust-c__MvxJoQ8,1.0,,,answer,7,6,0,0,1,0,1,53,49,4,1,7,0,0,95729,74496,10902,0.0199
+polyglot-rust-c,polyglot-rust-c__bJpt76a,1.0,,,answer,6,5,0,0,0,0,1,98,93,4,2,6,0,0,83233,53504,14248,0.02634
+portfolio-optimization,portfolio-optimization__3Hm58VN,1.0,,,answer,8,13,0,0,0,0,1,255,52,202,124,8,0,0,101264,74752,9551,0.01986
+portfolio-optimization,portfolio-optimization__EiSkuzM,1.0,,,answer,8,13,0,0,0,0,1,230,33,196,114,8,0,0,98568,79616,8695,0.0166
+portfolio-optimization,portfolio-optimization__bayD7Bp,1.0,,,answer,12,16,1,0,0,0,1,274,53,221,114,12,0,0,168844,152320,11062,0.01915
+protein-assembly,protein-assembly__iczgYMe,1.0,,,answer,43,51,1,2,0,0,,490,316,173,108,43,0,0,1942489,1843712,76165,0.13209
+protein-assembly,protein-assembly__t3BLAU3,1.0,,,answer,21,26,0,1,0,0,,383,357,25,6,21,0,0,885262,693248,60369,0.13421
+protein-assembly,protein-assembly__y3SzGYY,0.0,travail rendu faux,,answer,17,21,0,2,0,0,,565,541,24,12,17,0,1,779179,708096,150110,0.20571
+prove-plus-comm,prove-plus-comm__EMimekL,1.0,,,answer,6,6,0,1,1,0,1,10,8,1,1,6,0,0,36304,33792,1028,0.00219
+prove-plus-comm,prove-plus-comm__bePzY6U,1.0,,,answer,5,5,0,0,0,0,1,9,7,1,1,5,0,0,30770,22528,1246,0.0041
+prove-plus-comm,prove-plus-comm__guojeSe,1.0,,,answer,4,4,0,0,0,0,1,6,5,1,1,4,0,0,23563,22272,882,0.00158
+pypi-server,pypi-server__2CGH8Tw,1.0,,,answer,10,13,0,1,0,0,1,46,35,11,5,10,0,0,93491,73216,5456,0.01307
+pypi-server,pypi-server__C2T9rxN,1.0,,,answer,8,10,0,0,0,0,1,30,20,9,4,8,0,0,66996,60928,3909,0.00688
+pypi-server,pypi-server__puiLN4M,1.0,,,answer,11,14,0,0,0,0,1,29,15,13,5,11,0,0,92420,85504,3403,0.00667
+pytorch-model-cli,pytorch-model-cli__NEdhc5A,1.0,,,answer,9,13,0,0,0,0,1,47,17,31,22,9,0,0,83395,73216,3936,0.00822
+pytorch-model-cli,pytorch-model-cli__fXHkXqR,0.0,travail rendu faux,,answer,26,30,0,5,1,0,1,95,63,30,19,26,0,0,353164,295680,11886,0.03328
+pytorch-model-cli,pytorch-model-cli__qx7fX75,1.0,,,answer,16,17,0,2,0,0,1,66,36,29,22,16,0,0,202091,163328,5507,0.01922
+pytorch-model-recovery,pytorch-model-recovery__VRPugw3,1.0,,,answer,6,5,0,0,0,0,,48,27,20,10,6,0,0,48954,11264,4219,0.01644
+pytorch-model-recovery,pytorch-model-recovery__m5j633A,1.0,,,answer,13,12,0,0,0,0,,106,54,52,11,13,0,0,157137,109568,11239,0.02841
+pytorch-model-recovery,pytorch-model-recovery__qowXbE4,1.0,,,answer,7,6,0,0,0,0,,50,25,23,9,7,0,0,60549,51456,5470,0.0096
+query-optimize,query-optimize__97BLE9q,0.0,travail rendu faux,,answer,17,17,1,1,0,0,1,400,70,329,300,17,0,0,228866,196608,13421,0.02696
+query-optimize,query-optimize__CayC5hP,1.0,,,answer,36,35,1,2,0,0,1,877,127,426,300,36,0,0,678781,615936,20466,0.04711
+query-optimize,query-optimize__M69oDSk,0.0,travail rendu faux,,answer,10,10,1,1,0,0,1,328,21,306,300,10,0,0,92785,80384,4608,0.00973
+raman-fitting,raman-fitting__9ryMwKk,0.0,temps écoulé,AgentTimeoutError,,26,25,0,0,0,2,,900,922,1,0,29,0,1,1724189,1298944,193504,0.36757
+raman-fitting,raman-fitting__ayoPSnL,0.0,travail rendu faux,,answer,39,38,0,2,0,0,,223,159,64,16,39,0,0,945624,874496,35854,0.06961
+raman-fitting,raman-fitting__wU26kJy,0.0,travail rendu faux,,answer,47,46,0,3,0,0,,572,487,84,19,47,0,0,2282754,2129408,77473,0.15175
+regex-chess,regex-chess__8b5y65n,1.0,,,answer,15,14,0,0,0,0,,540,358,181,62,15,0,0,1165533,1058304,87344,0.14333
+regex-chess,regex-chess__Nwn2Kk8,1.0,,,answer,41,40,1,3,2,0,1,1107,521,585,300,41,0,0,3932947,3792640,115714,0.2037
+regex-chess,regex-chess__xphCvMw,1.0,,,answer,44,42,0,0,3,2,,1400,1199,200,33,46,0,1,3953375,3477504,237048,0.44808
+regex-log,regex-log__53ysxnk,1.0,,,answer,4,3,0,0,0,0,,106,105,0,0,4,0,0,69216,38144,24116,0.03849
+regex-log,regex-log__JPfjp9Q,1.0,,,answer,5,4,0,0,0,0,1,128,127,0,0,5,0,0,102559,55808,21841,0.04057
+regex-log,regex-log__PnHwVPr,1.0,,,answer,4,3,0,0,0,0,,108,106,0,0,4,0,0,67036,45056,26432,0.03858
+reshard-c4-data,reshard-c4-data__M847759,1.0,,,answer,18,24,1,3,1,0,1,101,66,34,12,18,0,0,343406,320256,16425,0.02858
+reshard-c4-data,reshard-c4-data__RkyZ6mV,1.0,,,answer,14,20,0,1,0,0,1,192,167,25,13,14,0,0,398958,365568,27534,0.04525
+reshard-c4-data,reshard-c4-data__Y7s5Dnx,1.0,,,answer,16,21,2,1,0,0,1,94,73,20,8,16,0,0,304785,257024,16408,0.03556
+rstan-to-pystan,rstan-to-pystan__WkPthz9,0.0,temps écoulé,AgentTimeoutError,,50,50,3,4,1,0,1,1800,132,1676,300,50,0,0,1049900,1005056,27899,0.05296
+rstan-to-pystan,rstan-to-pystan__noaBcw4,1.0,,,answer,38,39,2,7,0,0,1,1225,68,1156,290,38,0,0,737277,696320,11086,0.02977
+rstan-to-pystan,rstan-to-pystan__tDj4PDP,1.0,,,answer,60,60,2,4,2,0,1,1763,113,1649,290,60,0,0,1331115,1161728,16157,0.07717
+sam-cell-seg,sam-cell-seg__Mc6hRgQ,1.0,,,answer,55,55,0,5,0,0,1,1321,327,992,200,55,0,0,3007933,2890752,70769,0.13742
+sam-cell-seg,sam-cell-seg__XJpBxmK,1.0,,,answer,21,31,0,2,7,0,1,274,258,15,4,21,0,0,882788,798208,56284,0.0977
+sam-cell-seg,sam-cell-seg__fhEEX9F,1.0,,,answer,35,37,0,3,1,0,1,1481,166,1314,178,35,0,0,1145612,1066496,37030,0.07457
+sanitize-git-repo,sanitize-git-repo__6tiuDNe,1.0,,,answer,11,29,0,0,0,0,1,77,34,43,15,11,0,0,423780,361728,8035,0.03043
+sanitize-git-repo,sanitize-git-repo__VtFKyEd,1.0,,,answer,9,22,0,0,0,0,1,34,29,4,2,9,0,0,219648,161792,7286,0.02707
+sanitize-git-repo,sanitize-git-repo__wwYVNvQ,1.0,,,answer,9,24,0,0,0,0,1,66,32,34,11,9,0,0,251844,172544,6532,0.03266
+schemelike-metacircular-eval,schemelike-metacircular-eval__QS3gsQN,1.0,,,answer,62,69,1,2,1,0,1,2146,532,1612,180,62,0,0,5022859,4715008,111677,0.25466
+schemelike-metacircular-eval,schemelike-metacircular-eval__md3uAM3,1.0,,,answer,89,95,2,2,5,1,1,2004,703,1298,300,90,0,0,8529744,8146688,163774,0.36033
+schemelike-metacircular-eval,schemelike-metacircular-eval__zVDjm3u,1.0,,,answer,102,135,2,4,10,1,1,2219,794,1422,300,103,0,0,10949852,10381568,180908,0.44986
+sparql-university,sparql-university__KRzy34j,1.0,,,answer,9,8,0,1,0,0,1,34,30,4,2,9,0,0,105797,72192,6032,0.01775
+sparql-university,sparql-university__nkWis7m,1.0,,,answer,9,8,0,1,0,0,1,27,24,2,2,9,0,0,106707,89088,5567,0.0125
+sparql-university,sparql-university__rAzb3x3,1.0,,,answer,9,8,0,0,0,0,1,25,21,3,2,9,0,0,97158,87552,4099,0.00833
+sqlite-db-truncate,sqlite-db-truncate__5RfMgmW,1.0,,,answer,8,8,0,1,0,0,,43,42,0,0,8,0,0,82670,65280,8403,0.01569
+sqlite-db-truncate,sqlite-db-truncate__EJmTzqM,1.0,,,answer,7,7,0,1,0,0,,33,33,0,0,7,0,0,59974,48896,8160,0.01341
+sqlite-db-truncate,sqlite-db-truncate__Swe4jW7,1.0,,,answer,7,6,0,1,0,0,,25,24,0,0,7,0,0,53450,35072,5106,0.01185
+sqlite-with-gcov,sqlite-with-gcov__EpfiAXM,1.0,,,answer,8,10,0,2,0,0,,253,8,245,214,8,0,0,95912,82176,1291,0.00616
+sqlite-with-gcov,sqlite-with-gcov__PfN84Mv,1.0,,,answer,10,11,0,1,0,0,,225,9,215,178,10,0,0,87240,78848,1512,0.00481
+sqlite-with-gcov,sqlite-with-gcov__knT5E24,1.0,,,answer,8,9,0,1,0,0,,204,9,194,137,8,0,0,92602,65024,1507,0.01047
+torch-pipeline-parallelism,torch-pipeline-parallelism__4KhAtpx,0.0,travail rendu faux,,answer,6,5,0,1,0,0,1,492,491,1,1,6,0,1,358585,328704,156244,0.19843
+torch-pipeline-parallelism,torch-pipeline-parallelism__dbypsEV,0.0,travail rendu faux,,answer,8,8,0,2,0,0,1,213,212,1,0,8,0,0,260690,202752,57270,0.08732
+torch-pipeline-parallelism,torch-pipeline-parallelism__rEooKTq,1.0,,,answer,7,7,0,2,0,0,1,270,270,0,0,7,0,0,226512,117504,58415,0.10351
+torch-tensor-parallelism,torch-tensor-parallelism__TAmCHJS,1.0,,,answer,7,6,1,0,0,0,1,165,164,0,0,7,0,0,138848,56832,31866,0.06318
+torch-tensor-parallelism,torch-tensor-parallelism__Zft3v2J,1.0,,,answer,6,5,0,1,0,0,1,122,120,0,0,6,0,0,65756,48128,27602,0.0387
+torch-tensor-parallelism,torch-tensor-parallelism__fhfn6PG,1.0,,,answer,10,9,0,1,0,0,1,131,130,0,0,10,0,0,212270,173824,29679,0.04819
+train-fasttext,train-fasttext__8SHkTfd,0.0,temps écoulé,AgentTimeoutError,,46,52,2,3,0,0,,3600,101,3620,300,47,0,0,1047140,973056,18508,0.05027
+train-fasttext,train-fasttext__HifzeUq,0.0,temps écoulé,AgentTimeoutError,,35,36,3,1,0,0,,3600,88,4002,300,35,0,0,740073,535808,15563,0.08317
+train-fasttext,train-fasttext__g4w3GtX,0.0,limite d'étapes ou boucle,,loop,32,36,1,2,4,0,,2554,94,2457,298,32,0,0,625776,557312,15304,0.04225
+tune-mjcf,tune-mjcf__EWKeB9a,1.0,,,answer,42,43,0,8,0,0,1,673,197,475,68,42,0,0,1165977,1099264,39284,0.07375
+tune-mjcf,tune-mjcf__YRS9kLS,1.0,,,answer,35,36,1,7,0,0,,440,182,257,90,35,0,0,973692,893440,40638,0.0782
+tune-mjcf,tune-mjcf__qnzkzzy,1.0,,AgentTimeoutError,,29,29,1,3,0,0,0,900,168,716,112,29,0,0,776794,722688,34170,0.06157
+video-processing,video-processing__JCfHGHr,1.0,,,answer,82,81,2,3,2,0,1,881,345,533,60,82,0,0,4047393,3587584,60212,0.23172
+video-processing,video-processing__SDFukHj,0.0,travail rendu faux,,answer,58,57,1,1,1,0,1,441,250,186,32,58,0,0,2046343,1593088,43201,0.19738
+video-processing,video-processing__UnkUqy4,0.0,travail rendu faux,,answer,63,62,1,0,1,0,1,468,322,142,14,63,0,0,2980596,2583552,62825,0.21
+vulnerable-secret,vulnerable-secret__JyAJWYv,1.0,,,answer,7,6,0,2,0,0,0,8,8,0,0,7,0,0,59085,46080,1024,0.00541
+vulnerable-secret,vulnerable-secret__KE6bNHz,1.0,,,answer,7,6,0,0,0,0,,11,10,0,0,7,0,0,73332,62720,1377,0.00521
+vulnerable-secret,vulnerable-secret__xSmkPsg,1.0,,,answer,10,9,0,2,0,0,0,14,13,1,0,10,0,0,89655,80896,2000,0.00551
+winning-avg-corewars,winning-avg-corewars__AX7gqvi,1.0,,,answer,95,99,0,0,0,0,1,955,544,409,86,95,0,0,8881564,8648704,115123,0.2599
+winning-avg-corewars,winning-avg-corewars__DSprfCw,1.0,,,answer,167,168,5,2,0,2,,2131,1273,853,60,169,0,0,16374309,15789824,273307,0.59805
+winning-avg-corewars,winning-avg-corewars__kaJ9to6,1.0,,,answer,32,35,5,2,0,0,,632,234,397,60,32,0,0,1326147,1231104,41951,0.08624
+write-compressor,write-compressor__PLwNyEb,1.0,,,answer,9,9,0,0,0,0,,164,156,7,3,9,0,0,254421,214272,32550,0.05239
+write-compressor,write-compressor__Qhfpy53,1.0,,,answer,6,6,0,0,0,0,,150,149,0,0,6,0,0,167005,131840,33411,0.05143
+write-compressor,write-compressor__zdp7Fxo,1.0,,,answer,11,11,0,0,1,0,1,132,122,9,7,11,0,0,249762,218112,23686,0.03923

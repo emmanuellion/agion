@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::super::ToolContext;
+use crate::panics::Held;
 use crate::sandbox::Tree;
 
 /// Output kept per job: the latest characters, enough for logs and errors.
@@ -71,11 +72,11 @@ pub(super) fn announced_ports(text: &str) -> impl Iterator<Item = u16> + '_ {
 // shortcut: ports are read from the text, not from the socket table; switch
 // to GetExtendedTcpTable if a server never prints its address.
 pub fn local_ports() -> HashMap<u16, bool> {
-    let mut jobs = table().lock().unwrap();
+    let mut jobs = table().held();
     let mut ports = HashMap::new();
     for job in jobs.values_mut() {
         if running(job) {
-            for port in job.ports.lock().unwrap().iter() {
+            for port in job.ports.held().iter() {
                 ports.insert(*port, job.sandboxed);
             }
         }
@@ -94,16 +95,20 @@ fn pump(
             if n == 0 {
                 break;
             }
-            let mut out = output.lock().unwrap();
+            let mut out = output.held();
             let text = String::from_utf8_lossy(&buffer[..n]);
             out.push_str(&text);
             // Re-read a little before the chunk: an address may straddle two reads.
             let from = out.len().saturating_sub(text.len() + 64);
-            let from = (from..out.len()).find(|&i| out.is_char_boundary(i)).unwrap_or(from);
-            ports.lock().unwrap().extend(announced_ports(&out[from..]));
+            let from = (from..out.len())
+                .find(|&i| out.is_char_boundary(i))
+                .unwrap_or(from);
+            ports.held().extend(announced_ports(&out[from..]));
             if out.len() > KEEP * 2 {
                 let cut = out.len() - KEEP;
-                let cut = (cut..out.len()).find(|&i| out.is_char_boundary(i)).unwrap_or(cut);
+                let cut = (cut..out.len())
+                    .find(|&i| out.is_char_boundary(i))
+                    .unwrap_or(cut);
                 out.drain(..cut);
             }
         }
@@ -152,7 +157,7 @@ fn describe(id: u32, job: &mut Job, with_output: bool) -> Value {
     });
     if with_output {
         job.told |= !is_running;
-        let (text, cut) = tail(&job.output.lock().unwrap(), KEEP);
+        let (text, cut) = tail(&job.output.held(), KEEP);
         value["output"] = json!(text);
         value["truncated"] = json!(cut);
     }
@@ -167,20 +172,28 @@ pub async fn start(
     notify: bool,
 ) -> Result<Value, String> {
     {
-        let mut jobs = table().lock().unwrap();
+        let mut jobs = table().held();
         prune(&mut jobs, KEEP_FINISHED);
-        if jobs.values_mut().map(running).filter(|alive| *alive).count() >= MAX_RUNNING {
+        if jobs
+            .values_mut()
+            .map(running)
+            .filter(|alive| *alive)
+            .count()
+            >= MAX_RUNNING
+        {
             return Err(format!(
                 "déjà {MAX_RUNNING} commandes en arrière-plan : arrête-en une avec command_status"
             ));
         }
     }
     let output = Arc::new(Mutex::new(String::new()));
-    let ports = Arc::new(Mutex::new(announced_ports(command).collect::<HashSet<u16>>()));
+    let ports = Arc::new(Mutex::new(
+        announced_ports(command).collect::<HashSet<u16>>(),
+    ));
     let (handle, script) = spawn(ctx, command, cwd, &output, &ports)?;
     static NEXT: AtomicU32 = AtomicU32::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    table().lock().unwrap().insert(
+    table().held().insert(
         id,
         Job {
             command: command.to_string(),
@@ -198,7 +211,7 @@ pub async fn start(
     );
     // Long enough for a server to print its address or fail at start-up.
     tokio::time::sleep(Duration::from_secs(wait_secs)).await;
-    let mut jobs = table().lock().unwrap();
+    let mut jobs = table().held();
     let job = jobs.get_mut(&id).ok_or("commande introuvable")?;
     let mut value = describe(id, job, true);
     value["note"] = json!(match (value["running"] == true, notify) {
@@ -271,40 +284,52 @@ fn spawn(
 
 fn plain(child: std::process::Child) -> Handle {
     #[cfg(windows)]
-    let tree = Tree::of(child.id(), std::os::windows::io::AsRawHandle::as_raw_handle(&child));
+    let tree = Tree::of(
+        child.id(),
+        std::os::windows::io::AsRawHandle::as_raw_handle(&child),
+    );
     #[cfg(not(windows))]
     let tree = Tree::of(child.id());
     Handle::Plain(child, tree)
 }
 
 pub fn output(id: u32) -> Result<Value, String> {
-    let mut jobs = table().lock().unwrap();
-    let job = jobs.get_mut(&id).ok_or_else(|| format!("aucune commande avec le job_id {id}"))?;
+    let mut jobs = table().held();
+    let job = jobs
+        .get_mut(&id)
+        .ok_or_else(|| format!("aucune commande avec le job_id {id}"))?;
     Ok(describe(id, job, true))
 }
 
 pub fn is_running(id: u32) -> bool {
-    table().lock().unwrap().get_mut(&id).is_some_and(running)
+    table().held().get_mut(&id).is_some_and(running)
 }
 
 /// What to tell the agent of the commands of a conversation that ended
 /// since it last looked. Each one is told once.
 pub fn take_ended(session: &str) -> Vec<String> {
-    let mut jobs = table().lock().unwrap();
-    let mut ended: Vec<(&u32, &mut Job)> =
-        jobs.iter_mut().filter(|(_, job)| !job.told && job.session == session).filter_map(|(id, job)| (!running(job)).then_some((id, job))).collect();
+    let mut jobs = table().held();
+    let mut ended: Vec<(&u32, &mut Job)> = jobs
+        .iter_mut()
+        .filter(|(_, job)| !job.told && job.session == session)
+        .filter_map(|(id, job)| (!running(job)).then_some((id, job)))
+        .collect();
     ended.sort_by_key(|(id, _)| **id);
     ended
         .into_iter()
         .map(|(id, job)| {
             job.told = true;
-            let (output, cut) = tail(&job.output.lock().unwrap(), 4_000);
+            let (output, cut) = tail(&job.output.held(), 4_000);
             format!(
                 "(Agion) La commande en arrière-plan {id} est terminée, code {}.\n{}\n\n{}{}",
                 job.exit_code.unwrap_or(-1),
                 super::super::truncate_chars(&job.command, 300).0,
                 if cut { "Fin de sa sortie :\n" } else { "" },
-                if output.trim().is_empty() { "Elle n'a rien écrit." } else { output.trim() },
+                if output.trim().is_empty() {
+                    "Elle n'a rien écrit."
+                } else {
+                    output.trim()
+                },
             )
         })
         .collect()
@@ -312,7 +337,10 @@ pub fn take_ended(session: &str) -> Vec<String> {
 
 /// Whether the agent waits for a command of this conversation.
 pub fn awaited(session: &str) -> bool {
-    table().lock().unwrap().values().any(|job| job.notify && !job.told && job.session == session)
+    table()
+        .held()
+        .values()
+        .any(|job| job.notify && !job.told && job.session == session)
 }
 
 fn kill(job: &mut Job) {
@@ -336,7 +364,10 @@ fn kill(job: &mut Job) {
 
 /// Drops the finished jobs beyond the `keep` most recent ones.
 fn prune(jobs: &mut HashMap<u32, Job>, keep: usize) {
-    let mut finished: Vec<u32> = jobs.iter_mut().filter_map(|(id, job)| (!running(job)).then_some(*id)).collect();
+    let mut finished: Vec<u32> = jobs
+        .iter_mut()
+        .filter_map(|(id, job)| (!running(job)).then_some(*id))
+        .collect();
     finished.sort_unstable();
     for id in &finished[..finished.len().saturating_sub(keep)] {
         if let Some(mut job) = jobs.remove(id) {
@@ -347,17 +378,21 @@ fn prune(jobs: &mut HashMap<u32, Job>, keep: usize) {
 }
 
 pub fn stop(id: u32) -> Result<Value, String> {
-    let mut jobs = table().lock().unwrap();
-    let mut job = jobs.remove(&id).ok_or_else(|| format!("aucune commande avec le job_id {id}"))?;
+    let mut jobs = table().held();
+    let mut job = jobs
+        .remove(&id)
+        .ok_or_else(|| format!("aucune commande avec le job_id {id}"))?;
     let was_running = running(&mut job);
     // Even once the shell is gone: `server &` or `start /b` outlive it.
     kill(&mut job);
-    let (last, _) = tail(&job.output.lock().unwrap(), 2_000);
-    Ok(json!({ "job_id": id, "stopped": was_running, "exit_code": job.exit_code, "last_output": last }))
+    let (last, _) = tail(&job.output.held(), 2_000);
+    Ok(
+        json!({ "job_id": id, "stopped": was_running, "exit_code": job.exit_code, "last_output": last }),
+    )
 }
 
 pub fn list() -> Vec<Value> {
-    let mut jobs = table().lock().unwrap();
+    let mut jobs = table().held();
     let mut ids: Vec<u32> = jobs.keys().copied().collect();
     ids.sort();
     ids.into_iter()
@@ -368,13 +403,16 @@ pub fn list() -> Vec<Value> {
 /// The commands of a conversation with their output, for the user: the agent
 /// is still told of their end.
 pub fn of_session(session: &str) -> Vec<Value> {
-    let mut jobs = table().lock().unwrap();
-    let mut own: Vec<(&u32, &mut Job)> = jobs.iter_mut().filter(|(_, job)| job.session == session).collect();
+    let mut jobs = table().held();
+    let mut own: Vec<(&u32, &mut Job)> = jobs
+        .iter_mut()
+        .filter(|(_, job)| job.session == session)
+        .collect();
     own.sort_by_key(|(id, _)| **id);
     own.into_iter()
         .map(|(id, job)| {
             let mut value = describe(*id, job, false);
-            value["output"] = json!(tail(&job.output.lock().unwrap(), KEEP).0);
+            value["output"] = json!(tail(&job.output.held(), KEEP).0);
             value
         })
         .collect()
@@ -382,7 +420,7 @@ pub fn of_session(session: &str) -> Vec<Value> {
 
 /// Called when Agion exits: no background command outlives it.
 pub fn stop_all() {
-    let mut jobs = table().lock().unwrap();
+    let mut jobs = table().held();
     for (_, mut job) in jobs.drain() {
         kill(&mut job);
     }
@@ -410,7 +448,12 @@ fn prune_keeps_the_recent_finished_jobs() {
         }
     };
     // A set exit code marks a finished job.
-    let mut jobs = HashMap::from([(1, job(Some(0))), (2, job(Some(1))), (3, job(Some(0))), (4, job(Some(0)))]);
+    let mut jobs = HashMap::from([
+        (1, job(Some(0))),
+        (2, job(Some(1))),
+        (3, job(Some(0))),
+        (4, job(Some(0))),
+    ]);
     prune(&mut jobs, 2);
     let mut left: Vec<u32> = jobs.keys().copied().collect();
     left.sort_unstable();
@@ -427,7 +470,7 @@ fn ports_of_sandboxed_jobs_are_flagged_on_every_os() {
     }
     let child = wait.stdout(std::process::Stdio::null()).spawn().unwrap();
     let port = 47_913;
-    table().lock().unwrap().insert(
+    table().held().insert(
         u32::MAX,
         Job {
             command: String::new(),

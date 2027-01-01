@@ -4,11 +4,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::AppHandle;
 use async_trait::async_trait;
 use serde_json::json;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{Emitter, State};
 use tokio::sync::oneshot;
 
+use super::models::start_server;
+use super::sessions::{edit_session, folder_of, new_session, project_of, remove_session};
 use crate::agent::{run_agent, AgentError, AgentHost, ASK_USER};
 use crate::audit;
 use crate::calls::CallLog;
@@ -16,22 +19,24 @@ use crate::config::{self, Config, ModelProvider};
 use crate::context::Writer;
 use crate::events::{AgentEvent, ServerStatus};
 use crate::llm::{ChatClient, LlmError, Meter};
+use crate::panics::caught;
 use crate::schedule::{self, LastRun, RunState};
 use crate::sessions::{self, Message, Session, SessionModel};
 use crate::state::AppState;
 use crate::tools::ApprovalRequest;
-use super::models::start_server;
-use super::sessions::{edit_session, folder_of, new_session, project_of, remove_session};
 
 mod host;
 mod start;
+use host::*;
 pub(super) use start::start_run;
 use start::*;
-use host::*;
 
 /// Where a run leaves its task, and why. `failure` is what the agent said of a
 /// run that ended without a real answer.
-fn run_end(outcome: &Result<(), AgentError>, failure: Option<String>) -> (RunState, Option<String>) {
+fn run_end(
+    outcome: &Result<(), AgentError>,
+    failure: Option<String>,
+) -> (RunState, Option<String>) {
     match outcome {
         Ok(()) if failure.is_none() => (RunState::Done, None),
         Ok(()) => (RunState::Failed, failure),
@@ -63,11 +68,14 @@ fn run_entry(
 
 /// Whether one more conversation can start generating right now: a place is
 /// free, and the local model is not still loading.
-pub(crate) async fn can_start_run(state: &AppState) -> bool {
-    // A scheduled task starts a conversation of its own, on the model of the settings.
+pub(crate) async fn can_start_run(state: &AppState, task: &crate::config::ScheduledTask) -> bool {
+    // A scheduled task starts a conversation of its own, on its model or the one of the settings.
     let (limit, local) = {
         let cfg = state.config.read().await;
-        let local = cfg.model.provider == ModelProvider::Local;
+        let local = match &task.choice {
+            Some(own) => own.is_local(),
+            None => cfg.model.provider == ModelProvider::Local,
+        };
         (run_limit(&cfg, local).0, local)
     };
     if local && state.server.lock().await.status().state == "starting" {
@@ -81,8 +89,18 @@ pub(crate) async fn can_start_run(state: &AppState) -> bool {
 async fn same_kind(state: &AppState, local: bool) -> std::collections::HashSet<String> {
     let default = state.config.read().await.model.provider == ModelProvider::Local;
     let sessions = state.sessions.read().await;
-    let kind = |session: &&Session| session.choice.as_ref().map_or(default, SessionModel::is_local) == local;
-    sessions.values().filter(kind).map(|session| session.id.clone()).collect()
+    let kind = |session: &&Session| {
+        session
+            .choice
+            .as_ref()
+            .map_or(default, SessionModel::is_local)
+            == local
+    };
+    sessions
+        .values()
+        .filter(kind)
+        .map(|session| session.id.clone())
+        .collect()
 }
 
 /// The conversation a scheduled task starts in: named after it, and filed
@@ -95,10 +113,30 @@ async fn task_session(
     // Dissolved since the task was saved: the task runs outside any project.
     let known = {
         let cfg = state.config.read().await;
-        cfg.projects.iter().any(|project| project.name == task.project)
+        if let Some(own) = &task.choice {
+            // Never another model instead: it could cost more, or send elsewhere.
+            own.apply(&mut cfg.clone()).map_err(|_| {
+                format!(
+                    "Le model de cette tâche, « {} », n'est plus disponible. Choisis-en un autre dans Réglages, Tâches planifiées.",
+                    own.model.rsplit(['/', '\\']).next().unwrap_or(&own.model)
+                )
+            })?;
+        }
+        cfg.projects
+            .iter()
+            .any(|project| project.name == task.project)
     };
     let project = known.then_some(task.project.as_str());
-    new_session(state, Some(name.unwrap_or("Tâche planifiée")), project).await
+    let session = new_session(state, Some(name.unwrap_or("Tâche planifiée")), project).await?;
+    if task.choice.is_none() {
+        return Ok(session);
+    }
+    let id = session.id;
+    super::sessions::edit_session(state, &id, |stored| {
+        stored.choice = task.choice.clone();
+        Ok(())
+    })
+    .await
 }
 
 /// Starts a scheduled task: a new conversation named after it, its request
@@ -113,7 +151,7 @@ pub(crate) async fn run_task(
     // Filed before it starts: a run may be over before this function is.
     let run = LastRun::new(sessions::now_ms(), &Ok(id.clone()));
     if let Err(error) = schedule::record(&state.paths.data_dir, &task.id, run, None) {
-        eprintln!("agion: {error}");
+        crate::note!("{error}");
     }
     let started = start_run(app, state, id.clone(), prompt, Vec::new(), Some(task)).await;
     if let Err(error) = started {
@@ -132,9 +170,19 @@ pub async fn get_task_runs(state: State<'_, AppState>) -> Result<schedule::Runs,
 }
 
 /// Agion was closed or killed during a run: nothing is left to file its end.
-fn interrupted(mut runs: schedule::Runs, running: &std::collections::HashSet<String>) -> schedule::Runs {
-    for run in runs.values_mut().filter(|run| run.state == RunState::Running) {
-        if !run.session_id.as_ref().is_some_and(|id| running.contains(id)) {
+fn interrupted(
+    mut runs: schedule::Runs,
+    running: &std::collections::HashSet<String>,
+) -> schedule::Runs {
+    for run in runs
+        .values_mut()
+        .filter(|run| run.state == RunState::Running)
+    {
+        if !run
+            .session_id
+            .as_ref()
+            .is_some_and(|id| running.contains(id))
+        {
             run.state = RunState::Failed;
             run.error = Some("Agion s'est arrêté avant la fin.".into());
         }
@@ -155,7 +203,7 @@ pub async fn run_task_now(
     let outcome = run_task(&app, state.inner(), &task).await;
     let run = LastRun::new(sessions::now_ms(), &outcome);
     if let Err(error) = schedule::record(&state.paths.data_dir, &task.id, run, None) {
-        eprintln!("agion: {error}");
+        crate::note!("{error}");
     }
     outcome
 }
@@ -167,18 +215,46 @@ pub async fn send_message(
     session_id: String,
     content: String,
     attachments: Option<Vec<crate::attachments::Attachment>>,
-) -> Result<bool, String> {
-    say(&app, state.inner(), session_id, content, attachments.unwrap_or_default()).await
+) -> Result<Option<String>, String> {
+    say(
+        &app,
+        state.inner(),
+        session_id,
+        content,
+        attachments.unwrap_or_default(),
+    )
+    .await
 }
 
-/// Gives a message to a conversation: to its run when it works (true), or in a new one.
+/// Takes back a message its run did not read yet. False when it is too late.
+#[tauri::command]
+pub async fn withdraw_message(
+    state: State<'_, AppState>,
+    session_id: String,
+    message_id: String,
+) -> Result<bool, String> {
+    Ok(withdraw(state.inner(), &session_id, &message_id))
+}
+
+fn withdraw(state: &AppState, session_id: &str, message_id: &str) -> bool {
+    let mut pending = state.pending.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(waiting) = pending.get_mut(session_id) else {
+        return false;
+    };
+    let before = waiting.len();
+    waiting.retain(|message| message.id != message_id);
+    waiting.len() < before
+}
+
+/// Gives a message to a conversation: to its run when it works, which gives
+/// the id of the message that waits, or in a new one.
 pub(crate) async fn say(
     app: &AppHandle,
     state: &AppState,
     session_id: String,
     content: String,
     mut attachments: Vec<crate::attachments::Attachment>,
-) -> Result<bool, String> {
+) -> Result<Option<String>, String> {
     let content = content.trim().to_string();
     if !attachments.is_empty() {
         let dir = crate::attachments::dir(&state.paths.data_dir, &session_id)?;
@@ -202,12 +278,15 @@ pub(crate) async fn say(
         if running.contains(&session_id) {
             let mut message = Message::user(content);
             message.join(&attachments, &guard);
+            let id = message.id.clone();
             let mut pending = state.pending.lock().unwrap_or_else(|e| e.into_inner());
             pending.entry(session_id).or_default().push(message);
-            return Ok(true);
+            return Ok(Some(id));
         }
     }
-    start_run(app, state, session_id, Some(content), attachments, None).await.map(|()| false)
+    start_run(app, state, session_id, Some(content), attachments, None)
+        .await
+        .map(|()| None)
 }
 
 /// Conversations generating now: the interface reads them again after the
@@ -228,8 +307,9 @@ pub async fn regenerate(
     let runs = schedule::load(&state.paths.data_dir);
     let tasks = state.config.read().await.scheduled_tasks.clone();
     let task = tasks.iter().find(|task| {
-        runs.get(&task.id)
-            .is_some_and(|run| run.state != RunState::Done && run.session_id.as_deref() == Some(&session_id))
+        runs.get(&task.id).is_some_and(|run| {
+            run.state != RunState::Done && run.session_id.as_deref() == Some(&session_id)
+        })
     });
     start_run(&app, state.inner(), session_id, None, Vec::new(), task).await
 }
@@ -249,17 +329,38 @@ async fn spawn_run(
         .lock()
         .await
         .insert(session_id.clone(), cancel.clone());
-    let host = TauriHost::new(app.clone(), state.clone(), cancel, session_id.clone(), unattended);
+    let host = TauriHost::new(
+        app.clone(),
+        state.clone(),
+        cancel,
+        session_id.clone(),
+        unattended,
+    );
 
     let app_clone = app.clone();
     let state_clone = state.clone();
     let cancel_id = session_id;
     tauri::async_runtime::spawn(async move {
         let (data, resources) = (&state_clone.paths.data_dir, &state_clone.paths.resource_dir);
-        let outcome = match &client {
-            Some(client) => run_agent(&host, client, &cfg, &mut session, data, resources).await,
-            None => crate::agent::claude_code::run(&host, &cfg, &mut session, &state_clone.http, data, resources).await,
+        crate::warm::resumed(data, &session);
+        let work = async {
+            match &client {
+                Some(client) => run_agent(&host, client, &cfg, &mut session, data, resources).await,
+                None => {
+                    crate::agent::claude_code::run(
+                        &host,
+                        &cfg,
+                        &mut session,
+                        &state_clone.http,
+                        data,
+                        resources,
+                    )
+                    .await
+                }
+            }
         };
+        // Without this, the conversation would look at work until the next launch.
+        let outcome = caught(work).await.unwrap_or(Err(AgentError::Broken));
         host.file_end(&outcome);
         let mut resume_at: Option<i64> = None;
         let other = match &outcome {
@@ -276,7 +377,7 @@ async fn spawn_run(
             let message = match error {
                 AgentError::Cancelled => "Génération annulée.".to_string(),
                 AgentError::Unanswered(summary) => format!(
-                    "Sans réponse de ta part en cinq minutes, le travail s'est arrêté à cette étape : {summary}. Relance pour la reprendre."
+                    "Sans réponse de ta part en une heure, la tâche s'est arrêtée à cette étape : {summary}. Relance pour la reprendre."
                 ),
                 AgentError::Llm(LlmError::Limit { until, .. }) => {
                     let end = limit_end(*until);
@@ -286,16 +387,19 @@ async fn spawn_run(
                         crate::agent::resumes_at(end)
                     )
                 }
-                AgentError::Limit(why) => why.clone(),
+                AgentError::Limit(_) | AgentError::Broken => error.to_string(),
                 AgentError::Llm(e) => format!("{e}"),
             };
             let stop = match error {
                 AgentError::Cancelled => "cancelled",
                 AgentError::Unanswered(_) => "unanswered",
                 AgentError::Limit(_) => "limit",
-                AgentError::Llm(_) => "error",
+                AgentError::Llm(_) | AgentError::Broken => "error",
             };
             host.log_end(stop, None, None, Some(&message));
+            if stop == "error" {
+                crate::note!("conversation {cancel_id} arrêtée : {message}");
+            }
             let _ = app_clone.emit(
                 "agion://agent",
                 AgentEvent::Error {
@@ -305,7 +409,18 @@ async fn spawn_run(
                 },
             );
         }
+        let reply = session
+            .messages
+            .last()
+            .filter(|last| outcome.is_ok() && last.role == "assistant" && last.tool_calls.is_none())
+            .map(|last| last.to_api(cfg.preserve_reasoning()));
+        if matches!(&outcome, Ok(()) | Err(AgentError::Cancelled)) {
+            crate::warm::remember(&state_clone, &cancel_id, client.as_ref(), &cfg).await;
+        }
         release_run(&state_clone, &cancel_id).await;
+        if let (Some(client), Some(reply)) = (&client, reply) {
+            crate::kv::settle(&state_clone, client, &cancel_id, reply).await;
+        }
         if let Some(end) = resume_at {
             plan_resume(&app_clone, &state_clone, &cancel_id, end);
         }
@@ -314,12 +429,26 @@ async fn spawn_run(
 
 /// The plan, the quota or the credit of the model is used up.
 fn is_used_up(error: &AgentError) -> bool {
-    matches!(error, AgentError::Llm(LlmError::Limit { .. } | LlmError::Api { status: 402 | 429, .. }))
+    matches!(
+        error,
+        AgentError::Llm(
+            LlmError::Limit { .. }
+                | LlmError::Api {
+                    status: 402 | 429,
+                    ..
+                }
+        )
+    )
 }
 
 /// Gives a conversation to the model `other`, which goes on from its last
 /// step. In its own task: a run cannot await the one that follows it.
-fn switch_model(app: &AppHandle, state: &AppState, session_id: String, other: sessions::SessionModel) {
+fn switch_model(
+    app: &AppHandle,
+    state: &AppState,
+    session_id: String,
+    other: sessions::SessionModel,
+) {
     let (app, state) = (app.clone(), state.clone());
     tauri::async_runtime::spawn(async move {
         let name = other.model.clone();
@@ -329,7 +458,9 @@ fn switch_model(app: &AppHandle, state: &AppState, session_id: String, other: se
         })
         .await;
         let started = match chosen {
-            Ok(_) => start_run(&app, &state, session_id.clone(), None, Vec::new(), None).await.map(|_| ()),
+            Ok(_) => start_run(&app, &state, session_id.clone(), None, Vec::new(), None)
+                .await
+                .map(|_| ()),
             Err(error) => Err(error),
         };
         let event = match started {
@@ -354,7 +485,10 @@ const LIMIT_RETRY: i64 = 600;
 /// the service gives, since its clock is not this one.
 fn limit_end(until: Option<i64>) -> i64 {
     let now = sessions::now_ms() / 1000;
-    until.map(|until| until + 20).filter(|end| *end > now).unwrap_or(now + LIMIT_RETRY)
+    until
+        .map(|until| until + 20)
+        .filter(|end| *end > now)
+        .unwrap_or(now + LIMIT_RETRY)
 }
 
 /// Plans the automatic resume of a conversation stopped by a usage limit, at
@@ -382,7 +516,8 @@ fn plan_resume(app: &AppHandle, state: &AppState, session_id: &str, end: i64) {
             let sessions = state.sessions.read().await;
             sessions.get(&session).is_some_and(|session| {
                 session.messages.last().is_some_and(|message| {
-                    message.role != "assistant" || message.tool_calls.iter().flatten().next().is_some()
+                    message.role != "assistant"
+                        || message.tool_calls.iter().flatten().next().is_some()
                 })
             })
         };
@@ -390,13 +525,22 @@ fn plan_resume(app: &AppHandle, state: &AppState, session_id: &str, end: i64) {
             return;
         }
         if let Err(error) = start_run(&app, &state, session.clone(), None, Vec::new(), None).await {
-            eprintln!("agion: reprise automatique impossible : {error}");
+            crate::note!("reprise automatique impossible : {error}");
         }
     });
 }
 
 /// Gives back the place of a conversation that stopped generating.
 async fn release_run(state: &AppState, session_id: &str) {
+    // Nothing more is added for now: the conversation goes back to one file.
+    {
+        let stored = state.sessions.write().await;
+        if let Some(session) = stored.get(session_id) {
+            if let Err(error) = sessions::settle(&state.paths.sessions_dir, session).await {
+                crate::note!("conversation {session_id} non regroupée : {error}");
+            }
+        }
+    }
     crate::peers::left(session_id);
     state.cancels.lock().await.remove(session_id);
     // Under the lock send_message queues under: nothing can be queued for
@@ -439,10 +583,19 @@ pub async fn compact_session(
     cfg.model = model;
     let local = cfg.model.provider == ModelProvider::Local;
     let same = same_kind(state, local).await;
-    reserve_run(&mut *state.running.lock().await, &same, &session_id, run_limit(&cfg, local))?;
+    reserve_run(
+        &mut *state.running.lock().await,
+        &same,
+        &session_id,
+        run_limit(&cfg, local),
+    )?;
     let cancel = Arc::new(AtomicBool::new(false));
-    state.cancels.lock().await.insert(session_id.clone(), cancel.clone());
-    let compacted = async {
+    state
+        .cancels
+        .lock()
+        .await
+        .insert(session_id.clone(), cancel.clone());
+    let work = async {
         let mut session = state
             .sessions
             .read()
@@ -472,9 +625,10 @@ pub async fn compact_session(
                 Some(Writer::Client(&client))
             }
         };
-        let compacted = crate::context::compact_with(writer, &cfg, &mut session, &cancel, focus.as_deref())
-            .await
-            .map_err(|error| format!("La conversation n'a pas pu être résumée : {error}"))?;
+        let compacted =
+            crate::context::compact_with(writer, &cfg, &mut session, &cancel, focus.as_deref())
+                .await
+                .map_err(|error| format!("La conversation n'a pas pu être résumée : {error}"))?;
         // Only the summary: the name or the project may have changed meanwhile.
         edit_session(state, &session_id, |stored| {
             keep_summary(stored, session, held_apart(&cfg));
@@ -482,8 +636,10 @@ pub async fn compact_session(
         })
         .await?;
         Ok(compacted)
-    }
-    .await;
+    };
+    let compacted = caught(work).await.unwrap_or_else(|| {
+        Err("Erreur interne d'Agion pendant le résumé. La conversation n'a pas changé.".into())
+    });
     release_run(state, &session_id).await;
     compacted
 }
@@ -514,7 +670,12 @@ pub async fn resolve_approval(
     answer_approval(state.inner(), &call_id, allow, choice).await
 }
 
-pub(crate) async fn answer_approval(state: &AppState, call_id: &str, allow: bool, choice: Option<String>) -> Result<(), String> {
+pub(crate) async fn answer_approval(
+    state: &AppState,
+    call_id: &str,
+    allow: bool,
+    choice: Option<String>,
+) -> Result<(), String> {
     let sender = state.approvals.lock().await.remove(call_id);
     match sender {
         Some(sender) => sender

@@ -5,7 +5,19 @@ import { api } from "../../lib/api";
 /** Conversation whose folder the relative paths of an answer start from. */
 export const MediaSession = createContext<string | null>(null);
 
-/** A picture, a sound or a film, already read. */
+/** A PDF, drawn by the reader of the webview. It wants an address, not a data URL. */
+function PdfView({ file }: { file: FilePreview }) {
+  const [src, setSrc] = useState<string>();
+  useEffect(() => {
+    const bytes = Uint8Array.from(atob(file.content.split(",")[1] ?? ""), (c) => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+    setSrc(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  return <iframe className="pdf" src={src} title={file.name} />;
+}
+
+/** A picture, a sound, a film or a PDF, already read. */
 export function MediaView({ file, className }: { file: FilePreview; className?: string }) {
   if (file.kind === "image") {
     return <img className={className} src={file.content} alt={file.name} />;
@@ -14,6 +26,7 @@ export function MediaView({ file, className }: { file: FilePreview; className?: 
   if (file.kind === "video") {
     return <video className={className} controls src={file.content} aria-label={file.name} />;
   }
+  if (file.kind === "pdf") return <PdfView file={file} />;
   return null;
 }
 

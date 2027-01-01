@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Search } from "lucide-react";
-import { cn } from "../../lib/format";
+import { cn, plain } from "../../lib/format";
 import { Dialog } from "../ui/Dialog";
 
 export interface PaletteAction {
@@ -29,9 +29,9 @@ export function CommandPalette({
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const matches = useMemo(() => {
-    const needle = query.trim().toLowerCase();
+    const needle = plain(query.trim());
     return needle
-      ? actions.filter((action) => action.label.toLowerCase().includes(needle))
+      ? actions.filter((action) => plain(action.label).includes(needle))
       : actions.filter((action) => !action.searchOnly);
   }, [actions, query]);
 

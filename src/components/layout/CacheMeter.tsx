@@ -51,7 +51,12 @@ export function CacheMeter({ life, since, running, tokens, budget }: Props) {
   if (life === null || since === 0) return null;
   const share = left / life;
   const state = running ? "live" : expired ? "expired" : share < 0.2 ? "soon" : "warm";
-  const text = { live: "actif", expired: "expiré", soon: countdown(left), warm: countdown(left) };
+  const text = {
+    live: "actif",
+    expired: "cache expiré",
+    soon: countdown(left),
+    warm: countdown(left),
+  };
   const filled = tokens !== null && budget ? Math.min(1, tokens / budget) : null;
   const kept = tokens === null ? "la conversation" : `${formatNumber(tokens)} tokens`;
   const advice = {
@@ -69,7 +74,7 @@ export function CacheMeter({ life, since, running, tokens, budget }: Props) {
         onClick={() => setOpen(!open)}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title="Cache de la conversation : temps restant avant expiration"
+        title={`Cache de la conversation. ${advice}`}
         aria-label={`Cache de la conversation : ${text[state]}`}
       >
         <svg className="cache__ring" viewBox="0 0 16 16" width={14} height={14} aria-hidden>

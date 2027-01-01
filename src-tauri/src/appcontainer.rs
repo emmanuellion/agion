@@ -18,32 +18,38 @@ use std::process::ExitStatus;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{
+    LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, GRANT_ACCESS,
-    SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_W,
+    ConvertSidToStringSidW, GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW,
+    EXPLICIT_ACCESS_W, GRANT_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::Isolation::{
-    CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName, GetAppContainerFolderPath,
+    CreateAppContainerProfile, DeleteAppContainerProfile,
+    DeriveAppContainerSidFromAppContainerName, GetAppContainerFolderPath,
 };
 use windows_sys::Win32::Security::{
-    DeleteAce, EqualSid, FreeSid, GetAce, GetLengthSid, GetSidIdentifierAuthority, GetSidSubAuthority,
-    GetSidSubAuthorityCount, ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, INHERITED_ACE, INHERIT_ONLY_ACE,
-    NO_INHERITANCE, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    DeleteAce, EqualSid, FreeSid, GetAce, GetLengthSid, GetSidIdentifierAuthority,
+    GetSidSubAuthority, GetSidSubAuthorityCount, ACCESS_ALLOWED_ACE, ACL,
+    DACL_SECURITY_INFORMATION, INHERITED_ACE, INHERIT_ONLY_ACE, NO_INHERITANCE, PSID,
+    SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
-    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, OpenProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
-    EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+    InitializeProcThreadAttributeList, OpenProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+    PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
 const PROFILE: &str = "agion.sandbox";
@@ -76,11 +82,23 @@ impl Sid {
     /// the name in upper case, and any program may use one of its own.
     pub fn capability(name: &str) -> Self {
         use sha2::Digest;
-        let name: Vec<u8> = name.to_uppercase().encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let name: Vec<u8> = name
+            .to_uppercase()
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
         let hash = sha2::Sha256::digest(name);
         // Revision 1, ten parts, authority 15, then 3 (capability) and 1024 (by name).
-        let mut words = vec![u32::from_le_bytes([1, 10, 0, 0]), u32::from_le_bytes([0, 0, 0, 15]), 3, 1024];
-        words.extend(hash.chunks_exact(4).map(|part| u32::from_le_bytes([part[0], part[1], part[2], part[3]])));
+        let mut words = vec![
+            u32::from_le_bytes([1, 10, 0, 0]),
+            u32::from_le_bytes([0, 0, 0, 15]),
+            3,
+            1024,
+        ];
+        words.extend(
+            hash.chunks_exact(4)
+                .map(|part| u32::from_le_bytes([part[0], part[1], part[2], part[3]])),
+        );
         Self(words)
     }
 
@@ -95,9 +113,20 @@ fn package() -> io::Result<Sid> {
     let mut sid = null_mut();
     // SAFETY: the strings end with a zero; the SID returned is copied then freed.
     unsafe {
-        let made = CreateAppContainerProfile(name.as_ptr(), name.as_ptr(), name.as_ptr(), null(), 0, &mut sid);
+        let made = CreateAppContainerProfile(
+            name.as_ptr(),
+            name.as_ptr(),
+            name.as_ptr(),
+            null(),
+            0,
+            &mut sid,
+        );
         const ALREADY_EXISTS: i32 = 0x8007_00B7_u32 as i32;
-        let done = if made == ALREADY_EXISTS { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) } else { made };
+        let done = if made == ALREADY_EXISTS {
+            DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid)
+        } else {
+            made
+        };
         if done < 0 || sid.is_null() {
             return Err(io::Error::from_raw_os_error(done & 0xFFFF));
         }
@@ -132,7 +161,8 @@ fn in_use(sid: PSID) -> bool {
         }
         let len = (0..).take_while(|at| *folder.add(*at) != 0).count();
         // …\\Packages\\<name>\\AC
-        let path = std::path::PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(folder, len)));
+        let path =
+            std::path::PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(folder, len)));
         CoTaskMemFree(folder.cast());
         let name = path.parent().and_then(Path::file_name).unwrap_or_default();
         if !name.to_string_lossy().starts_with("agion-") {
@@ -161,9 +191,21 @@ unsafe fn left_behind(sid: PSID, rights: u32, known: &mut HashMap<Sid, bool>) ->
 /// Gives `sid` these rights on one file or folder, unless it has them, and
 /// removes what old versions left there. Without `sid`, only the latter.
 /// Returns whether something was removed.
-fn grant_one(path: &Path, sid: Option<&Sid>, rights: u32, is_dir: bool, known: &mut HashMap<Sid, bool>) -> io::Result<bool> {
+fn grant_one(
+    path: &Path,
+    sid: Option<&Sid>,
+    rights: u32,
+    is_dir: bool,
+    known: &mut HashMap<Sid, bool>,
+) -> io::Result<bool> {
     let name = wide(path);
-    let checked = |code: u32| if code == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(code as i32)) };
+    let checked = |code: u32| {
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(code as i32))
+        }
+    };
     // SAFETY: the list lives in the descriptor, freed at the end; the indexes
     // stay under its count, and entries are read according to their type.
     unsafe {
@@ -213,14 +255,30 @@ fn grant_one(path: &Path, sid: Option<&Sid>, rights: u32, is_dir: bool, known: &
             let mut access: EXPLICIT_ACCESS_W = std::mem::zeroed();
             access.grfAccessPermissions = rights;
             access.grfAccessMode = GRANT_ACCESS;
-            access.grfInheritance = if is_dir { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { NO_INHERITANCE };
-            access.Trustee = TRUSTEE_W { TrusteeForm: TRUSTEE_IS_SID, ptstrName: sid.as_ptr().cast(), ..std::mem::zeroed() };
+            access.grfInheritance = if is_dir {
+                SUB_CONTAINERS_AND_OBJECTS_INHERIT
+            } else {
+                NO_INHERITANCE
+            };
+            access.Trustee = TRUSTEE_W {
+                TrusteeForm: TRUSTEE_IS_SID,
+                ptstrName: sid.as_ptr().cast(),
+                ..std::mem::zeroed()
+            };
             let mut new = null_mut();
             checked(SetEntriesInAclW(1, &access, list, &mut new))?;
             merged.0 = new.cast();
             list = new;
         }
-        checked(SetNamedSecurityInfoW(name.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), list, null()))?;
+        checked(SetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            list,
+            null(),
+        ))?;
         Ok(cleaned)
     }
 }
@@ -248,7 +306,9 @@ fn inside(root: &Path, sid: Option<&Sid>, rights: u32, known: &mut HashMap<Sid, 
         for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             // Not through a link or a junction: code in the sandbox could make
             // one to be given the folder it points to.
-            let Ok(kind) = entry.file_type() else { continue };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             if kind.is_symlink() {
                 continue;
             }
@@ -276,7 +336,11 @@ impl Child {
         let mut code = 0;
         // SAFETY: the handle is open as long as self.
         unsafe {
-            if WaitForSingleObject(process, limit.as_millis().min(u128::from(u32::MAX - 1)) as u32) != WAIT_OBJECT_0 {
+            if WaitForSingleObject(
+                process,
+                limit.as_millis().min(u128::from(u32::MAX - 1)) as u32,
+            ) != WAIT_OBJECT_0
+            {
                 return Ok(None);
             }
             if GetExitCodeProcess(process, &mut code) == 0 {
@@ -320,12 +384,22 @@ impl Group {
         // size; each process handle is owned at once and open while waited for.
         unsafe {
             let size = std::mem::size_of_val(&list) as u32;
-            QueryInformationJobObject(job, JobObjectBasicProcessIdList, list.as_mut_ptr().cast(), size, null_mut());
+            QueryInformationJobObject(
+                job,
+                JobObjectBasicProcessIdList,
+                list.as_mut_ptr().cast(),
+                size,
+                null_mut(),
+            );
             let open = |id: &usize| {
                 let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, *id as u32);
                 (!process.is_null()).then(|| OwnedHandle::from_raw_handle(process))
             };
-            let processes: Vec<OwnedHandle> = list[1..].iter().take_while(|id| **id != 0).filter_map(open).collect();
+            let processes: Vec<OwnedHandle> = list[1..]
+                .iter()
+                .take_while(|id| **id != 0)
+                .filter_map(open)
+                .collect();
             TerminateJobObject(job, 1);
             let end = Instant::now() + Duration::from_secs(1);
             for process in processes {
@@ -351,7 +425,13 @@ fn job(flags: u32, processes: u32, memory: usize) -> io::Result<OwnedHandle> {
         limits.BasicLimitInformation.ActiveProcessLimit = processes;
         limits.ProcessMemoryLimit = memory;
         let size = std::mem::size_of_val(&limits) as u32;
-        if SetInformationJobObject(job.as_raw_handle(), JobObjectExtendedLimitInformation, std::ptr::addr_of!(limits).cast(), size) == 0 {
+        if SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            std::ptr::addr_of!(limits).cast(),
+            size,
+        ) == 0
+        {
             return Err(io::Error::last_os_error());
         }
         Ok(job)
@@ -375,7 +455,10 @@ fn pipe() -> io::Result<(File, OwnedHandle)> {
         if CreatePipe(&mut read, &mut write, null(), 0) == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok((File::from_raw_handle(read), OwnedHandle::from_raw_handle(write)))
+        Ok((
+            File::from_raw_handle(read),
+            OwnedHandle::from_raw_handle(write),
+        ))
     }
 }
 
@@ -403,9 +486,13 @@ fn quoted(arg: &str) -> String {
 
 /// Agion's environment with `changes`, sorted as Windows wants it.
 fn environment(changes: &[(String, String)]) -> Vec<u16> {
-    let changes = changes.iter().map(|(key, value)| (OsString::from(key), OsString::from(value)));
-    let all: BTreeMap<String, (OsString, OsString)> =
-        std::env::vars_os().chain(changes).map(|(key, value)| (key.to_string_lossy().to_uppercase(), (key, value))).collect();
+    let changes = changes
+        .iter()
+        .map(|(key, value)| (OsString::from(key), OsString::from(value)));
+    let all: BTreeMap<String, (OsString, OsString)> = std::env::vars_os()
+        .chain(changes)
+        .map(|(key, value)| (key.to_string_lossy().to_uppercase(), (key, value)))
+        .collect();
     let mut block = Vec::new();
     for (_, (mut line, value)) in all.into_iter().filter(|(name, _)| name != "AGION_API_KEY") {
         line.push("=");
@@ -417,23 +504,40 @@ fn environment(changes: &[(String, String)]) -> Vec<u16> {
 }
 
 /// Starts `program` in the sandbox, with the rights given to `capabilities`.
-pub fn spawn(program: &Path, args: &[String], cwd: &Path, envs: &[(String, String)], capabilities: &[Sid]) -> io::Result<Child> {
+pub fn spawn(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    envs: &[(String, String)],
+    capabilities: &[Sid],
+) -> io::Result<Child> {
     let package = package()?;
     // Closes with everything in it; limits what one run may take.
     let job = job(
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+            | JOB_OBJECT_LIMIT_PROCESS_MEMORY,
         MAX_PROCESSES,
         MAX_MEMORY,
     )?;
     let (stdout, child_out) = pipe()?;
     let (stderr, child_err) = pipe()?;
     let nothing = File::open("NUL")?;
-    let handles = [inheritable(&nothing)?, inheritable(&child_out)?, inheritable(&child_err)?];
+    let handles = [
+        inheritable(&nothing)?,
+        inheritable(&child_out)?,
+        inheritable(&child_err)?,
+    ];
     let jobs = [job.as_raw_handle()];
 
     const ENABLED: u32 = 4; // SE_GROUP_ENABLED
-    let mut held: Vec<SID_AND_ATTRIBUTES> =
-        capabilities.iter().map(|sid| SID_AND_ATTRIBUTES { Sid: sid.as_ptr(), Attributes: ENABLED }).collect();
+    let mut held: Vec<SID_AND_ATTRIBUTES> = capabilities
+        .iter()
+        .map(|sid| SID_AND_ATTRIBUTES {
+            Sid: sid.as_ptr(),
+            Attributes: ENABLED,
+        })
+        .collect();
     let security = SECURITY_CAPABILITIES {
         AppContainerSid: package.as_ptr(),
         Capabilities: held.as_mut_ptr(),
@@ -461,17 +565,34 @@ pub fn spawn(program: &Path, args: &[String], cwd: &Path, envs: &[(String, Strin
             return Err(io::Error::last_os_error());
         }
         let attributes: [(u32, *const core::ffi::c_void, usize); 3] = [
-            (PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, std::ptr::addr_of!(security).cast(), std::mem::size_of_val(&security)),
-            (PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.as_ptr().cast(), std::mem::size_of_val(&handles)),
-            (PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs.as_ptr().cast(), std::mem::size_of_val(&jobs)),
+            (
+                PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+                std::ptr::addr_of!(security).cast(),
+                std::mem::size_of_val(&security),
+            ),
+            (
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                handles.as_ptr().cast(),
+                std::mem::size_of_val(&handles),
+            ),
+            (
+                PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                jobs.as_ptr().cast(),
+                std::mem::size_of_val(&jobs),
+            ),
         ];
-        let set = attributes
-            .iter()
-            .all(|(kind, value, size)| UpdateProcThreadAttribute(list, 0, *kind as usize, *value, *size, null_mut(), null()) != 0);
+        let set = attributes.iter().all(|(kind, value, size)| {
+            UpdateProcThreadAttribute(list, 0, *kind as usize, *value, *size, null_mut(), null())
+                != 0
+        });
         let mut startup: STARTUPINFOEXW = std::mem::zeroed();
         startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        [startup.StartupInfo.hStdInput, startup.StartupInfo.hStdOutput, startup.StartupInfo.hStdError] = handles;
+        [
+            startup.StartupInfo.hStdInput,
+            startup.StartupInfo.hStdOutput,
+            startup.StartupInfo.hStdError,
+        ] = handles;
         startup.lpAttributeList = list;
         let mut started: PROCESS_INFORMATION = std::mem::zeroed();
         let created = set
@@ -494,7 +615,12 @@ pub fn spawn(program: &Path, args: &[String], cwd: &Path, envs: &[(String, Strin
         }
         drop(OwnedHandle::from_raw_handle(started.hThread));
         let process = OwnedHandle::from_raw_handle(started.hProcess);
-        Ok(Child { process, job, stdout: Some(stdout), stderr: Some(stderr) })
+        Ok(Child {
+            process,
+            job,
+            stdout: Some(stdout),
+            stderr: Some(stderr),
+        })
     }
 }
 

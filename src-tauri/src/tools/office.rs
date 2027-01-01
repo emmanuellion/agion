@@ -42,15 +42,18 @@ pub async fn edit(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let resolved = ctx.guard.resolve(&str_arg(args, "path")?)?;
     let shown = ctx.guard.pretty(&resolved.path);
     if !resolved.path.is_file() {
-        return Err(format!("« {shown} » n'existe pas : crée-le avec office_create"));
+        return Err(format!(
+            "« {shown} » n'existe pas : crée-le avec office_create"
+        ));
     }
     ctx.backup(&[&resolved.path], "modification Office");
     let mut request = args.clone();
     request["path"] = json!(resolved.path.to_string_lossy());
     let timeout = std::time::Duration::from_secs(120);
-    let mut done = super::python::own_script(ctx, include_str!("office_edit.py"), &request, timeout)
-        .await
-        .map_err(|error| format!("« {shown} » n'a pas été modifié : {error}"))?;
+    let mut done =
+        super::python::own_script(ctx, include_str!("office_edit.py"), &request, timeout)
+            .await
+            .map_err(|error| format!("« {shown} » n'a pas été modifié : {error}"))?;
     done["path"] = json!(shown);
     Ok(done)
 }
@@ -61,8 +64,7 @@ pub async fn edit(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
 fn script(format: &str, path: &str, title: &str, content: &Value) -> Result<String, String> {
     let path_json = serde_json::to_string(path).map_err(|e| e.to_string())?;
     let title_json = serde_json::to_string(title).map_err(|e| e.to_string())?;
-    let content_json =
-        serde_json::to_string(&content.to_string()).map_err(|e| e.to_string())?;
+    let content_json = serde_json::to_string(&content.to_string()).map_err(|e| e.to_string())?;
     Ok(match format {
         "docx" => format!(
             r#"import json
@@ -129,7 +131,10 @@ mod tests {
     #[tokio::test]
     async fn edits_existing_files_without_rebuilding_them() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = ToolContext { python_enabled: true, ..crate::tools::test_context(dir.path()) };
+        let ctx = ToolContext {
+            python_enabled: true,
+            ..crate::tools::test_context(dir.path())
+        };
         // Text split over runs of different formats, a header, a formula, a chart.
         let make = r#"
 import json, sys
@@ -169,7 +174,14 @@ print(json.dumps({"text": p.text, "bold": [r.text for r in p.runs if r.bold], "h
   "slides": [x.shapes.title.text for x in slides]}))
 "#;
         let folder = json!({"d": dir.path().to_string_lossy()});
-        let run = |script: &'static str| super::super::python::own_script(&ctx, script, &folder, std::time::Duration::from_secs(60));
+        let run = |script: &'static str| {
+            super::super::python::own_script(
+                &ctx,
+                script,
+                &folder,
+                std::time::Duration::from_secs(60),
+            )
+        };
         if let Err(error) = run(make).await {
             assert!(error.contains("No module named"), "{error}");
             return;
@@ -184,14 +196,39 @@ print(json.dumps({"text": p.text, "bold": [r.text for r in p.runs if r.bold], "h
         let after = run(read).await.unwrap();
         assert_eq!(after["text"], "Cher Madame Dupond, merci.");
         assert_eq!(after["bold"], json!(["Madame Dupond"]));
-        assert_eq!((&after["header"], &after["table"], &after["last"]), (&json!("Devis 2026"), &json!("Dupond"), &json!("Fin.")));
-        assert_eq!(after["cells"], json!([["Ville", "Total", "=SUM(B2:B9)"], ["Lyon", 12.5, null], ["Nîmes", 3, null]]));
-        assert_eq!((&after["format"], &after["slides"]), (&json!("0.00"), &json!(["Bilan 2026", "Suite"])));
+        assert_eq!(
+            (&after["header"], &after["table"], &after["last"]),
+            (&json!("Devis 2026"), &json!("Dupond"), &json!("Fin."))
+        );
+        assert_eq!(
+            after["cells"],
+            json!([
+                ["Ville", "Total", "=SUM(B2:B9)"],
+                ["Lyon", 12.5, null],
+                ["Nîmes", 3, null]
+            ])
+        );
+        assert_eq!(
+            (&after["format"], &after["slides"]),
+            (&json!("0.00"), &json!(["Bilan 2026", "Suite"]))
+        );
 
         for (file, args, reason) in [
-            ("a.docx", json!({"replacements": [{"old": "Dupond", "new": "X"}, {"old": "absent", "new": "Y"}]}), "introuvable"),
-            ("a.xlsx", json!({"cells": [{"sheet": "Rien", "cell": "A1", "value": 1}]}), "Ventes"),
-            ("graphique.xlsx", json!({"cells": [{"cell": "A1", "value": 1}]}), "graphiques"),
+            (
+                "a.docx",
+                json!({"replacements": [{"old": "Dupond", "new": "X"}, {"old": "absent", "new": "Y"}]}),
+                "introuvable",
+            ),
+            (
+                "a.xlsx",
+                json!({"cells": [{"sheet": "Rien", "cell": "A1", "value": 1}]}),
+                "Ventes",
+            ),
+            (
+                "graphique.xlsx",
+                json!({"cells": [{"cell": "A1", "value": 1}]}),
+                "graphiques",
+            ),
             ("a.pptx", json!({}), "rien à modifier"),
         ] {
             let before = std::fs::read(dir.path().join(file)).unwrap();
@@ -199,7 +236,11 @@ print(json.dumps({"text": p.text, "bold": [r.text for r in p.runs if r.bold], "h
             args["path"] = json!(file);
             let error = change(args).await.unwrap_err();
             assert!(error.contains(reason), "{error}");
-            assert_eq!(std::fs::read(dir.path().join(file)).unwrap(), before, "{file}");
+            assert_eq!(
+                std::fs::read(dir.path().join(file)).unwrap(),
+                before,
+                "{file}"
+            );
         }
         assert!(change(json!({"path": "absent.docx"})).await.is_err());
     }
@@ -207,14 +248,19 @@ print(json.dumps({"text": p.text, "bold": [r.text for r in p.runs if r.bold], "h
     #[test]
     fn path_title_and_content_reach_python_intact() {
         let path = r#"C:\Users\Émile\Doc "final".docx"#;
-        let content = json!({"sections": [{"heading": "Intro", "paragraphs": ["a\nb", true, null]}]});
+        let content =
+            json!({"sections": [{"heading": "Intro", "paragraphs": ["a\nb", true, null]}]});
         for format in ["docx", "xlsx", "pptx"] {
             let code = script(format, path, "Titre \"x\"", &content).unwrap();
             assert!(!code.contains("path = json.loads("), "{code}");
             // Run the lines up to the data loading: the office modules may be missing.
             let head: Vec<&str> = code
                 .lines()
-                .filter(|line| line.starts_with("import json") || line.starts_with("path =") || line.starts_with("data ="))
+                .filter(|line| {
+                    line.starts_with("import json")
+                        || line.starts_with("path =")
+                        || line.starts_with("data =")
+                })
                 .collect();
             let snippet = format!(
                 "{}\nprint(json.dumps([path, data], ensure_ascii=True))\n",
@@ -235,7 +281,11 @@ print(json.dumps({"text": p.text, "bold": [r.text for r in p.runs if r.bold], "h
                 .args(["-I", "-c", &snippet])
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
             assert_eq!(printed, json!([path, content]));
         }

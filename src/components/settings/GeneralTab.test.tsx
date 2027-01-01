@@ -25,6 +25,10 @@ const config = {
     palette: "sable",
     accent: "",
     sounds: false,
+    discord: false,
+    discord_status: true,
+    discord_project: false,
+    discord_app: "",
   },
 } as unknown as Config;
 
@@ -81,4 +85,18 @@ test("keeping Agion alive without its window is a setting like the others", () =
   render(<Host />);
   fireEvent.click(screen.getByRole("switch", { name: /Garder Agion actif/ }));
   expect(latest.ui.keep_running).toBe(true);
+});
+
+test("Discord shows nothing by default, and the project only when asked", () => {
+  render(<Host />);
+  expect(screen.queryByLabelText(/^ID de l'application Discord/)).toBeNull();
+  fireEvent.click(screen.getByRole("switch", { name: /Afficher Agion sur mon profil/ }));
+  fireEvent.change(screen.getByLabelText(/^ID de l'application Discord/), {
+    target: { value: " 123a45 " },
+  });
+  expect(latest.ui).toMatchObject({ discord: true, discord_app: "12345", discord_project: false });
+  fireEvent.click(screen.getByRole("switch", { name: /Montrer le nom du projet/ }));
+  expect(latest.ui.discord_project).toBe(true);
+  fireEvent.click(screen.getByRole("switch", { name: /Montrer si l'agent travaille/ }));
+  expect(screen.queryByRole("switch", { name: /Montrer le nom du projet/ })).toBeNull();
 });

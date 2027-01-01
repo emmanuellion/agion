@@ -2,19 +2,27 @@ use super::*;
 
 #[test]
 fn the_model_reads_a_lean_result_and_the_session_keeps_it_whole() {
-    let whole = r#"{"ok":true,"result":{"command":"x","exit_code":0,"stdout":"a\nb","success":true}}"#;
+    let whole =
+        r#"{"ok":true,"result":{"command":"x","exit_code":0,"stdout":"a\nb","success":true}}"#;
     let message = Message::tool("1".into(), "run_command".into(), whole.into());
-    assert_eq!(message.to_api(false)["content"], "{\"exit_code\":0}\nstdout:\na\nb");
+    assert_eq!(
+        message.to_api(false)["content"],
+        "{\"exit_code\":0}\nstdout:\na\nb"
+    );
     assert_eq!(message.content.as_deref(), Some(whole));
 }
 
 #[test]
 fn finds_words_inside_messages_but_not_inside_tool_results() {
     let mut session = Session::new(None);
-    session.messages.push(Message::user("Compare les rapports trimestriels"));
     session
         .messages
-        .push(Message::tool("c".into(), "read_file".into(), "facture Dupont".into()));
+        .push(Message::user("Compare les rapports trimestriels"));
+    session.messages.push(Message::tool(
+        "c".into(),
+        "read_file".into(),
+        "facture Dupont".into(),
+    ));
     session.messages.push(Message::assistant(
         Some("L'écart sur l'Infrastructure vient de la migration.".into()),
         None,
@@ -23,7 +31,20 @@ fn finds_words_inside_messages_but_not_inside_tool_results() {
     assert_eq!(session.find_text("dupont"), None);
     let hit = session.find_text("infrastructure").unwrap();
     assert!(hit.contains("Infrastructure"), "{hit}");
-    assert_eq!(session.find_text("trimestriels").unwrap(), "Compare les rapports trimestriels");
+    assert_eq!(
+        session.find_text("trimestriels").unwrap(),
+        "Compare les rapports trimestriels"
+    );
+    // The accents do not count, and the passage keeps its own.
+    let mut accents = Session::new(None);
+    accents
+        .messages
+        .push(Message::user("Le RÉSUMÉ de l’été, e\u{301}crit"));
+    assert_eq!(
+        accents.find_text("resume").unwrap(),
+        "Le RÉSUMÉ de l’été, e\u{301}crit"
+    );
+    assert!(accents.find_text("ecrit").is_some());
 }
 
 #[test]
@@ -36,8 +57,14 @@ fn attachments_reach_the_model_but_not_the_stored_text() {
     };
     let message = Message::user("Résume").with_meta(json!({ "attachments": [attachment] }));
     assert_eq!(message.content.as_deref(), Some("Résume"));
-    let sent = message.to_api(false)["content"].as_str().unwrap().to_string();
-    assert!(sent.starts_with("Résume") && sent.ends_with("/data/attachments/s/a.pdf"), "{sent}");
+    let sent = message.to_api(false)["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        sent.starts_with("Résume") && sent.ends_with("/data/attachments/s/a.pdf"),
+        "{sent}"
+    );
 }
 
 #[test]
@@ -87,8 +114,13 @@ fn cut_tool_arguments_are_sent_as_valid_json() {
         )],
     );
     let api = msg.to_api(false);
-    let arguments = api["tool_calls"][0]["function"]["arguments"].as_str().unwrap();
-    assert!(serde_json::from_str::<Value>(arguments).is_ok(), "{arguments}");
+    let arguments = api["tool_calls"][0]["function"]["arguments"]
+        .as_str()
+        .unwrap();
+    assert!(
+        serde_json::from_str::<Value>(arguments).is_ok(),
+        "{arguments}"
+    );
 }
 
 #[test]
@@ -99,7 +131,10 @@ fn answers_without_reasoning_send_an_empty_one() {
     assert!(msg.to_api(false).get("reasoning_content").is_none());
     let plain = Message::assistant(Some("ok".into()), None, vec![]);
     assert_eq!(plain.to_api(true)["reasoning_content"], "");
-    assert!(Message::user("ok").to_api(true).get("reasoning_content").is_none());
+    assert!(Message::user("ok")
+        .to_api(true)
+        .get("reasoning_content")
+        .is_none());
 }
 
 #[test]
@@ -174,12 +209,20 @@ fn the_summary_tells_the_last_answer_and_picture() {
         Message::tool("c".into(), tool.into(), content.to_string())
     };
     let mut session = Session::new(None);
-    assert_eq!((session.summary().result.as_str(), session.summary().image), ("", None));
+    assert_eq!(
+        (session.summary().result.as_str(), session.summary().image),
+        ("", None)
+    );
     session.messages = vec![
         Message::user("fais un site"),
         picture("browse", "a.png"),
         picture("view_image", "b.png"),
-        Message::assistant(Some("## Fini\n\nLe **site** est prêt.".into()), None, vec![]),
+        picture("read_file", "c.png"),
+        Message::assistant(
+            Some("## Fini\n\nLe **site** est prêt.".into()),
+            None,
+            vec![],
+        ),
         Message::assistant(None, None, vec![]),
     ];
     let summary = session.summary();
@@ -198,15 +241,31 @@ fn calls_left_without_a_result_get_one_in_the_request() {
         Message::assistant(None, None, vec![call("d")]),
     ];
     let messages = build_request_messages("system", &history, false);
-    let roles: Vec<&str> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    let roles: Vec<&str> = messages
+        .iter()
+        .map(|m| m["role"].as_str().unwrap())
+        .collect();
     assert_eq!(
         roles,
-        ["system", "user", "assistant", "tool", "tool", "tool", "user", "assistant", "tool"]
+        [
+            "system",
+            "user",
+            "assistant",
+            "tool",
+            "tool",
+            "tool",
+            "user",
+            "assistant",
+            "tool"
+        ]
     );
     assert_eq!(messages[4]["tool_call_id"], "b");
     assert_eq!(messages[5]["tool_call_id"], "c");
     assert_eq!(messages[8]["tool_call_id"], "d");
-    assert!(messages[4]["content"].as_str().unwrap().contains("appel interrompu"));
+    assert!(messages[4]["content"]
+        .as_str()
+        .unwrap()
+        .contains("appel interrompu"));
     // The history itself is untouched.
     assert_eq!(history.len(), 5);
 }
@@ -252,4 +311,22 @@ fn title_is_shortened() {
     session.maybe_set_title(&"mot ".repeat(100));
     assert!(session.title.chars().count() <= 80);
     assert_ne!(session.title, "Nouvelle conversation");
+}
+
+#[test]
+fn a_conversation_belongs_to_its_group_then_to_its_folder() {
+    let mut session = Session::new(None);
+    assert_eq!(session.project("/home/me/perso"), "perso");
+    session.workspace = Some("/copies/agion-2".into());
+    session.worktree = Some(Worktree {
+        repo: "/git/agion".into(),
+        path: "/copies/agion-2".into(),
+        branch: "essai".into(),
+        origin: None,
+    });
+    assert_eq!(session.project("/home/me/perso"), "agion");
+    session.chat = true;
+    assert_eq!(session.project("/home/me/perso"), "");
+    session.collection = Some("Site".into());
+    assert_eq!(session.project("/home/me/perso"), "Site");
 }

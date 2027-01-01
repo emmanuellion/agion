@@ -97,11 +97,19 @@ impl SseParser {
         let Some(delta) = choice.get("delta") else {
             return;
         };
-        push_text(&mut self.content, DeltaKind::Content, &delta["content"], on_delta);
+        push_text(
+            &mut self.content,
+            DeltaKind::Content,
+            &delta["content"],
+            on_delta,
+        );
         // Two names for the same field, depending on the service; one of them
         // when both come.
         let named = ["reasoning_content", "reasoning"].map(|name| &delta[name]);
-        if let Some(text) = named.into_iter().find(|text| text.as_str().is_some_and(|text| !text.is_empty())) {
+        if let Some(text) = named
+            .into_iter()
+            .find(|text| text.as_str().is_some_and(|text| !text.is_empty()))
+        {
             push_text(&mut self.reasoning, DeltaKind::Reasoning, text, on_delta);
         }
         if let Some(calls) = delta["tool_calls"].as_array() {
@@ -148,8 +156,46 @@ impl SseParser {
         if id.is_empty() {
             return position;
         }
-        let known = self.calls.iter().find(|(_, call)| call.id.as_deref() == Some(id));
-        known.map_or_else(|| self.calls.keys().next_back().map_or(0, |last| last + 1), |(slot, _)| *slot)
+        let known = self
+            .calls
+            .iter()
+            .find(|(_, call)| call.id.as_deref() == Some(id));
+        known.map_or_else(
+            || self.calls.keys().next_back().map_or(0, |last| last + 1),
+            |(slot, _)| *slot,
+        )
+    }
+
+    /// The part being written, and what there is of it.
+    pub(super) fn writing(&self) -> (looping::Part, &str) {
+        if let Some((index, call)) = self.calls.last_key_value() {
+            (looping::Part::Call(*index), &call.args)
+        } else if !self.content.trim().is_empty() {
+            (looping::Part::Answer, &self.content)
+        } else {
+            (looping::Part::Thinking, &self.reasoning)
+        }
+    }
+
+    /// Ends an answer that goes round in circles. Sent back whole, it would start
+    /// the loop again: its start is kept, and none of its calls.
+    pub(super) fn cut_looping(&mut self) {
+        self.ended = true;
+        self.finish_reason = Some(LOOPED.into());
+        let args = self.calls.values().map(|call| call.args.len());
+        let written = args.sum::<usize>() + self.content.len() + self.reasoning.len();
+        // The count comes with the end of the stream, never read: about four
+        // characters a token, rather than an answer that seems free.
+        if self.usage.completion_tokens == 0 {
+            self.usage.completion_tokens = written as u64 / 4;
+            self.usage.total_tokens = self.usage.prompt_tokens + self.usage.completion_tokens;
+        }
+        self.calls.clear();
+        looping::keep_start(&mut self.content);
+        looping::keep_start(&mut self.reasoning);
+        if self.content.is_empty() && self.reasoning.is_empty() {
+            self.reasoning.push('…');
+        }
     }
 
     pub(super) fn finish(self) -> Result<AssistantTurn, LlmError> {

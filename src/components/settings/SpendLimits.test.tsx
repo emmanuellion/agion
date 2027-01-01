@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, test } from "vitest";
 import type { SpendLimit } from "../../lib/types";
+import { choicesOf, choose } from "../../lib/testSelect";
 import { SpendLimits } from "./SpendLimits";
 
 afterEach(cleanup);
@@ -24,13 +25,10 @@ test("an alert and a stop are kept for one kind of work", () => {
 
 test("another measure clears the amounts, and a day has no minutes", () => {
   render(<Harness initial={[{ scope: "goal", unit: "cost", alert: 3, stop: 9 }]} />);
-  fireEvent.change(screen.getByLabelText("Mesure, un objectif"), { target: { value: "minutes" } });
+  choose(screen.getByLabelText("Mesure, un objectif"), "Minutes");
   expect(last).toEqual([{ scope: "goal", unit: "minutes", alert: 0, stop: 0 }]);
   const day = screen.getByLabelText("Mesure, une journée");
-  expect([...day.querySelectorAll("option")].map((item) => item.textContent)).toEqual([
-    "Argent",
-    "Tokens",
-  ]);
+  expect(choicesOf(day)).toEqual(["Argent", "Tokens"]);
 });
 
 test("an alert that would come after the stop is told", () => {

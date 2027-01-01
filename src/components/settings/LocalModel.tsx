@@ -4,12 +4,13 @@ import type { ModelCandidate, ServerConfig } from "../../lib/types";
 import { api } from "../../lib/api";
 import { cn, formatBytes } from "../../lib/format";
 import { told } from "../../lib/i18n";
+import { Select } from "../ui/Select";
 import { Field, LinesField, NumberField, Section, Toggle, type TabProps } from "./fields";
 import { LimitsFields } from "./Limits";
 
 interface Props extends TabProps {
   models: ModelCandidate[];
-  onRefreshModels: () => Promise<void>;
+  onRefreshModels: (everywhere?: boolean) => Promise<void>;
   onOpenServer: () => void;
 }
 
@@ -39,7 +40,7 @@ export function LocalModel({
   const browse = () => pickGguf(setPath);
   const refresh = async () => {
     setRefreshing(true);
-    await onRefreshModels().finally(() => setRefreshing(false));
+    await onRefreshModels(true).finally(() => setRefreshing(false));
   };
 
   return (
@@ -94,16 +95,16 @@ export function LocalModel({
           )}
         </div>
         <p className="hint">
-          {models.length === 0 &&
-            !draft.model_path &&
-            "Aucun .gguf trouvé dans Téléchargements, Bureau, Documents ou le dossier de models d'Agion. "}
+          {models.length === 0 && !draft.model_path && "Aucun .gguf trouvé pour l'instant. "}
           <button
             type="button"
             className="link"
             onClick={() => void refresh()}
             disabled={refreshing}
           >
-            {refreshing ? "Recherche en cours" : "Chercher à nouveau"}
+            {refreshing
+              ? "Recherche en cours"
+              : "Chercher dans Téléchargements, Bureau et Documents"}
           </button>
         </p>
         {expert && (
@@ -157,20 +158,24 @@ export function LocalModel({
           label="Décharger le model quand il ne sert pas"
           hint="Libère la mémoire après ce temps sans message. Le model se recharge au message suivant, ce qui prend quelques secondes."
         >
-          <select
+          <Select
             value={server.idle_unload_minutes}
-            onChange={(event) => setServer({ idle_unload_minutes: Number(event.target.value) })}
-          >
-            {/* A value saved by hand stays selectable. */}
-            {[...new Set([0, 5, 15, 30, 60, server.idle_unload_minutes])]
+            onChange={(idle_unload_minutes) => setServer({ idle_unload_minutes })}
+            // A value saved by hand stays selectable.
+            options={[...new Set([0, 5, 15, 30, 60, server.idle_unload_minutes])]
               .sort((a, b) => a - b)
-              .map((minutes) => (
-                <option key={minutes} value={minutes}>
-                  {minutes === 0 ? "Jamais" : `Après ${minutes} minutes`}
-                </option>
-              ))}
-          </select>
+              .map((minutes) => ({
+                id: minutes,
+                label: minutes === 0 ? "Jamais" : `Après ${minutes} minutes`,
+              }))}
+          />
         </Field>
+        <Toggle
+          checked={server.disk_cache}
+          onChange={(disk_cache) => setServer({ disk_cache })}
+          label="Garder les conversations lues sur le disque"
+          description="Après un redémarrage ou une pause, le model reprend une longue conversation sans tout relire. Prend de la place : quelques centaines de Mo par conversation, 10 Go au plus. Ces fichiers contiennent le texte des conversations. Sans effet avec la lecture d'images ou plusieurs requêtes en parallèle."
+        />
         <button type="button" className="link" onClick={onOpenServer}>
           Voir l'état et le journal du serveur
         </button>
@@ -186,66 +191,58 @@ export function LocalModel({
 
         {expert && (
           <>
-            <div className="grid">
-              <NumberField
-                label="Couches sur le GPU"
-                hint="Réglé à l'import selon le fichier. 0 calcule tout sur le processeur, 99 tout sur le GPU. Certains models quantifiés ne démarrent pas sur le GPU : reviens à 0 si le serveur ne répond plus."
-                value={server.gpu_layers}
-                min={-1}
-                max={999}
-                onChange={(gpu_layers) => setServer({ gpu_layers })}
+            <NumberField
+              label="Couches sur le GPU"
+              hint="Réglé à l'import selon le fichier. 0 calcule tout sur le processeur, 99 tout sur le GPU. Certains models quantifiés ne démarrent pas sur le GPU : reviens à 0 si le serveur ne répond plus."
+              value={server.gpu_layers}
+              min={-1}
+              max={999}
+              onChange={(gpu_layers) => setServer({ gpu_layers })}
+            />
+            <NumberField
+              label="Port"
+              hint="S'il est pris, le port libre suivant est utilisé."
+              value={server.port}
+              min={1024}
+              max={65_535}
+              onChange={(port) => setServer({ port })}
+            />
+            <NumberField
+              label="Threads"
+              hint="0 laisse llama.cpp choisir."
+              value={server.threads}
+              min={0}
+              max={256}
+              onChange={(threads) => setServer({ threads })}
+            />
+            <NumberField
+              label="Requêtes en parallèle"
+              value={server.parallel}
+              min={1}
+              max={16}
+              onChange={(parallel) => setServer({ parallel })}
+            />
+            <Field label="Cache KV" hint="q8_0 réduit la mémoire utilisée, surtout sur processeur.">
+              <Select
+                value={server.kv_cache_type}
+                options={["f16", "q8_0", "q4_0"].map((id) => ({ id, label: id }))}
+                onChange={(kv_cache_type) => setServer({ kv_cache_type })}
               />
-              <NumberField
-                label="Port"
-                hint="S'il est pris, le port libre suivant est utilisé."
-                value={server.port}
-                min={1024}
-                max={65_535}
-                onChange={(port) => setServer({ port })}
-              />
-              <NumberField
-                label="Threads"
-                hint="0 laisse llama.cpp choisir."
-                value={server.threads}
-                min={0}
-                max={256}
-                onChange={(threads) => setServer({ threads })}
-              />
-              <NumberField
-                label="Requêtes en parallèle"
-                value={server.parallel}
-                min={1}
-                max={16}
-                onChange={(parallel) => setServer({ parallel })}
-              />
-              <Field
-                label="Cache KV"
-                hint="q8_0 réduit la mémoire utilisée, surtout sur processeur."
-              >
-                <select
-                  value={server.kv_cache_type}
-                  onChange={(event) => setServer({ kv_cache_type: event.target.value })}
-                >
-                  <option value="f16">f16</option>
-                  <option value="q8_0">q8_0</option>
-                  <option value="q4_0">q4_0</option>
-                </select>
-              </Field>
-              <NumberField
-                label="Délai de démarrage"
-                hint="En secondes, avant d'abandonner le chargement."
-                value={server.startup_timeout_secs}
-                min={10}
-                max={3600}
-                onChange={(startup_timeout_secs) => setServer({ startup_timeout_secs })}
-              />
-              <LinesField
-                label="Arguments supplémentaires"
-                hint="Passés tels quels à llama-server, un par ligne."
-                value={server.extra_args}
-                onChange={(extra_args) => setServer({ extra_args })}
-              />
-            </div>
+            </Field>
+            <NumberField
+              label="Délai de démarrage"
+              hint="En secondes, avant d'abandonner le chargement."
+              value={server.startup_timeout_secs}
+              min={10}
+              max={3600}
+              onChange={(startup_timeout_secs) => setServer({ startup_timeout_secs })}
+            />
+            <LinesField
+              label="Arguments supplémentaires"
+              hint="Passés tels quels à llama-server, un par ligne."
+              value={server.extra_args}
+              onChange={(extra_args) => setServer({ extra_args })}
+            />
             <Toggle
               checked={server.flash_attn}
               onChange={(flash_attn) => setServer({ flash_attn })}

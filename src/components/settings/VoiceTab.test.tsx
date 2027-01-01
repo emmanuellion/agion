@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { api } from "../../lib/api";
 import { testConfig } from "../../lib/testConfig";
 import type { VoiceStatus } from "../../lib/types";
+import { choose } from "../../lib/testSelect";
 import { VoiceTab } from "./VoiceTab";
 
 vi.mock("../../lib/api", () => ({
@@ -35,6 +36,13 @@ test("the engine says it is ready, and where it comes from", async () => {
   expect(screen.getByText(/Installation trouvée : celle de Swarm/)).toBeTruthy();
 });
 
+test("an engine at rest says when it loads, and can be removed", async () => {
+  status.mockResolvedValue({ ...ON_MAC, state: "idle", device: null });
+  render(<VoiceTab draft={testConfig} update={() => {}} expert={false} />);
+  await screen.findByText("large-v3 · installé, se charge quand tu dictes");
+  expect(screen.getByRole("button", { name: "Supprimer le model" })).toBeTruthy();
+});
+
 test("a missing engine says what to install", async () => {
   status.mockResolvedValue({ ...READY, state: "missing", device: null, source: null });
   render(<VoiceTab draft={testConfig} update={() => {}} expert={false} />);
@@ -49,13 +57,13 @@ test("the switch turns dictation off, and the language is kept", async () => {
     draft = change(draft);
   });
   const { rerender } = render(<VoiceTab draft={draft} update={update} expert={false} />);
+  const language = () => screen.getByRole<HTMLButtonElement>("combobox", { name: /Langue/ });
+  choose(language(), "English");
+  expect(draft.ui.voice_language).toBe("en");
+
   fireEvent.click(screen.getByRole("switch", { name: /Dicter à la voix/ }));
   expect(draft.ui.voice).toBe(false);
-
   rerender(<VoiceTab draft={draft} update={update} expert={false} />);
-  const language = () => screen.getByRole<HTMLSelectElement>("combobox", { name: /Langue/ });
-  fireEvent.change(language(), { target: { value: "en" } });
-  expect(draft.ui.voice_language).toBe("en");
   // Off, the language has nothing to say.
   expect(language().disabled).toBe(true);
 });

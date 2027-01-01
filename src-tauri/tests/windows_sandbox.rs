@@ -31,20 +31,31 @@ fn ctx(workspace: &Path, data_dir: &Path, resource_dir: PathBuf) -> ToolContext 
 }
 
 async fn sh(c: &ToolContext, command: &str) -> Value {
-    shell::run(c, &json!({ "command": command })).await.expect("shell sandbox")
+    shell::run(c, &json!({ "command": command }))
+        .await
+        .expect("shell sandbox")
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn runs_in_the_sandbox() {
-    let workspace = tempfile::Builder::new().prefix("agion ws é").tempdir().unwrap();
+    let workspace = tempfile::Builder::new()
+        .prefix("agion ws é")
+        .tempdir()
+        .unwrap();
     let data = tempfile::tempdir().unwrap();
     let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
     let c = ctx(workspace.path(), data.path(), resources.clone());
 
     let out = sh(&c, "echo sandbox-ok & echo \"quoted arg\"").await;
     assert_eq!(out["exit_code"], 0, "{out}");
-    assert!(out["stdout"].as_str().unwrap().contains("sandbox-ok"), "{out}");
-    assert!(out["stdout"].as_str().unwrap().contains("\"quoted arg\""), "{out}");
+    assert!(
+        out["stdout"].as_str().unwrap().contains("sandbox-ok"),
+        "{out}"
+    );
+    assert!(
+        out["stdout"].as_str().unwrap().contains("\"quoted arg\""),
+        "{out}"
+    );
     assert!(out["sandbox"].is_string(), "{out}");
     println!("shell echo: ok ({})", out["sandbox"]);
 
@@ -52,23 +63,38 @@ async fn runs_in_the_sandbox() {
     let out = sh(&c, "for %i in (un) do @echo 100% %i").await;
     assert_eq!(out["stdout"].as_str().unwrap().trim(), "100% un", "{out}");
     if resources.join("python/AGION_PYTHON_READY").exists() {
-        std::fs::write(workspace.path().join("module_du_projet.py"), "print('importé')").unwrap();
+        std::fs::write(
+            workspace.path().join("module_du_projet.py"),
+            "print('importé')",
+        )
+        .unwrap();
         let out = sh(&c, "python -c \"import module_du_projet\"").await;
         assert!(out["stdout"].as_str().unwrap().contains("importé"), "{out}");
-        let out = python::run(&c, &json!({ "code": "import module_du_projet" })).await.unwrap();
+        let out = python::run(&c, &json!({ "code": "import module_du_projet" }))
+            .await
+            .unwrap();
         assert!(out["stdout"].as_str().unwrap().contains("importé"), "{out}");
         println!("project modules: ok");
     }
 
     // The command runs from a batch file: %% there, and no network for ping.
     let slow = "echo avance& for /L %%i in (1,0,2) do @rem";
-    let error = shell::run(&c, &json!({ "command": slow, "timeout_secs": 1 })).await.unwrap_err();
-    assert!(error.contains("interrompue après 1s") && error.contains("avance"), "{error}");
+    let error = shell::run(&c, &json!({ "command": slow, "timeout_secs": 1 }))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("interrompue après 1s") && error.contains("avance"),
+        "{error}"
+    );
     println!("shell timeout: ok");
 
     let out = sh(&c, "cd").await;
     let expected = agion_lib::security::canonicalize(workspace.path()).unwrap();
-    assert_eq!(out["stdout"].as_str().unwrap().trim(), expected.to_string_lossy(), "{out}");
+    assert_eq!(
+        out["stdout"].as_str().unwrap().trim(),
+        expected.to_string_lossy(),
+        "{out}"
+    );
     println!("shell cwd: ok");
 
     let out = sh(&c, "exit /b 3").await;
@@ -77,7 +103,10 @@ async fn runs_in_the_sandbox() {
 
     // Workspace is writable; the user profile and the rest of data_dir are not.
     let out = sh(&c, "echo x> inside.txt").await;
-    assert!(out["success"] == true && workspace.path().join("inside.txt").exists(), "{out}");
+    assert!(
+        out["success"] == true && workspace.path().join("inside.txt").exists(),
+        "{out}"
+    );
     let outside = dirs::home_dir()
         .unwrap()
         .join(format!("agion-sandbox-escape-{}.txt", std::process::id()));
@@ -85,23 +114,44 @@ async fn runs_in_the_sandbox() {
     std::fs::write(&config, "{}").unwrap();
     let out = sh(
         &c,
-        &format!("echo x> \"{}\" & echo x> \"{}\"", outside.display(), config.display()),
+        &format!(
+            "echo x> \"{}\" & echo x> \"{}\"",
+            outside.display(),
+            config.display()
+        ),
     )
     .await;
     let escaped = outside.exists();
     let _ = std::fs::remove_file(&outside);
     assert!(!escaped, "write in the user profile was allowed: {out}");
-    assert_eq!(std::fs::read_to_string(&config).unwrap(), "{}", "data_dir write was allowed: {out}");
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        "{}",
+        "data_dir write was allowed: {out}"
+    );
     println!("outside writes: denied");
 
     // What another workspace was granted stays closed here.
     let other = tempfile::tempdir().unwrap();
     std::fs::write(other.path().join("note.txt"), "PRIVE").unwrap();
     let there = ctx(other.path(), data.path(), resources.clone());
-    assert!(sh(&there, "type note.txt").await["stdout"].as_str().unwrap().contains("PRIVE"));
-    let out = sh(&c, &format!("type \"{0}\" & echo x> \"{0}\"", other.path().join("note.txt").display())).await;
+    assert!(sh(&there, "type note.txt").await["stdout"]
+        .as_str()
+        .unwrap()
+        .contains("PRIVE"));
+    let out = sh(
+        &c,
+        &format!(
+            "type \"{0}\" & echo x> \"{0}\"",
+            other.path().join("note.txt").display()
+        ),
+    )
+    .await;
     assert!(!out.to_string().contains("PRIVE"), "{out}");
-    assert_eq!(std::fs::read_to_string(other.path().join("note.txt")).unwrap(), "PRIVE");
+    assert_eq!(
+        std::fs::read_to_string(other.path().join("note.txt")).unwrap(),
+        "PRIVE"
+    );
     println!("other workspace: closed");
 
     // Bundled Python (staged by scripts/stage-python.mjs) inside the sandbox.
@@ -117,7 +167,11 @@ async fn runs_in_the_sandbox() {
         .await
         .expect("python sandbox");
         assert_eq!(out["exit_code"], 0, "{out}");
-        assert_eq!(out["stdout"].as_str().unwrap().trim(), "python-ok é", "{out}");
+        assert_eq!(
+            out["stdout"].as_str().unwrap().trim(),
+            "python-ok é",
+            "{out}"
+        );
         assert!(workspace.path().join("t.docx").exists());
         println!("bundled python: ok ({})", out["environment"]);
 
@@ -130,9 +184,17 @@ async fn runs_in_the_sandbox() {
             .unwrap();
         assert!(made.success());
         let in_venv = ctx(workspace.path(), data.path(), data.path().to_path_buf());
-        let out = python::run(&in_venv, &json!({ "code": "import sys; print(sys.prefix)" })).await.expect("venv sandbox");
+        let out = python::run(
+            &in_venv,
+            &json!({ "code": "import sys; print(sys.prefix)" }),
+        )
+        .await
+        .expect("venv sandbox");
         assert_eq!(out["environment"], "venv", "{out}");
-        assert!(out["stdout"].as_str().unwrap().contains("python-env"), "{out}");
+        assert!(
+            out["stdout"].as_str().unwrap().contains("python-env"),
+            "{out}"
+        );
         println!("python environment: ok");
 
         // No internetClient capability: outbound connections must fail.
@@ -144,15 +206,32 @@ async fn runs_in_the_sandbox() {
         )
         .await
         .expect("python sandbox");
-        assert!(out["stdout"].as_str().unwrap().starts_with("net-blocked"), "{out}");
+        assert!(
+            out["stdout"].as_str().unwrap().starts_with("net-blocked"),
+            "{out}"
+        );
         println!("network: blocked");
 
         // Can a server inside the AppContainer be reached from outside?
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        std::fs::write(workspace.path().join("index.html"), "<h1>depuis le bac</h1>").unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        std::fs::write(
+            workspace.path().join("index.html"),
+            "<h1>depuis le bac</h1>",
+        )
+        .unwrap();
         let mut child = agion_lib::sandbox::spawn_windows(
             &resources.join("python").join("python.exe"),
-            &["-m".into(), "http.server".into(), port.to_string(), "--bind".into(), "127.0.0.1".into()],
+            &[
+                "-m".into(),
+                "http.server".into(),
+                port.to_string(),
+                "--bind".into(),
+                "127.0.0.1".into(),
+            ],
             workspace.path(),
             workspace.path(),
             data.path(),
@@ -175,7 +254,11 @@ async fn runs_in_the_sandbox() {
         // web::check_target relies on this: say so if Windows ever opens it.
         println!(
             "sandboxed server: {}",
-            if reached.is_ok() { "REACHABLE (update check_target)" } else { "isolated from loopback" }
+            if reached.is_ok() {
+                "REACHABLE (update check_target)"
+            } else {
+                "isolated from loopback"
+            }
         );
     } else {
         println!("bundled python: skipped (run node scripts/stage-python.mjs)");

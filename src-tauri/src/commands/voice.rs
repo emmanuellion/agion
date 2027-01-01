@@ -3,13 +3,13 @@ use tauri::State;
 use crate::state::AppState;
 use crate::voice::{self, VoiceResult, VoiceStatus};
 
-/// State of the dictation engine: off, missing, downloading, loading, ready or failed.
+/// State of the dictation engine: off, missing, downloading, idle, loading, ready or failed.
 #[tauri::command]
 pub async fn voice_status() -> VoiceStatus {
     voice::status()
 }
 
-/// Loads the model now, without waiting for a first dictation.
+/// Loads the model, while the user starts to speak.
 #[tauri::command]
 pub async fn voice_start(state: State<'_, AppState>) -> Result<VoiceStatus, String> {
     let dir = state.paths.data_dir.clone();
@@ -18,7 +18,7 @@ pub async fn voice_start(state: State<'_, AppState>) -> Result<VoiceStatus, Stri
         .map_err(|e| format!("démarrage du moteur Whisper interrompu : {e}"))
 }
 
-/// Downloads the model of the dictation then loads it, in the background:
+/// Downloads the model of the dictation, in the background:
 /// `voice_status` tells how far it is.
 #[tauri::command]
 pub async fn voice_install(state: State<'_, AppState>) -> Result<(), String> {

@@ -75,7 +75,11 @@ fn finds_a_free_port() {
 async fn a_dead_server_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = ServerManager::new(AppPaths::from_data_dir(dir.path().to_path_buf()));
-    let (program, args) = if cfg!(windows) { ("cmd", ["/C", "exit 3"]) } else { ("sh", ["-c", "exit 3"]) };
+    let (program, args) = if cfg!(windows) {
+        ("cmd", ["/C", "exit 3"])
+    } else {
+        ("sh", ["-c", "exit 3"])
+    };
     let mut child = Command::new(program).args(args).spawn().unwrap();
     child.wait().await.unwrap();
     server.child = Some(child);
@@ -83,5 +87,8 @@ async fn a_dead_server_is_reported() {
 
     let status = server.status();
     assert_eq!(status.state, "error");
-    assert!(status.error.unwrap().starts_with("llama-server s'est arrêté"));
+    assert!(status
+        .error
+        .unwrap()
+        .starts_with("llama-server s'est arrêté"));
 }

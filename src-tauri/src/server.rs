@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Emitter, Manager};
+use crate::AppHandle;
+use tauri::{Emitter, Manager};
 use tokio::process::{Child, Command};
 
 use crate::config::{self, ServerConfig};
@@ -24,6 +25,10 @@ pub struct ServerManager {
     api_key: Option<String>,
     /// Last time the model was started or answering.
     last_used: Instant,
+    /// Names the states this server may read back; None when it keeps none.
+    stamp: Option<String>,
+    /// The conversation it has in memory, when it keeps them.
+    pub(crate) held: Option<crate::kv::Held>,
 }
 
 /// True when a running server stayed unused long enough to give its memory
@@ -51,6 +56,8 @@ impl ServerManager {
             generation: 0,
             api_key: None,
             last_used: Instant::now(),
+            stamp: None,
+            held: None,
         }
     }
 
@@ -81,6 +88,18 @@ impl ServerManager {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Where the running server keeps what it has read, when it does.
+    pub(crate) fn slot(&self, http: &reqwest::Client) -> Option<crate::kv::Slot> {
+        (self.status.state == "running").then_some(())?;
+        Some(crate::kv::Slot {
+            http: http.clone(),
+            port: self.status.port,
+            key: self.api_key.clone(),
+            dir: crate::kv::dir(&self.paths.data_dir),
+            stamp: self.stamp.clone()?,
+        })
     }
 
     pub fn api_key(&self) -> Option<String> {
@@ -122,8 +141,21 @@ impl ServerManager {
 
         let token = format!("agion-{}", uuid::Uuid::new_v4().simple());
         let api_key = uuid::Uuid::new_v4().to_string();
+        let mut slots: Vec<std::ffi::OsString> = Vec::new();
+        let mut stamp = None;
+        if crate::kv::wanted(cfg) {
+            // Without its folder the model works all the same.
+            match crate::kv::prepare(&self.paths.data_dir) {
+                Ok(dir) => {
+                    slots = vec!["--slot-save-path".into(), dir.into()];
+                    stamp = Some(crate::kv::stamp(cfg, &model, &binary));
+                }
+                Err(error) => crate::note!("cache du modèle local indisponible : {error}"),
+            }
+        }
         let mut cmd = Command::new(&binary);
         cmd.args(build_args(cfg, &model, port, &token, &api_key))
+            .args(slots)
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_err))
@@ -143,6 +175,7 @@ impl ServerManager {
         self.generation += 1;
         self.child = Some(child);
         self.api_key = Some(api_key);
+        self.stamp = stamp;
 
         self.status = ServerStatus {
             state: "starting".into(),
@@ -179,6 +212,8 @@ impl ServerManager {
         self.status.error = None;
         self.status.unloaded = false;
         self.api_key = None;
+        self.stamp = None;
+        self.held = None;
         let _ = std::fs::remove_file(self.paths.data_dir.join(PID_FILE));
     }
 
@@ -467,18 +502,26 @@ pub async fn idle_watch(app: AppHandle, state: AppState) {
             (
                 cfg.server.idle_unload_minutes,
                 // A sub-agent may be on it while the conversation uses an API.
-                cfg.model.provider == crate::config::ModelProvider::Local || cfg.agent.subagents_enabled,
+                cfg.model.provider == crate::config::ModelProvider::Local
+                    || cfg.agent.subagents_enabled,
             )
         };
         // A run in progress on the local model keeps it loaded.
         let busy = local && !state.running.lock().await.is_empty();
-        let unloaded = {
-            let mut server = state.server.lock().await;
+        let due = |server: &mut ServerManager| {
             if busy {
                 server.touch();
             }
             let status = server.status();
-            if should_unload(minutes, server.idle_for(), &status.state, busy) {
+            should_unload(minutes, server.idle_for(), &status.state, busy)
+        };
+        if due(&mut *state.server.lock().await) {
+            crate::kv::leave(&state).await;
+        }
+        let unloaded = {
+            let mut server = state.server.lock().await;
+            // Asked again: a message may have come while it was written down.
+            if due(&mut server) {
                 server.unload();
                 Some(server.status())
             } else {
@@ -497,7 +540,10 @@ pub(crate) const SEARCH_PID_FILE: &str = "search.json";
 
 /// Writes down a llama-server for `cleanup_stale_server`, which knows it by its token.
 pub(crate) fn note_process(data_dir: &Path, file: &str, pid: Option<u32>, token: &str) {
-    let _ = std::fs::write(data_dir.join(file), json!({ "pid": pid, "token": token }).to_string());
+    let _ = std::fs::write(
+        data_dir.join(file),
+        json!({ "pid": pid, "token": token }).to_string(),
+    );
 }
 
 /// Kills the llama-servers left behind by a crashed/force-quit previous run.
@@ -523,7 +569,7 @@ fn cleanup_stale(pid_file: PathBuf) {
     if pid > 0 && !token.is_empty() {
         if let Some(command) = process_command_line(pid) {
             if command.contains("llama-server") && command.contains(&token) {
-                eprintln!("agion: arrêt d'un serveur llama orphelin (pid {pid})");
+                crate::note!("arrêt d'un serveur llama orphelin (pid {pid})");
                 terminate_pid(pid);
             }
         }

@@ -1,12 +1,46 @@
 /* ----- Side panel */
 
+/* PanelEdge.tsx sets the widths once the user drags an edge. */
 .panel {
+  position: relative;
   display: flex;
   flex: none;
   flex-direction: column;
-  width: 300px;
+  width: var(--width-narrow, 300px);
+  min-width: 220px;
+  max-width: max(300px, 50vw);
   border-left: 1px solid var(--line);
   animation: panel-in var(--dur-slow) var(--ease-out);
+}
+
+/* Over the border on the left of its parent: drag it to change the width. */
+.panel__edge {
+  position: absolute;
+  inset: 0 auto 0 -1px;
+  z-index: 5;
+  width: 1px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+/* Wide enough to grab, mostly past the scroll bar on its left. */
+.panel__edge::before {
+  position: absolute;
+  inset: 0 -7px 0 -2px;
+  content: "";
+}
+
+.panel__edge:hover,
+.panel__edge:active,
+.panel__edge:focus-visible {
+  outline: none;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+/* The page shown would take the pointer. */
+.panel__edge:active ~ .live__frame {
+  pointer-events: none;
 }
 
 @keyframes panel-in {
@@ -40,7 +74,10 @@
 }
 
 .is-wide .files__tree {
-  flex: 0 0 clamp(170px, 30%, 260px);
+  position: relative;
+  flex: 0 0 var(--width-tree, clamp(170px, 30%, 260px));
+  min-width: 140px;
+  max-width: 60%;
   border-left: 1px solid var(--line);
 }
 
@@ -62,9 +99,10 @@
 
 /* A page or a file needs its width, once the conversation has enough to be read. */
 .panel:is(.is-page, .is-wide) {
-  flex: 0 1 min(960px, 50vw);
-  width: min(960px, 50vw);
+  flex: 0 1 var(--width-wide, min(960px, 50vw));
+  width: var(--width-wide, min(960px, 50vw));
   min-width: 320px;
+  max-width: 90vw;
 }
 
 .app:has(> :is(.is-page, .is-wide)) .panes {
@@ -90,6 +128,11 @@
 }
 
 /* A page without a background of its own expects a white one. */
+.panel__note.is-tunnel {
+  flex: none;
+  user-select: text;
+}
+
 .live__frame {
   flex: 1;
   width: 100%;
@@ -111,6 +154,57 @@
   max-width: 100%;
   margin: 0 auto;
   border-radius: var(--radius);
+}
+
+.pdf {
+  display: block;
+  width: 100%;
+  height: 75vh;
+  border: 0;
+  border-radius: var(--radius);
+}
+
+/* ----- A joined file, in large */
+
+.dialog.look {
+  display: flex;
+  flex-direction: column;
+  width: fit-content;
+  min-width: min(420px, 100%);
+  max-width: min(1100px, 100%);
+  overflow: hidden;
+}
+
+.dialog.look:has(.pdf, .look__text, .markdown) {
+  width: 100%;
+  max-width: 860px;
+}
+
+.look__body {
+  min-height: 0;
+  padding: var(--s4);
+  overflow: auto;
+}
+
+/* The whole picture at once, whatever its shape. */
+.look__media {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100vh - 160px);
+  margin: 0 auto;
+  border-radius: var(--radius);
+}
+
+.look__body audio {
+  display: block;
+  width: 100%;
+}
+
+.look__text {
+  margin: 0;
+  font: var(--text-xs) / 1.6 var(--mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .preview:has(> .code) {

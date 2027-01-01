@@ -42,12 +42,22 @@ pub struct Call<'a> {
 impl CallLog {
     /// `session` is the conversation of the user, for a sub-agent too.
     pub fn new(cfg: &Config, data_dir: &Path, session: &str, origin: &'static str) -> Self {
-        let profile = cfg.model.active().filter(|_| cfg.model.provider == ModelProvider::Api);
+        let profile = cfg
+            .model
+            .active()
+            .filter(|_| cfg.model.provider == ModelProvider::Api);
         let (provider, model) = match profile {
             Some(profile) => (profile.name.clone(), profile.model.clone()),
             None => {
-                let file = cfg.model_path.as_deref().and_then(|path| Path::new(path).file_stem());
-                ("local".into(), file.map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
+                let file = cfg
+                    .model_path
+                    .as_deref()
+                    .and_then(|path| Path::new(path).file_stem());
+                (
+                    "local".into(),
+                    file.map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                )
             }
         };
         Self {
@@ -95,6 +105,10 @@ impl CallLog {
         let dir = self.data_dir.join("calls");
         std::fs::create_dir_all(&dir)?;
         let month = jiff::Zoned::now().strftime("%Y-%m.jsonl").to_string();
-        std::fs::OpenOptions::new().create(true).append(true).open(dir.join(month))?.write_all(line.as_bytes())
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(month))?
+            .write_all(line.as_bytes())
     }
 }

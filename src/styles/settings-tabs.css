@@ -1,30 +1,21 @@
 /* ----- Tools, skills, audit */
 
-.tool-group {
-  display: grid;
-  gap: var(--s4);
-}
-
 .mcp-form {
   display: grid;
   gap: var(--s3);
   margin-top: var(--s2);
 }
 
-.tool-group + .tool-group {
-  margin-top: var(--s2);
-}
-
 /* Hundreds of models can be listed: they scroll in their own frame. */
 .provider-models,
-.subagent-models {
+.folds {
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--radius-l);
 }
 
 .provider-models__list,
-.subagent-models__list {
+.folds__list {
   max-height: 400px;
   overflow-y: auto;
 }
@@ -101,11 +92,11 @@
 }
 
 /* One line per connection, its models under it once opened. */
-.subagent-models details + details {
+.folds details + details {
   border-top: 1px solid var(--line);
 }
 
-.subagent-models summary {
+.folds summary {
   display: flex;
   align-items: center;
   gap: var(--s3);
@@ -116,29 +107,29 @@
   transition: background var(--dur-fast);
 }
 
-.subagent-models summary::-webkit-details-marker {
+.folds summary::-webkit-details-marker {
   display: none;
 }
 
-.subagent-models summary:hover {
+.folds summary:hover {
   background: var(--surface);
 }
 
-.subagent-models summary:focus-visible {
+.folds summary:focus-visible {
   outline-offset: -2px;
 }
 
-.subagent-models summary svg {
+.folds summary svg {
   flex: none;
   color: var(--text-3);
   transition: transform var(--dur-fast) var(--ease-out);
 }
 
-.subagent-models details[open] summary svg {
+.folds details[open] summary svg {
   transform: rotate(90deg);
 }
 
-.subagent-models__name {
+.folds__name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -147,30 +138,60 @@
   white-space: nowrap;
 }
 
-.subagent-models__count {
+.folds__count {
   flex: none;
   color: var(--text-2);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
 }
 
-.subagent-models .allow-all {
+.folds .allow-all {
   border-top: 1px solid var(--line);
 }
 
-.subagent-models__list .toggle {
+.folds__list .toggle {
   padding: var(--s3) var(--s4);
   border-top: 1px solid var(--line);
 }
 
-.allow-all + .subagent-models__list .toggle:first-child {
+.allow-all + .folds__list .toggle:first-child {
   border-top: 0;
 }
 
-.tool-group h4 {
+.folds__list .allow-rule {
+  padding: var(--s2) var(--s4);
+  border-top: 1px solid var(--line);
+}
+
+.allow-all + .folds__list .allow-rule:first-child {
+  border-top: 0;
+}
+
+/* A whole section behind its title, for what is needed once in a while. */
+.section--fold > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  cursor: pointer;
+  list-style: none;
+}
+
+.section--fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.section--fold > summary > h3 {
+  flex: 1;
+}
+
+.section--fold > summary > svg {
+  flex: none;
   color: var(--text-2);
-  font-size: var(--text-xs);
-  font-weight: 500;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.section--fold[open] > summary > svg {
+  transform: rotate(90deg);
 }
 
 .skill {
@@ -294,23 +315,21 @@
 @media (max-width: 760px) {
   .settings {
     grid-template-columns: 1fr;
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
   }
 
   .settings__nav {
     flex-flow: row wrap;
     align-items: center;
-    padding: var(--s2) var(--s7) var(--s2) var(--s2);
-  }
-
-  .settings__nav h2,
-  .settings__group-title {
-    display: none;
+    padding: var(--s2);
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
   }
 
   .settings__group,
   .settings__group + .settings__group {
-    flex-direction: row;
+    flex-flow: row wrap;
+    flex-shrink: 1;
     margin: 0;
     padding: 0;
     border: 0;
@@ -324,10 +343,6 @@
 
   .settings__content {
     padding: var(--s4);
-  }
-
-  .grid {
-    grid-template-columns: 1fr;
   }
 }
 
@@ -408,6 +423,51 @@
   }
 }
 
+/* ----- Storage: what takes room, how much, a way to give it back */
+
+.storage-total strong {
+  font-size: var(--text-l);
+  font-weight: 600;
+}
+
+.storage-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The sizes line up, with or without a button after them. */
+.storage-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 88px;
+  gap: var(--s4);
+  align-items: center;
+  padding: var(--s3) 0;
+  border-top: 1px solid var(--line);
+}
+
+.storage-list__what {
+  display: grid;
+  gap: 2px;
+}
+
+.storage-list__what strong {
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+
+.storage-list__size {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.storage-journal {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
 /* ----- Scheduled tasks: one block per task, its request then its times */
 
 .tasks {
@@ -481,17 +541,13 @@
   flex: 0 1 9rem;
 }
 
-.task__options,
-.task__options label {
+.task__options {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--s2) var(--s3);
-}
-
-.task__options select {
-  width: auto;
-  max-width: 100%;
+  gap: var(--s1);
+  /* The text of the first menu lines up with the fields above. */
+  margin-left: calc(-1 * var(--s2));
 }
 
 .task__alone {
@@ -545,8 +601,7 @@
   display: block;
 }
 
-.spend__row input,
-.spend__row select {
+.spend__row :is(input, .select) {
   width: 100%;
 }
 
@@ -603,7 +658,7 @@
 }
 
 /* The amount takes the room: the currency is three letters, the buttons keep their text. */
-.statement > select {
+.statement > .select {
   flex: none;
   width: 84px;
 }
@@ -826,4 +881,172 @@
 .meaning-progress {
   width: 100%;
   accent-color: var(--accent);
+}
+
+/* ----- Usage report: a few figures, a column per day, then the tables */
+
+.report-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+  gap: var(--s4);
+  margin: 0;
+}
+
+.report-tiles dt {
+  color: var(--text-2);
+  font-size: var(--text-s);
+}
+
+.report-tiles dd {
+  margin: 2px 0 0;
+  font-size: var(--text-l);
+  font-weight: 600;
+}
+
+.report-verdict {
+  font-weight: 500;
+}
+
+.report-chart {
+  --fresh: var(--blue);
+  --cached: color-mix(in srgb, var(--blue) 50%, var(--bg));
+
+  margin: 0;
+}
+
+.report-chart figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s4);
+  margin-bottom: var(--s5);
+  color: var(--text-2);
+  font-size: var(--text-s);
+}
+
+.report-chart figcaption span::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 3px;
+  background: var(--fresh);
+}
+
+.report-chart figcaption .is-cached::before {
+  background: var(--cached);
+}
+
+.report-chart__plot {
+  position: relative;
+  height: 180px;
+  margin-right: 56px;
+  border-radius: 4px;
+}
+
+.report-chart__line {
+  position: absolute;
+  right: -56px;
+  left: 0;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  text-align: right;
+  /* The line itself stands at the height it tells, its figure under it. */
+  transform: translateY(100%);
+}
+
+.report-chart__days {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+/* The whole band answers to the pointer, the column in it stays thin. */
+.report-chart__days > div {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  padding: 0 1px;
+}
+
+.report-chart__days > .is-picked {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+.report-chart__days i {
+  flex: none;
+  width: 100%;
+  max-width: 24px;
+  min-height: 1px;
+}
+
+.report-chart__days i:first-child {
+  border-radius: 4px 4px 0 0;
+}
+
+.report-chart__days .is-fresh {
+  background: var(--fresh);
+}
+
+.report-chart__days .is-cached {
+  background: var(--cached);
+}
+
+.report-chart__tip {
+  position: absolute;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  gap: 2px;
+  margin: 0 var(--s2);
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow);
+  color: var(--text-2);
+  font-size: var(--text-s);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.report-chart__tip strong {
+  color: var(--text);
+}
+
+.report-chart__axis {
+  display: flex;
+  justify-content: space-between;
+  margin: var(--s2) 56px 0 0;
+  color: var(--text-3);
+  font-size: var(--text-xs);
+}
+
+.report-table {
+  overflow-x: auto;
+}
+
+.report-table .usage {
+  width: 100%;
+}
+
+.report-table .usage tbody th {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.report-table .usage th span {
+  display: block;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  font-weight: 400;
 }

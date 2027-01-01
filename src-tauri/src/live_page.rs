@@ -50,7 +50,10 @@ const RELOAD: &str = "<script>addEventListener('message',e=>{if(e.source===paren
 
 fn type_of(path: &Path) -> Option<&'static str> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    TYPES.iter().find(|(known, _)| *known == extension).map(|(_, mime)| *mime)
+    TYPES
+        .iter()
+        .find(|(known, _)| *known == extension)
+        .map(|(_, mime)| *mime)
 }
 
 /// Address of a page, its server started if needed. One from elsewhere is served
@@ -60,17 +63,35 @@ pub async fn address(workspace: &Path, page: &str, allow_outside: bool) -> Resul
     if !file.is_file() || !type_of(&file).is_some_and(|mime| mime.starts_with("text/html")) {
         return Err("cette page n'existe plus".into());
     }
-    let mut root = crate::security::canonicalize(workspace).map_err(|e| format!("dossier introuvable : {e}"))?;
+    let mut root = crate::security::canonicalize(workspace)
+        .map_err(|e| format!("dossier introuvable : {e}"))?;
     if !file.starts_with(&root) {
         root = file.parent().ok_or("dossier introuvable")?.to_path_buf();
     }
-    let inside = file.strip_prefix(&root).map_err(|_| "dossier introuvable")?;
+    let inside = file
+        .strip_prefix(&root)
+        .map_err(|_| "dossier introuvable")?;
     let port = server(&root).await?;
     let mut url = Url::parse(&format!("http://127.0.0.1:{port}/")).map_err(|e| e.to_string())?;
     url.path_segments_mut()
         .map_err(|_| "adresse invalide")?
-        .extend(inside.components().map(|part| part.as_os_str().to_string_lossy()));
+        .extend(
+            inside
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy()),
+        );
     Ok(url.to_string())
+}
+
+/// On a server the user forwards a port by hand: the first ones are always the same.
+async fn listener() -> std::io::Result<TcpListener> {
+    #[cfg(not(feature = "desktop"))]
+    for port in 18792..18800 {
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)).await {
+            return Ok(listener);
+        }
+    }
+    TcpListener::bind("127.0.0.1:0").await
 }
 
 async fn server(root: &Path) -> Result<u16, String> {
@@ -80,7 +101,7 @@ async fn server(root: &Path) -> Result<u16, String> {
         return Ok(*port);
     }
     let failed = |e: std::io::Error| format!("l'aperçu n'a pas pu démarrer : {e}");
-    let listener = TcpListener::bind("127.0.0.1:0").await.map_err(failed)?;
+    let listener = listener().await.map_err(failed)?;
     let port = listener.local_addr().map_err(failed)?.port();
     let folder = root.to_path_buf();
     tokio::spawn(async move {
@@ -92,7 +113,9 @@ async fn server(root: &Path) -> Result<u16, String> {
             };
             let folder = folder.clone();
             tokio::spawn(async move {
-                let _ = tokio::time::timeout(Duration::from_secs(30), answer(socket, &folder, port)).await;
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(30), answer(socket, &folder, port))
+                        .await;
             });
         }
     });
@@ -117,8 +140,15 @@ async fn answer(mut socket: TcpStream, root: &Path, port: u16) -> std::io::Resul
             key.eq_ignore_ascii_case(name).then(|| value.trim())
         })
     };
-    let mut first = request.lines().next().unwrap_or_default().split_whitespace();
-    let (method, target) = (first.next().unwrap_or_default(), first.next().unwrap_or("/"));
+    let mut first = request
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .split_whitespace();
+    let (method, target) = (
+        first.next().unwrap_or_default(),
+        first.next().unwrap_or("/"),
+    );
 
     // Another name for this address is a website of the web trying to read the workspace.
     let (status, mime, body) = if header("host") != Some(&format!("127.0.0.1:{port}")) {
@@ -168,13 +198,21 @@ fn find(root: &Path, target: &str, referer: Option<&str>) -> Option<(PathBuf, &'
     let guard = PathGuard::new(root, false);
     folders.iter().find_map(|folder| {
         // The address decodes the %20, the guard follows the links and refuses what leaves the folder.
-        let file = base.join(&format!("./{folder}{path}")).ok()?.to_file_path().ok()?;
+        let file = base
+            .join(&format!("./{folder}{path}"))
+            .ok()?
+            .to_file_path()
+            .ok()?;
         let mut file = guard.resolve(file.to_str()?).ok()?.path;
         if file.is_dir() {
             file.push("index.html");
         }
-        let inside = file.strip_prefix(crate::security::canonicalize(root).ok()?).ok()?;
-        let hidden = inside.components().any(|part| part.as_os_str().to_string_lossy().starts_with('.'));
+        let inside = file
+            .strip_prefix(crate::security::canonicalize(root).ok()?)
+            .ok()?;
+        let hidden = inside
+            .components()
+            .any(|part| part.as_os_str().to_string_lossy().starts_with('.'));
         let mime = type_of(&file)?;
         (!hidden && file.is_file()).then_some((file, mime))
     })
@@ -214,19 +252,49 @@ mod tests {
         let port = url.port().unwrap();
         let host = format!("127.0.0.1:{port}");
         let page = get(port, &host, url.path(), "").await;
-        assert!(page.starts_with("HTTP/1.1 200") && page.contains("Bonjour") && page.contains("agion-reload"));
-        assert!(get(port, &host, "/mon%20site/", "").await.contains("Bonjour"));
+        assert!(
+            page.starts_with("HTTP/1.1 200")
+                && page.contains("Bonjour")
+                && page.contains("agion-reload")
+        );
+        assert!(get(port, &host, "/mon%20site/", "")
+            .await
+            .contains("Bonjour"));
         // From the root of the site, which is not the one of the workspace.
-        assert!(get(port, &host, "/css/a.css?v=2", url.as_str()).await.ends_with("h1{}"));
-        assert!(get(port, &host, "/css/a.css", "").await.starts_with("HTTP/1.1 404"));
+        assert!(get(port, &host, "/css/a.css?v=2", url.as_str())
+            .await
+            .ends_with("h1{}"));
+        assert!(get(port, &host, "/css/a.css", "")
+            .await
+            .starts_with("HTTP/1.1 404"));
 
-        for refused in ["/mon%20site/.env", "/mon%20site/cle.pem", "/.git.json", "/../dehors.html", "/..%2fdehors.html", "/..%5cdehors.html"] {
-            assert!(get(port, &host, refused, "").await.starts_with("HTTP/1.1 404"), "{refused}");
+        for refused in [
+            "/mon%20site/.env",
+            "/mon%20site/cle.pem",
+            "/.git.json",
+            "/../dehors.html",
+            "/..%2fdehors.html",
+            "/..%5cdehors.html",
+        ] {
+            assert!(
+                get(port, &host, refused, "")
+                    .await
+                    .starts_with("HTTP/1.1 404"),
+                "{refused}"
+            );
         }
-        assert!(get(port, "site.example", url.path(), "").await.starts_with("HTTP/1.1 403"));
+        assert!(get(port, "site.example", url.path(), "")
+            .await
+            .starts_with("HTTP/1.1 403"));
         assert!(address(&work, "../dehors.html", false).await.is_err());
-        assert!(address(&work, "../dehors.html", true).await.unwrap().ends_with("/dehors.html"));
+        assert!(address(&work, "../dehors.html", true)
+            .await
+            .unwrap()
+            .ends_with("/dehors.html"));
         // The same folder keeps its address.
-        assert_eq!(address(&work, "mon site/index.html", false).await.unwrap(), url.to_string());
+        assert_eq!(
+            address(&work, "mon site/index.html", false).await.unwrap(),
+            url.to_string()
+        );
     }
 }

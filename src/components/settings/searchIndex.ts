@@ -1,3 +1,6 @@
+import { MAC } from "../../lib/format";
+import { plain } from "../../lib/format";
+import { REMOTE } from "../../lib/host";
 import type { SettingsTab } from "../../lib/types";
 
 /** One setting the search can lead to. */
@@ -13,6 +16,8 @@ export interface SettingEntry {
   connection?: "local" | "api";
   /** Label shown instead when that connection does not exist. */
   anchor?: string;
+  /** Of the app on a computer only: not there for an Agion on a server. */
+  here?: boolean;
 }
 
 const LOCAL = { tab: "models", connection: "local", anchor: "Connexions" } as const;
@@ -51,22 +56,32 @@ export const SETTINGS: SettingEntry[] = [
   {
     tab: "general",
     label: "Lancer Agion à l'ouverture de session",
+    here: true,
     keywords: "démarrage automatique login tâches planifiées",
   },
   {
     tab: "general",
     label: "Garder Agion actif quand je ferme la fenêtre",
+    here: true,
     keywords: "arrière-plan fond quitter fermer tâches planifiées",
   },
   {
     tab: "general",
     label: "Suivre l'agent depuis mon téléphone",
+    here: true,
     expert: true,
     keywords: "mobile smartphone distance qr code réseau wifi",
   },
   {
     tab: "general",
+    label: "Afficher Agion sur mon profil Discord",
+    here: true,
+    keywords: "activité statut rich presence jeu visible confidentialité",
+  },
+  {
+    tab: "general",
     label: "Télécharger les nouvelles versions",
+    here: true,
     keywords: "mise à jour automatique update version github",
   },
   {
@@ -75,7 +90,7 @@ export const SETTINGS: SettingEntry[] = [
     keywords: "conversations sémantique embeddings mots synonymes retrouver historique",
   },
   {
-    tab: "general",
+    tab: "storage",
     label: "Emplacements",
     expert: true,
     keywords: "données journaux logs fichiers conversations sauvegarde",
@@ -114,6 +129,11 @@ export const SETTINGS: SettingEntry[] = [
     label: "Décharger le model quand il ne sert pas",
     keywords: "modèle mémoire ram inactivité libérer",
   },
+  {
+    ...LOCAL,
+    label: "Garder les conversations lues sur le disque",
+    keywords: "cache kv reprendre relire vitesse redémarrage",
+  },
   { ...LOCAL_EXPERT, label: "Lecture d'images (facultatif)", keywords: "vision mmproj photo" },
   {
     ...LOCAL_EXPERT,
@@ -147,36 +167,36 @@ export const SETTINGS: SettingEntry[] = [
     keywords: "réflexion raisonnement effort penser avant de répondre",
   },
   {
-    tab: "agent",
+    tab: "limits",
     label: "Passer à un model de secours",
     keywords: "modèle remplacement fallback limite usage quota abonnement épuisé crédit",
   },
   {
-    tab: "agent",
+    tab: "limits",
     label: "Étapes par message",
     expert: false,
     keywords: "limite maximum tours interrompu arrêt",
   },
   {
-    tab: "agent",
+    tab: "limits",
     label: "Alertes et arrêts",
     keywords:
       "limite dépense coût argent budget prix tokens minutes subagent boucle objectif goal tâche journée plafond",
   },
   { tab: "agent", label: "Longueur d'une réponse", expert: true, keywords: "tokens maximum" },
   {
-    tab: "agent",
+    tab: "limits",
     label: "Auto-compact",
     keywords:
       "taille d'une conversation contexte tokens résumé compacter usage abonnement crédit cache",
   },
   {
-    tab: "agent",
+    tab: "limits",
     label: "Compacter sans résumé",
     keywords: "compact relevé conversation contexte local rapide tokens",
   },
   {
-    tab: "agent",
+    tab: "limits",
     label: "Taille d'un tool result",
     expert: true,
     keywords: "résultat d'outil caractères",
@@ -217,12 +237,12 @@ export const SETTINGS: SettingEntry[] = [
     keywords: "extensions compétences serveurs mcp github ajouter paquet",
   },
   {
-    tab: "plugins",
+    tab: "appearance",
     label: "Compteur de tokens",
     keywords: "entrée sortie cache coût consommation intégré",
   },
   {
-    tab: "plugins",
+    tab: "appearance",
     label: "Minuteur du cache",
     keywords: "expire expiration décompte compte à rebours temps restant intégré",
   },
@@ -231,23 +251,57 @@ export const SETTINGS: SettingEntry[] = [
     tab: "tasks",
     label: "Lancements automatiques",
     keywords:
-      "tâches planifiées programmer horaire chaque jour récurrent automatique heure déclencheur événement fichier déposé dossier surveillé pull request ci échec",
+      "tâches planifiées programmer horaire chaque jour récurrent automatique heure déclencheur événement fichier déposé dossier surveillé pull request ci échec model provider effort",
   },
 
   {
     tab: "voice",
     label: "Dicter à la voix",
     keywords: "micro dictée voix whisper transcription parler enregistrer audio",
+    here: true,
   },
   {
     tab: "voice",
     label: "Langue",
     keywords: "dictée voix français english langue parler",
+    here: true,
+  },
+  {
+    tab: "voice",
+    label: "Microphone",
+    keywords: "micro autorisation macos permission dictée bloqué refusé",
+    here: true,
   },
   {
     tab: "voice",
     label: "Lecture à voix haute",
     keywords: "écouter synthèse vocale voix vitesse lire réponse audio",
+  },
+  {
+    tab: "usage",
+    label: "Consommation par jour",
+    keywords: "bilan usage tokens coût prix dépense statistiques cache économie projet model",
+  },
+  {
+    tab: "usage",
+    label: "Flamme",
+    keywords: "keep warm garder cache pause rentable relecture",
+  },
+  {
+    tab: "storage",
+    label: "Place occupée",
+    keywords: "stockage disque espace vider supprimer model cache go sauvegardes images",
+  },
+  {
+    tab: "storage",
+    label: "Journal des erreurs",
+    keywords: "plantage crash panne bug log fichier",
+  },
+  {
+    tab: "storage",
+    label: "Désinstaller Agion",
+    here: true,
+    keywords: "désinstallation supprimer enlever retirer application corbeille uninstall",
   },
   { tab: "tools", label: "Python", keywords: "scripts word excel powerpoint pdf" },
   { tab: "tools", label: "Commandes shell", keywords: "terminal bash ligne de commande" },
@@ -274,12 +328,12 @@ export const SETTINGS: SettingEntry[] = [
     keywords: "connecteurs extensions outils externes prompts ressources google github",
   },
   {
-    tab: "review",
-    label: "Demander la preuve de ce que dit l'agent",
+    tab: "agent",
+    label: "Contrôler la réponse de l'agent",
     keywords: "preuve vérifié testé tests passent mensonge faux journal contrôle",
   },
   {
-    tab: "review",
+    tab: "agent",
     label: "Faire relire le travail par un autre model",
     keywords: "modèle relecture reviewer review vérification second avis bugs",
   },
@@ -290,7 +344,7 @@ export const SETTINGS: SettingEntry[] = [
       "crochets automatique après modification formatage format tests lint commande avant bloquer interdire",
   },
   {
-    tab: "tools",
+    tab: "toollist",
     label: "Tools proposés au model",
     expert: true,
     keywords: "outils proposés au modèle désactiver retirer un outil liste",
@@ -311,6 +365,15 @@ export const SETTINGS: SettingEntry[] = [
     keywords: "sites liste blanche restreindre",
   },
 
+  ...(MAC
+    ? [
+        {
+          tab: "permissions",
+          label: "Autorisations de macOS",
+          keywords: "ouvrir quand même bloqué gatekeeper signature apple",
+        } as const,
+      ]
+    : []),
   {
     tab: "permissions",
     label: "Validation des actions",
@@ -332,15 +395,13 @@ export const SETTINGS: SettingEntry[] = [
     keywords:
       "sécurité accès complet disque images fichiers hors de l'espace de travail dossiers accessibles",
   },
-  { tab: "permissions", label: "Journal d'audit", expert: true, keywords: "historique actions" },
+  {
+    tab: "rules",
+    label: "Toujours autorisé",
+    keywords: "règles permissions acceptées accord retirer redemander commandes",
+  },
+  { tab: "audit", label: "Journal d'audit", expert: true, keywords: "historique actions" },
 ];
-
-/** Lower case, without accents: « Température » is found by « temperature ». */
-const plain = (text: string) =>
-  text
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLowerCase();
 
 /** Most results listed: past that, more letters narrow it down better than a longer list. */
 const MAX_RESULTS = 8;
@@ -353,6 +414,7 @@ export function searchSettings(query: string, entries: SettingEntry[] = SETTINGS
   const words = plain(query).split(/\s+/).filter(Boolean);
   if (words.length === 0) return [];
   const ranked = entries.flatMap((entry, order) => {
+    if (REMOTE && entry.here) return [];
     const label = plain(entry.label);
     const all = `${label} ${plain(entry.keywords ?? "")}`;
     if (!words.every((word) => all.includes(word))) return [];

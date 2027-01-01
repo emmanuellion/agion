@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use std::sync::OnceLock;
 
 use super::{str_arg, ToolContext};
+use crate::panics::Held;
 
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SYMBOLS: usize = 400;
@@ -26,7 +27,9 @@ struct Language {
 
 fn language(extension: &str) -> Option<Language> {
     let pattern = match extension {
-        "rs" => r#"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|const|unsafe|default|extern\s+"[^"]*")\s+)*(?:fn|struct|enum|trait|impl|mod|union|macro_rules!)\b|^\s*(?:pub(?:\([^)]*\))?\s+)?(?:type|const|static)\s+[A-Z_][A-Za-z0-9_]*\s*[:=<]"#,
+        "rs" => {
+            r#"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|const|unsafe|default|extern\s+"[^"]*")\s+)*(?:fn|struct|enum|trait|impl|mod|union|macro_rules!)\b|^\s*(?:pub(?:\([^)]*\))?\s+)?(?:type|const|static)\s+[A-Z_][A-Za-z0-9_]*\s*[:=<]"#
+        }
         "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts" | "vue" | "svelte" => {
             return Some(Language {
                 pattern: r"^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?\s*\w*|class\s+\w+|interface\s+\w+|enum\s+\w+|type\s+\w+[^=]*=|namespace\s+\w+)|^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|\w+\s*=>)|^\s+(?:(?:public|private|protected|static|readonly|async|override|get|set)\s+)*\*?(\w+)\s*(?:<[^>]*>)?\([^)]*\)\s*(?::\s*[^{]+)?\{\s*$",
@@ -49,23 +52,30 @@ fn language(extension: &str) -> Option<Language> {
         }
         "rb" => r"^\s*(?:def|class|module)\s+",
         "lua" => r"^\s*(?:local\s+)?function\s+",
-        "sh" | "bash" | "zsh" => r"^\s*(?:function\s+)?[A-Za-z_][\w-]*\s*\(\)\s*\{?|^\s*function\s+\w+",
+        "sh" | "bash" | "zsh" => {
+            r"^\s*(?:function\s+)?[A-Za-z_][\w-]*\s*\(\)\s*\{?|^\s*function\s+\w+"
+        }
         "ps1" | "psm1" => r"(?i)^\s*(?:function|filter|class)\s+[\w-]+",
         "md" | "markdown" | "mdx" => r"^#{1,6}\s+\S",
         "css" | "scss" | "less" => r"^[^\s@/][^{;]*\{\s*$|^@(?:media|keyframes|supports|layer)\b",
-        "sql" => r"(?i)^\s*create\s+(?:or\s+replace\s+)?(?:table|view|function|procedure|index|trigger|type)\b",
+        "sql" => {
+            r"(?i)^\s*create\s+(?:or\s+replace\s+)?(?:table|view|function|procedure|index|trigger|type)\b"
+        }
         "toml" => r"^\s*\[\[?[^\]]+\]\]?",
         "yaml" | "yml" => r"^[A-Za-z_][\w-]*\s*:",
         _ => return None,
     };
-    Some(Language { pattern, named: false })
+    Some(Language {
+        pattern,
+        named: false,
+    })
 }
 
 fn compiled(pattern: &'static str) -> Regex {
     static CACHE: OnceLock<std::sync::Mutex<std::collections::HashMap<&'static str, Regex>>> =
         OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    let mut cache = cache.lock().unwrap();
+    let mut cache = cache.held();
     cache
         .entry(pattern)
         .or_insert_with(|| Regex::new(pattern).expect("motif d'outline invalide"))
@@ -112,7 +122,9 @@ pub fn outline(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
     let resolved = ctx.guard.resolve(&str_arg(args, "path")?)?;
     let path = &resolved.path;
     if path.is_dir() {
-        return Err("outline prend un fichier : liste le dossier avec list_dir ou find_files".into());
+        return Err(
+            "outline prend un fichier : liste le dossier avec list_dir ou find_files".into(),
+        );
     }
     let meta = std::fs::metadata(path).map_err(|e| format!("fichier introuvable : {e}"))?;
     if meta.len() > MAX_BYTES {
@@ -189,14 +201,27 @@ mod tests {
     #[test]
     fn python_and_markdown_outside_code_blocks() {
         assert_eq!(
-            lines("class A:\n    def run(self):\n        pass\n\nasync def main():\n    pass\n", "py"),
-            vec!["1: class A:", "2:     def run(self):", "5: async def main():"]
+            lines(
+                "class A:\n    def run(self):\n        pass\n\nasync def main():\n    pass\n",
+                "py"
+            ),
+            vec![
+                "1: class A:",
+                "2:     def run(self):",
+                "5: async def main():"
+            ]
         );
         assert_eq!(
-            lines("# Titre\ntexte\n```sh\n# commentaire\n```\n## Partie\n", "md"),
+            lines(
+                "# Titre\ntexte\n```sh\n# commentaire\n```\n## Partie\n",
+                "md"
+            ),
             vec!["1: # Titre", "6: ## Partie"]
         );
-        assert_eq!(lines("```\n# commentaire\n```\n# Fin\n", "markdown"), vec!["4: # Fin"]);
+        assert_eq!(
+            lines("```\n# commentaire\n```\n# Fin\n", "markdown"),
+            vec!["4: # Fin"]
+        );
     }
 
     #[test]
@@ -204,7 +229,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::tools::test_context(dir.path());
         std::fs::write(dir.path().join("photo.bin"), "x").unwrap();
-        assert!(outline(&ctx, &json!({"path": "photo.bin"})).unwrap_err().contains("non pris en charge"));
+        assert!(outline(&ctx, &json!({"path": "photo.bin"}))
+            .unwrap_err()
+            .contains("non pris en charge"));
         assert!(outline(&ctx, &json!({"path": "."})).is_err());
         std::fs::write(dir.path().join("a.py"), "def f():\n    return 1\n").unwrap();
         let value = outline(&ctx, &json!({"path": "a.py"})).unwrap();

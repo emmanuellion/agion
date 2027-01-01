@@ -3,10 +3,20 @@ use super::*;
 #[test]
 fn repeated_mcp_server_names_get_a_number() {
     let mut cfg = Config::default();
-    let named = |name: &str| McpServer { name: name.into(), ..Default::default() };
-    cfg.tools.mcp_servers = ["gmail", "gmail", "gmail-2", "gmail", "", ""].map(named).to_vec();
+    let named = |name: &str| McpServer {
+        name: name.into(),
+        ..Default::default()
+    };
+    cfg.tools.mcp_servers = ["gmail", "gmail", "gmail-2", "gmail", "", ""]
+        .map(named)
+        .to_vec();
     cfg.normalize();
-    let names: Vec<&str> = cfg.tools.mcp_servers.iter().map(|server| server.name.as_str()).collect();
+    let names: Vec<&str> = cfg
+        .tools
+        .mcp_servers
+        .iter()
+        .map(|server| server.name.as_str())
+        .collect();
     assert_eq!(names, ["gmail", "gmail-3", "gmail-2", "gmail-4", "", ""]);
 }
 
@@ -33,18 +43,41 @@ fn loads_a_bom_config_and_keeps_an_unreadable_one() {
 
 #[test]
 fn every_key_is_closed_in_the_file() {
-    let map = |name: &str| std::collections::BTreeMap::from([("A".to_string(), format!("SECRET {name}"))]);
+    let map = |name: &str| {
+        std::collections::BTreeMap::from([("A".to_string(), format!("SECRET {name}"))])
+    };
     let mut cfg = Config::default();
     cfg.phone.token = "SECRET phone".into();
     cfg.tools.brave_api_key = "SECRET brave".into();
     cfg.tools.tavily_api_key = "SECRET tavily".into();
-    cfg.model.profiles = vec![ApiProfile { api_key: "SECRET api".into(), headers: map("header"), ..Default::default() }];
-    let auth = McpAuth { token: "SECRET bearer".into(), client_secret: "SECRET client".into(), ..Default::default() };
-    cfg.tools.mcp_servers = vec![McpServer { env: map("env"), headers: map("header"), auth, ..Default::default() }];
-    cfg.plugins = vec![crate::plugins::PluginSettings { variables: map("plugin"), ..Default::default() }];
-    let written = serde_json::to_string(&cfg).unwrap().matches("SECRET").count();
+    cfg.model.profiles = vec![ApiProfile {
+        api_key: "SECRET api".into(),
+        headers: map("header"),
+        ..Default::default()
+    }];
+    let auth = McpAuth {
+        token: "SECRET bearer".into(),
+        client_secret: "SECRET client".into(),
+        ..Default::default()
+    };
+    cfg.tools.mcp_servers = vec![McpServer {
+        env: map("env"),
+        headers: map("header"),
+        auth,
+        ..Default::default()
+    }];
+    cfg.plugins = vec![crate::plugins::PluginSettings {
+        variables: map("plugin"),
+        ..Default::default()
+    }];
+    let written = serde_json::to_string(&cfg)
+        .unwrap()
+        .matches("SECRET")
+        .count();
     assert_eq!((written, cfg.secrets().len()), (10, 10));
-    cfg.secrets().into_iter().for_each(|value| *value = String::new());
+    cfg.secrets()
+        .into_iter()
+        .for_each(|value| *value = String::new());
     assert!(!serde_json::to_string(&cfg).unwrap().contains("SECRET"));
 }
 
@@ -64,12 +97,18 @@ fn an_unknown_look_goes_back_to_the_default_one() {
     config.ui.palette = "fluo".into();
     config.ui.accent = "red;}".into();
     config.normalize();
-    assert_eq!((config.ui.palette.as_str(), config.ui.accent.as_str()), ("sable", ""));
+    assert_eq!(
+        (config.ui.palette.as_str(), config.ui.accent.as_str()),
+        ("sable", "")
+    );
     config.ui.speech_rate = 9.0;
     config.ui.palette = "miel".into();
     config.ui.accent = "#3B82c4".into();
     config.normalize();
-    assert_eq!((config.ui.palette.as_str(), config.ui.accent.as_str()), ("miel", "#3B82c4"));
+    assert_eq!(
+        (config.ui.palette.as_str(), config.ui.accent.as_str()),
+        ("miel", "#3B82c4")
+    );
     assert_eq!(config.ui.speech_rate, 2.0);
 }
 
@@ -151,17 +190,26 @@ fn a_provider_keeps_what_was_set_for_its_models() {
             {"id":"d","base_url":"https://api.deepseek.com","model":"flash"}]}}"#;
     let mut cfg: Config = serde_json::from_str(raw).unwrap();
     cfg.normalize();
-    let petit = ProviderModel { name: "petit".into(), context_window: 64_000 };
+    let petit = ProviderModel {
+        name: "petit".into(),
+        context_window: 64_000,
+    };
     assert_eq!(cfg.model.profiles[0].models, Some(vec![petit.clone()]));
     assert_eq!(cfg.model.profiles[1].models, None);
 
-    let grand = ProviderModel { name: " grand ".into(), ..Default::default() };
+    let grand = ProviderModel {
+        name: " grand ".into(),
+        ..Default::default()
+    };
     cfg.model.profiles[0].models = Some(vec![grand.clone(), grand]);
     cfg.normalize();
     let used = &cfg.model.profiles[0];
     assert_eq!(used.models.as_ref().unwrap().len(), 1);
     // Nothing is set for the one in use: it stays as it is.
-    assert_eq!((used.model.as_str(), used.context_window), ("petit", 64_000));
+    assert_eq!(
+        (used.model.as_str(), used.context_window),
+        ("petit", 64_000)
+    );
     cfg.model.profiles[0].model = "grand".into();
     cfg.normalize();
     let used = &cfg.model.profiles[0];
@@ -187,7 +235,11 @@ fn imports_model_into_models_directory() {
 
 #[test]
 fn scheduled_tasks_are_cleaned_when_saved() {
-    let task = |id: &str| ScheduledTask { id: id.into(), prompt: "Résume".into(), ..Default::default() };
+    let task = |id: &str| ScheduledTask {
+        id: id.into(),
+        prompt: "Résume".into(),
+        ..Default::default()
+    };
     let mut cfg = Config {
         scheduled_tasks: vec![
             ScheduledTask {
@@ -200,7 +252,13 @@ fn scheduled_tasks_are_cleaned_when_saved() {
             },
             // Same id: ambiguous, the first is kept.
             task("a"),
-            ScheduledTask { days: Vec::new(), time: "7:05".into(), hours: 9_999, repeat: "hours".into(), ..task("") },
+            ScheduledTask {
+                days: Vec::new(),
+                time: "7:05".into(),
+                hours: 9_999,
+                repeat: "hours".into(),
+                ..task("")
+            },
         ],
         ..Default::default()
     };
@@ -208,24 +266,47 @@ fn scheduled_tasks_are_cleaned_when_saved() {
     let [first, second] = cfg.scheduled_tasks.as_slice() else {
         panic!("{:?}", cfg.scheduled_tasks);
     };
-    assert_eq!((first.name.as_str(), first.repeat.as_str(), first.time.as_str()), ("Veille", "days", "09:00"));
+    assert_eq!(
+        (
+            first.name.as_str(),
+            first.repeat.as_str(),
+            first.time.as_str()
+        ),
+        ("Veille", "days", "09:00")
+    );
     assert_eq!((first.days.as_slice(), first.hours), (&[1, 5][..], 1));
     assert!(!second.id.is_empty());
-    assert_eq!((second.repeat.as_str(), second.time.as_str(), second.hours), ("hours", "7:05", 168));
+    assert_eq!(
+        (second.repeat.as_str(), second.time.as_str(), second.hours),
+        ("hours", "7:05", 168)
+    );
     assert_eq!(second.days, (1..=7).collect::<Vec<u8>>());
     // A settings file written before tasks existed has none.
     let old: Config = serde_json::from_str("{}").unwrap();
     assert!(old.scheduled_tasks.is_empty());
 
     // A task follows a project of the settings, or none.
-    let project = |name: &str| ProjectConfig { name: name.into(), ..Default::default() };
+    let project = |name: &str| ProjectConfig {
+        name: name.into(),
+        ..Default::default()
+    };
     cfg.projects = vec![project("Veille")];
     cfg.scheduled_tasks = vec![
-        ScheduledTask { project: " Veille ".into(), ..task("a") },
-        ScheduledTask { project: "Dissous".into(), ..task("b") },
+        ScheduledTask {
+            project: " Veille ".into(),
+            ..task("a")
+        },
+        ScheduledTask {
+            project: "Dissous".into(),
+            ..task("b")
+        },
     ];
     cfg.normalize();
-    let followed: Vec<&str> = cfg.scheduled_tasks.iter().map(|task| task.project.as_str()).collect();
+    let followed: Vec<&str> = cfg
+        .scheduled_tasks
+        .iter()
+        .map(|task| task.project.as_str())
+        .collect();
     assert_eq!(followed, ["Veille", ""]);
     cfg.scheduled_tasks = (0..30).map(|n| task(&n.to_string())).collect();
     cfg.normalize();
@@ -243,13 +324,26 @@ fn starters_come_with_defaults_and_are_cleaned_when_saved() {
     let none: UiConfig = serde_json::from_str(r#"{"starters":[]}"#).unwrap();
     assert!(none.starters.is_empty());
 
-    let starter = |label: &str, text: &str| Starter { label: label.into(), text: text.into() };
-    cfg.ui.starters = vec![starter("  Veille ", " Cherche. "), starter("", "sans bouton"), starter("sans demande", " ")];
-    cfg.ui.starters.extend((0..8).map(|n| starter(&format!("n{n}"), "x")));
+    let starter = |label: &str, text: &str| Starter {
+        label: label.into(),
+        text: text.into(),
+    };
+    cfg.ui.starters = vec![
+        starter("  Veille ", " Cherche. "),
+        starter("", "sans bouton"),
+        starter("sans demande", " "),
+    ];
+    cfg.ui
+        .starters
+        .extend((0..8).map(|n| starter(&format!("n{n}"), "x")));
     cfg.normalize();
     assert_eq!(cfg.ui.starters[0], starter("Veille", "Cherche."));
     assert_eq!(cfg.ui.starters.len(), MAX_STARTERS);
-    assert!(cfg.ui.starters.iter().all(|s| !s.label.is_empty() && !s.text.is_empty()));
+    assert!(cfg
+        .ui
+        .starters
+        .iter()
+        .all(|s| !s.label.is_empty() && !s.text.is_empty()));
 }
 
 #[test]
@@ -262,6 +356,33 @@ fn removed_local_model_stays_removed_with_an_api() {
     cfg.model.provider = ModelProvider::Api;
     assert!(auto_import_model(tmp.path(), &mut cfg).is_none());
     assert!(cfg.model_path.is_none());
+}
+
+/// Reading or writing these folders makes macOS ask for a permission.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_launch_stays_out_of_the_protected_folders() {
+    let protected: Vec<_> = [
+        dirs::download_dir(),
+        dirs::desktop_dir(),
+        dirs::document_dir(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    assert_eq!(protected.len(), 3);
+    let read = |everywhere| -> Vec<_> {
+        models::model_roots(&[], everywhere)
+            .into_iter()
+            .map(|(dir, _, _)| dir)
+            .collect()
+    };
+    let (launch, asked) = (read(false), read(true));
+    for dir in &protected {
+        assert!(!launch.contains(dir), "{}", dir.display());
+        assert!(asked.contains(dir), "{}", dir.display());
+        assert!(!default_workspace().starts_with(dir));
+    }
 }
 
 #[test]
@@ -311,6 +432,28 @@ fn scans_nested_model_folders() {
     assert_eq!(out[0].name, "Olala-bf16.gguf");
 }
 
+/// Opening Desktop, Documents or Downloads is enough for macOS to ask, even to
+/// find nothing: the home folder is read without opening those inside.
+#[test]
+fn a_folder_too_deep_or_skipped_is_not_opened() {
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["Desktop/deep", "Documents", "Library", ".cache"] {
+        std::fs::create_dir_all(tmp.path().join(name)).unwrap();
+    }
+    let opened = |depth| {
+        scan_models_in(
+            tmp.path(),
+            depth,
+            "Test",
+            &mut Default::default(),
+            &mut Vec::new(),
+        )
+    };
+    assert_eq!(opened(1), 1);
+    assert_eq!(opened(2), 3);
+    assert_eq!(opened(3), 4);
+}
+
 #[test]
 fn expands_home_paths() {
     let home = dirs::home_dir().unwrap();
@@ -319,7 +462,13 @@ fn expands_home_paths() {
 
 #[test]
 fn a_profile_on_this_computer_is_local() {
-    let local = |url: &str| ApiProfile { base_url: url.into(), ..ApiProfile::default() }.is_local();
+    let local = |url: &str| {
+        ApiProfile {
+            base_url: url.into(),
+            ..ApiProfile::default()
+        }
+        .is_local()
+    };
     assert!(local("http://127.0.0.1:8000/v1"));
     assert!(local("http://localhost:11434/v1"));
     assert!(local("http://[::1]:8080/v1"));
@@ -377,7 +526,10 @@ fn a_fallback_is_off_by_default_and_never_the_model_in_use() {
     let current = SessionModel::of(&cfg);
     cfg.agent.fallback = Some(current.clone());
     assert!(cfg.takes_over().is_none());
-    cfg.agent.fallback = Some(SessionModel { profile: "autre".into(), ..current });
+    cfg.agent.fallback = Some(SessionModel {
+        profile: "autre".into(),
+        ..current
+    });
     assert!(cfg.takes_over().is_some());
 }
 
@@ -389,7 +541,16 @@ fn the_interface_stays_in_french_for_settings_written_before_the_choice() {
         cfg.ui.language
     };
     assert_eq!(Config::default().ui.language, "system");
-    assert_eq!(language(serde_json::json!({ "ui": { "theme": "dark" } })), "fr");
-    assert_eq!(language(serde_json::json!({ "ui": { "language": "en" } })), "en");
-    assert_eq!(language(serde_json::json!({ "ui": { "language": "klingon" } })), "system");
+    assert_eq!(
+        language(serde_json::json!({ "ui": { "theme": "dark" } })),
+        "fr"
+    );
+    assert_eq!(
+        language(serde_json::json!({ "ui": { "language": "en" } })),
+        "en"
+    );
+    assert_eq!(
+        language(serde_json::json!({ "ui": { "language": "klingon" } })),
+        "system"
+    );
 }

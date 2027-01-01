@@ -22,11 +22,17 @@ pub async fn append(path: &Path, entry: Value) {
     // file over audit.1.jsonl and lose the history.
     static APPEND: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = APPEND.lock().await;
-    if tokio::fs::metadata(path).await.is_ok_and(|meta| meta.len() > MAX_BYTES) {
+    if tokio::fs::metadata(path)
+        .await
+        .is_ok_and(|meta| meta.len() > MAX_BYTES)
+    {
         // An antivirus scanning the fresh file can hold it for a moment on
         // Windows; past the retries, keep appending and rotate next time.
         for attempt in 0..5 {
-            if tokio::fs::rename(path, path.with_extension("1.jsonl")).await.is_ok() {
+            if tokio::fs::rename(path, path.with_extension("1.jsonl"))
+                .await
+                .is_ok()
+            {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50 << attempt)).await;
@@ -74,7 +80,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("audit.jsonl");
         std::fs::write(&path, format!("{}\n", "x".repeat(1000)).repeat(6 * 1024)).unwrap();
-        assert_eq!(tail(&path, 2), format!("{}\n{}", "x".repeat(1000), "x".repeat(1000)));
+        assert_eq!(
+            tail(&path, 2),
+            format!("{}\n{}", "x".repeat(1000), "x".repeat(1000))
+        );
         append(&path, serde_json::json!({"n": 1})).await;
         assert!(dir.path().join("audit.1.jsonl").exists());
         assert_eq!(tail(&path, 5), r#"{"n":1}"#);
@@ -86,7 +95,11 @@ mod tests {
         let path = dir.path().join("audit.jsonl");
         for n in 0..300 {
             append(&path, serde_json::json!({"n": n})).await;
-            assert_eq!(tail(&path, 1), format!(r#"{{"n":{n}}}"#), "entrée {n} absente au retour d'append");
+            assert_eq!(
+                tail(&path, 1),
+                format!(r#"{{"n":{n}}}"#),
+                "entrée {n} absente au retour d'append"
+            );
         }
     }
 
@@ -100,7 +113,9 @@ mod tests {
             tokio::spawn(async move { append(&path, serde_json::json!({"n": n})).await })
         });
         futures_util::future::join_all(appends).await;
-        let rotated = std::fs::metadata(dir.path().join("audit.1.jsonl")).unwrap().len();
+        let rotated = std::fs::metadata(dir.path().join("audit.1.jsonl"))
+            .unwrap()
+            .len();
         assert!(rotated > MAX_BYTES, "historique perdu : {rotated} octets");
         assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 8);
     }
