@@ -473,3 +473,16 @@ async fn a_message_that_waits_can_be_taken_back_until_the_run_reads_it() {
     assert_eq!(left, 1);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_project_this_computer_does_not_have_is_said_before_sending() {
+    let here = tempfile::tempdir().unwrap();
+    let mut session = Session::new(None);
+    assert!(folder_is_here(&session).is_ok());
+    session.workspace = Some(here.path().to_string_lossy().to_string());
+    assert!(folder_is_here(&session).is_ok());
+    session.workspace = Some(here.path().join("absent").to_string_lossy().to_string());
+    assert!(folder_is_here(&session).unwrap_err().contains("absent"));
+    session.chat = true;
+    assert!(folder_is_here(&session).is_ok());
+}

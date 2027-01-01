@@ -286,6 +286,21 @@ export const SETTINGS: SettingEntry[] = [
     keywords: "stockage disque espace vider supprimer model cache go sauvegardes images",
   },
   {
+    tab: "server",
+    label: "Synchroniser mes conversations",
+    keywords: "synchronisation vps autre ordinateur serveur sessions copie ssh sftp",
+  },
+  {
+    tab: "server",
+    label: "Espace sur le serveur",
+    keywords: "disque place corbeille restaurer vps conversations supprimées",
+  },
+  {
+    tab: "server",
+    label: "Pont vers le serveur",
+    keywords: "banc vps ssh clé phrase de passe accès agent ouvrir fermer",
+  },
+  {
     tab: "storage",
     label: "Journal des erreurs",
     keywords: "plantage crash panne bug log fichier",

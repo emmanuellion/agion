@@ -21,7 +21,7 @@ const FOLDERS: [&str; 7] = [
     "keychains",
 ];
 /// A folder, then what it holds.
-const PLACES: [(&str, &str); 9] = [
+const PLACES: [(&str, &str); 10] = [
     (".config", "gh"),
     (".config", "gcloud"),
     (".docker", "config.json"),
@@ -31,6 +31,7 @@ const PLACES: [(&str, &str); 9] = [
     ("library", "mail"),
     ("library", "cookies"),
     ("com.agion.app", "config.json"),
+    ("com.agion.app", "sync"),
 ];
 const FILES: [&str; 26] = [
     ".netrc",

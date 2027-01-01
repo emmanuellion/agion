@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import type { AgentFound, Session, SessionSummary } from "../lib/types";
 import { api, errorMessage } from "../lib/api";
 import {
@@ -201,6 +202,22 @@ export function useSessions(toast: PushToast, settingsWorkspace: string | undefi
     },
     [panes, splits, keepSplits, openSession, show, setSessions, toast],
   );
+
+  // Another computer went on with these conversations, or deleted them.
+  const received = useRef<(ids: string[]) => void>(() => undefined);
+  received.current = (ids) => {
+    refreshSessions();
+    for (const id of ids) {
+      if (!loaded(id) || run.runs[id]?.state === "running") continue;
+      api.getSession(id).then(run.rewound, () => void forget([id]));
+    }
+  };
+  useEffect(() => {
+    const subscription = listen<string[]>("agion://sessions", (event) =>
+      received.current(event.payload),
+    );
+    return () => void subscription.then((unlisten) => unlisten());
+  }, []);
 
   /** The delay to undo is over: the files go. */
   const empty = useCallback(

@@ -210,6 +210,11 @@ fn result_of(
     ToolRegistry::wrap(outcome, tools.output_cap)
 }
 
+/// What a program that never saw this conversation is given of it.
+pub fn handed_over(session: &Session, data_dir: &Path) -> String {
+    request_text(session, false, "", data_dir, &[])
+}
+
 /// What a conversation has that Claude Code has not read, then the request.
 fn request_text(
     session: &Session,
@@ -835,6 +840,7 @@ async fn attempt(
         held = Some((bridge, called, _kept));
         command
     };
+    crate::passage::lend(&mut started, &session.id);
     let mut child = started
         .current_dir(&cfg.agent.workspace)
         .stdin(Stdio::piped())

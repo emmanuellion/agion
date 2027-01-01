@@ -32,9 +32,17 @@ pub(in crate::commands) async fn start_run(
         let same = same_kind(state, local).await;
         reserve_run(&mut *state.running.lock().await, &same, &session_id, limit)?;
     }
-    let result = prepare_and_spawn(app, state, session_id.clone(), content, with, task).await;
+    let local = state.local();
+    let result = async {
+        // Nobody reads what came before a scheduled task, or a resume by itself.
+        let read = task.is_none() && content.is_some();
+        state.sync.before_run(&local, &session_id, read).await?;
+        prepare_and_spawn(app, state, session_id.clone(), content, with, task).await
+    }
+    .await;
     if result.is_err() {
         state.running.lock().await.remove(&session_id);
+        state.sync.after_run(&local, &session_id);
     }
     result
 }
@@ -80,7 +88,7 @@ pub(super) fn reserve_run(
 /// Settings of one run: those of the app, on the conversation's own model, in
 /// the folder and with the instructions of its project. `approval` replaces the
 /// approval mode for this run alone: the settings keep theirs.
-pub(super) fn run_config(
+pub(in crate::commands) fn run_config(
     cfg: &Config,
     session: &Session,
     approval: Option<config::ApprovalMode>,
@@ -98,6 +106,16 @@ pub(super) fn run_config(
         cfg.agent.approval_mode = mode;
     }
     Ok(cfg)
+}
+
+/// A conversation of another computer may name a project this one does not have.
+pub(super) fn folder_is_here(session: &Session) -> Result<(), String> {
+    match &session.workspace {
+        Some(path) if !session.chat && !config::expand_tilde(path).is_dir() => Err(format!(
+            "Le dossier « {path} » n'existe pas sur cet ordinateur. Choisis celui du projet en haut de la conversation."
+        )),
+        _ => Ok(()),
+    }
 }
 
 pub(super) async fn prepare_and_spawn(
@@ -143,6 +161,7 @@ pub(super) async fn prepare_and_spawn(
         session.settle_model(&settings);
         run_config(&settings, &session, task.and_then(|task| task.approval))?
     };
+    folder_is_here(&session)?;
     if plan {
         cfg.agent.plan_mode = true;
     }
@@ -254,7 +273,7 @@ pub(super) async fn fit_local_context(cfg: &mut Config, http: &reqwest::Client) 
 
 /// Whether the model in use is one of an agent of this computer, which then
 /// holds the conversation.
-pub(super) fn held_apart(cfg: &Config) -> bool {
+pub(in crate::commands) fn held_apart(cfg: &Config) -> bool {
     cfg.model.provider == ModelProvider::Api
         && cfg
             .model

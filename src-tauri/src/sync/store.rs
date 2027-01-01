@@ -32,6 +32,25 @@ pub struct Space {
     pub free: u64,
 }
 
+/// Where a file is written before it takes its name. What stays there is of a
+/// writing that was cut.
+pub const ARRIVING: &str = "arriving";
+
+/// A path that stays in the store, or an error: some come from files that
+/// another computer wrote.
+pub fn clean(path: &str) -> Stored<&str> {
+    let inside = path.split('/').all(|part| {
+        !matches!(part, "" | "." | "..")
+            && !part.contains(['\\', ':'])
+            && !part.contains(char::is_control)
+    });
+    if inside {
+        Ok(path)
+    } else {
+        Err(StoreError::Other(format!("nom refusé : {path:?}")))
+    }
+}
+
 /// Several calls may be waiting at once: each implementation allows it.
 #[async_trait]
 pub trait Store: Send + Sync {

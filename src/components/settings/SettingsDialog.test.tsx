@@ -6,6 +6,8 @@ import type { SettingsTab } from "../../lib/types";
 import { testConfig } from "../../lib/testConfig";
 import { SettingsDialog } from "./SettingsDialog";
 
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+
 const CONFIG = testConfig;
 
 /** Saves held until `finish()`; the stored config trims the workspace, like the backend normalizes. */

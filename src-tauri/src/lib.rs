@@ -84,6 +84,7 @@ pub(crate) async fn stop_processes(state: &AppState) {
     crate::mcp::stop_all();
     crate::lsp::stop_all();
     crate::terminal::stop_all();
+    crate::passage::close();
     crate::voice::stop();
     crate::tools::browser_session::stop();
     state.shutdown().await;
@@ -146,6 +147,24 @@ fn start_work(handle: &AppHandle) {
                 );
             }
         }
+    });
+
+    let sync_handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = sync_handle.state::<AppState>().inner().clone();
+        panics::watched(|| {
+            let (handle, state) = (sync_handle.clone(), state.clone());
+            async move {
+                let told = move |event| {
+                    let _ = match event {
+                        sync::Event::Status(status) => handle.emit("agion://sync", status),
+                        sync::Event::Sessions(ids) => handle.emit("agion://sessions", ids),
+                    };
+                };
+                state.sync.watch(&state.local(), told).await;
+            }
+        })
+        .await;
     });
 
     let idle_handle = handle.clone();
@@ -251,6 +270,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Runtime>) -> bool + Send + Sync + 's
         commands::sync_test,
         commands::sync_now,
         commands::sync_room,
+        commands::sync_forget,
         commands::sync_restore,
         commands::list_tools,
         commands::cancel_run,

@@ -10,13 +10,18 @@ Un utilisateur dédié, `agion-sync`, enfermé dans son répertoire (`ChrootDire
 
 ```
 sessions/<id>/head.<n>     une version : JSON, <n> sur 10 chiffres. La plus grande est la bonne.
+sessions/<id>/first        premier numéro permis, créé une fois : jamais un numéro déjà servi
 sessions/<id>/data/<sha>   messages (en morceaux), pièces jointes, images, nommés par leur SHA-256
 sessions/<id>/lock         l'ordinateur qui fait travailler l'agent, et jusqu'à quand
 trash/<id>~<ms>/           supprimée : effacée pour de bon 30 jours après
+arriving/                  fichiers en cours d'envoi, renommés une fois complets
 ```
 
 Une version est écrite en dernier, par une création exclusive : si deux ordinateurs partent de la
-version 7, un seul crée `head.0000000008`. L'autre garde la sienne sous un nouveau nom.
+version 7, un seul crée `head.0000000008`. L'autre garde la sienne sous un nouveau nom. C'est cette
+création qui protège les messages ; `lock` (120 s, renouvelé toutes les 40 s) évite seulement d'en
+arriver là. `first` part des secondes du serveur et dépasse tout ce que la corbeille contient : une
+session supprimée puis recréée ne réutilise jamais un numéro. 20 versions sont gardées.
 
 ## Dans Agion
 
@@ -39,3 +44,11 @@ Règles :
 
 Évènements pour l'interface : `agion://sync` (état), `agion://sessions` (ids reçus, retirés ou
 dupliqués), `agion://passage` (état du pont).
+
+
+## Reprendre ailleurs
+
+Un service reçoit toute la conversation : Agion demande à partir de 60 000 tokens. Claude Code et Codex
+n'en reçoivent que les 100 000 derniers caractères (`MAX_HANDOVER`) : Agion demande à partir de 20 000
+tokens. Dans les deux cas, seulement si raccourcir en retire au moins 30 %. L'historique affiché ne
+change jamais.

@@ -462,12 +462,16 @@ export function useAgentRun(toast: PushToast, onSettled: () => void) {
        * Has `model` summarise the conversation. Null when it failed. The error of
        * the last run stays: its "Relancer" then goes on with the new model.
        */
-      compact: async (model: Config["model"], focus?: string): Promise<Compacted | null> => {
+      compact: async (
+        model: Config["model"],
+        focus?: string,
+        withoutModel?: boolean,
+      ): Promise<Compacted | null> => {
         if (!id || running) return null;
         setMark(id, { state: "running" });
         patch(id, { activity: "Compacte la conversation" });
         try {
-          const done = await api.compactSession(id, model, focus);
+          const done = await api.compactSession(id, model, focus, withoutModel);
           // Counted again at the next message.
           patch(id, { context: null });
           return done;

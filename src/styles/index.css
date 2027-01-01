@@ -14,4 +14,6 @@
 @import "./settings.css";
 @import "./settings-models.css";
 @import "./settings-tabs.css";
+@import "./settings-server.css";
+@import "./passage.css";
 @import "./remote.css";

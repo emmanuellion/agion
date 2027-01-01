@@ -746,6 +746,17 @@ async fn summarize(
     }
 }
 
+/// Tokens the model would read and write, at most, for `compact_with`.
+pub fn summary_size(cfg: &Config, session: &Session) -> (usize, usize) {
+    let limit = cfg.context_window().min(COMPACT_LIMIT);
+    let from = session.summary_through.min(session.messages.len());
+    let previous = session.compacted_summary.as_deref();
+    let room = limit * 3 / 2;
+    let read = transcript(previous, &session.messages[from..], room * 3 / 4);
+    let read = estimate_text_tokens(&cut_middle(&read, room)) + estimate_text_tokens(SUMMARY_RULES);
+    (read, SUMMARY_TOKENS.min(limit / 4))
+}
+
 /// Summary asked in a request of its own, from the conversation as text.
 async fn summarize_apart(
     writer: Writer<'_>,

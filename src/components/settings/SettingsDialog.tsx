@@ -11,6 +11,7 @@ import {
   Palette,
   PenLine,
   Search,
+  Server,
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
@@ -38,6 +39,7 @@ import { MemoryTab } from "./MemoryTab";
 import { PermissionsTab } from "./PermissionsTab";
 import { PluginsTab } from "./PluginsTab";
 import { RulesTab } from "./RulesTab";
+import { ServerTab } from "./ServerTab";
 import { SkillsTab } from "./SkillsTab";
 import { StorageTab } from "./StorageTab";
 import { SubagentModels } from "./SubagentModels";
@@ -115,6 +117,17 @@ const GROUPS: Array<{ title: string; pages: Page[] }> = [
             "storage",
             "Stockage",
             "Ce qu'Agion garde sur cet ordinateur, et comment faire de la place.",
+          ],
+        ],
+      },
+      {
+        title: "Serveur",
+        icon: Server,
+        tabs: [
+          [
+            "server",
+            "Serveur",
+            "Tes conversations sur tes autres ordinateurs, et l'accès de l'agent au serveur.",
           ],
         ],
       },
@@ -297,6 +310,9 @@ interface Props {
   onRefreshModels: (everywhere?: boolean) => Promise<void>;
   onOpenServer: () => void;
   onRestartServer: () => Promise<unknown>;
+  /** Conversations the passage to the server can be opened for. */
+  sessions?: { id: string; title: string }[];
+  currentId?: string | null;
 }
 
 /** Edits a copy of the configuration. Nothing changes until "Enregistrer". */
@@ -312,6 +328,8 @@ export function SettingsDialog({
   onRefreshModels,
   onOpenServer,
   onRestartServer,
+  sessions = [],
+  currentId = null,
 }: Props) {
   const settings = useSettingsDraft(config, onSave, onRestartServer);
   const { draft, setDraft, dirty, saving, error, restart, restarting } = settings;
@@ -532,6 +550,9 @@ export function SettingsDialog({
               <TabContent
                 tab={tab}
                 props={props}
+                saved={config}
+                sessions={sessions}
+                currentId={currentId}
                 models={models}
                 apiModels={apiModels}
                 appInfo={appInfo}
@@ -664,6 +685,9 @@ function Subtabs({
 function TabContent({
   tab,
   props,
+  saved,
+  sessions,
+  currentId,
   models,
   apiModels,
   appInfo,
@@ -673,6 +697,9 @@ function TabContent({
 }: {
   tab: SettingsTab;
   props: TabProps;
+  saved: Config;
+  sessions: { id: string; title: string }[];
+  currentId: string | null;
   models: ModelCandidate[];
   apiModels: Record<string, ApiProbe>;
   appInfo: AppInfo | null;
@@ -714,6 +741,8 @@ function TabContent({
       return <VoiceTab {...props} />;
     case "storage":
       return <StorageTab {...props} appInfo={appInfo} onRefreshModels={onRefreshModels} />;
+    case "server":
+      return <ServerTab {...props} saved={saved} sessions={sessions} currentId={currentId} />;
     case "usage":
       return <UsageTab {...props} onOpenSettings={onOpenSettings} />;
     case "instructions":

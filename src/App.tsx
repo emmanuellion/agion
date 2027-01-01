@@ -67,6 +67,8 @@ import { Topbar, type SidePanelKind } from "./components/layout/Topbar";
 import { CommandPalette, type PaletteAction } from "./components/overlays/CommandPalette";
 import { RESUME_AGENT, paletteActions } from "./components/overlays/paletteActions";
 import { CompareForm, ComparisonDialog } from "./components/overlays/Compare";
+import { PassageBanner } from "./components/layout/PassageBanner";
+import { ResumeChoice, type Resumed } from "./components/overlays/ResumeChoice";
 import { Onboarding } from "./components/overlays/Onboarding";
 import { ServerPanel } from "./components/overlays/ServerPanel";
 import { ToastStack } from "./components/overlays/Toast";
@@ -584,7 +586,52 @@ export default function App() {
     post(id, text, files, quotes[id] ?? []);
   };
 
-  const post = (id: string, text: string, files: Attachment[], quoted: Quote[] = []) => {
+  const [resuming, setResuming] = useState<Resumed | null>(null);
+  /** Runs `go`, once the user has said how to go on with a heavy conversation of another computer. */
+  const resumed = (id: string, go: () => void, giveUp: () => void = () => undefined) => {
+    if (run.view(id).running) return go();
+    // Without an answer the message goes as usual.
+    void api.resumeAdvice(id).then(
+      (advice) => (advice ? setResuming({ id, advice, go, giveUp }) : go()),
+      () => go(),
+    );
+  };
+
+  /** Shortens the conversation first when asked to, then goes on. Nothing is sent when that fails. */
+  const resumeWith = async (
+    { id, go, giveUp }: Resumed,
+    choice: "shorten" | "summarise" | "whole",
+  ) => {
+    setResuming(null);
+    if (choice !== "whole") {
+      const view = run.view(id);
+      const own = config && settingsOf(config, view.session?.choice);
+      const done = own && (await view.compact(own.model, undefined, choice === "shorten"));
+      if (!done) return giveUp();
+      toast(
+        "success",
+        `Conversation compactée : environ ${formatNumber(done.before)} tokens ramenés à ${formatNumber(done.after)}. Tout l'historique reste lisible.`,
+      );
+    }
+    await api.resumeDecided(id).catch(() => undefined);
+    go();
+  };
+
+  /** Refused before it was stored: gives the text and files back unless new ones came. */
+  const giveBack = (id: string, text: string, files: Attachment[], quoted: Quote[]) => {
+    setDrafts((previous) => (previous[id] ? previous : { ...previous, [id]: text }));
+    setPending((previous) => (previous[id]?.length ? previous : { ...previous, [id]: files }));
+    addQuotes(id, quoted);
+  };
+
+  const post = (id: string, text: string, files: Attachment[], quoted: Quote[] = []) =>
+    resumed(
+      id,
+      () => deliver(id, text, files, quoted),
+      () => giveBack(id, text, files, quoted),
+    );
+
+  const deliver = (id: string, text: string, files: Attachment[], quoted: Quote[]) => {
     const { session, running, send } = run.view(id);
     // The settings ask for an effort its model does not have: what the menu
     // shows is what is sent.
@@ -594,11 +641,7 @@ export default function App() {
     void (fits ? Promise.resolve(true) : keepModel(id, own))
       .then((kept) => kept && send(text, files, quoted))
       .then((sent) => {
-        if (sent) return;
-        // Refused before it was stored: give the text and files back unless new ones came.
-        setDrafts((previous) => (previous[id] ? previous : { ...previous, [id]: text }));
-        setPending((previous) => (previous[id]?.length ? previous : { ...previous, [id]: files }));
-        addQuotes(id, quoted);
+        if (!sent) giveBack(id, text, files, quoted);
       });
   };
 
@@ -857,7 +900,7 @@ export default function App() {
             onRewind={id ? (message) => void rewindTo(id, message) : undefined}
             onBranch={id ? (message) => void branch(id, message) : undefined}
             onQuote={id && (!empty || running) ? (quote) => addQuotes(id, [quote]) : undefined}
-            onRegenerate={run.regenerate}
+            onRegenerate={() => id && resumed(id, run.regenerate)}
             onDismissError={run.dismissError}
             empty={<EmptyState chat={session?.chat} />}
             note={
@@ -1014,6 +1057,7 @@ export default function App() {
       )}
       data-width={config.ui.chat_width}
     >
+      <PassageBanner sessions={sessions} onError={(message) => toast("error", message)} />
       <Sidebar
         sessions={sessions}
         currentId={currentId}
@@ -1151,6 +1195,8 @@ export default function App() {
             setServerOpen(true);
           }}
           onRestartServer={api.serverRestart}
+          sessions={sessions}
+          currentId={currentId}
         />
       )}
 
@@ -1204,6 +1250,16 @@ export default function App() {
           />
         )}
 
+      {resuming && (
+        <ResumeChoice
+          advice={resuming.advice}
+          onChoose={(choice) => void resumeWith(resuming, choice)}
+          onClose={() => {
+            setResuming(null);
+            resuming.giveUp();
+          }}
+        />
+      )}
       {paletteOpen && <CommandPalette actions={actions} onClose={() => setPaletteOpen(false)} />}
       {agentFound && (
         <CommandPalette

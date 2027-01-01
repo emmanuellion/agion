@@ -319,6 +319,8 @@ export const api = {
   syncStatus: () => invoke<SyncStatus>("sync_status"),
   syncKey: () => invoke<string>("sync_key"),
   syncTest: (settings: SyncSettings) => invoke<SyncTest>("sync_test", { settings }),
+  /** Takes the next identity the server shows as the right one. */
+  syncForget: (settings: SyncSettings) => invoke<void>("sync_forget", { settings }),
   syncNow: () => invoke<SyncStatus>("sync_now"),
   syncRoom: () => invoke<SyncRoom>("sync_room"),
   syncRestore: (id: string) => invoke<SyncRoom>("sync_restore", { id }),

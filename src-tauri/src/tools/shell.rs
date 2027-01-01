@@ -64,7 +64,7 @@ fn environment(ctx: &ToolContext, first: Option<std::path::PathBuf>) -> Result<E
             .chain(python),
     )
     .map_err(|e| format!("PATH invalide : {e}"))?;
-    Ok(vec![
+    let mut envs = vec![
         (
             "AGION_WORKSPACE".to_string(),
             ctx.workspace.to_string_lossy().to_string(),
@@ -72,7 +72,11 @@ fn environment(ctx: &ToolContext, first: Option<std::path::PathBuf>) -> Result<E
         ("PATH".to_string(), path.to_string_lossy().to_string()),
         ("PYTHONIOENCODING".to_string(), "utf-8".to_string()),
         ("PYTHONDONTWRITEBYTECODE".to_string(), "1".to_string()),
-    ])
+    ];
+    if let Some((name, socket)) = crate::passage::environment(&ctx.session) {
+        envs.push((name.to_string(), socket.to_string_lossy().to_string()));
+    }
+    Ok(envs)
 }
 
 /// The command goes in a batch found through PATH; see the comment in `run_sandboxed`.

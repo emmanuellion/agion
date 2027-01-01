@@ -4,6 +4,28 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ## [Unreleased]
 
+## [0.11.0] - 2027-01-01
+
+### Ajouté
+
+- Réglages > Serveur : les conversations, leurs pièces jointes et leurs images sont gardées sur un
+  serveur, et se continuent depuis un autre ordinateur. Un seul écrit à la fois ; si deux ont écrit
+  hors ligne, les deux versions restent. Une conversation supprimée reste 30 jours dans la corbeille.
+  La page montre aussi la place prise, au total et par conversation.
+- Un pont vers le serveur, fermé de base : ouvert pour une conversation et une durée, il reste visible
+  en haut de l'écran et se ferme en un clic.
+- Une longue conversation venue d'un autre ordinateur propose d'être compactée avant le premier
+  message, avec les tokens de chaque choix.
+
+### Modifié
+
+- Les bancs d'essai du serveur sont dans un projet à part.
+
+### Corrigé
+
+- Un message en attente n'est plus perdu quand Agion s'arrête brutalement.
+- Un dossier de projet absent de cet ordinateur est dit avant l'envoi.
+
 ## [0.10.1] - 2027-01-01
 
 ### Modifié
@@ -1147,7 +1169,8 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 - Installateur Windows cross-compilé, non exécuté dans l'environnement de build.
 - Modèle non inclus dans le dépôt ni dans la release.
 
-[Unreleased]: https://github.com/emmanuellion/agion/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/emmanuellion/agion/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/emmanuellion/agion/compare/v0.10.1...v0.11.0
 [0.10.1]: https://github.com/emmanuellion/agion/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/emmanuellion/agion/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/emmanuellion/agion/compare/v0.8.1...v0.9.0

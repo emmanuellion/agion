@@ -28,8 +28,8 @@ use crate::tools::ApprovalRequest;
 mod host;
 mod start;
 use host::*;
-pub(super) use start::start_run;
 use start::*;
+pub(super) use start::{held_apart, run_config, start_run};
 
 /// Where a run leaves its task, and why. `failure` is what the agent said of a
 /// run that ended without a real answer.
@@ -593,6 +593,10 @@ async fn release_run(state: &AppState, session_id: &str) {
         .unwrap_or_else(|e| e.into_inner())
         .remove(session_id);
     sessions::drop_pending(&state.paths.sessions_dir, session_id, |_| true);
+    drop(running);
+    let sync = &state.sync;
+    sync.continued_here(&state.paths.data_dir, session_id);
+    sync.after_run(&state.local(), session_id);
 }
 
 /// Takes the summary just written. An agent of this computer keeps a whole
