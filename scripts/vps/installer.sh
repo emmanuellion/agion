@@ -191,7 +191,7 @@ if ! id "$USER_NAME" >/dev/null 2>&1; then
   run useradd --system --no-create-home --home-dir "$ROOT_DIR" \
     --shell /usr/sbin/nologin --user-group "$USER_NAME"
 fi
-run usermod --shell /usr/sbin/nologin --home-dir "$ROOT_DIR" "$USER_NAME"
+run usermod --shell /usr/sbin/nologin --home "$ROOT_DIR" "$USER_NAME"
 run usermod -p '*' "$USER_NAME"
 
 run install -d -m 0755 -o root -g root "$ROOT_DIR"
