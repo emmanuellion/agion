@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
@@ -461,6 +463,48 @@ async fn off_nothing_is_kept_nor_sent() {
     one.sync.removed(&one.local.data_dir, false, &id);
     assert!(!link::folder(&one.local.data_dir).exists());
     assert_eq!(std::fs::read_dir(server.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn a_lock_still_held_is_not_asked_again() {
+    let (_server, one, two) = two().await;
+    let id = one.create("Essai").await;
+    one.say(&id, "début").await;
+    one.sync().await;
+    two.sync().await;
+    one.local.running.lock().await.insert(id.clone());
+    one.sync.before_run(&one.local, &id, true).await.unwrap();
+    assert!(one.sync.held.held()[&id].seen);
+
+    // The link gives nothing any more: only what is held answers.
+    let turn = one.sync.turn(&id);
+    let busy = turn.lock().await;
+    let begun = Instant::now();
+    one.sync.before_run(&one.local, &id, true).await.unwrap();
+    assert!(begun.elapsed() < Duration::from_millis(500));
+
+    // Too old, as after a sleep, or taken without a look: it asks.
+    for (age, seen) in [(LOCK_RENEWED, true), (-LOCK_RENEWED, true), (0, false)] {
+        let held = Held {
+            renewed: sessions::now_ms() - age,
+            ..Held::new("x".into(), seen)
+        };
+        one.sync.held.held().insert(id.clone(), held);
+        let asked = one.sync.before_run(&one.local, &id, true);
+        assert!(tokio::time::timeout(Duration::from_millis(200), asked)
+            .await
+            .is_err());
+    }
+    drop(busy);
+
+    // Given back at the end: the other one may write.
+    one.sync.before_run(&one.local, &id, true).await.unwrap();
+    one.local.running.lock().await.remove(&id);
+    one.sync.after_run(&one.local, &id);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(one.sync.held.held().is_empty());
+    two.local.running.lock().await.insert(id.clone());
+    two.sync.before_run(&two.local, &id, true).await.unwrap();
 }
 
 #[derive(Debug, Clone)]

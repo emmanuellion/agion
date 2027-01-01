@@ -15,7 +15,7 @@ pub mod store;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures_util::{StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
@@ -42,7 +42,7 @@ const TRASH_KEPT: i64 = 30 * DAY;
 const LOOSE_KEPT: i64 = 3600 * 1000;
 /// A lock not renewed for this long is free.
 const LOCK_LASTS: i64 = 120_000;
-const LOCK_RENEWED: Duration = Duration::from_secs(40);
+const LOCK_RENEWED: i64 = 40_000;
 const EVERY: Duration = Duration::from_secs(20);
 /// What a message may wait for the server before it goes anyway.
 const CHECK: Duration = Duration::from_secs(3);
@@ -168,12 +168,37 @@ pub struct Syncer {
     /// One work at a time on each conversation.
     turns: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// The locks of the conversations that work here.
-    held: std::sync::Mutex<HashMap<String, (String, Instant)>>,
+    held: std::sync::Mutex<HashMap<String, Held>>,
     /// By conversation: its look, and the print it had.
     prints: std::sync::Mutex<HashMap<String, (String, String)>>,
     /// SHA-256 of files: they do not change, and some are large.
     shas: std::sync::Mutex<HashMap<FileLook, String>>,
     wake: tokio::sync::Notify,
+}
+
+/// A lock this computer has.
+#[derive(Clone)]
+struct Held {
+    token: String,
+    /// By the clock: an `Instant` stands still while the computer sleeps.
+    renewed: i64,
+    /// Nothing newer was on the server once it was taken.
+    seen: bool,
+}
+
+impl Held {
+    fn new(token: String, seen: bool) -> Self {
+        let renewed = sessions::now_ms();
+        Self {
+            token,
+            renewed,
+            seen,
+        }
+    }
+
+    fn fresh(&self) -> bool {
+        (0..LOCK_RENEWED).contains(&(sessions::now_ms() - self.renewed))
+    }
 }
 
 /// A file as it was: its path, size and date.
@@ -459,8 +484,8 @@ impl Syncer {
         for id in running {
             let held = self.held.held().get(&id).cloned();
             match held {
-                Some((_, renewed)) if renewed.elapsed() < LOCK_RENEWED => {}
-                Some((token, _)) => {
+                Some(held) if held.fresh() => {}
+                Some(Held { token, .. }) => {
                     let path = format!("{}/lock", folder_of(&id));
                     let there = link.store.read(&path).await?;
                     let lock = there.and_then(|data| serde_json::from_slice::<Lock>(&data).ok());
@@ -472,7 +497,7 @@ impl Syncer {
                     let data = serde_json::to_vec(&lock).map_err(other)?;
                     link.store.write(&path, &data).await?;
                     if let Some(held) = self.held.held().get_mut(&id) {
-                        held.1 = Instant::now();
+                        held.renewed = sessions::now_ms();
                     }
                 }
                 None => {
@@ -485,7 +510,7 @@ impl Syncer {
                         continue;
                     }
                     if let Ok(token) = self.acquire(&link, (&device, &name), &id).await? {
-                        self.held.held().insert(id, (token, Instant::now()));
+                        self.held.held().insert(id, Held::new(token, false));
                     }
                 }
             }
@@ -1294,25 +1319,31 @@ impl Syncer {
         if !local.config.read().await.sync.enabled {
             return Ok(());
         }
+        // Still its own since the message before: nobody else could write.
+        let own = |held: &Held| held.seen && held.fresh();
+        if self.held.held().get(id).is_some_and(own) {
+            return Ok(());
+        }
         let check = async {
             let link = self.open_link(local).await?;
             let turn = self.turn(id);
             let _turn = turn.lock().await;
-            let last = revisions(&*link.store, &folder_of(id))
-                .await
-                .ok()?
-                .last()
-                .copied();
             let (device, name) = self.me(local).await;
-            let taken = self.acquire(&link, (&device, &name), id).await.ok()?;
-            if let Ok(token) = &taken {
-                let held = (token.clone(), Instant::now());
-                self.held.held().insert(id.into(), held);
-            }
+            let folder = folder_of(id);
+            let (taken, revs) = tokio::join!(
+                self.acquire(&link, (&device, &name), id),
+                revisions(&*link.store, &folder),
+            );
+            let taken = taken.ok()?;
             let known = self.registry(&local.data_dir, |registry| {
                 registry.known.get(id).map(|known| known.rev)
             });
-            Some((link, taken, last > known))
+            let newer = revs.as_ref().ok().map(|revs| revs.last().copied() > known);
+            if let Ok(token) = &taken {
+                let held = Held::new(token.clone(), newer == Some(false));
+                self.held.held().insert(id.into(), held);
+            }
+            Some((link, taken, newer?))
         };
         let Ok(Some((link, taken, newer))) = tokio::time::timeout(CHECK, check).await else {
             return Ok(());
@@ -1362,11 +1393,15 @@ impl Syncer {
             // Another message is already being answered: it keeps the lock.
             let turn = own.turn(&id);
             let _turn = turn.lock().await;
-            if local.running.lock().await.contains(&id) {
-                return;
-            }
-            let held = own.held.held().remove(&id);
-            if let Some((token, _)) = held {
+            let held = {
+                // Both at once: a message that starts now must not count on it.
+                let running = local.running.lock().await;
+                if running.contains(&id) {
+                    return;
+                }
+                own.held.held().remove(&id)
+            };
+            if let Some(Held { token, .. }) = held {
                 if let Err(error) = own.release(&link, &id, &token).await {
                     crate::note!("synchronisation : verrou : {error}");
                 }
