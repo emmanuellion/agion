@@ -210,15 +210,13 @@ pub fn rebase(old: &[ScheduledTask], new: &mut [ScheduledTask], now: i64) {
 }
 
 /// Whether Agion goes on without its window: the user asked for it, and a
-/// task waits for its time or a phone can ask for one. Else, closing the
-/// window quits.
+/// task waits for its time. Else, closing the window quits.
 pub fn stays_alive(cfg: &crate::config::Config) -> bool {
     cfg.ui.keep_running
-        && (cfg.phone.enabled
-            || cfg
-                .scheduled_tasks
-                .iter()
-                .any(|task| task.enabled && !task.prompt.trim().is_empty()))
+        && cfg
+            .scheduled_tasks
+            .iter()
+            .any(|task| task.enabled && !task.prompt.trim().is_empty())
 }
 
 /// What a check asks of the app. Behind a trait: the rules of a check are

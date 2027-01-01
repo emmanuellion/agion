@@ -148,8 +148,8 @@ npm run app:build
 
 ## Scope
 
-One person maintains Agion. To keep the rest solid, three parts are frozen: computer control, the
-phone page, and support for new agents. They stay in the app and their bugs get fixed, but they
+One person maintains Agion. To keep the rest solid, two parts are frozen: computer control and
+support for new agents. They stay in the app and their bugs get fixed, but they
 gain no new features.
 
 ## License

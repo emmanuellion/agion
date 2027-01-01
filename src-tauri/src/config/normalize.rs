@@ -37,10 +37,6 @@ impl Config {
         self.normalize_limits();
         self.normalize_tools();
         self.normalize_ui();
-        if self.phone.enabled && self.phone.token.len() < 32 {
-            let part = || uuid::Uuid::new_v4().simple().to_string();
-            self.phone.token = part() + &part();
-        }
     }
 
     pub(super) fn normalize_server(&mut self) {

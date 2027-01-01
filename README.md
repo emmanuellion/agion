@@ -194,8 +194,6 @@ elle est là. Ça se coupe dans Réglages, « Réponses et limites ».
 - **Lecture à voix haute** des réponses, avec les voix de l'ordinateur.
 - **Dictée vocale** avec Whisper, le texte apparaît pendant que tu parles et ta voix reste sur
   l'ordinateur. Sur Mac, le model (547 Mo) se télécharge dans les réglages, onglet « Voix ».
-- **Téléphone** : suivre l'agent et valider ses actions depuis le même réseau, après un
-  QR code (désactivé par défaut).
 - **Contrôle de l'ordinateur** : l'agent voit l'écran, clique et tape (Windows, désactivé
   par défaut).
 - **En français ou en anglais**, au choix dans Réglages, Général.
@@ -336,11 +334,10 @@ Pour aller plus loin : [Architecture](docs/ARCHITECTURE.md) ·
 
 ## Périmètre
 
-Agion est tenu par une seule personne. Pour que le reste soit solide, trois parties sont gelées :
+Agion est tenu par une seule personne. Pour que le reste soit solide, deux parties sont gelées :
 elles restent dans l'app et leurs bugs se corrigent, mais elles ne gagnent plus de fonctions.
 
 - Le **contrôle de l'ordinateur** (souris et clavier).
-- Le **téléphone**.
 - L'ajout de **nouveaux agents** : Claude Code, Codex, Command Code, Gemini CLI, OpenCode et
   Cursor restent pris en charge.
 
@@ -351,7 +348,7 @@ validations qui demandent au bon moment, et des installateurs signés.
 
 - Les réponses prouvées reconnaissent les phrases courantes, en français et en anglais, pas toutes.
   Un fichier changé par une commande lancée hors d'Agion leur échappe.
-- En anglais, la page du téléphone, le menu de la barre des menus et le journal restent en français.
+- En anglais, le menu de la barre des menus et le journal restent en français.
 - Les installateurs n'ont pas de certificat d'éditeur, d'où les avertissements au premier
   lancement.
 - La sandbox Windows est désactivée par défaut ; `dir` et `cd` y échouent

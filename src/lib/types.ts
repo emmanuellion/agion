@@ -525,8 +525,6 @@ export interface Config {
   /** One per scope: a scope without one has no limit. */
   limits: SpendLimit[];
   plugins: PluginSettings[];
-  /** Following the agent from a phone; an empty token is replaced when saved. */
-  phone: { enabled: boolean; token: string };
 }
 
 /** What the agent may use before it is told, then before it stops. 0 for none. */

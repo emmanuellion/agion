@@ -377,7 +377,7 @@ async fn guard(request: Request, next: Next) -> Response {
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
     match access_key(&data_dir()) {
-        Ok(key) if crate::phone::same(given, &key) => {
+        Ok(key) if same(given, &key) => {
             let mut answer = next.run(request).await;
             let headers = answer.headers_mut();
             headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -390,6 +390,17 @@ async fn guard(request: Request, next: Next) -> Response {
         Ok(_) => refused(StatusCode::UNAUTHORIZED, "Clé d'accès refusée."),
         Err(error) => refused(StatusCode::INTERNAL_SERVER_ERROR, &error),
     }
+}
+
+/// Compared whole whatever differs: the time taken tells nothing of the secret.
+fn same(given: &str, secret: &str) -> bool {
+    !secret.is_empty()
+        && given.len() == secret.len()
+        && given
+            .bytes()
+            .zip(secret.bytes())
+            .fold(0, |all, (a, b)| all | (a ^ b))
+            == 0
 }
 
 /// Errors are said as the commands say theirs: a JSON value.

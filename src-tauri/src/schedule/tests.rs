@@ -294,12 +294,6 @@ fn the_app_stays_alive_only_while_a_task_can_start() {
     assert!(!stays_alive(&cfg));
     cfg.scheduled_tasks.clear();
     assert!(!stays_alive(&cfg));
-
-    // A phone can send a request at any time.
-    cfg.phone.enabled = true;
-    assert!(stays_alive(&cfg));
-    cfg.ui.keep_running = false;
-    assert!(!stays_alive(&cfg));
 }
 
 /// The app as a check sees it: places free or not, starts that work or not.

@@ -106,7 +106,7 @@ Les arguments complets ne sont pas journalisés (seulement le résumé et une so
 
 ### Secrets
 
-- Les clés des providers, de la recherche web, du téléphone et des serveurs MCP sont chiffrées dans les fichiers d'Agion.
+- Les clés des providers, de la recherche web et des serveurs MCP sont chiffrées dans les fichiers d'Agion.
   - macOS : AES-256-GCM, avec une clé tirée au hasard et gardée dans `vault.key`, un fichier du dossier de données que seul l'utilisateur peut lire (`0600`). Elle n'est pas dans le trousseau : sans certificat d'éditeur, macOS redemandait le mot de passe du Mac après chaque version.
   - Windows : DPAPI, lié à la session Windows de l'utilisateur.
   - Linux, et version de développement sur tous les systèmes : en clair, dans un fichier que seul l'utilisateur peut lire (`0600`).
@@ -122,12 +122,6 @@ Les arguments complets ne sont pas journalisés (seulement le résumé et une so
 - Seules les commandes saisies dans les réglages sont lancées, jamais celles d'un plugin ou d'un fichier du projet.
 - Elles tournent sans accord, même si le shell de l'agent est désactivé, et dans le bac à sable quand il est actif. Un hook qui lance les tests ou les scripts du projet exécute donc du code que l'agent a pu écrire.
 - Un hook « Avant une action » passe avant la demande d'accord. S'il échoue, l'action n'a pas lieu, même en mode « Sans validation ».
-
-### Téléphone
-
-- Désactivé par défaut. Une fois activé, Agion écoute sur le port 18790 de toutes les interfaces du réseau.
-- Tout demande un secret, donné par le QR code. Qui a le lien lit les conversations, écrit à l'agent et valide ses actions. « Changer le lien » coupe les anciens accès.
-- Limite : la page est en HTTP, sans chiffrement. À réserver à un réseau de confiance, jamais un Wi-Fi public.
 
 ### Souris et clavier
 

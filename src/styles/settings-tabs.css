@@ -846,36 +846,6 @@
   color: var(--text-2);
 }
 
-/* The link to follow the agent from a phone. */
-.phone {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s4);
-  align-items: center;
-}
-
-/* Black on white whatever the theme: a camera reads it better. */
-.phone__code {
-  flex: none;
-  width: 176px;
-  border-radius: var(--radius);
-  background: #ffffff;
-  fill: #000000;
-}
-
-.phone__text {
-  display: grid;
-  flex: 1;
-  gap: var(--s2);
-  justify-items: start;
-  min-width: 220px;
-}
-
-.phone__text code {
-  overflow-wrap: anywhere;
-  user-select: all;
-}
-
 /* ----- Search by meaning */
 
 .meaning-progress {

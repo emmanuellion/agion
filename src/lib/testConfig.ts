@@ -95,5 +95,4 @@ export const testConfig: Config = {
   scheduled_tasks: [],
   limits: [],
   plugins: [],
-  phone: { enabled: false, token: "" },
 };

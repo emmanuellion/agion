@@ -15,7 +15,6 @@ vi.mock("@tauri-apps/plugin-autostart", () => ({
 
 const config = {
   agent: { workspace: "/w" },
-  phone: { enabled: false, token: "" },
   ui: {
     theme: "system",
     expert_mode: false,

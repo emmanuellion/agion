@@ -229,9 +229,6 @@ export const api = {
     body: string,
     notes: PullNote[],
   ) => invoke<void>("review_pull", { sessionId, number, event, body, notes }),
-  /** Null while it is off. */
-  phoneStatus: () =>
-    invoke<{ url: string; qr: string[]; error: string | null } | null>("phone_status"),
   deleteSession: (id: string) => invoke<void>("delete_session", { id }),
   renameSession: (id: string, title: string) => invoke<Session>("rename_session", { id, title }),
   rewindSession: (id: string, messageId: string) =>

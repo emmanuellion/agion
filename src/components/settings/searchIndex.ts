@@ -67,13 +67,6 @@ export const SETTINGS: SettingEntry[] = [
   },
   {
     tab: "general",
-    label: "Suivre l'agent depuis mon téléphone",
-    here: true,
-    expert: true,
-    keywords: "mobile smartphone distance qr code réseau wifi",
-  },
-  {
-    tab: "general",
     label: "Afficher Agion sur mon profil Discord",
     here: true,
     keywords: "activité statut rich presence jeu visible confidentialité",

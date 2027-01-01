@@ -70,18 +70,13 @@ impl TauriHost {
     /// for a plain approval), None for a refusal or a cancel. The request stays
     /// open as long as it takes, except in the run of a scheduled task: it would
     /// hold the place of the next ones.
-    pub(super) async fn wait(
-        &self,
-        request: ApprovalRequest,
-        choices: &[crate::mcp::Choice],
-    ) -> Option<String> {
+    pub(super) async fn wait(&self, request: ApprovalRequest) -> Option<String> {
         let (tx, mut rx) = oneshot::channel::<Option<String>>();
         self.state
             .approvals
             .lock()
             .await
             .insert(request.call_id.clone(), tx);
-        crate::phone::asked(&request, choices);
         let started = Instant::now();
         let answer = loop {
             if self.cancel.load(Ordering::Relaxed) {
@@ -102,7 +97,6 @@ impl TauriHost {
             }
         };
         self.state.approvals.lock().await.remove(&request.call_id);
-        crate::phone::answered(&request.call_id);
         answer
     }
 }
@@ -171,15 +165,15 @@ impl AgentHost for TauriHost {
     }
 
     async fn approve(&self, request: ApprovalRequest) -> bool {
-        self.wait(request, &[]).await.is_some()
+        self.wait(request).await.is_some()
     }
 
     async fn choose(
         &self,
         request: ApprovalRequest,
-        choices: &[crate::mcp::Choice],
+        _choices: &[crate::mcp::Choice],
     ) -> Option<String> {
-        self.wait(request, choices).await
+        self.wait(request).await
     }
 
     async fn always_allowed(&self, rule: &config::AllowRule) -> bool {

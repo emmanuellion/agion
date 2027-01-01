@@ -1,6 +1,14 @@
 use super::*;
 
 #[test]
+fn only_the_whole_secret_opens() {
+    assert!(same("abc", "abc"));
+    for (given, secret) in [("", ""), ("ab", "abc"), ("abd", "abc"), ("abcd", "abc")] {
+        assert!(!same(given, secret), "{given} {secret}");
+    }
+}
+
+#[test]
 fn the_command_line_is_read() {
     let read = |line: &str| options(line.split_whitespace().map(String::from).collect());
     let found = read("adresse --port 9000 --donnees /srv/agion")

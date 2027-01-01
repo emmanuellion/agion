@@ -27,8 +27,6 @@ pub struct Config {
     pub limits: Vec<SpendLimit>,
     /// What the user decided about the installed plugins.
     pub plugins: Vec<crate::plugins::PluginSettings>,
-    /// Agion on the phone, over the home network.
-    pub phone: PhoneConfig,
     /// Project of the conversation being run, set for one run and never saved.
     #[serde(skip)]
     pub run_project: Option<ProjectConfig>,
@@ -38,15 +36,6 @@ pub struct Config {
     /// A read-only run that wants an answer, not a plan. Never saved either.
     #[serde(skip)]
     pub run_question: bool,
-}
-
-/// Agion followed from a phone.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PhoneConfig {
-    pub enabled: bool,
-    /// Secret of the address given to the phone. Emptied, it is made anew.
-    pub token: String,
 }
 
 /// A ceiling on what the agent uses, and an amount that only warns. 0 for none.
@@ -983,15 +972,10 @@ impl Config {
         let Self {
             model,
             tools,
-            phone,
             plugins,
             ..
         } = self;
-        let mut all = vec![
-            &mut tools.brave_api_key,
-            &mut tools.tavily_api_key,
-            &mut phone.token,
-        ];
+        let mut all = vec![&mut tools.brave_api_key, &mut tools.tavily_api_key];
         for profile in &mut model.profiles {
             all.push(&mut profile.api_key);
             all.extend(profile.headers.values_mut());

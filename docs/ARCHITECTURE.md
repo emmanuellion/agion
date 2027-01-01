@@ -144,7 +144,6 @@ Run::drive
 | `desktop.rs` | ce qui demande une fenêtre : plugins, icône de la barre des menus, retour de la fenêtre (feature `desktop`) |
 | `remote.rs`, `bin/agion-server.rs` | Agion sans fenêtre pour un serveur (feature `server`) : mêmes commandes, servies en HTTP sur 127.0.0.1 derrière une clé d'accès, événements dans un flux. `src/lib/remote.ts` prend dans le navigateur la place du pont de Tauri. Voir [SERVEUR.md](SERVEUR.md) |
 | `sandbox.rs` | sandbox des commandes : Seatbelt sous macOS, AppContainer sous Windows, bubblewrap sous Linux |
-| `phone.rs`, `phone.html` | page pour le téléphone, servie sur le réseau local |
 | `mentions.rs` | fichiers cités par `@` dans un message |
 | `tools/mod.rs` | types `ToolSpec`, `ToolRegistry`, plafonnement des sorties |
 | `tools/catalog.rs` | la table des outils : une entrée par outil |
@@ -364,7 +363,7 @@ Le français écrit dans les composants est la clé de sa traduction : il n'y a 
 - `scripts/i18n.mjs`, un plugin Vite, remplace à la compilation chaque texte présent dans `src/locales/en.json` par un appel qui choisit la langue. Une phrase coupée par des valeurs est un seul texte : « {0} fichiers modifiés ».
 - Les phrases du backend arrivent en français et passent par `told()` à l'affichage, avec `src/locales/en.backend.json`. Une phrase inconnue reste en français.
 - La langue est choisie au lancement (`ui.language`). Les dictionnaires ne sont chargés qu'en anglais.
-- Restent en français : les prompts et les descriptions d'outils lus par le modèle, `audit.jsonl`, la page du téléphone, le menu de la barre et les notifications du système.
+- Restent en français : les prompts et les descriptions d'outils lus par le modèle, `audit.jsonl`, le menu de la barre et les notifications du système.
 
 Après un nouveau texte dans l'interface, ajouter son anglais dans `en.json` : `i18n.test.ts` échoue tant qu'il manque.
 

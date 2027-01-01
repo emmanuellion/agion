@@ -18,9 +18,7 @@ vi.mock("../../lib/api", () => ({
             ? { today: "2027-01-01", lines: [], prices: [], warm: [] }
             : name === "fetchApiCredit"
               ? null
-              : name === "phoneStatus"
-                ? null
-                : [],
+              : [],
     },
   ),
   errorMessage: String,

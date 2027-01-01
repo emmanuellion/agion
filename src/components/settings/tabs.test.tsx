@@ -9,7 +9,6 @@ import type { TabProps } from "./fields";
 import { CustomAgents } from "./CustomAgents";
 import { MemoryTab } from "./MemoryTab";
 import { PermissionsTab } from "./PermissionsTab";
-import { Phone } from "./Phone";
 import { RulesTab } from "./RulesTab";
 import { SkillsTab } from "./SkillsTab";
 import { ToolList } from "./ToolList";
@@ -67,24 +66,6 @@ test("a subagent is made, described, then removed", () => {
   ]);
   click("Supprimer");
   expect(draft.agent.custom_agents).toEqual([]);
-});
-
-test("the phone shows its code once saved, and changes its link", async () => {
-  backend.phone_status = { url: "http://192.168.1.2:18790/#abc", qr: ["10", "01"], error: null };
-  show(Phone, { ...testConfig, phone: { enabled: true, token: "abc" } });
-  await screen.findByRole("img", { name: /QR code/ });
-  expect(screen.getByText("http://192.168.1.2:18790/#abc")).toBeTruthy();
-  click("Changer le lien");
-  expect(draft.phone).toEqual({ enabled: true, token: "" });
-  expect(screen.queryByRole("img", { name: /QR code/ })).toBeNull();
-});
-
-test("the phone is off at first, and says why it cannot open", async () => {
-  backend.phone_status = new Error("Cet ordinateur n'est sur aucun réseau.");
-  show(Phone, { ...testConfig, phone: { enabled: false, token: "" } });
-  expect(calls).toEqual([]);
-  fireEvent.click(screen.getByLabelText(/Suivre l'agent depuis/));
-  await screen.findByText("Cet ordinateur n'est sur aucun réseau.");
 });
 
 test("the approval mode and the limits are changed", () => {

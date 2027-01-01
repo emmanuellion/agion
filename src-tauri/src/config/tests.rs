@@ -41,13 +41,21 @@ fn loads_a_bom_config_and_keeps_an_unreadable_one() {
     );
 }
 
+/// Up to 0.6.0 the settings held a part that is gone: its secret goes with it.
+#[test]
+fn settings_with_a_part_since_removed_still_load() {
+    let old = br#"{"agent":{"max_steps":33},"phone":{"enabled":true,"token":"SECRET"}}"#;
+    let cfg = parse(old).unwrap();
+    assert_eq!(cfg.agent.max_steps, 33);
+    assert!(!serde_json::to_string(&cfg).unwrap().contains("SECRET"));
+}
+
 #[test]
 fn every_key_is_closed_in_the_file() {
     let map = |name: &str| {
         std::collections::BTreeMap::from([("A".to_string(), format!("SECRET {name}"))])
     };
     let mut cfg = Config::default();
-    cfg.phone.token = "SECRET phone".into();
     cfg.tools.brave_api_key = "SECRET brave".into();
     cfg.tools.tavily_api_key = "SECRET tavily".into();
     cfg.model.profiles = vec![ApiProfile {
@@ -74,7 +82,7 @@ fn every_key_is_closed_in_the_file() {
         .unwrap()
         .matches("SECRET")
         .count();
-    assert_eq!((written, cfg.secrets().len()), (10, 10));
+    assert_eq!((written, cfg.secrets().len()), (9, 9));
     cfg.secrets()
         .into_iter()
         .for_each(|value| *value = String::new());

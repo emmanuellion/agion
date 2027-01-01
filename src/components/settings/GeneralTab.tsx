@@ -5,7 +5,6 @@ import { errorMessage } from "../../lib/api";
 import { REMOTE } from "../../lib/host";
 import { chime } from "../../lib/chime";
 import { MeaningSearch } from "./MeaningSearch";
-import { Phone } from "./Phone";
 import { Select } from "../ui/Select";
 import { Field, Section, Toggle, type TabProps } from "./fields";
 
@@ -16,12 +15,7 @@ const LANGUAGES: Array<{ id: Config["ui"]["language"]; label: string }> = [
   { id: "en", label: "English" },
 ];
 
-export function GeneralTab({
-  draft,
-  update,
-  expert,
-  appInfo,
-}: TabProps & { appInfo: AppInfo | null }) {
+export function GeneralTab({ draft, update, appInfo }: TabProps & { appInfo: AppInfo | null }) {
   return (
     <>
       <Section>
@@ -52,7 +46,7 @@ export function GeneralTab({
       {!REMOTE && (
         <Section
           title="Démarrage et arrière-plan"
-          description="Pour que les tâches planifiées partent et que ton téléphone puisse demander du travail, sans garder la fenêtre ouverte."
+          description="Pour que les tâches planifiées partent sans garder la fenêtre ouverte."
         >
           <LoginToggle />
           <Toggle
@@ -61,14 +55,12 @@ export function GeneralTab({
               update((config) => ({ ...config, ui: { ...config.ui, keep_running } }))
             }
             label="Garder Agion actif quand je ferme la fenêtre"
-            description="Tant qu'une tâche planifiée est active ou que le téléphone est relié, fermer la fenêtre ne quitte plus Agion. Une icône reste dans la barre des menus ou la zone de notification, pour le rouvrir ou le quitter."
+            description="Tant qu'une tâche planifiée est active, fermer la fenêtre ne quitte plus Agion. Une icône reste dans la barre des menus ou la zone de notification, pour le rouvrir ou le quitter."
           />
         </Section>
       )}
 
       <MeaningSearch />
-
-      {!REMOTE && (expert || draft.phone.enabled) && <Phone draft={draft} update={update} />}
 
       {!REMOTE && <Discord draft={draft} update={update} />}
 

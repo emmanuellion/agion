@@ -30,7 +30,6 @@ pub mod mentions;
 mod notices;
 pub mod panics;
 pub mod peers;
-pub mod phone;
 pub mod plugins;
 #[cfg(feature = "desktop")]
 pub mod quit;
@@ -207,7 +206,6 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Runtime>) -> bool + Send + Sync + 's
         commands::read_pull,
         commands::create_pull,
         commands::review_pull,
-        phone::phone_status,
         commands::get_app_info,
         commands::list_models,
         commands::import_model,

@@ -4,6 +4,11 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ## [Unreleased]
 
+### Retiré
+
+- L'accès à Agion depuis un téléphone : la page, son QR code et ses réglages. Les réglages
+  enregistrés avant se chargent toujours, et le secret du lien en disparaît.
+
 ## [0.6.0] - 2027-01-01
 
 ### Corrigé

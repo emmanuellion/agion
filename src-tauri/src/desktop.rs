@@ -8,10 +8,10 @@ use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_window_state::StateFlags;
 
 use crate::state::AppState;
-use crate::{panics, phone, quit, schedule, stop_processes, ui, update, AppHandle};
+use crate::{panics, quit, schedule, stop_processes, ui, update, AppHandle};
 
-/// Given to Agion when the session opens it: with a scheduled task or
-/// a phone to wait for, it starts without its window.
+/// Given to Agion when the session opens it: with a scheduled task
+/// to wait for, it starts without its window.
 const BACKGROUND_ARG: &str = "--background";
 /// Id of the icon Agion leaves in the menu bar or the notification area
 /// while it runs without its window.
@@ -145,13 +145,11 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let state = AppState::new(&handle);
-            // Opened with the session while a task or a phone may ask for work: no window to put away.
+            // Opened with the session while a task may start: no window to put away.
             if std::env::args().any(|arg| arg == BACKGROUND_ARG) && stays_alive(&state) {
                 go_to_background(&handle);
             }
-            let phone = state.config.blocking_read().phone.enabled;
             app.manage(state);
-            phone::start(&handle, phone);
             app.manage(update::Ready::default());
             app.manage(quit::Quit::default());
             #[cfg(target_os = "macos")]
@@ -212,8 +210,8 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle().clone();
-                // Asked for in the settings, and a task or a phone may ask
-                // for work: the window goes, Agion stays.
+                // Asked for in the settings, and a task may start: the
+                // window goes, Agion stays.
                 if stays_alive(app.state::<AppState>().inner()) {
                     api.prevent_close();
                     go_to_background(&app);

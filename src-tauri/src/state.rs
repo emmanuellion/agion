@@ -208,7 +208,6 @@ impl AppState {
         config::save(&self.paths.settings_file, &cfg)
             .map_err(|e| format!("impossible d'enregistrer la configuration : {e}"))?;
         *self.config.write().await = cfg.clone();
-        crate::phone::sync(cfg.phone.enabled);
         // The dictation engine only runs while the setting is on.
         if cfg.ui.voice && !voice_was {
             let dir = self.paths.data_dir.clone();

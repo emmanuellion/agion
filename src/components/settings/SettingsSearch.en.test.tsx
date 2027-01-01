@@ -14,7 +14,7 @@ vi.mock("../../lib/api", () => ({
           ? { models: [], reference: null }
           : name === "getUsageReport"
             ? { today: "2027-01-01", lines: [], prices: [], warm: [] }
-            : name === "fetchApiCredit" || name === "phoneStatus"
+            : name === "fetchApiCredit"
               ? null
               : [],
     },
