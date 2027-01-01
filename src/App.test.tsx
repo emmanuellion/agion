@@ -880,3 +880,66 @@ test("what was dictated lands in the message, after what is already written", as
   fireEvent.click(stop);
   await waitFor(() => expect(field.value).toBe("Bonjour, corrige la page."));
 });
+
+const ADVICE = {
+  device: "Portable",
+  tokens: 200_000,
+  shortened: 10_000,
+  cost: null,
+  currency: "",
+  summary_tokens: 90_000,
+};
+
+test("a heavy conversation of another computer asks before the first message", async () => {
+  backend.resume_advice = () => ADVICE;
+  backend.send_message = () => null;
+  const field = await opened();
+  write(field, "La suite");
+  expect(await screen.findByText(/vient de « Portable »/)).toBeTruthy();
+  expect(called("send_message")).toHaveLength(0);
+
+  // Escape sends nothing and gives the text back.
+  fireEvent.keyDown(window, { key: "Escape" });
+  await waitFor(() => expect(field.value).toBe("La suite"));
+  expect(called("send_message")).toHaveLength(0);
+
+  // A failure to shorten sends nothing either.
+  backend.compact_session = () => {
+    throw "compaction impossible";
+  };
+  fireEvent.keyDown(field, { key: "Enter" });
+  fireEvent.click(await screen.findByText("Compacter sans model (recommandé)"));
+  expect(await screen.findByText("compaction impossible")).toBeTruthy();
+  await waitFor(() => expect(field.value).toBe("La suite"));
+  expect(called("send_message")).toHaveLength(0);
+  expect(called("resume_decided")).toHaveLength(0);
+
+  backend.compact_session = () => ({ summarized_messages: 8, before: 200_000, after: 10_000 });
+  backend.resume_decided = () => undefined;
+  fireEvent.keyDown(field, { key: "Enter" });
+  fireEvent.click(await screen.findByText("Compacter sans model (recommandé)"));
+  await waitFor(() => expect(called("send_message")).toHaveLength(1));
+  expect(called("compact_session").at(-1)![1]).toMatchObject({ withoutModel: true });
+  expect(called("resume_decided")).toHaveLength(1);
+  expect(called("send_message")[0][1]).toMatchObject({ content: "La suite" });
+});
+
+test("going on with the whole conversation compacts nothing", async () => {
+  backend.resume_advice = () => ADVICE;
+  backend.resume_decided = () => undefined;
+  backend.send_message = () => null;
+  write(await opened(), "La suite");
+  fireEvent.click(await screen.findByText("Continuer en entier"));
+  await waitFor(() => expect(called("send_message")).toHaveLength(1));
+  expect(called("compact_session")).toHaveLength(0);
+});
+
+test("what another computer wrote shows at once", async () => {
+  await opened();
+  backend.get_session = () => ({
+    ...SESSION,
+    messages: [{ id: "m1", role: "user", content: "Écrit ailleurs", created_at: 0 }],
+  });
+  emit("agion://sessions", ["a", "inconnue"]);
+  expect(await screen.findByText("Écrit ailleurs")).toBeTruthy();
+});

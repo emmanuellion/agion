@@ -268,6 +268,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke<Runtime>) -> bool + Send + Sync + 's
         commands::sync_test,
         commands::sync_now,
         commands::sync_room,
+        commands::sync_forget,
         commands::sync_restore,
         commands::list_tools,
         commands::cancel_run,

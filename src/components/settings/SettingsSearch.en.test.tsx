@@ -5,6 +5,7 @@ import type { Config } from "../../lib/types";
 import { loadLanguage } from "../../lib/i18n";
 import { testConfig } from "../../lib/testConfig";
 
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("../../lib/api", () => ({
   api: new Proxy(
     {},

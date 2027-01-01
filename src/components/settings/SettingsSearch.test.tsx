@@ -6,6 +6,8 @@ import { testConfig } from "../../lib/testConfig";
 import { SettingsDialog } from "./SettingsDialog";
 import { SETTINGS, searchSettings } from "./searchIndex";
 
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+
 // Every tab is opened here: whatever a tab asks the backend, it gets an empty answer.
 vi.mock("../../lib/api", () => ({
   api: new Proxy(

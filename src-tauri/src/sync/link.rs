@@ -163,12 +163,26 @@ pub async fn connect(data_dir: &Path, cfg: &SyncConfig) -> Stored<Arc<dyn Store>
     Ok(Arc::new(Sftp::start(command, &cfg.folder).await?))
 }
 
-/// The fingerprint of the server, once it was reached.
-pub async fn fingerprint(data_dir: &Path, cfg: &SyncConfig) -> Option<String> {
-    let name = match cfg.port {
+/// The server as `known_hosts` names it.
+fn host_name(cfg: &SyncConfig) -> String {
+    match cfg.port {
         22 => cfg.host.clone(),
         port => format!("[{}]:{port}", cfg.host),
-    };
+    }
+}
+
+/// Drops the identity known for this server.
+pub async fn forget(data_dir: &Path, cfg: &SyncConfig) {
+    let _ = program("ssh-keygen")
+        .args(["-R", &host_name(cfg), "-f"])
+        .arg(known(data_dir))
+        .output()
+        .await;
+}
+
+/// The fingerprint of the server, once it was reached.
+pub async fn fingerprint(data_dir: &Path, cfg: &SyncConfig) -> Option<String> {
+    let name = host_name(cfg);
     let output = program("ssh-keygen")
         .args(["-l", "-F", &name, "-f"])
         .arg(known(data_dir))

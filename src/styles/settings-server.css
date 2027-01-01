@@ -1,0 +1,69 @@
+/* Server tab: actions in a row, the install command, and the key warning.
+   The rest reuses .storage-total, .storage-list and the settings fields. */
+
+.server-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin-top: var(--s3);
+}
+
+.server-details {
+  margin-top: var(--s3);
+}
+
+.server-details > summary {
+  cursor: pointer;
+  color: var(--text-2);
+  font-size: var(--text-s);
+}
+
+.server-details > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.server-install {
+  display: block;
+  margin-top: var(--s2);
+  padding: var(--s3);
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.server-warning {
+  margin-top: var(--s3);
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--text-s);
+  line-height: 1.5;
+}
+
+.server-warning p {
+  margin: 0;
+}
+
+.server-warning p + p {
+  margin-top: var(--s2);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.server-subtitle {
+  margin: var(--s5) 0 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .server-details > summary {
+    transition: none;
+  }
+}

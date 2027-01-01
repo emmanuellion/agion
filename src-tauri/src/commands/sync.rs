@@ -52,6 +52,13 @@ pub async fn sync_test(state: State<'_, AppState>, settings: SyncConfig) -> Resu
     })
 }
 
+/// The server was installed again: its next identity is taken as the right one.
+#[tauri::command]
+pub async fn sync_forget(state: State<'_, AppState>, settings: SyncConfig) -> Result<(), String> {
+    crate::sync::link::forget(&state.paths.data_dir, &settings).await;
+    Ok(())
+}
+
 /// Sends and receives what changed, without waiting for the next time.
 #[tauri::command]
 pub async fn sync_now(state: State<'_, AppState>) -> Result<Status, String> {
