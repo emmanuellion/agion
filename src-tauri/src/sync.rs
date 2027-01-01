@@ -1220,7 +1220,14 @@ impl Syncer {
             self.tell(|status| *status = Status::default());
             return self.status();
         }
-        if let Err(error) = self.go_round(local).await {
+        let held = self.open_link(local).await.is_some();
+        let mut round = self.go_round(local).await;
+        // A connection left open may have died since (sleep, another network).
+        if held && matches!(round, Err(StoreError::Offline(_))) {
+            self.unlink().await;
+            round = self.go_round(local).await;
+        }
+        if let Err(error) = round {
             if !matches!(error, StoreError::Other(_)) {
                 self.unlink().await;
             }
