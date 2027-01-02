@@ -69,4 +69,5 @@ test("in English, every setting of the index is found in its tab, word for word"
     fireEvent.click(result!);
     await waitFor(() => expect(labels(), entry.tab).toContain(entry.label));
   }
-});
+  // Every setting one by one: close to the usual 5 s on a slow computer.
+}, 20_000);
