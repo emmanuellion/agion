@@ -11,6 +11,14 @@ def total(values):
     return out
 
 
+def rounds(values):
+    out = 0.0
+    for _ in range(20):
+        for value in values:
+            out = out * 0.5 + value * 0.25 - value / 3.0
+    return out
+
+
 def dice(values):
     return random.random()
 
@@ -32,25 +40,26 @@ def make_input(rng, i):
     return ([rng.uniform(0, 1e3) for _ in range(i * 5)],)
 ";
 
+/// Twenty passes over the list for one conversion: faster on any computer.
 const RUST: &str = "\
 #[no_mangle]
-pub extern \"C\" fn total(values: *const f64, len: usize) -> f64 {
+pub extern \"C\" fn rounds(values: *const f64, len: usize) -> f64 {
     let values = unsafe { std::slice::from_raw_parts(values, len) };
-    values.iter().fold(0.0, |out, value| out + (value * value % 7.0 + value * 0.5 - value / 3.0 + value * value * 0.25))
+    (0..20).flat_map(|_| values).fold(0.0, |out, value| out * 0.5 + value * 0.25 - value / 3.0)
 }
 ";
 
 const LOADER: &str = "\
 import array, ctypes
 
-_total = ctypes.CDLL(LIB).total
-_total.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-_total.restype = ctypes.c_double
+_rounds = ctypes.CDLL(LIB).rounds
+_rounds.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+_rounds.restype = ctypes.c_double
 
 
-def total(values):
+def rounds(values):
     data = array.array('d', values)
-    return _total(data.buffer_info()[0], len(data)) if data else 0.0
+    return _rounds(data.buffer_info()[0], len(data)) if data else 0.0
 ";
 
 /// None where no Python runs.
@@ -113,7 +122,7 @@ async fn a_proved_and_faster_version_is_written_next_to_the_script() {
     if rustc().is_none() {
         return;
     }
-    let mut args = build("total", LOADER);
+    let mut args = build("rounds", LOADER);
     args["rust"] = json!(RUST);
     let done = run(&ctx, &args).await.unwrap();
     assert_eq!(done["accepted"], true, "{done}");
@@ -129,12 +138,12 @@ async fn a_proved_and_faster_version_is_written_next_to_the_script() {
         &ctx,
         None,
         folder.path(),
-        "from slow_total_native import total; print(total([3.0, 4.0]))",
+        "from slow_rounds_native import rounds; print(rounds([3.0, 4.0]))",
         30,
     )
     .await
     .unwrap();
-    assert!(used.stdout.starts_with("11.41666"), "{}", used.stderr);
+    assert!(used.stdout.starts_with("-0.61111"), "{}", used.stderr);
     assert_eq!(run(&ctx, &args).await.unwrap()["accepted"], true);
 }
 
