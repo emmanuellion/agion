@@ -255,7 +255,8 @@ fn what_belongs_to_a_computer_stays_there() {
         elsewhere,
     )
     .unwrap();
-    assert_eq!(two.workspace.as_deref(), Some("/home/deux/git/projet"));
+    let project = Path::new("/home/deux").join("git").join("projet");
+    assert_eq!(two.workspace.as_deref(), project.to_str());
     assert_eq!(two.choice.as_ref().unwrap().profile, "deux");
     assert!(two.claude.is_none() && !two.keep_warm && two.worktree.is_none());
 

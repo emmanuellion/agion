@@ -326,7 +326,8 @@ async fn a_very_long_timeout_goes_to_the_background() {
     .await
     .unwrap();
     assert!(started["job_id"].is_u64(), "{started}");
-    std::fs::remove_dir_all(dir).unwrap();
+    // Windows refuses while the command still runs there.
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]

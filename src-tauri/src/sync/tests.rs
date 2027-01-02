@@ -411,7 +411,10 @@ async fn what_is_damaged_changes_nothing_here() {
         .flatten()
         .map(|entry| entry.path());
     let head = entries
-        .filter(|path| path.to_string_lossy().contains("/head."))
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("head.")
+        })
         .max()
         .unwrap();
     let mut read: Value = serde_json::from_slice(&std::fs::read(&head).unwrap()).unwrap();

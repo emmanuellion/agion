@@ -311,7 +311,12 @@ fn from_home(path: &str, home: Option<&Path>) -> String {
 fn to_home(path: &str, home: Option<&Path>) -> String {
     match (path.strip_prefix("~/"), home) {
         (Some(""), Some(home)) => home.to_string_lossy().into(),
-        (Some(rest), Some(home)) => home.join(rest).to_string_lossy().into(),
+        // One folder at a time: with the separators of this computer.
+        (Some(rest), Some(home)) => {
+            let mut folder = home.to_path_buf();
+            folder.extend(rest.split('/').filter(|name| !name.is_empty()));
+            folder.to_string_lossy().into()
+        }
         _ => path.into(),
     }
 }
