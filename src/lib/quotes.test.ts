@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { expect, test } from "vitest";
-import type { Message } from "./types";
-import { excerpt, quoteOf, selectedIn, withQuotes } from "./quotes";
+import type { Message, SessionSummary } from "./types";
+import { excerpt, quoteOf, referencesFor, selectedIn, withQuotes } from "./quotes";
 
 const message = (content: string): Message => ({
   id: "m",
@@ -33,4 +33,25 @@ test("an excerpt reads as text", () => {
   expect(excerpt("## Titre\n\n- **un** `deux`\n- [trois](https://x.fr)")).toBe(
     "Titre un deux trois",
   );
+});
+
+test("the conversations of the project come first, then the latest", () => {
+  const item = (id: string, updated_at: number, place: Partial<SessionSummary>) =>
+    ({ id, title: id, updated_at, ...place }) as SessionSummary;
+  const all = [
+    item("me", 9, { workspace: "/p" }),
+    item("else", 8, { workspace: "/q" }),
+    item("talk", 7, { chat: true, workspace: "/p" }),
+    item("old", 1, { workspace: "/p" }),
+    item("new", 2, {}),
+    item("filed", 3, { workspace: "/p", collection: "Site" }),
+  ];
+  const order = (id: string) =>
+    referencesFor(
+      all.find((one) => one.id === id)!,
+      all,
+      (one) => one.workspace ?? "/p",
+    ).map((one) => (one.near ? `+${one.id}` : one.id));
+  expect(order("me")).toEqual(["+new", "+old", "else", "talk", "filed"]);
+  expect(order("filed")).toEqual(["me", "else", "talk", "new", "old"]);
 });

@@ -31,6 +31,8 @@ const MAX_SENT: u32 = 10;
 const LINES: usize = 12;
 const LINE_CHARS: usize = 1_500;
 const SHORT_CHARS: usize = 300;
+/// The message asked for is given longer.
+const ASKED_CHARS: usize = 12_000;
 
 /// What the conversations at work did since they started. Emptied as they stop.
 #[derive(Default)]
@@ -317,22 +319,60 @@ fn described(peer: &Peer, whole: bool) -> Value {
     if let Some(worktree) = &session.worktree {
         told["own_git_copy"] = json!(worktree.branch);
     }
-    if whole {
-        let mut lines: Vec<Value> = session
-            .messages
-            .iter()
-            .rev()
-            .filter_map(|message| line(message, LINE_CHARS))
-            .take(LINES)
-            .collect();
-        lines.reverse();
-        told["last_lines"] = json!(lines);
-    } else {
+    if !whole {
         told["request"] = json!(last("user"));
         told["last_answer"] = json!(last("agent"));
         told["last_action"] = json!(last("action"));
     }
     told
+}
+
+/// The lines of a conversation: the last ones, those around a message, or those
+/// from a number on.
+fn read(session: &Session, args: &Value) -> Result<Value, String> {
+    let asked = opt_str(args, "message");
+    let lines: Vec<(&Message, Value)> = session
+        .messages
+        .iter()
+        .filter_map(|message| {
+            let whole = asked.as_deref() == Some(message.id.as_str());
+            let max = if whole { ASKED_CHARS } else { LINE_CHARS };
+            Some((message, line(message, max)?))
+        })
+        .collect();
+    let last = lines.len().saturating_sub(LINES);
+    let start = if let Some(id) = &asked {
+        let at = lines
+            .iter()
+            .position(|(message, _)| message.id == *id)
+            .ok_or("ce message n'est plus dans cette conversation : lis-la sans message")?;
+        at.saturating_sub(LINES / 2)
+    } else {
+        match u64_or(args, "from", 0) as usize {
+            0 => last,
+            from => from - 1,
+        }
+    };
+    let shown: Vec<&Value> = lines
+        .iter()
+        .skip(start)
+        .take(LINES)
+        .map(|(_, line)| line)
+        .collect();
+    Ok(json!({"lines": shown, "first_line": start + 1, "total_lines": lines.len()}))
+}
+
+/// Whether the user referred to this conversation in `me`: it can then be read,
+/// whatever its project and its age.
+async fn cited(state: &AppState, me: &str, id: &str) -> bool {
+    let sessions = state.sessions.read().await;
+    sessions.get(me).is_some_and(|session| {
+        session
+            .messages
+            .iter()
+            .flat_map(Message::quotes)
+            .any(|quote| quote.session.is_some_and(|origin| origin.id == id))
+    })
 }
 
 /// Runs one of the two tools for the conversation `me`.
@@ -355,11 +395,26 @@ const UNKNOWN: &str =
 async fn see(state: &AppState, me: &str, args: &Value) -> Result<Value, String> {
     let peers = peers(state, me).await;
     if let Some(id) = opt_str(args, "id") {
-        let peer = peers
-            .iter()
-            .find(|peer| peer.session.id == id)
-            .ok_or(UNKNOWN)?;
-        return Ok(described(peer, true));
+        let (mut told, session) = match peers.into_iter().find(|peer| peer.session.id == id) {
+            Some(peer) => (described(&peer, true), peer.session),
+            None if cited(state, me, &id).await => {
+                let session = state.sessions.read().await.get(&id).cloned();
+                let session = session.ok_or("cette conversation a été supprimée")?;
+                let running = state.running.lock().await.contains(&id);
+                let told = json!({
+                    "id": id,
+                    "title": title(&session),
+                    "state": if running { "running" } else { "stopped" },
+                    "folder": session.workspace,
+                });
+                (told, session)
+            }
+            None => return Err(UNKNOWN.into()),
+        };
+        if let (Some(told), Value::Object(lines)) = (told.as_object_mut(), read(&session, args)?) {
+            told.extend(lines);
+        }
+        return Ok(told);
     }
     let list: Vec<Value> = peers.iter().map(|peer| described(peer, false)).collect();
     if list.is_empty() {

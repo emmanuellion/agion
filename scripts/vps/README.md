@@ -4,27 +4,31 @@ Ces scripts configurent un compte **agion-sync** sur un VPS Debian/Ubuntu :
 uniquement SFTP, enfermé dans un chroot, sans mot de passe, sans terminal et sans
 redirection de port. Chaque ordinateur a sa propre clé `ssh-ed25519`.
 
-À lancer **en root** sur le VPS. Aucune donnée d'Agion n'est envoyée pendant
-l'installation.
-
 ## Installer
 
-Copier la clé publique affichée par Agion, puis :
+Sur le serveur, en une ligne :
 
 ```bash
-sudo bash installer.sh 'ssh-ed25519 AAAA... nom-de-l-ordinateur'
+curl -fsSL https://raw.githubusercontent.com/emmanuellion/agion/main/scripts/vps/installer.sh | sudo bash
 ```
 
-Pour un deuxième ordinateur, relancer avec sa clé : les clés s'ajoutent, une
-seule ligne par ordinateur (même nom = la clé est remplacée, sans doublon).
-Pour voir ce qui serait fait sans rien modifier :
+Le script demande la clé publique de l'ordinateur, affichée par Agion dans **Réglages, Serveur**. Cette
+page donne aussi la ligne avec la clé déjà dedans :
 
 ```bash
-sudo bash installer.sh --montrer 'ssh-ed25519 AAAA... nom-de-l-ordinateur'
+curl -fsSL https://raw.githubusercontent.com/emmanuellion/agion/main/scripts/vps/installer.sh | sudo bash -s -- 'ssh-ed25519 AAAA... nom-de-l-ordinateur'
 ```
 
-À la fin, l'empreinte SHA256 de la clé d'hôte ed25519 du serveur est affichée :
-vérifiez-la dans Agion avant la première synchronisation.
+Il finit par l'adresse, le port et l'empreinte du serveur. Recopie les deux premiers dans Agion, clique
+sur « Tester la connexion » et vérifie que l'empreinte est la même avant d'activer la synchronisation.
+
+Pour un autre ordinateur, relance la ligne avec sa clé : les clés s'ajoutent, une par ordinateur. Le
+même nom remplace la clé d'avant.
+
+- Voir ce qui serait fait, sans rien changer : ajoute `--montrer` après `bash -s --`.
+- En anglais : ajoute `--en` après `bash -s --`.
+- Connecté en root sur un serveur sans `sudo` : enlève ce mot de la ligne.
+- Lire le script avant de le lancer : [installer.sh](installer.sh).
 
 ## Ce que chaque réglage interdit
 
@@ -48,7 +52,7 @@ la validation échoue.
 
 ## Vérifier depuis un ordinateur
 
-Remplacez `VPS` par l'adresse du serveur et `PORT` par son port SSH :
+Remplace `VPS` par l'adresse du serveur et `PORT` par son port SSH :
 
 ```bash
 ssh -p PORT -i ~/.ssh/agion-key -o IdentitiesOnly=yes agion-sync@VPS
@@ -65,28 +69,23 @@ sftp> ls
 ```
 
 Si `ssh` demande un mot de passe ou si `Permission denied` apparaît, la clé de
-cet ordinateur n'est pas installée : relancez `installer.sh` avec sa clé.
+cet ordinateur n'est pas installée : relance la ligne d'installation avec sa clé.
 
 ## Retirer un ordinateur
 
 ```bash
-sudo bash retirer.sh --cle 'nom-de-l-ordinateur'
+curl -fsSL https://raw.githubusercontent.com/emmanuellion/agion/main/scripts/vps/retirer.sh | sudo bash -s -- --cle 'nom-de-l-ordinateur'
 ```
 
-Seule cette clé est enlevée ; le compte et les sessions restent.
+Seule cette clé est enlevée ; le compte et les conversations restent.
 
 ## Revenir en arrière
 
-Retirer tout l'accès (le dossier `/srv/agion-sync` et les sessions sont **gardés**) :
+Retirer tout l'accès, en **gardant** les conversations dans `/srv/agion-sync` :
 
 ```bash
-sudo bash retirer.sh
+curl -fsSL https://raw.githubusercontent.com/emmanuellion/agion/main/scripts/vps/retirer.sh | sudo bash
 ```
 
-Pour aussi effacer les sessions, avec confirmation tapée `EFFACER` :
-
-```bash
-sudo bash retirer.sh --effacer-les-sessions
-```
-
-Pour prévisualiser : `sudo bash retirer.sh --montrer`.
+Pour les effacer aussi, ajoute `-s -- --effacer-les-sessions` : le script demande de taper `EFFACER`.
+Pour voir ce qui serait fait : `-s -- --montrer`.

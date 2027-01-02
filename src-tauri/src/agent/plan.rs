@@ -130,7 +130,7 @@ pub fn pending(session: &Session) -> Option<String> {
         return None;
     }
     Some(format!(
-        "{} — tiens-le à jour avec update_plan à chaque étape terminée",
+        "{}, tiens-le à jour avec update_plan à chaque étape terminée",
         summary(&plan)
     ))
 }

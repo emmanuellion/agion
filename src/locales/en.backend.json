@@ -121,6 +121,8 @@
   "Mémoire supprimée : {0}": "Memory deleted: {0}",
   "aucune conversation avec cet id sur ce projet : prends-le dans other_sessions": "no conversation with this ID on this project: take it from other_sessions",
   "Aucune autre conversation d'Agion n'a travaillé sur ce projet ces dernières heures.": "No other Agion conversation has worked on this project in the last few hours.",
+  "cette conversation a été supprimée": "this conversation was deleted",
+  "ce message n'est plus dans cette conversation : lis-la sans message": "this message is no longer in this conversation: read it without message",
   "le message doit contenir entre 1 et {0} caractères": "the message must have between 1 and {0} characters",
   "cette conversation ne travaille plus : le message n'est pas envoyé. Ce qu'elle a fait se lit avec other_sessions et son id ; le reste se demande à l'utilisateur.": "this conversation is no longer working: the message was not sent. What it did can be read with other_sessions and its ID; ask the user for the rest.",
   "déjà {0} messages envoyés à cette conversation : décide seul, ou demande à l'utilisateur": "{0} messages already sent to this conversation: decide on your own, or ask the user",

@@ -5,7 +5,7 @@ import { Dialog } from "../ui/Dialog";
 
 export interface PaletteAction {
   id: string;
-  /** Heading the action is listed under; actions of a group are given next to each other. */
+  /** Heading the action is listed under, or none when empty; actions of a group are given next to each other. */
   group: string;
   label: string;
   /** Listed only in search results: conversations would bury the commands. */
@@ -80,7 +80,9 @@ export function CommandPalette({
             key={action.id}
             role="option"
             aria-selected={position === index}
-            data-group={action.group !== matches[position - 1]?.group ? action.group : undefined}
+            data-group={
+              action.group !== matches[position - 1]?.group ? action.group || undefined : undefined
+            }
             // The arrows move past the visible rows: keep the active one in view.
             ref={
               position === index ? (el) => el?.scrollIntoView?.({ block: "nearest" }) : undefined

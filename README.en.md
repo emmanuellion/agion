@@ -30,7 +30,8 @@ undo its changes to files.
 An agent easily writes “the tests pass” without having run them. Under each answer that claims
 a check, Agion therefore shows the command behind it, or says there is none.
 
-No Agion account, no telemetry. Conversations, settings and history stay on your computer. With
+No Agion account, no telemetry. Conversations, settings and history stay on your computer, and you can
+keep your conversations on [your own server](#your-conversations-on-all-your-computers) to find them elsewhere. With
 a local model, so do your messages; with an online model, they go to the provider you chose.
 
 The app speaks French and English. The other documents of this repository are in French.
@@ -100,8 +101,35 @@ The installers do not have a publisher certificate yet, so both systems warn you
 - **Web.** Search, page reading, downloads, and a real browser where the agent clicks and types.
 - **Work on its own.** Subagents, plan mode, `/goal`, scheduled tasks, and limits in money, tokens or
   minutes.
+- **Conversations that coordinate.** Open several on the same project: each sees what the others do and
+  which files they changed, and they write to each other to share out the files. Agion warns the one that
+  changes a file another has changed, and it leaves that work alone. With every model, Claude Code and
+  Codex included.
+- **Your conversations on all your computers**, through [your own server](#your-conversations-on-all-your-computers).
 - **Extensions.** Skills, plugins, MCP servers, hooks and memory.
 - **Comparison.** The same request to 2, 3 or 4 models, side by side.
+
+## Your conversations on all your computers
+
+Start on one computer, continue on another. Your conversations, their attachments and their images are
+kept on your own server. The agent itself always works on your computer.
+
+1. On a Debian or Ubuntu server, paste this line:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/emmanuellion/agion/main/scripts/vps/installer.sh | sudo bash -s -- --en
+   ```
+
+2. The script asks for the key of your computer: copy it in Agion, **Settings, Server**. That page also
+   gives the same line with the key already in it.
+3. Copy the address and port shown at the end into Agion, test the connection, then turn on syncing. For
+   another computer, run the line again with its key.
+
+Only one computer writes in a conversation at a time; if two wrote while offline, both versions are
+kept. A deleted conversation stays 30 days in the server's trash. The account the script creates only
+reaches this folder: no terminal, no password, one key per computer. Conversations are not encrypted on
+the server, so choose one of your own. What the script changes, and how to remove it, in French:
+[scripts/vps](scripts/vps/README.md).
 
 ## Security
 

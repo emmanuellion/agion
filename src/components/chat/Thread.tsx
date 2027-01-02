@@ -16,10 +16,11 @@ import {
   FileText,
   GitBranch,
   History,
+  MessageSquareQuote,
   Quote as QuoteIcon,
   Image as ImageIcon,
   RotateCw,
-  Sparkles,
+  SquareSlash,
   Square,
   Volume2,
 } from "lucide-react";
@@ -39,7 +40,7 @@ import { Quotes } from "./Quotes";
 import { Proofs } from "./Proofs";
 import { workOf, type Undo, type Work } from "../../lib/work";
 import { agentOf, inBackground, isAgentCall, toldByAgion, type SubAgent } from "../../lib/agents";
-import { crossingOf, sameExchange, type Crossing } from "../../lib/exchange";
+import { crossingOf, type Crossing } from "../../lib/exchange";
 import { Exchange } from "./Exchange";
 import { AgentFleet } from "./AgentFleet";
 import { ToolGroup } from "./ToolRow";
@@ -102,9 +103,8 @@ function toBlocks(messages: Message[], running: boolean, noted: number | null): 
     const crossing = crossingOf(message);
     if (crossing) {
       const last = blocks[blocks.length - 1];
-      if (last?.kind === "exchange" && sameExchange(last.crossings[0], crossing)) {
-        last.crossings.push(crossing);
-      } else blocks.push({ kind: "exchange", key: message.id, crossings: [crossing] });
+      if (last?.kind === "exchange") last.crossings.push(crossing);
+      else blocks.push({ kind: "exchange", key: message.id, crossings: [crossing] });
       continue;
     }
     if (toldByAgion(message)) {
@@ -187,6 +187,13 @@ interface Props {
   onBranch?: (message: Message) => void;
   /** Refers to a message, or to the passage selected in it, in the next one. */
   onQuote?: (quote: Quote) => void;
+  /** The same, in another conversation the user chooses. */
+  onQuoteElsewhere?: (quote: Quote) => void;
+  /** Goes to what a passage of another conversation comes from. */
+  onOpenQuote?: (quote: Quote) => void;
+  /** The message to show once its conversation is on screen. */
+  arriving?: { session: string; message: string } | null;
+  onArrived?: () => void;
   onRegenerate: () => void;
   onDismissError: () => void;
 }
@@ -215,6 +222,10 @@ export function Thread({
   onRewind,
   onBranch,
   onQuote,
+  onQuoteElsewhere,
+  onOpenQuote,
+  arriving = null,
+  onArrived,
   onRegenerate,
   onDismissError,
 }: Props) {
@@ -373,7 +384,7 @@ export function Thread({
   }, [target, nth, words, asked]);
   // Going to a message that was quoted: it is drawn first when it is further up.
   const [going, setGoing] = useState<{ key: string } | null>(null);
-  const goTo = ({ id }: Quote) => {
+  const goTo = (id: string) => {
     const at = blocks.findIndex((block) => block.key === id);
     if (at === -1) return;
     stopGlide();
@@ -394,10 +405,23 @@ export function Thread({
       turn.classList.remove("is-found");
     };
   }, [going]);
+  // Coming from a quote in another conversation.
+  useEffect(() => {
+    if (!arriving || arriving.session !== sessionId) return;
+    goTo(arriving.message);
+    onArrived?.();
+    // Once per arrival: the messages came with the conversation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [arriving, sessionId]);
+  const elsewhere = (quote: Quote) =>
+    quote.session && quote.session.id !== sessionId ? quote.session.id : null;
   // Always the same function: finished answers are not drawn again for it.
   const quoteRef = useRef(onQuote);
   quoteRef.current = onQuote;
   const quote = useCallback((quote: Quote) => quoteRef.current?.(quote), []);
+  const quoteElsewhereRef = useRef(onQuoteElsewhere);
+  quoteElsewhereRef.current = onQuoteElsewhere;
+  const quoteElsewhere = useCallback((quote: Quote) => quoteElsewhereRef.current?.(quote), []);
 
   // The passages on screen are marked again when what is drawn changes.
   useEffect(() => {
@@ -524,7 +548,6 @@ export function Thread({
               <Exchange
                 key={block.key}
                 crossings={block.crossings}
-                fresh={running && index === blocks.length - 1}
                 titleOf={titleOf}
                 onOpen={onOpenSession}
                 onOpenPath={onOpenPath}
@@ -597,8 +620,13 @@ export function Thread({
                 )}
                 <Quotes
                   quotes={block.message.meta?.quotes ?? []}
-                  reachable={({ id }) => blocks.some((other) => other.key === id)}
-                  onOpen={goTo}
+                  reachable={(quote) => {
+                    const other = elsewhere(quote);
+                    return other
+                      ? titleOf?.(other) !== undefined
+                      : blocks.some((block) => block.key === quote.id);
+                  }}
+                  onOpen={(quote) => (elsewhere(quote) ? onOpenQuote?.(quote) : goTo(quote.id))}
                 />
                 {block.message.content && (
                   <div className="bubble">
@@ -607,7 +635,7 @@ export function Thread({
                 )}
                 {block.message.meta?.skill_name && (
                   <p className="turn__skill">
-                    <Sparkles size={13} aria-hidden />
+                    <SquareSlash size={13} aria-hidden />
                     Skill « {block.message.meta.skill_name} » transmis à l'agent
                   </p>
                 )}
@@ -627,6 +655,9 @@ export function Thread({
                   {block.message.content && <CopyText text={block.message.content} />}
                   {block.message.content && onQuote && (
                     <QuoteButton message={block.message} onQuote={quote} />
+                  )}
+                  {block.message.content && onQuoteElsewhere && (
+                    <QuoteButton message={block.message} onQuote={quoteElsewhere} elsewhere />
                   )}
                   {onRewind && !running && (
                     <button
@@ -661,6 +692,7 @@ export function Thread({
               onOpenPath={onOpenPath}
               onVoiceNeed={onVoiceNeed}
               onQuote={onQuote && quote}
+              onQuoteElsewhere={onQuoteElsewhere && quoteElsewhere}
               onRegenerate={
                 block.key === lastAssistant && answered && !running ? onRegenerate : undefined
               }
@@ -866,7 +898,16 @@ function CopyText({ text }: { text: string }) {
   );
 }
 
-function QuoteButton({ message, onQuote }: { message: Message; onQuote: (quote: Quote) => void }) {
+function QuoteButton({
+  message,
+  onQuote,
+  elsewhere = false,
+}: {
+  message: Message;
+  onQuote: (quote: Quote) => void;
+  /** In another conversation, chosen next. */
+  elsewhere?: boolean;
+}) {
   return (
     <button
       type="button"
@@ -877,10 +918,18 @@ function QuoteButton({ message, onQuote }: { message: Message; onQuote: (quote: 
         const turn = event.currentTarget.closest("[data-message]");
         onQuote(quoteOf(message, selectedIn(turn)));
       }}
-      title="Citer ce message dans le prochain, ou seulement le passage sélectionné"
+      title={
+        elsewhere
+          ? "Citer dans une autre conversation ce message, ou seulement le passage sélectionné"
+          : "Citer ce message dans le prochain, ou seulement le passage sélectionné"
+      }
     >
-      <QuoteIcon size={13} aria-hidden />
-      Citer
+      {elsewhere ? (
+        <MessageSquareQuote size={13} aria-hidden />
+      ) : (
+        <QuoteIcon size={13} aria-hidden />
+      )}
+      {elsewhere ? "Citer ailleurs" : "Citer"}
     </button>
   );
 }
@@ -891,12 +940,14 @@ const AssistantTurn = memo(function AssistantTurn({
   onOpenPath,
   onVoiceNeed,
   onQuote,
+  onQuoteElsewhere,
   onRegenerate,
 }: {
   message: Message;
   onOpenPath: (path: string) => void;
   onVoiceNeed?: (need: VoiceNeed) => void;
   onQuote?: (quote: Quote) => void;
+  onQuoteElsewhere?: (quote: Quote) => void;
   onRegenerate?: () => void;
 }) {
   /** Why the answer cannot be read aloud, shown for a moment. */
@@ -924,6 +975,9 @@ const AssistantTurn = memo(function AssistantTurn({
         <div className={cn("turn__actions", onRegenerate && "is-pinned")}>
           <CopyText text={content} />
           {onQuote && <QuoteButton message={message} onQuote={onQuote} />}
+          {onQuoteElsewhere && (
+            <QuoteButton message={message} onQuote={onQuoteElsewhere} elsewhere />
+          )}
           {canSpeak() && (
             <button type="button" className="ghost" onClick={listen}>
               {reading ? <Square size={13} aria-hidden /> : <Volume2 size={13} aria-hidden />}

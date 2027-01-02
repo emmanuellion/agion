@@ -69,7 +69,7 @@ function read(message: Message): Crossing | null {
   if (tool !== "other_sessions") return null;
   const result = resultOf(content);
   if (result.id) {
-    const last = list(result.last_lines)
+    const last = list(result.lines ?? result.last_lines)
       .map((line) => text(line?.agent))
       .filter(Boolean)
       .pop();
@@ -95,7 +95,3 @@ export function crossingOf(message: Message): Crossing | null {
   if (crossing === undefined) known.set(message, (crossing = read(message)));
   return crossing;
 }
-
-/** Whether two crossings are with the same single conversation: one exchange. */
-export const sameExchange = (a: Crossing, b: Crossing) =>
-  a.peers.length === 1 && b.peers.length === 1 && a.peers[0].id === b.peers[0].id;

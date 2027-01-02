@@ -128,7 +128,10 @@ export interface Quote {
   /** The message it comes from. */
   id: string;
   role: "user" | "assistant";
+  /** Empty when it refers to another conversation as a whole. */
   text: string;
+  /** The other conversation it comes from, with the title it had then. */
+  session?: { id: string; title: string };
 }
 
 export interface SearchHit {

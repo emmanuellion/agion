@@ -25,6 +25,12 @@
   font-size: var(--text-xs);
 }
 
+.slash__group {
+  padding: var(--s2) var(--s2) var(--s1);
+  color: var(--text-3);
+  font-size: var(--text-xs);
+}
+
 .slash__hint {
   margin-left: auto;
 }

@@ -398,7 +398,7 @@ test("what passes between two conversations is one exchange, and a message waits
     />
   );
   const { rerender } = render(at([], tell("call", null)));
-  expect(screen.getByText("Attend sa réponse")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Attend la réponse de Refonte" })).toBeTruthy();
 
   const heard: Message = {
     id: "h",
@@ -408,8 +408,11 @@ test("what passes between two conversations is one exchange, and a message waits
   };
   rerender(at([tell("t", '{"ok":true,"result":{"sent":true,"answered":true}}'), heard], null));
   expect(screen.getAllByRole("region", { name: "Échange entre conversations" })).toHaveLength(1);
-  expect(screen.getByText("Message envoyé, réponse reçue")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^Message à Refonte\s*réponse reçue$/ })).toBeTruthy();
+  // Folded like any action: the words come with a click.
+  expect(screen.queryByText("Moi.")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Message de Refonte" }));
   expect(screen.getByText("Moi.")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Refonte" }));
+  fireEvent.click(screen.getByRole("button", { name: "Ouvrir la conversation" }));
   expect(open).toHaveBeenCalledWith("b");
 });

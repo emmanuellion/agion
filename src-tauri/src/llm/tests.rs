@@ -663,10 +663,10 @@ fn done_sentinel_ends_the_stream() {
 fn malformed_json_is_a_parse_error_naming_the_data() {
     let (_, deltas, results) = feed(&["data: {\"choices\": [", "data: not json"]);
     match &results[0] {
-        Err(LlmError::Parse(msg)) => assert!(msg.ends_with(" — {\"choices\": ["), "{msg}"),
+        Err(LlmError::Parse(msg)) => assert!(msg.ends_with(" : {\"choices\": ["), "{msg}"),
         other => panic!("{other:?}"),
     }
-    assert!(matches!(&results[1], Err(LlmError::Parse(msg)) if msg.ends_with(" — not json")));
+    assert!(matches!(&results[1], Err(LlmError::Parse(msg)) if msg.ends_with(" : not json")));
     assert!(deltas.is_empty());
 }
 

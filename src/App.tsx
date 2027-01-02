@@ -6,12 +6,13 @@ import type {
   Attachment,
   ProjectConfig,
   Session,
+  SessionSummary,
   SettingsTab,
   Quote,
 } from "./lib/types";
 import { configureSpeech } from "./lib/speech";
 import { api, errorMessage } from "./lib/api";
-import { activeProfile, cn, formatNumber } from "./lib/format";
+import { activeProfile, cn, formatMoment, formatNumber } from "./lib/format";
 import { told } from "./lib/i18n";
 import { effortsOf, fitEffort } from "./lib/efforts";
 import {
@@ -38,7 +39,7 @@ import { useSessions } from "./hooks/useSessions";
 import { useDrafts } from "./hooks/useDrafts";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { useZoom } from "./hooks/useZoom";
-import { withQuotes } from "./lib/quotes";
+import { referencesFor, withQuotes } from "./lib/quotes";
 import { noteModel } from "./lib/recentModels";
 import { useTheme } from "./hooks/useTheme";
 import { useCredit } from "./hooks/useCredit";
@@ -141,6 +142,10 @@ export default function App() {
   const [serverOpen, setServerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** Conversations of the other agents to pick from, while their list is open. */
+  /** A passage to quote in a conversation the user chooses. */
+  const [quoting, setQuoting] = useState<{ from: string; quote: Quote } | null>(null);
+  /** The message to show once its conversation is on screen. */
+  const [arriving, setArriving] = useState<{ session: string; message: string } | null>(null);
   const [agentFound, setAgentFound] = useState<PaletteAction[] | null>(null);
   /** The form of a comparison to start, and the comparison on screen. */
   const [comparing, setComparing] = useState<{ id: string | null; prompt: string } | null>(null);
@@ -493,6 +498,13 @@ export default function App() {
   const addQuotes = (id: string, more: Quote[] = []) =>
     setQuotes((previous) => ({ ...previous, [id]: withQuotes(previous[id], more) }));
 
+  /** Opens the conversation a passage comes from, at that passage. */
+  const openQuote = ({ id, text, session }: Quote) => {
+    if (!session) return;
+    setArriving(text ? { session: session.id, message: id } : null);
+    selectSession(session.id);
+  };
+
   /** Back to before a message, which returns to the composer with its files. */
   const rewindTo = (id: string, message: Message) =>
     rewind(id, message, async (session) => {
@@ -749,9 +761,33 @@ export default function App() {
   const usesApi = mine.model.provider === "api";
 
   /** The conversation's own folder, else its project's, else the settings'. */
-  const workspaceOf = (session: Session | null) => {
+  const workspaceOf = (session: Session | SessionSummary | null) => {
     const project = config.projects.find((item) => item.name === session?.collection);
     return session?.workspace ?? (project?.workspace || config.agent.workspace);
+  };
+  /** Where a passage can be quoted: a new conversation, or one of the others. */
+  const quoteTargets = ({ from, quote }: { from: string; quote: Quote }): PaletteAction[] => {
+    const origin = run.view(from).session;
+    const put = (id: string) => addQuotes(id, [quote]);
+    return [
+      {
+        id: "new",
+        group: "",
+        label: "Nouvelle conversation",
+        run: () =>
+          void newChat(origin?.collection ?? undefined, origin?.chat).then((id) => id && put(id)),
+      },
+      ...referencesFor(origin, sessions, workspaceOf).map((other) => ({
+        id: other.id,
+        group: other.near ? "Conversations du projet" : "Autres conversations",
+        label: other.title,
+        hint: formatMoment(other.updated_at),
+        run: () => {
+          put(other.id);
+          selectSession(other.id);
+        },
+      })),
+    ];
   };
   const resumeAgent = async () => {
     try {
@@ -900,6 +936,17 @@ export default function App() {
             onRewind={id ? (message) => void rewindTo(id, message) : undefined}
             onBranch={id ? (message) => void branch(id, message) : undefined}
             onQuote={id && (!empty || running) ? (quote) => addQuotes(id, [quote]) : undefined}
+            onQuoteElsewhere={
+              id && !empty
+                ? (quote) => {
+                    const title = session?.title ?? "";
+                    setQuoting({ from: id, quote: { ...quote, session: { id, title } } });
+                  }
+                : undefined
+            }
+            onOpenQuote={openQuote}
+            arriving={arriving}
+            onArrived={() => setArriving(null)}
             onRegenerate={() => id && resumed(id, run.regenerate)}
             onDismissError={run.dismissError}
             empty={<EmptyState chat={session?.chat} />}
@@ -999,6 +1046,9 @@ export default function App() {
               [id]: (previous[id] ?? []).filter((quote) => quote !== gone),
             }))
           }
+          references={referencesFor(session, sessions, workspaceOf)}
+          onQuote={(quote) => id && addQuotes(id, [quote])}
+          onOpenQuote={openQuote}
           onAttachFiles={(paths) => void attach(id, (id) => api.addAttachments(id, paths))}
           onAttachData={(name, data) =>
             void attach(id, async (id) => [await api.addAttachmentData(id, name, data)])
@@ -1261,6 +1311,14 @@ export default function App() {
         />
       )}
       {paletteOpen && <CommandPalette actions={actions} onClose={() => setPaletteOpen(false)} />}
+      {quoting && (
+        <CommandPalette
+          label="Citer dans une autre conversation"
+          placeholder="Chercher une conversation"
+          actions={quoteTargets(quoting)}
+          onClose={() => setQuoting(null)}
+        />
+      )}
       {agentFound && (
         <CommandPalette
           label="Sessions des autres agents"

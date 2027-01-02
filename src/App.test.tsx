@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { AppInfo, BackupInfo, Config, ServerStatus, Session } from "./lib/types";
+import type { AppInfo, BackupInfo, Config, Quote, ServerStatus, Session } from "./lib/types";
 import { testConfig } from "./lib/testConfig";
 import App from "./App";
 
@@ -919,6 +919,37 @@ test("earlier messages are quoted in the next one, and come back when it is refu
     quotes: [{ id: "one", role: "user", text: "Dessine un chat" }],
   });
   await waitFor(() => expect(quotes()).toHaveLength(1));
+});
+
+test("a passage is quoted in another conversation, and leads back to where it comes from", async () => {
+  someConversations();
+  const field = await opened();
+  fireEvent.click(await screen.findByRole("button", { name: "Citer ailleurs" }));
+  const search = await screen.findByLabelText("Chercher une conversation");
+  fireEvent.change(search, { target: { value: "budget" } });
+  fireEvent.keyDown(search, { key: "Enter" });
+
+  await screen.findByText("Bonjour Budget");
+  const tag = await screen.findByRole("button", { name: /Bonjour Site perso/ });
+  expect(tag.textContent).toContain("Bonjour Site perso");
+  write(field.isConnected ? field : screen.getByLabelText("Message"), "Comme ici");
+  await waitFor(() => expect(called("send_message")).toHaveLength(1));
+  expect(called("send_message")[0][1]).toMatchObject({
+    sessionId: "b",
+    quotes: [{ id: "m-a", text: "Bonjour Site perso", session: { id: "a", title: "Site perso" } }],
+  });
+
+  // The message sent keeps it, and a click goes there.
+  const { content, quotes } = called("send_message")[0][1] as { content: string; quotes: Quote[] };
+  emit("agion://agent", {
+    session_id: "b",
+    type: "run_started",
+    messages: [{ id: "sent", role: "user", content, created_at: 1, meta: { quotes } }],
+  });
+  fireEvent.click(await screen.findByRole("button", { name: /Bonjour Site perso/ }));
+  await waitFor(() =>
+    expect(document.querySelector('[data-message="m-a"]')?.className).toContain("is-found"),
+  );
 });
 
 test("a picture of the conversation is saved where the user says", async () => {

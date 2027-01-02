@@ -74,7 +74,9 @@ const mocked = {
   closePassage: vi.mocked(api.closePassage),
 };
 
-function open(enabled = true, currentId: string | null = "a") {
+const PASSAGE = { host: "vps.example", key: "/home/me/.ssh/agion-key" };
+
+function open(enabled = true, currentId: string | null = "a", passage = PASSAGE) {
   function Host() {
     const [start] = useState<Config>({
       ...testConfig,
@@ -86,7 +88,7 @@ function open(enabled = true, currentId: string | null = "a") {
         folder: "sessions",
         device: "Mon Mac",
       },
-      passage: { host: "vps.example", key: "/home/me/.ssh/agion-key" },
+      passage,
     });
     const [config, setConfig] = useState(start);
     return (
@@ -135,6 +137,14 @@ test("disabled: it says so, and the room on the server is not asked for", async 
   await waitFor(() => expect(mocked.syncStatus).toHaveBeenCalled());
   expect(mocked.syncRoom).not.toHaveBeenCalled();
   expect(screen.getByText(/Active la synchronisation pour voir l'espace/)).toBeTruthy();
+});
+
+test("the line that sets up the server holds the key of this computer", async () => {
+  open();
+  const line = await screen.findByText(/^curl /);
+  expect(line.textContent).toBe(
+    "curl -fsSL https://raw.githubusercontent.com/emmanuellion/agion/main/scripts/vps/installer.sh | sudo bash -s -- 'ssh-ed25519 AAAA cle'",
+  );
 });
 
 test("a successful test shows the fingerprint and the free space, with the settings on screen", async () => {
@@ -277,4 +287,17 @@ test("unsaved settings neither sync nor open the passage", async () => {
   expect(
     screen.getByRole<HTMLButtonElement>("button", { name: "Synchroniser maintenant" }).disabled,
   ).toBe(true);
+});
+
+test("the passage stays folded, and asks nothing more, until it is set up", async () => {
+  mocked.getPassage.mockResolvedValue({
+    open: null,
+    key: { ...SAFE_KEY, found: false },
+  });
+  open(true, "a", { host: "", key: "" });
+  await screen.findByText(/Remplis ces deux champs/);
+  const folded = screen.getByText("Configurer le pont").closest("details");
+  expect(folded?.open).toBe(false);
+  expect(screen.queryByLabelText(/Phrase de passe/)).toBeNull();
+  expect(screen.queryByText("Ouvrir le pont")).toBeNull();
 });

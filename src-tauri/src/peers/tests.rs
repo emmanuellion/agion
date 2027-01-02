@@ -88,7 +88,7 @@ async fn a_conversation_sees_those_of_its_project_even_started_elsewhere() {
         .ends_with("skills.rs"));
 
     let whole = see(&state, &me.id, &json!({"id": guest.id})).await.unwrap();
-    assert_eq!(whole["last_lines"], json!([{"user": "Importe les skills"}]));
+    assert_eq!(whole["lines"], json!([{"user": "Importe les skills"}]));
     assert!(see(&state, &me.id, &json!({"id": stranger.id}))
         .await
         .is_err());
@@ -199,4 +199,44 @@ fn what_another_writes_during_a_command_is_not_counted_for_it() {
     ]);
     assert_eq!(files["a"], [PathBuf::from("/p/a.lock")]);
     assert_eq!(files["b"], [PathBuf::from("/p/b.rs")]);
+}
+
+#[tokio::test]
+async fn a_conversation_the_user_quotes_is_read_whatever_its_project_and_age() {
+    let dir = tempfile::tempdir().unwrap();
+    let (agion, other) = (git(dir.path(), "agion"), git(dir.path(), "autre"));
+    let mut me = conversation("Moi", &agion, "Reprends ce qu'on avait dit");
+    let mut old = conversation("Ancienne", &other, "ligne 1");
+    for at in 2..=40 {
+        old.messages.push(Message::user(format!("ligne {at}")));
+    }
+    old.messages[19].content = Some("x".repeat(5_000));
+    old.updated_at = 0;
+    let secret = conversation("Autre", &other, "Jamais citée");
+    me.messages[0].meta = Some(json!({"quotes": [
+        {"id": old.id, "role": "user", "text": "", "session": {"id": old.id, "title": "Ancienne"}},
+        {"id": "m", "role": "user", "text": "a", "session": {"id": "partie", "title": "Partie"}},
+    ]}));
+    let state = state(dir.path(), &[&me, &old, &secret]).await;
+    state.running.lock().await.clear();
+
+    let end = see(&state, &me.id, &json!({"id": old.id})).await.unwrap();
+    assert_eq!(end["first_line"], 29, "{end}");
+    assert_eq!(end["lines"][11], json!({"user": "ligne 40"}));
+    let start = json!({"id": old.id, "from": 1});
+    let start = see(&state, &me.id, &start).await.unwrap();
+    assert_eq!(start["lines"][0], json!({"user": "ligne 1"}));
+    // Around a message, which is given longer than the others.
+    let around = json!({"id": old.id, "message": old.messages[19].id});
+    let around = see(&state, &me.id, &around).await.unwrap();
+    assert_eq!(around["first_line"], 14);
+    assert_eq!(around["lines"][6]["user"].as_str().unwrap().len(), 5_000);
+
+    for (id, why) in [(secret.id.as_str(), UNKNOWN), ("partie", "supprimée")] {
+        let refused = see(&state, &me.id, &json!({"id": id})).await.unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+    // Quoted is not at work with: nothing is sent there.
+    let hello = json!({"id": old.id, "message": "Salut"});
+    assert!(tell(&state, &me.id, &hello, &GO).await.is_err());
 }

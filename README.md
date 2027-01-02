@@ -33,7 +33,8 @@ Un agent écrit facilement « les tests passent » sans les avoir lancés. Sous 
 affirme une vérification, Agion met donc la commande qui le montre, ou dit qu'il n'y en a pas.
 
 Pas de compte Agion, pas de télémétrie. Conversations, réglages et historique restent
-sur ton ordinateur. Avec un modèle local, tes messages aussi ; avec un modèle en ligne,
+sur ton ordinateur, et tu peux garder tes conversations sur [ton propre serveur](#tes-conversations-sur-tous-tes-ordinateurs)
+pour les retrouver ailleurs. Avec un modèle local, tes messages aussi ; avec un modèle en ligne,
 ils partent chez le provider que tu as choisi.
 
 | Accueil | Réglages |
@@ -156,18 +157,54 @@ elle est là. Ça se coupe dans Réglages, « Réponses et limites ».
 - **Images, sons et vidéos** affichés ou joués dans la conversation.
 - **Schémas Mermaid et formules mathématiques** dessinés dans les réponses.
 
+### Des conversations qui se coordonnent
+
+Ouvre plusieurs conversations sur le même projet : elles évitent d'écraser le travail des autres.
+
+- **Chacune voit les autres** : leur demande, leur dernière action et les fichiers qu'elles ont changés.
+- **Elles s'écrivent** pour se répartir les fichiers, annoncer un changement ou poser une question.
+- **Agion prévient** celle qui change un fichier qu'une autre a changé. Elle sait que ce travail
+  n'est pas le sien : elle ne l'annule pas et ne le met pas dans ses commits.
+- **Tu suis l'échange** dans la conversation : une ligne par message, avec les fichiers en commun.
+- **Avec tous les models**, Claude Code et Codex compris.
+
+Pour les séparer tout à fait, une conversation peut aussi travailler dans sa propre copie Git.
+
 ### Subagents et travail en autonomie
 
 - **Subagents** en parallèle ou en arrière-plan, suivis en direct. Tu choisis les models
   permis et peux créer les tiens, avec leur rôle et leurs consignes.
-- **Conversations en parallèle** sur un même projet : chacune voit ce que font les autres et
-  leur écrit, et Agion la prévient quand elle change un fichier qu'une autre a changé.
 - **Mode plan** en lecture seule, et plan d'étapes suivi pendant le travail.
 - **`/goal`** garde l'agent au travail jusqu'à ce que l'objectif soit atteint.
 - **Tâches planifiées** à heure fixe, à intervalle, ou quand un fichier est déposé, une pull
   request ouverte ou la CI en échec, dans le projet de ton choix.
 - **Relecteur** optionnel, qui vérifie le travail avant la fin.
 - **Questions à choix** quand une décision t'appartient.
+
+### Tes conversations sur tous tes ordinateurs
+
+Commence sur un ordinateur, continue sur un autre. Tes conversations, leurs pièces jointes et leurs
+images sont gardées sur ton propre serveur. L'agent, lui, travaille toujours sur ton ordinateur.
+
+1. Sur un serveur Debian ou Ubuntu, colle cette ligne :
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/emmanuellion/agion/main/scripts/vps/installer.sh | sudo bash
+   ```
+
+2. Le script demande la clé de ton ordinateur : copie-la dans Agion, **Réglages, Serveur**. Cette page
+   donne aussi la même ligne avec la clé déjà dedans.
+3. Recopie dans Agion l'adresse et le port affichés à la fin, teste la connexion, puis active la
+   synchronisation. Pour un autre ordinateur, relance la ligne avec sa clé.
+
+- **Un seul écrit à la fois** dans une conversation. Si deux ordinateurs ont écrit hors ligne, les
+  deux versions sont gardées.
+- **Hors ligne, Agion marche normalement** et envoie plus tard.
+- **Une conversation supprimée** reste 30 jours dans la corbeille du serveur.
+- **Un accès limité à ce dossier** : pas de terminal, pas de mot de passe, une clé par ordinateur.
+  Les conversations ne sont pas chiffrées sur le serveur : choisis-en un à toi.
+
+Ce que le script change, et comment le retirer : [scripts/vps](scripts/vps/README.md).
 
 ### Extensions
 
@@ -188,7 +225,7 @@ elle est là. Ça se coupe dans Réglages, « Réponses et limites ».
 - **Écrire pendant que l'agent travaille** : il lit ton message à l'étape suivante.
 - **Projets** avec leur dossier et leurs consignes ; épingler, dupliquer, exporter,
   sélectionner plusieurs conversations.
-- **`@`** joint un fichier, **`/`** ouvre les commandes et les skills.
+- **`@`** cite un fichier ou une autre conversation, **`/`** ouvre les commandes et les skills.
 - **Recherche par le sens** dans les conversations, avec un petit model de 115 Mo qui tourne sur
   l'ordinateur (à télécharger dans les réglages).
 - **Lecture à voix haute** des réponses, avec les voix de l'ordinateur.

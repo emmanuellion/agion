@@ -4,6 +4,25 @@ Toutes les évolutions notables d'Agion sont documentées ici.
 
 ## [Unreleased]
 
+### Ajouté
+
+- `@` dans le message propose aussi les autres conversations, même anciennes, celles du projet en
+  premier. L'agent reçoit le titre et lit le reste s'il en a besoin.
+- « Citer ailleurs », sous un message : le message, ou le passage sélectionné, est cité dans une autre
+  conversation ou dans une nouvelle.
+- Ce qui vient d'une autre conversation est une étiquette au-dessus du message : un clic ouvre la
+  conversation, au message cité.
+
+### Modifié
+
+- Le serveur des conversations se prépare en une ligne, sans rien télécharger avant : Réglages >
+  Serveur la donne avec la clé de l'ordinateur dedans. Le script finit par ce qu'il faut recopier
+  dans Agion, en français ou en anglais.
+- Réglages > Serveur : le pont est replié tant qu'il n'est pas configuré, et ne demande conversation,
+  durée et phrase de passe qu'une fois la clé trouvée.
+- Ce qui passe entre deux conversations tient sur une ligne, comme une action, avec un bord en
+  pointillés et le nom de l'autre conversation. Un clic montre le message et les fichiers en commun.
+
 ## [0.11.0] - 2027-01-01
 
 ### Ajouté

@@ -244,6 +244,9 @@ export function ServerTab({
     : 0;
   const key = passage?.key;
   const keyPath = saved.passage.key;
+  const installLine = `curl -fsSL https://raw.githubusercontent.com/emmanuellion/agion/main/scripts/vps/installer.sh | sudo bash -s -- '${publicKey}'`;
+  // Most people never need it: folded until it is set up.
+  const bridged = Boolean(saved.passage.host || saved.passage.key || passageOpen);
 
   const changed = [testError, status?.phase === "error" && told(status.error ?? "")].some(
     (error) => error && error.toLowerCase().includes(told(CHANGED).toLowerCase()),
@@ -318,16 +321,13 @@ export function ServerTab({
         {publicKey && (
           <>
             <p className="hint">
-              À la première installation, lance cette commande sur le serveur, dans le dossier
-              scripts/vps d'Agion.
+              Pour préparer le serveur (Debian ou Ubuntu), connecte-toi dessus et colle cette ligne.
+              Elle contient déjà la clé de cet ordinateur : relance celle de chaque ordinateur.
             </p>
-            <code className="server-install">{`sudo bash installer.sh '${publicKey}'`}</code>
+            <code className="server-install">{installLine}</code>
             <div className="server-actions">
               <CopyButton text={publicKey} label="Copier la clé publique" />
-              <CopyButton
-                text={`sudo bash installer.sh '${publicKey}'`}
-                label="Copier la commande"
-              />
+              <CopyButton text={installLine} label="Copier la commande" />
             </div>
           </>
         )}
@@ -509,116 +509,129 @@ export function ServerTab({
 
       <Section
         title="Pont vers le serveur"
-        description="L'agent d'une seule conversation accède à tout le serveur, pour un temps limité. Avec Claude Code et Codex, le pont sert à partir du message suivant."
+        description="Facultatif, et inutile pour synchroniser. Le pont laisse l'agent d'une conversation administrer ton serveur, pour un temps limité. Avec Claude Code et Codex, il sert à partir du message suivant."
       >
-        <Field label="Serveur du pont" wide>
-          <input
-            type="text"
-            value={draft.passage.host}
-            onChange={(event) => patchPassage({ host: event.target.value })}
-          />
-        </Field>
-        <Field label="Chemin de la clé" hint="La clé privée qui ouvre le serveur." wide>
-          <input
-            type="text"
-            value={draft.passage.key}
-            onChange={(event) => patchPassage({ key: event.target.value })}
-          />
-        </Field>
+        <details className="server-details" open={bridged}>
+          <summary>Configurer le pont</summary>
+          <Field label="Serveur du pont" wide>
+            <input
+              type="text"
+              value={draft.passage.host}
+              onChange={(event) => patchPassage({ host: event.target.value })}
+            />
+          </Field>
+          <Field label="Chemin de la clé" hint="La clé privée qui ouvre le serveur." wide>
+            <input
+              type="text"
+              value={draft.passage.key}
+              onChange={(event) => patchPassage({ key: event.target.value })}
+            />
+          </Field>
 
-        {!passage ? (
-          <p className="hint" role="status">
-            Chargement…
-          </p>
-        ) : !key?.found ? (
-          <p className="hint" role="status">
-            Clé introuvable. Vérifie le chemin de la clé.
-          </p>
-        ) : !key.encrypted || key.in_agent || key.in_keychain ? (
-          <div className="server-warning" role="status">
-            <p>Cette clé ouvre le serveur même quand le pont est fermé.</p>
-            {!key.encrypted && (
-              <p>{`Protège la clé avec une phrase de passe : ssh-keygen -p -f ${keyPath}`}</p>
-            )}
-            {key.in_agent && <p>{`Retire la clé de l'agent : ssh-add -d ${keyPath}`}</p>}
-            {key.in_keychain && (
-              <p>
-                {`Retire UseKeychain yes et AddKeysToAgent yes de ~/.ssh/config, puis lance ssh-add --apple-use-keychain -d ${keyPath}`}
-              </p>
-            )}
-          </div>
-        ) : (
-          <p className="hint" role="status">
-            La clé est protégée par sa phrase de passe : elle ne sert que quand le pont est ouvert.
-          </p>
-        )}
-
-        {passageError && (
-          <p className="form-error" role="alert">
-            {passageError}
-          </p>
-        )}
-
-        {passageOpen ? (
-          <>
+          {!passage ? (
             <p className="hint" role="status">
-              {`Pont ouvert pour la conversation « ${openTitle} ». Temps restant : ${remainingMinutes} min.`}
+              Chargement…
             </p>
-            <div className="server-actions">
-              <button
-                type="button"
-                className="button"
-                disabled={closing}
-                onClick={() => void closePassage()}
-              >
-                Fermer le pont
-              </button>
+          ) : !key?.found ? (
+            <p className="hint" role="status">
+              {keyPath
+                ? "Clé introuvable. Vérifie le chemin de la clé."
+                : "Remplis ces deux champs et enregistre pour pouvoir ouvrir le pont."}
+            </p>
+          ) : !key.encrypted || key.in_agent || key.in_keychain ? (
+            <div className="server-warning" role="status">
+              <p>Cette clé ouvre le serveur même quand le pont est fermé.</p>
+              {!key.encrypted && (
+                <p>{`Protège la clé avec une phrase de passe : ssh-keygen -p -f ${keyPath}`}</p>
+              )}
+              {key.in_agent && <p>{`Retire la clé de l'agent : ssh-add -d ${keyPath}`}</p>}
+              {key.in_keychain && (
+                <p>
+                  {`Retire UseKeychain yes et AddKeysToAgent yes de ~/.ssh/config, puis lance ssh-add --apple-use-keychain -d ${keyPath}`}
+                </p>
+              )}
             </div>
-          </>
-        ) : (
-          <>
-            <Field label="Conversation" wide group>
-              <Select
-                value={chosenSession}
-                options={sessions.map((session) => ({
-                  id: session.id,
-                  label: session.title,
-                }))}
-                onChange={setChosenSession}
-              />
-            </Field>
-            <Field label="Durée">
-              <Select value={minutes} options={DURATIONS} onChange={setMinutes} />
-            </Field>
-            <Field
-              label="Phrase de passe"
-              hint="La phrase de passe de la clé. Elle n'est jamais gardée."
-              wide
-            >
-              <input
-                type="password"
-                autoComplete="off"
-                value={passphrase}
-                onChange={(event) => setPassphrase(event.target.value)}
-              />
-            </Field>
-            <div className="server-actions">
-              <button
-                type="button"
-                className="button"
-                disabled={opening || !chosenSession || !passphrase || !passageSaved || !key?.found}
-                onClick={() => void openPassage()}
-              >
-                {opening ? "Ouverture" : "Ouvrir le pont"}
-              </button>
-            </div>
-            {!passageSaved && (
+          ) : (
+            <p className="hint" role="status">
+              La clé est protégée par sa phrase de passe : elle ne sert que quand le pont est
+              ouvert.
+            </p>
+          )}
+
+          {passageError && (
+            <p className="form-error" role="alert">
+              {passageError}
+            </p>
+          )}
+
+          {passageOpen ? (
+            <>
               <p className="hint" role="status">
-                Enregistre les réglages avant d'ouvrir le pont.
+                {`Pont ouvert pour la conversation « ${openTitle} ». Temps restant : ${remainingMinutes} min.`}
               </p>
-            )}
-          </>
-        )}
+              <div className="server-actions">
+                <button
+                  type="button"
+                  className="button"
+                  disabled={closing}
+                  onClick={() => void closePassage()}
+                >
+                  Fermer le pont
+                </button>
+              </div>
+            </>
+          ) : key?.found ? (
+            <>
+              <Field
+                label="Conversation"
+                hint="La seule dont l'agent aura accès au serveur."
+                wide
+                group
+              >
+                <Select
+                  value={chosenSession}
+                  options={sessions.map((session) => ({
+                    id: session.id,
+                    label: session.title,
+                  }))}
+                  onChange={setChosenSession}
+                />
+              </Field>
+              <Field label="Durée">
+                <Select value={minutes} options={DURATIONS} onChange={setMinutes} />
+              </Field>
+              <Field
+                label="Phrase de passe"
+                hint="La phrase de passe de la clé. Elle n'est jamais gardée."
+                wide
+              >
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={passphrase}
+                  onChange={(event) => setPassphrase(event.target.value)}
+                />
+              </Field>
+              <div className="server-actions">
+                <button
+                  type="button"
+                  className="button"
+                  disabled={
+                    opening || !chosenSession || !passphrase || !passageSaved || !key?.found
+                  }
+                  onClick={() => void openPassage()}
+                >
+                  {opening ? "Ouverture" : "Ouvrir le pont"}
+                </button>
+              </div>
+              {!passageSaved && (
+                <p className="hint" role="status">
+                  Enregistre les réglages avant d'ouvrir le pont.
+                </p>
+              )}
+            </>
+          ) : null}
+        </details>
       </Section>
     </>
   );

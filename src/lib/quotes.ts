@@ -1,4 +1,4 @@
-import type { Message, Quote } from "./types";
+import type { Message, Quote, SessionSummary } from "./types";
 
 /** Past this the start is enough: the model still has the message itself. */
 const MAX = 4000;
@@ -19,6 +19,44 @@ export function quoteOf(message: Message, passage = ""): Quote {
     role: message.role === "user" ? "user" : "assistant",
     text: text.length > MAX ? `${text.slice(0, MAX).trimEnd()} […]` : text,
   };
+}
+
+/** A conversation another one can refer to. */
+export interface Reference {
+  id: string;
+  title: string;
+  updated_at: number;
+  /** In the same project. */
+  near: boolean;
+}
+
+type Placed = Pick<SessionSummary, "id" | "chat" | "collection" | "workspace">;
+
+/** The other conversations: those of the same project first, the latest before the others. */
+export function referencesFor<T extends Placed>(
+  current: T | null,
+  sessions: SessionSummary[],
+  folderOf: (session: T | SessionSummary) => string,
+): Reference[] {
+  const near = (other: SessionSummary) => {
+    if (!current) return false;
+    if (current.collection || other.collection) return current.collection === other.collection;
+    return !current.chat && !other.chat && folderOf(current) === folderOf(other);
+  };
+  return sessions
+    .filter((other) => other.id !== current?.id)
+    .map((other) => ({
+      id: other.id,
+      title: other.title,
+      updated_at: other.updated_at,
+      near: near(other),
+    }))
+    .sort((a, b) => Number(b.near) - Number(a.near) || b.updated_at - a.updated_at);
+}
+
+/** Refers to a conversation as a whole. */
+export function quoteOfSession({ id, title }: Pick<Reference, "id" | "title">): Quote {
+  return { id, role: "user", text: "", session: { id, title } };
 }
 
 /** Adds passages to those already there, each of them once. */

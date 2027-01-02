@@ -1,141 +1,42 @@
-/* ----- What passes between conversations: two sides, and lines across */
+/* ----- What passes between conversations: lines of actions (work.css), with a dotted edge */
 
 .exchange {
-  min-width: 0;
-  font-size: var(--text-s);
+  border-left-style: dotted;
+  border-left-color: var(--line-strong);
 }
 
-.exchange__sides {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--s5);
-}
-
-.exchange__name {
-  min-width: 0;
-  padding: var(--s1) 0;
-  overflow: hidden;
-  border: 0;
-  background: none;
-  color: var(--text);
-  font-size: var(--text-s);
-  font-weight: 550;
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-button.exchange__name:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-/* Each side goes down from its name. */
-.exchange__lines {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--s4);
-  margin: 0;
-  padding: var(--s3) 0;
-  border: solid var(--line-strong);
-  border-width: 0 2px;
-  list-style: none;
-}
-
-.crossing {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--s1);
-}
-
-.crossing__way {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  padding-left: var(--s3);
+.exchange .tool__icon {
   color: var(--text-2);
-  font-size: var(--text-xs);
 }
 
-.crossing__line {
-  position: relative;
-  flex: 1;
-  height: 9px;
-  overflow: hidden;
+.exchange .tool__summary {
+  color: var(--text-2);
 }
 
-/* The line, then its head, which touches the side it reaches. */
-.crossing__line::before {
-  position: absolute;
-  top: 4px;
-  right: 1px;
-  left: 0;
-  border-top: 1px solid var(--text-3);
-  content: "";
-}
-
-.crossing__line::after {
-  position: absolute;
-  top: 1px;
-  right: 2px;
-  width: 7px;
-  height: 7px;
-  border: solid var(--text-3);
-  border-width: 1px 1px 0 0;
-  content: "";
-  transform: rotate(45deg);
-}
-
-.crossing--looked .crossing__line::before {
-  border-top-style: dashed;
-}
-
-/* Comes from the other side: all of it is turned round. */
-.crossing--heard .crossing__way {
-  flex-direction: row-reverse;
-  padding: 0 var(--s3) 0 0;
-}
-
-.crossing--heard .crossing__line {
-  rotate: 180deg;
-}
-
-/* Both reach the same place: no one goes to the other. */
-.crossing--met .crossing__line::after {
-  display: none;
-}
-
-.crossing__words,
-.crossing__peer {
-  max-width: 85%;
-  padding: 0 var(--s3);
-}
-
-.crossing--heard .crossing__words {
-  justify-self: end;
-}
-
-.crossing__words p {
-  margin: 0;
+.exchange strong {
   color: var(--text);
+  font-weight: 550;
+}
+
+/* Nothing more to show: a line, not a button. */
+.exchange .tool__head:disabled {
+  background: none;
+  opacity: 1;
+  cursor: default;
+}
+
+.exchange__words {
+  max-height: 280px;
+  margin: 0;
+  overflow: auto;
+  color: var(--text);
+  font-size: var(--text-s);
   line-height: 1.5;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
-.crossing__words p.is-cut {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-}
-
-.crossing .link {
-  min-height: 24px;
-  font-size: var(--text-xs);
-}
-
-.crossing__peer {
+.exchange__peer {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -144,60 +45,28 @@ button.exchange__name:hover {
   font-size: var(--text-xs);
 }
 
-.crossing__peer:empty {
+.exchange__peer:empty {
   display: none;
 }
 
-.crossing__files {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 var(--s2);
+.exchange__peer .link {
+  min-height: 24px;
+  font-size: var(--text-xs);
 }
 
-/* A new line goes from one side to the other. */
-.is-fresh .crossing:last-child .crossing__line::before {
-  transform-origin: left;
-  animation: cross var(--dur-slow) var(--ease-out);
+/* Waiting for an answer: the icon breathes. */
+.exchange .is-waiting .tool__icon {
+  animation: wait 1.6s var(--ease-in-out) infinite alternate;
 }
 
-@keyframes cross {
-  from {
-    opacity: 0;
-    transform: scaleX(calc(1 - var(--motion)));
-  }
-}
-
-/* Waiting: something keeps going across. Still, in the middle, with less motion. */
-.crossing__dot {
-  position: absolute;
-  inset: 0;
-  animation: travel 1.8s var(--ease-in-out) infinite;
-}
-
-.crossing__dot::before {
-  position: absolute;
-  top: 1px;
-  left: 0;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--text);
-  content: "";
-}
-
-@keyframes travel {
-  from {
-    transform: translateX(0);
-  }
+@keyframes wait {
   to {
-    transform: translateX(100%);
+    opacity: 0.35;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .crossing__dot {
+  .exchange .is-waiting .tool__icon {
     animation: none;
-    transform: translateX(50%);
   }
 }

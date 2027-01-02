@@ -13,13 +13,14 @@ import type {
 } from "../../lib/types";
 import { api, errorMessage } from "../../lib/api";
 import { REMOTE } from "../../lib/host";
-import { cn, plain, skillCall, skillCommand } from "../../lib/format";
+import { cn, formatMoment, plain, skillCall, skillCommand } from "../../lib/format";
 import { isDraggingFiles } from "../../hooks/useFileDrop";
 import { hasOverlay, isEditable, isFreeEscape } from "../../lib/keyboard";
 import { told } from "../../lib/i18n";
 import { effortsOf } from "../../lib/efforts";
 import { useDictation } from "../../hooks/useDictation";
 import { warmEvery } from "../../lib/runs";
+import { quoteOfSession, type Reference } from "../../lib/quotes";
 import { Quotes } from "./Quotes";
 import type { VoiceNeed } from "../../lib/voiceNeeds";
 import type { ModelChoice } from "../../lib/models";
@@ -93,6 +94,11 @@ interface Props {
   /** Passages of earlier messages the next one refers to. */
   quotes?: Quote[];
   onRemoveQuote?: (quote: Quote) => void;
+  /** Other conversations the message can refer to, those of the project first. */
+  references?: Reference[];
+  onQuote?: (quote: Quote) => void;
+  /** Goes to what a passage of another conversation comes from. */
+  onOpenQuote?: (quote: Quote) => void;
   /** Paths chosen in the file picker. */
   onAttachFiles: (paths: string[]) => void;
   /** Content pasted from the clipboard, or read from an MCP resource, in base64. */
@@ -109,6 +115,9 @@ interface Props {
 }
 
 const NO_QUOTES: Quote[] = [];
+const NO_REFERENCES: Reference[] = [];
+/** Conversations offered after `@`: a few at first, more once their title is typed. */
+const OFFERED = { near: 5, others: 3, found: 20 };
 
 /** A pasted file's bytes in base64, without the data URL prefix. */
 function readBase64(file: File): Promise<string> {
@@ -154,6 +163,9 @@ export function Composer({
   attachments,
   quotes = NO_QUOTES,
   onRemoveQuote,
+  references = NO_REFERENCES,
+  onQuote,
+  onOpenQuote,
   onAttachFiles,
   onAttachData,
   onRemoveAttachment,
@@ -435,12 +447,14 @@ export function Composer({
     if (item.kind === "resource" && item.resource) void attachResource(item.resource);
   };
 
-  // `@` and the start of a path, just before the caret.
+  // `@` and the start of a path or a word of a title, just before the caret.
   const at = /(?:^|\s)@([^\s"@]*)$/.exec(value.slice(0, caret));
-  const wanted = at && sessionId && workspace ? at[1] : null;
+  const typed = at ? at[1] : null;
+  const wanted = sessionId && workspace ? typed : null;
   const [found, setFound] = useState<string[]>([]);
   const [filesClosed, setFilesClosed] = useState(false);
   useEffect(() => setFilesClosed(false), [value]);
+  useEffect(() => setSlashIndex(0), [typed]);
   useEffect(() => {
     if (wanted === null || !sessionId) return setFound([]);
     let live = true;
@@ -450,7 +464,8 @@ export function Composer({
         (paths) => {
           if (!live) return;
           setFound(paths);
-          setSlashIndex(0);
+          // They come first once something is typed, and last before that.
+          if (wanted) setSlashIndex(0);
         },
         () => live && setFound([]),
       );
@@ -461,23 +476,53 @@ export function Composer({
     };
   }, [wanted, sessionId]);
   // Nothing found: `@` is also typed for other reasons, the menu stays away.
-  const filesShown = wanted !== null && !filesClosed && found.length > 0;
+  const offered = typed !== null && onQuote ? references : NO_REFERENCES;
+  const talks = typed
+    ? offered.filter(({ title }) => plain(title).includes(plain(typed))).slice(0, OFFERED.found)
+    : [
+        ...offered.filter(({ near }) => near).slice(0, OFFERED.near),
+        ...offered.filter(({ near }) => !near).slice(0, OFFERED.others),
+      ];
+  const talkItems = talks.map((session): SlashItem => ({
+    id: `session:${session.id}`,
+    label: session.title,
+    description: formatMoment(session.updated_at),
+    source: "",
+    kind: "session",
+    group: session.near ? "Conversations du projet" : "Autres conversations",
+    session,
+  }));
   const fileItems = found.map((path): SlashItem => ({
     id: path,
     label: path.split("/").pop() ?? path,
     description: path,
     source: "",
     kind: "file",
+    group: "Fichiers du projet",
   }));
-  const pickFile = (item: SlashItem) => {
-    const start = caret - (wanted?.length ?? 0);
+  const atItems = typed ? [...fileItems, ...talkItems] : [...talkItems, ...fileItems];
+  const atShown = typed !== null && !filesClosed && atItems.length > 0;
+  const pickAt = (item: SlashItem) => {
+    const start = caret - (typed?.length ?? 0);
+    if (item.session) {
+      // It shows above the text: what was typed to find it goes.
+      const before = value.slice(0, start - 1);
+      onChange(before + value.slice(caret).replace(/^ /, ""));
+      setCaret(before.length);
+      onQuote?.(quoteOfSession(item.session));
+      requestAnimationFrame(() => {
+        input.current?.focus();
+        input.current?.setSelectionRange(before.length, before.length);
+      });
+      return;
+    }
     insert(start, /\s/.test(item.id) ? `"${item.id}"` : item.id);
     setFound([]);
   };
-  const menuShown = filesShown || slashShown;
-  const menuItems = filesShown ? fileItems : slashItems;
-  const pickItem = filesShown ? pickFile : pickSlash;
-  const closeMenu = () => (filesShown ? setFilesClosed(true) : setSlashClosed(true));
+  const menuShown = atShown || slashShown;
+  const menuItems = atShown ? atItems : slashItems;
+  const pickItem = atShown ? pickAt : pickSlash;
+  const closeMenu = () => (atShown ? setFilesClosed(true) : setSlashClosed(true));
 
   // During its own run the conversation takes messages for the next step, whatever runs elsewhere.
   const canSend = !blocked && (running || !elsewhere) && filled;
@@ -601,7 +646,7 @@ export function Composer({
       />
       {menuShown && (
         <SlashMenu
-          files={filesShown}
+          at={atShown}
           query={slashQuery ?? ""}
           items={menuItems}
           active={Math.min(slashIndex, Math.max(0, menuItems.length - 1))}
@@ -660,7 +705,12 @@ export function Composer({
           />
         )}
         {dropping && <div className="composer__drop">Dépose les fichiers pour les joindre</div>}
-        <Quotes quotes={quotes} onRemove={onRemoveQuote} />
+        <Quotes
+          quotes={quotes}
+          onRemove={onRemoveQuote}
+          reachable={({ session }) => references.some(({ id }) => id === session?.id)}
+          onOpen={onOpenQuote}
+        />
         <Attachments
           files={attachments}
           sessionId={sessionId}
@@ -676,7 +726,7 @@ export function Composer({
             rows={1}
             placeholder={placeholderFor(notice !== null, blocked, running, chat)}
             aria-label="Message"
-            title="Tape / pour appeler un skill, @ pour citer un fichier"
+            title="Tape / pour appeler un skill, @ pour citer un fichier ou une conversation"
             onChange={(event) => {
               onChange(event.target.value);
               setCaret(event.target.selectionStart);

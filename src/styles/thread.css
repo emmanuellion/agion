@@ -836,6 +836,34 @@ button.quote__body:hover {
   font-weight: 550;
 }
 
+.quote__author {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  min-width: 0;
+}
+
+.quote__author svg {
+  flex: none;
+}
+
+/* The author comes after the title of the other conversation. */
+.quote__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quote__title + span {
+  flex: none;
+  color: var(--text-2);
+  font-weight: 400;
+}
+
+.quote__title + span::before {
+  content: "· ";
+}
+
 .quote__text {
   overflow: hidden;
   text-overflow: ellipsis;

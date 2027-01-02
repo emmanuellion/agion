@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Message } from "./types";
-import { crossingOf, sameExchange } from "./exchange";
+import { crossingOf } from "./exchange";
 
 const told = (content: string): Message => ({ id: "m", role: "user", content, created_at: 0 });
 const call = (tool: string, args: unknown, result: unknown, error = false): Message => ({
@@ -45,7 +45,7 @@ test("a message sent says what became of it", () => {
   expect(crossingOf(call("tell_session", args, {}, true))).toBeNull();
 });
 
-test("looking around shows who works, and joins the exchange when it is about one", () => {
+test("looking around shows who works", () => {
   const b = { id: "b", title: "B", state: "running", also_changed_by_you: ["/p/a.ts"] };
   const one = crossingOf(
     call(
@@ -59,7 +59,5 @@ test("looking around shows who works, and joins the exchange when it is about on
     call("other_sessions", {}, { conversations: [b, { id: "c", title: "C", state: "stopped" }] }),
   )!;
   expect(all.peers).toHaveLength(2);
-  expect(sameExchange(one, crossingOf(call("tell_session", { id: "b" }, {}))!)).toBe(true);
-  expect(sameExchange(one, all)).toBe(false);
   expect(crossingOf(call("other_sessions", {}, { conversations: [] }))).toBeNull();
 });

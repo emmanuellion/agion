@@ -151,7 +151,7 @@ pub(super) async fn open_stdio(server: &McpServer) -> Result<Connection, String>
             return Err(if detail.is_empty() {
                 error
             } else {
-                format!("{error} — {detail}")
+                format!("{error} : {detail}")
             });
         }
     }

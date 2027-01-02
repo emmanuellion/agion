@@ -45,7 +45,7 @@ ln "$MODEL" "$STAGE/models/$(basename "$MODEL")" 2>/dev/null || \
   cp "$MODEL" "$STAGE/models/$(basename "$MODEL")"
 
 cat > "$STAGE/LISEZMOI.txt" <<'EOF'
-AGION — Distribution macOS (Apple Silicon)
+AGION : Distribution macOS (Apple Silicon)
 
 1. Extraire ce dossier où tu veux.
    Garde-le (surtout le fichier .gguf) jusqu'au premier lancement.

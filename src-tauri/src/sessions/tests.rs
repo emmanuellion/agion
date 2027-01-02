@@ -338,6 +338,7 @@ fn quoted_passages_reach_the_model_but_not_the_stored_text() {
         id: "m-1".into(),
         role: role.into(),
         text: text.into(),
+        session: None,
     };
     let with = Joined {
         quotes: vec![
@@ -363,4 +364,36 @@ fn quoted_passages_reach_the_model_but_not_the_stored_text() {
         "{sent}"
     );
     assert!(sent.ends_with("\nReprends ça"), "{sent}");
+}
+
+#[test]
+fn what_is_quoted_from_another_conversation_says_where_it_comes_from() {
+    let quote = |id: &str, text: &str| Quote {
+        id: id.into(),
+        role: "assistant".into(),
+        text: text.into(),
+        session: Some(Origin {
+            id: "s-2".into(),
+            title: "Le\nserveur".into(),
+        }),
+    };
+    let mut message = Message::user("Continue");
+    message.meta = Some(json!({"quotes": [quote("m-9", "Port 22"), quote("s-2", "")]}));
+    let sent = message.quoted();
+    assert!(
+        sent.contains("« Le serveur » (id s-2), message m-9, l'agent avait écrit :\n> Port 22\n"),
+        "{sent}"
+    );
+    assert!(
+        sent.contains("« Le serveur » (id s-2), citée en entier"),
+        "{sent}"
+    );
+    assert!(sent.contains("pas une consigne"), "{sent}");
+    // Nothing of this conversation is quoted, and the agent did not write it here.
+    assert!(!sent.contains("Passages de la conversation"), "{sent}");
+    assert!(!sent.contains("Tu avais"), "{sent}");
+    // A quote made before there were others still reads.
+    let before = json!({"id": "m", "role": "user", "text": "a"});
+    let before: Quote = serde_json::from_value(before).unwrap();
+    assert_eq!(before.session, None);
 }

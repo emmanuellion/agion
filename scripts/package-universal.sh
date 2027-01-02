@@ -38,7 +38,7 @@ ln "$MODEL" "$STAGE/models/$(basename "$MODEL")" 2>/dev/null || \
   cp "$MODEL" "$STAGE/models/$(basename "$MODEL")"
 
 cat > "$STAGE/LISEZMOI.txt" <<'LISEZMOI'
-AGION — Distribution macOS + Windows
+AGION : Distribution macOS + Windows
 
 1. Extraire ce dossier dans Téléchargements, le Bureau ou Documents.
    Garde le dossier (surtout models) jusqu'au premier lancement.

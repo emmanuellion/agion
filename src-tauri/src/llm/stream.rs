@@ -65,7 +65,7 @@ impl SseParser {
             return Ok(true);
         }
         let value: Value =
-            serde_json::from_str(data).map_err(|e| LlmError::Parse(format!("{e} — {data}")))?;
+            serde_json::from_str(data).map_err(|e| LlmError::Parse(format!("{e} : {data}")))?;
 
         if let Some(error) = value.get("error") {
             return Err(stream_error(error));

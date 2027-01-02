@@ -374,12 +374,51 @@ test("an @ offers the files of the project and puts the path at the caret", asyn
   // The address of someone is not a file.
   type("moi@pl", 6);
   type("Lis @pl et résume", 7);
-  await screen.findByRole("listbox", { name: "Fichiers du projet" });
+  await screen.findByRole("listbox", { name: "Fichiers et conversations" });
   expect(api.findFiles).toHaveBeenCalledTimes(1);
   expect(api.findFiles).toHaveBeenCalledWith("s", "pl");
   fireEvent.keyDown(box, { key: "ArrowDown" });
   fireEvent.keyDown(box, { key: "Enter" });
   expect(onChange).toHaveBeenLastCalledWith('Lis @"docs/mon plan.md" et résume');
+});
+
+test("an @ offers the other conversations, and the one picked leaves the text for the quotes", async () => {
+  vi.mocked(api.findFiles).mockResolvedValue([]);
+  const onChange = vi.fn();
+  const onQuote = vi.fn();
+  const references = [
+    { id: "a", title: "Le serveur VPS", updated_at: 2, near: true },
+    { id: "b", title: "Vacances d'été", updated_at: 3, near: false },
+  ];
+  // A free talk has no folder, and can refer to others all the same.
+  const extra = { sessionId: "s", workspace: null, onChange, onQuote, references };
+  const { rerender } = render(composer(false, extra));
+  const box = screen.getByLabelText("Message") as HTMLTextAreaElement;
+  const type = (value: string, caret: number) => {
+    fireEvent.change(box, { target: { value, selectionStart: caret, selectionEnd: caret } });
+    rerender(composer(false, { ...extra, value }));
+    box.setSelectionRange(caret, caret);
+    fireEvent.select(box);
+  };
+  const offered = () => screen.queryAllByRole("option").map((item) => item.textContent);
+  type("@", 1);
+  expect(offered()).toEqual([
+    expect.stringContaining("Le serveur VPS"),
+    expect.stringContaining("Vacances"),
+  ]);
+  expect(screen.getByText("Conversations du projet")).toBeTruthy();
+  type("Comme @ete puis", 10);
+  expect(offered()).toEqual([expect.stringContaining("Vacances")]);
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(onChange).toHaveBeenLastCalledWith("Comme puis");
+  expect(onQuote).toHaveBeenCalledWith({
+    id: "b",
+    role: "user",
+    text: "",
+    session: { id: "b", title: "Vacances d'été" },
+  });
+  type("moi@serveur", 11);
+  expect(offered()).toEqual([]);
 });
 
 test("recent models of the same name say which connection each one is from, and stay the same in every conversation", () => {

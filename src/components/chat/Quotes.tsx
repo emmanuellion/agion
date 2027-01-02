@@ -1,8 +1,8 @@
-import { X } from "lucide-react";
+import { MessagesSquare, X } from "lucide-react";
 import type { Quote } from "../../lib/types";
 import { excerpt } from "../../lib/quotes";
 
-/** Passages of earlier messages a message refers to: being written, or sent. */
+/** Passages and conversations a message refers to: being written, or sent. */
 export function Quotes({
   quotes,
   onRemove,
@@ -23,8 +23,14 @@ export function Quotes({
         const author = quote.role === "user" ? "Toi" : "L'agent";
         const text = (
           <>
-            <span className="quote__author">{author}</span>
-            <span className="quote__text">{excerpt(quote.text)}</span>
+            <span className="quote__author">
+              {quote.session && <MessagesSquare size={12} aria-hidden />}
+              {quote.session && <span className="quote__title">{quote.session.title}</span>}
+              {(!quote.session || quote.text) && <span>{author}</span>}
+            </span>
+            <span className="quote__text">
+              {quote.text ? excerpt(quote.text) : "Conversation entière"}
+            </span>
           </>
         );
         return (
@@ -34,12 +40,12 @@ export function Quotes({
                 type="button"
                 className="quote__body"
                 onClick={() => onOpen(quote)}
-                title="Aller au message cité"
+                title={quote.text ? "Aller au message cité" : "Ouvrir la conversation citée"}
               >
                 {text}
               </button>
             ) : (
-              <div className="quote__body" title={quote.text}>
+              <div className="quote__body" title={quote.text || undefined}>
                 {text}
               </div>
             )}

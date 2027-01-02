@@ -1026,6 +1026,6 @@ async fn a_stdio_server_that_fails_to_start_shows_its_stderr() {
     ];
     assert_eq!(
         open(&server).await.err().unwrap(),
-        "le serveur s'est arrêté — oups"
+        "le serveur s'est arrêté : oups"
     );
 }
